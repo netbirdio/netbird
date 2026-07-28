@@ -3,7 +3,6 @@ package ws
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -11,12 +10,11 @@ import (
 	"net/url"
 
 	"github.com/coder/websocket"
-	log "github.com/sirupsen/logrus"
 
 	nbnet "github.com/netbirdio/netbird/client/net"
 	"github.com/netbirdio/netbird/shared/relay"
 	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
-	"github.com/netbirdio/netbird/util/embeddedroots"
+	"github.com/netbirdio/netbird/util"
 )
 
 type Dialer struct {
@@ -106,14 +104,8 @@ func requestHost(wsURL, serverName string) (string, error) {
 func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client {
 	customDialer := nbnet.NewDialer()
 
-	certPool, err := x509.SystemCertPool()
-	if err != nil || certPool == nil {
-		log.Debugf("System cert pool not available; falling back to embedded cert, error: %v", err)
-		certPool = embeddedroots.Get()
-	}
-
 	tlsClientConfig := &tls.Config{
-		RootCAs:    certPool,
+		RootCAs:    util.GetGlobalCertPool(),
 		ServerName: serverName,
 	}
 	relaytls.ApplyMinVersion(tlsClientConfig)

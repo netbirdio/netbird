@@ -4,23 +4,14 @@ package tls
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 
-	log "github.com/sirupsen/logrus"
-
-	"github.com/netbirdio/netbird/util/embeddedroots"
+	"github.com/netbirdio/netbird/util"
 )
 
 func ClientQUICTLSConfig() *tls.Config {
-	certPool, err := x509.SystemCertPool()
-	if err != nil || certPool == nil {
-		log.Debugf("System cert pool not available; falling back to embedded cert, error: %v", err)
-		certPool = embeddedroots.Get()
-	}
-
 	cfg := &tls.Config{
 		NextProtos: []string{NBalpn},
-		RootCAs:    certPool,
+		RootCAs:    util.GetGlobalCertPool(),
 	}
 	ApplyMinVersion(cfg)
 	return cfg
