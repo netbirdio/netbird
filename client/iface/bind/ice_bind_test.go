@@ -170,6 +170,14 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 
 	const packetsPerFamily = 500
 
+	// Each sender may run at most inFlight datagrams ahead of its reader. Unpaced, the
+	// burst overflows the peer's socket buffer on slow runners (FreeBSD under QEMU) and
+	// the loss trips the delivery threshold below.
+	const inFlight = 16
+	ipv4Credits := make(chan struct{}, inFlight)
+	ipv6Credits := make(chan struct{}, inFlight)
+	readersDone := make(chan struct{})
+
 	ipv4Received := make(chan string, packetsPerFamily)
 	ipv6Received := make(chan string, packetsPerFamily)
 
@@ -185,6 +193,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 			if err != nil {
 				return
 			}
+			<-ipv4Credits
 			ipv4Received <- string(buf[:n])
 		}
 	}()
@@ -198,6 +207,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 			if err != nil {
 				return
 			}
+			<-ipv6Credits
 			ipv6Received <- string(buf[:n])
 		}
 	}()
@@ -207,6 +217,11 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 		defer wg.Done()
 		<-startGate
 		for i := 0; i < packetsPerFamily; i++ {
+			select {
+			case ipv4Credits <- struct{}{}:
+			case <-readersDone:
+				return
+			}
 			_, _ = dualStack.WriteTo([]byte(fmt.Sprintf("v4-%04d", i)), ipv4Peer.LocalAddr())
 		}
 	}()
@@ -216,6 +231,11 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 		defer wg.Done()
 		<-startGate
 		for i := 0; i < packetsPerFamily; i++ {
+			select {
+			case ipv6Credits <- struct{}{}:
+			case <-readersDone:
+				return
+			}
 			_, _ = dualStack.WriteTo([]byte(fmt.Sprintf("v6-%04d", i)), ipv6Peer.LocalAddr())
 		}
 	}()
@@ -223,6 +243,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 	close(startGate)
 
 	time.AfterFunc(5*time.Second, func() {
+		close(readersDone)
 		_ = ipv4Peer.SetReadDeadline(time.Now())
 		_ = ipv6Peer.SetReadDeadline(time.Now())
 	})
