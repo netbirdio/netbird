@@ -419,7 +419,12 @@ func createEngine(ctx context.Context, cancel context.CancelFunc, setupKey strin
 		ifaceName = fmt.Sprintf("wt%d", i)
 	}
 
-	wgPort := 33100 + i
+	// The fixed port sits in the ephemeral range, where the other engines' ICE sockets
+	// can already hold it; pick a free one as connect.go does for a real client.
+	wgPort, err := freePort(33100 + i)
+	if err != nil {
+		return nil, err
+	}
 	conf := &EngineConfig{
 		WgIfaceName:    ifaceName,
 		WgAddr:         wgaddr.MustParseWGAddress(resp.PeerConfig.Address),
