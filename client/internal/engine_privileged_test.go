@@ -279,21 +279,24 @@ func TestEngine_Sync(t *testing.T) {
 func TestEngine_MultiplePeers(t *testing.T) {
 	// log.SetLevel(log.DebugLevel)
 
+	// t.Cleanup runs after a t.Fatal too, LIFO: engines, servers, context. A deferred
+	// GracefulStop would block on the engines' open streams until the package timeout,
+	// leaking their kernel interfaces and ports into the next package.
 	ctx, cancel := context.WithCancel(CtxInitState(context.Background()))
-	defer cancel()
+	t.Cleanup(cancel)
 
 	sigServer, signalAddr, err := startSignal(t)
 	if err != nil {
 		t.Fatal(err)
 		return
 	}
-	defer sigServer.Stop()
+	t.Cleanup(sigServer.Stop)
 	mgmtServer, mgmtAddr, err := startManagement(t, t.TempDir(), "../testdata/store.sql")
 	if err != nil {
 		t.Fatal(err)
 		return
 	}
-	defer mgmtServer.GracefulStop()
+	t.Cleanup(mgmtServer.Stop)
 
 	setupKey := "A2C8E62B-38F5-4553-B31E-DD66C696CEBB"
 
@@ -330,6 +333,9 @@ func TestEngine_MultiplePeers(t *testing.T) {
 
 	// wait until all have been created and started
 	wg.Wait()
+	for _, engine := range engines {
+		t.Cleanup(func() { stopMultiPeerEngine(t, engine) })
+	}
 	if len(engines) != numPeers {
 		t.Fatal("not all peers were started")
 	}
@@ -360,17 +366,15 @@ loop:
 			log.Infof("total connected=%d", totalConnected)
 		}
 	}
-	// cleanup test
-	for n, peerEngine := range engines {
-		t.Logf("stopping peer with interface %s from multipeer test, loopIndex %d", peerEngine.wgInterface.Name(), n)
-		errStop := peerEngine.mgmClient.Close()
-		if errStop != nil {
-			log.Infoln("got error trying to close management clients from engine: ", errStop)
-		}
-		errStop = peerEngine.Stop()
-		if errStop != nil {
-			log.Infoln("got error trying to close testing peers engine: ", errStop)
-		}
+}
+
+func stopMultiPeerEngine(t *testing.T, engine *Engine) {
+	t.Logf("stopping peer with interface %s from multipeer test", engine.wgInterface.Name())
+	if err := engine.mgmClient.Close(); err != nil {
+		log.Infoln("got error trying to close management clients from engine: ", err)
+	}
+	if err := engine.Stop(); err != nil {
+		log.Infoln("got error trying to close testing peers engine: ", err)
 	}
 }
 
