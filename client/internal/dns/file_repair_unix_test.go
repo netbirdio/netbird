@@ -213,11 +213,12 @@ func Test_repairCatchesWriteRacingRepair(t *testing.T) {
 
 	require.NoError(t, writeFileAtomic(operationFile, upstream))
 
+	// The first repair leaves the good content on disk for a moment before the racing
+	// write, so the content alone does not prove the second repair ran.
 	assert.Eventually(t, func() bool {
 		content, err := os.ReadFile(operationFile)
-		return err == nil && string(content) == good
-	}, 2*time.Second, 10*time.Millisecond, "resolv.conf should be repaired after the racing write")
-	assert.GreaterOrEqual(t, calls.Load(), int32(2), "the racing write should trigger a second repair")
+		return calls.Load() >= 2 && err == nil && string(content) == good
+	}, 2*time.Second, 10*time.Millisecond, "the racing write should trigger a second repair that restores resolv.conf")
 }
 
 // A change made between NetBird's write and the arming of the watch produces no event, so the
