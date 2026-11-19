@@ -141,6 +141,7 @@ func (p *Peer) Work() {
 			continue
 		}
 
+		hc.OnPeerActivity()
 		if p.handleMsgType(ctx, msgType, hc, msg, bufPtr) {
 			bufPtr = msgBufPool.Get().(*[]byte)
 		}
