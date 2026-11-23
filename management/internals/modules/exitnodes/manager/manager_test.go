@@ -91,6 +91,8 @@ type managerEnv struct {
 	deletePolicyErr error
 	// events records the activity events the manager stored.
 	events []storedEvent
+	// peerUpdates records the reasons of the peer updates the manager asked for.
+	peerUpdates []types.UpdateReason
 }
 
 func setupManager(t *testing.T) *managerEnv {
@@ -98,6 +100,7 @@ func setupManager(t *testing.T) *managerEnv {
 
 	repo := exitnodes.NewMockRepository(gomock.NewController(t))
 	repo.EXPECT().WithTx(gomock.Any()).Return(repo).AnyTimes()
+	repo.EXPECT().IncrementNetworkSerial(gomock.Any(), testAccountID).Return(nil).AnyTimes()
 
 	env := &managerEnv{repo: repo, store: newTestStore(t)}
 	accountManager := &mock_server.MockAccountManager{
@@ -111,6 +114,11 @@ func setupManager(t *testing.T) *managerEnv {
 		StoreEventFunc: func(_ context.Context, initiatorID, targetID, accountID string, activityID activity.ActivityDescriber, meta map[string]any) {
 			if accountID == testAccountID {
 				env.events = append(env.events, storedEvent{initiatorID: initiatorID, targetID: targetID, activity: activityID, meta: meta})
+			}
+		},
+		UpdateAccountPeersFunc: func(_ context.Context, accountID string, reason types.UpdateReason) {
+			if accountID == testAccountID {
+				env.peerUpdates = append(env.peerUpdates, reason)
 			}
 		},
 	}
@@ -174,6 +182,8 @@ func TestManager_CreateStoresBoundExitNode(t *testing.T) {
 		assert.NotEmpty(t, p.PublicID, "every peer should get a public ID")
 	}
 	assert.NotEqual(t, stored.Peers[0].PublicID, stored.Peers[1].PublicID, "peer public IDs should be unique")
+	assert.Equal(t, []types.UpdateReason{{Resource: types.UpdateResourceExitNode, Operation: types.UpdateOperationCreate}},
+		env.peerUpdates, "create should update the account peers once")
 }
 
 func TestManager_UpdateKeepsPublicIDs(t *testing.T) {
@@ -210,6 +220,8 @@ func TestManager_UpdateKeepsPublicIDs(t *testing.T) {
 	assert.NotEmpty(t, stored.Peers[1].PublicID, "a new peer should get a public ID")
 	assert.NotEqual(t, "from-request", stored.Peers[1].PublicID, "a public ID from the request should be ignored")
 	assert.NotEqual(t, "peer-b-public", stored.Peers[1].PublicID, "a removed peer's public ID should not be reused")
+	assert.Equal(t, []types.UpdateReason{{Resource: types.UpdateResourceExitNode, Operation: types.UpdateOperationUpdate}},
+		env.peerUpdates, "update should update the account peers once")
 }
 
 func TestManager_CreateRejectsInvalidInput(t *testing.T) {
@@ -258,6 +270,7 @@ func TestManager_CreateConflicts(t *testing.T) {
 
 			_, err := env.manager.CreateExitNode(ctx, testAccountID, testUserID, tt.node)
 			assertStatus(t, err, status.AlreadyExists)
+			assert.Empty(t, env.peerUpdates, "a rejected create should not update peers")
 		})
 	}
 }
@@ -349,10 +362,13 @@ func TestManager_DeleteRemovesPolicies(t *testing.T) {
 	env.deletePolicyErr = status.NewPermissionDeniedError()
 	err := env.manager.DeleteExitNode(ctx, testAccountID, testUserID, "en-1")
 	assertStatus(t, err, status.PermissionDenied)
+	assert.Empty(t, env.peerUpdates, "a failed delete should not update peers")
 
 	env.deletePolicyErr = nil
 	env.repo.EXPECT().Delete(gomock.Any(), testAccountID, exitnodes.ID("en-1")).Return(nil)
 	require.NoError(t, env.manager.DeleteExitNode(ctx, testAccountID, testUserID, "en-1"))
+	assert.Equal(t, []types.UpdateReason{{Resource: types.UpdateResourceExitNode, Operation: types.UpdateOperationDelete}},
+		env.peerUpdates, "delete should update the account peers once")
 
 	assert.Equal(t, []string{"policy-1"}, env.deletedPolicies, "only the policy targeting the exit node should be deleted")
 	_, err = env.store.GetPolicyByID(ctx, store.LockingStrengthNone, testAccountID, "policy-2")
