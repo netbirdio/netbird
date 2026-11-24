@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"sync"
 
-	pb "github.com/golang/protobuf/proto" //nolint
 	"golang.org/x/crypto/nacl/box"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+	pb "google.golang.org/protobuf/proto"
 )
 
 // SharedKeyCache encrypts and decrypts messages for one local private key, deriving
@@ -76,6 +76,9 @@ func (c *SharedKeyCache) Decrypt(encryptedMsg []byte, peerPublicKey wgtypes.Key)
 
 // EncryptMessage marshals message and encrypts it for peerPublicKey.
 func (c *SharedKeyCache) EncryptMessage(peerPublicKey wgtypes.Key, message pb.Message) ([]byte, error) {
+	if message == nil || !message.ProtoReflect().IsValid() {
+		return nil, errNilMessage
+	}
 	body, err := pb.Marshal(message)
 	if err != nil {
 		return nil, fmt.Errorf("marshal message: %w", err)

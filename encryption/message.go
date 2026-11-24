@@ -1,10 +1,16 @@
 package encryption
 
 import (
-	pb "github.com/golang/protobuf/proto" //nolint
+	"errors"
+
 	log "github.com/sirupsen/logrus"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+	pb "google.golang.org/protobuf/proto"
 )
+
+// errNilMessage keeps the github.com/golang/protobuf behavior: its Marshal refused a nil
+// message, while the v2 Marshal returns zero bytes and would ship an empty message.
+var errNilMessage = errors.New("marshal nil message")
 
 type Encrypter interface {
 	EncryptMessage(remotePubKey wgtypes.Key, ourPrivateKey wgtypes.Key, message pb.Message) ([]byte, error)
@@ -18,9 +24,12 @@ func (e DefaultEncrypter) EncryptMessage(remotePubKey wgtypes.Key, ourPrivateKey
 
 // EncryptMessage encrypts a body of the given protobuf Message
 func EncryptMessage(remotePubKey wgtypes.Key, ourPrivateKey wgtypes.Key, message pb.Message) ([]byte, error) {
+	if message == nil || !message.ProtoReflect().IsValid() {
+		return nil, errNilMessage
+	}
 	byteResp, err := pb.Marshal(message)
 	if err != nil {
-		log.Errorf("failed marshalling message %v, %+v", err, message.String())
+		log.Errorf("failed marshalling message %s: %v", pb.MessageName(message), err)
 		return nil, err
 	}
 
