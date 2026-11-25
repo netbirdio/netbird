@@ -313,6 +313,7 @@ func (c *Client) ConnectSession(ctx context.Context) (*session, error) {
 
 	go s.ListenForStopEvents(ctx)
 	go s.ReadLoop()
+	s.StartRawPath()
 
 	return s, nil
 }
@@ -374,13 +375,14 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		transport = tc.Protocol()
 	}
 	maxMsgSize := maxMessageSize(conn)
+	raw := rawCapable(conn)
 
 	conn, err := dial.WrapConn(conn)
 	if err != nil {
 		return nil, fmt.Errorf("register connection: %w", err)
 	}
 
-	instanceURL, version, err := c.handShake(ctx, conn)
+	instanceURL, version, rawGranted, err := c.handShake(ctx, conn, raw != nil)
 	if err != nil {
 		cErr := conn.Close()
 		if cErr != nil {
@@ -389,7 +391,11 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		return nil, err
 	}
 
-	return newSession(c, conn, instanceURL, transport, messages.NewEncoder(version, maxMsgSize)), nil
+	s := newSession(c, conn, instanceURL, transport, messages.NewEncoder(version, maxMsgSize))
+	if rawGranted {
+		s.EnableRawPath(raw, c.mtu)
+	}
+	return s, nil
 }
 
 // dialRaceDirect dials c.serverIP, preserving the original FQDN as the TLS ServerName for SNI.
@@ -441,52 +447,61 @@ func substituteHost(serverURL string, ip netip.Addr) (string, string, error) {
 	return u.String(), origHost, nil
 }
 
-func (c *Client) handShake(ctx context.Context, conn net.Conn) (*RelayAddr, messages.ProtocolVersion, error) {
-	msg, advertised, err := c.authMsg()
+func (c *Client) handShake(ctx context.Context, conn net.Conn, requestRaw bool) (*RelayAddr, messages.ProtocolVersion, bool, error) {
+	msg, advertised, err := c.authMsg(requestRaw)
 	if err != nil {
 		c.log.Errorf("failed to marshal auth message: %s", err)
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 
 	_, err = conn.Write(msg)
 	if err != nil {
 		c.log.Errorf("failed to send auth message: %s", err)
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	buf := make([]byte, messages.MaxHandshakeRespSize)
 	n, err := c.readWithTimeout(ctx, conn, buf)
 	if err != nil {
 		c.log.Errorf("failed to read auth response, bound token presented: %t: %s", advertised == messages.ProtocolV2, err)
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 
 	version, err := messages.ValidateSelectedVersion(buf[:n], advertised)
 	if err != nil {
-		return nil, 0, fmt.Errorf("validate version: %w", err)
+		return nil, 0, false, fmt.Errorf("validate version: %w", err)
 	}
 
 	msgType, err := messages.DetermineServerMessageType(buf[:n])
 	if err != nil {
 		c.log.Errorf("failed to determine message type: %s", err)
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 
 	if msgType != messages.MsgTypeAuthResponse {
 		c.log.Errorf("unexpected message type: %s", msgType)
-		return nil, 0, fmt.Errorf("unexpected message type")
+		return nil, 0, false, fmt.Errorf("unexpected message type")
 	}
 
 	addr, err := messages.UnmarshalAuthResponse(buf[:n])
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 
-	return &RelayAddr{addr: addr}, version, nil
+	instanceURL := &RelayAddr{addr: addr}
+	if !requestRaw {
+		return instanceURL, version, false, nil
+	}
+
+	respExt, err := messages.UnmarshalAuthResponseExtension(buf[:n])
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("auth response extension: %w", err)
+	}
+	return instanceURL, version, messages.HasExtEntry(respExt, messages.ExtTypeRawPath), nil
 }
 
 // authMsg builds the auth envelope with a proof when the store holds the auth token, otherwise
 // the legacy auth message, and returns the version it advertises.
-func (c *Client) authMsg() ([]byte, messages.ProtocolVersion, error) {
+func (c *Client) authMsg(requestRaw bool) ([]byte, messages.ProtocolVersion, error) {
 	token, isAuthToken := c.authTokenStore.Credentials()
 	if !isAuthToken {
 		msg, err := messages.MarshalAuthMsg(c.hashedID, token)
@@ -507,6 +522,12 @@ func (c *Client) authMsg() ([]byte, messages.ProtocolVersion, error) {
 	ext, err := peerauth.MarshalRelayExtension(proof)
 	if err != nil {
 		return nil, 0, fmt.Errorf("marshal proof: %w", err)
+	}
+	if requestRaw {
+		ext, err = messages.AppendExtEntry(ext, messages.ExtTypeRawPath, nil)
+		if err != nil {
+			return nil, 0, fmt.Errorf("marshal raw path request: %w", err)
+		}
 	}
 	msg, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, c.hashedID, token, ext)
 	return msg, messages.ProtocolV2, err

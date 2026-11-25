@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
+	"github.com/netbirdio/netbird/shared/relay/rawpath"
 )
 
 const (
@@ -35,17 +37,22 @@ func (a Addr) String() string {
 }
 
 type Conn struct {
-	session *quic.Conn
-	ctx     context.Context
+	session    *quic.Conn
+	transport  *quic.Transport
+	packetConn io.Closer
+	closeOnce  sync.Once
+	ctx        context.Context
 
 	writeMu      sync.Mutex
 	writeTimeout time.Duration
 	writeTimer   *time.Timer
 }
 
-func NewConn(session *quic.Conn) net.Conn {
+func NewConn(session *quic.Conn, transport *quic.Transport, packetConn io.Closer) net.Conn {
 	c := &Conn{
 		session:      session,
+		transport:    transport,
+		packetConn:   packetConn,
 		ctx:          context.Background(),
 		writeTimeout: writeTimeout,
 	}
@@ -114,7 +121,31 @@ func (c *Conn) SetDeadline(t time.Time) error {
 }
 
 func (c *Conn) Close() error {
-	return c.session.CloseWithError(0, "normal closure")
+	err := c.session.CloseWithError(0, "normal closure")
+	c.closeOnce.Do(func() {
+		closeTransport(c.transport, c.packetConn)
+	})
+	return err
+}
+
+func (c *Conn) ExportRawKey() (rawpath.Key, error) {
+	return rawpath.ExportKey(c.session.ConnectionState().TLS)
+}
+
+func (c *Conn) WriteRaw(b []byte) (int, error) {
+	return c.transport.WriteTo(b, c.session.RemoteAddr())
+}
+
+func (c *Conn) ReadRaw(ctx context.Context, b []byte) (int, error) {
+	for {
+		n, from, err := c.transport.ReadNonQUICPacket(ctx, b)
+		if err != nil {
+			return 0, err
+		}
+		if sameUDPAddr(from, c.session.RemoteAddr()) {
+			return n, nil
+		}
+	}
 }
 
 func (c *Conn) remoteCloseErrHandling(err error) error {
@@ -141,4 +172,16 @@ func (c *Conn) closeOnWriteTimeout() {
 	if err := c.session.CloseWithError(0, "write timeout"); err != nil {
 		log.Debugf("failed to close relay quic connection after a write timeout: %v", err)
 	}
+}
+
+func sameUDPAddr(a, b net.Addr) bool {
+	ua, ok := a.(*net.UDPAddr)
+	if !ok {
+		return false
+	}
+	ub, ok := b.(*net.UDPAddr)
+	if !ok {
+		return false
+	}
+	return ua.Port == ub.Port && ua.IP.Equal(ub.IP)
 }

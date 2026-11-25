@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/quic-go/quic-go"
 	log "github.com/sirupsen/logrus"
@@ -22,7 +23,10 @@ type Listener struct {
 	// TLSConfig is the TLS configuration for the server
 	TLSConfig *tls.Config
 
-	listener *quic.Listener
+	udpConn   *net.UDPConn
+	transport *quic.Transport
+	rawMux    *rawMux
+	listener  *quic.Listener
 }
 
 func (l *Listener) Bind() error {
@@ -30,11 +34,26 @@ func (l *Listener) Bind() error {
 		EnableDatagrams:   true,
 		InitialPacketSize: nbRelay.QUICInitialPacketSize,
 	}
-	listener, err := quic.ListenAddr(l.Address, l.TLSConfig, quicCfg)
+
+	udpAddr, err := net.ResolveUDPAddr("udp", l.Address)
+	if err != nil {
+		return err
+	}
+	udpConn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
 		return err
 	}
 
+	transport := &quic.Transport{Conn: udpConn}
+	listener, err := transport.Listen(l.TLSConfig, quicCfg)
+	if err != nil {
+		closeTransport(transport, udpConn)
+		return err
+	}
+
+	l.udpConn = udpConn
+	l.transport = transport
+	l.rawMux = newRawMux(transport)
 	l.listener = listener
 	log.Infof("QUIC server listening on address: %s", l.Address)
 	return nil
@@ -44,6 +63,8 @@ func (l *Listener) Serve(acceptFn func(conn relaylistener.Conn)) error {
 	if l.listener == nil {
 		return errors.New("listener is not bound")
 	}
+
+	go l.rawMux.Serve(context.Background())
 
 	for {
 		session, err := l.listener.Accept(context.Background())
@@ -57,7 +78,7 @@ func (l *Listener) Serve(acceptFn func(conn relaylistener.Conn)) error {
 		}
 
 		log.Infof("QUIC client connected from: %s", session.RemoteAddr())
-		conn := NewConn(session)
+		conn := NewConn(session, l.rawMux)
 		// Run the accept handler (which performs the pre-auth handshake) in its
 		// own goroutine so a slow or stalled handshake cannot block accepting
 		// further connections.
@@ -75,9 +96,20 @@ func (l *Listener) Shutdown(ctx context.Context) error {
 	}
 
 	log.Infof("stopping QUIC listener")
-	if err := l.listener.Close(); err != nil {
+	err := l.listener.Close()
+	closeTransport(l.transport, l.udpConn)
+	if err != nil {
 		return fmt.Errorf("listener shutdown failed: %v", err)
 	}
 	log.Infof("QUIC listener stopped")
 	return nil
+}
+
+func closeTransport(transport *quic.Transport, udpConn *net.UDPConn) {
+	if err := transport.Close(); err != nil {
+		log.Debugf("failed to close QUIC transport: %v", err)
+	}
+	if err := udpConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		log.Debugf("failed to close QUIC socket: %v", err)
+	}
 }

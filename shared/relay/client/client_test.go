@@ -833,7 +833,7 @@ func TestClient_AuthMsgWithAuthTokenCarriesProof(t *testing.T) {
 	c := NewClient("rels://Relay.Example.com:443", store, "alice", iface.DefaultMTU)
 	c.authKey = priv
 
-	msg, advertised, err := c.authMsg()
+	msg, advertised, err := c.authMsg(false)
 	require.NoError(t, err)
 	assert.Equal(t, messages.ProtocolV2, advertised, "the auth token must be presented with protocol v2")
 
@@ -860,7 +860,7 @@ func TestClient_AuthMsgWithLegacyTokenIsUnchanged(t *testing.T) {
 	c := NewClient("rels://relay.example.com:443", store, "alice", iface.DefaultMTU)
 	c.authKey = priv
 
-	msg, advertised, err := c.authMsg()
+	msg, advertised, err := c.authMsg(false)
 	require.NoError(t, err)
 	want, err := messages.MarshalAuthMsg(messages.HashID("alice"), store.TokenBinary())
 	require.NoError(t, err)
@@ -873,7 +873,7 @@ func TestClient_AuthTokenWithoutAuthKeyFails(t *testing.T) {
 	require.NoError(t, store.UpdateAuthToken([]byte("opaque auth token")))
 	c := NewClient("rels://relay.example.com:443", store, "alice", iface.DefaultMTU)
 
-	_, _, err := c.authMsg()
+	_, _, err := c.authMsg(false)
 	assert.Error(t, err, "an auth token cannot be presented without the key that signs its proof")
 }
 

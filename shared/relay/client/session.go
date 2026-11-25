@@ -35,6 +35,9 @@ type session struct {
 	hc                *healthcheck.Receiver
 	internallyStopped *internalStopFlag
 
+	raw       *rawPath
+	rawCancel context.CancelFunc
+
 	conns     map[messages.PeerID]*connContainer
 	earlyMsgs *earlyMsgBuffer
 	closed    bool
@@ -91,6 +94,9 @@ func (s *session) OpenConn(ctx context.Context, peerID messages.PeerID) (*Conn, 
 
 	container := newConnContainer(s.log, s, peerID, s.instanceURL)
 	s.conns[peerID] = container
+	if s.raw != nil {
+		s.raw.AddPeer(peerID)
+	}
 	earlyMsg, hasEarly := s.earlyMsgs.pop(peerID)
 	s.mu.Unlock()
 
@@ -205,6 +211,62 @@ func (s *session) Close(gracefullyExit bool) error {
 	return err
 }
 
+func (s *session) EnableRawPath(conn rawConn, mtu uint16) {
+	raw, err := newRawPath(s, conn, mtu)
+	if err != nil {
+		s.log.Warnf("raw path is not available: %s", err)
+		return
+	}
+	s.raw = raw
+}
+
+func (s *session) StartRawPath() {
+	if s.raw == nil {
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		cancel()
+		return
+	}
+	s.rawCancel = cancel
+	s.mu.Unlock()
+
+	go s.raw.ReadLoop(ctx)
+	go s.raw.ProbeLoop(ctx)
+}
+
+func (s *session) DeliverTransport(peerID messages.PeerID, payload []byte, bufPtr *[]byte) bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		s.client.bufPool.Put(bufPtr)
+		return false
+	}
+	container, ok := s.conns[peerID]
+	s.mu.Unlock()
+
+	msg := Msg{
+		bufPool: s.client.bufPool,
+		bufPtr:  bufPtr,
+		Payload: payload,
+	}
+	if !ok {
+		if !s.earlyMsgs.put(peerID, msg) {
+			s.log.Warnf("failed to buffer early message for peer: %s", peerID.String())
+			s.client.bufPool.Put(bufPtr)
+		} else {
+			s.log.Debugf("buffered early transport message for peer: %s", peerID.String())
+		}
+		return true
+	}
+	container.writeMsg(msg)
+	return true
+}
+
 func (s *session) isClosed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -261,35 +323,7 @@ func (s *session) handleTransportMsg(buf []byte, bufPtr *[]byte) bool {
 		return true
 	}
 
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		s.client.bufPool.Put(bufPtr)
-		return false
-	}
-	container, ok := s.conns[*peerID]
-	s.mu.Unlock()
-	if !ok {
-		msg := Msg{
-			bufPool: s.client.bufPool,
-			bufPtr:  bufPtr,
-			Payload: payload,
-		}
-		if !s.earlyMsgs.put(*peerID, msg) {
-			s.log.Warnf("failed to buffer early message for peer: %s", peerID.String())
-			s.client.bufPool.Put(bufPtr)
-		} else {
-			s.log.Debugf("buffered early transport message for peer: %s", peerID.String())
-		}
-		return true
-	}
-	msg := Msg{
-		bufPool: s.client.bufPool,
-		bufPtr:  bufPtr,
-		Payload: payload,
-	}
-	container.writeMsg(msg)
-	return true
+	return s.DeliverTransport(*peerID, payload, bufPtr)
 }
 
 func (s *session) writeTo(containerRef *connContainer, dstID messages.PeerID, payload []byte) (int, error) {
@@ -302,6 +336,10 @@ func (s *session) writeTo(containerRef *connContainer, dstID messages.PeerID, pa
 
 	if current != containerRef {
 		return 0, net.ErrClosed
+	}
+
+	if s.raw != nil && s.raw.Write(dstID, payload) {
+		return len(payload), nil
 	}
 
 	// todo: use buffer pool instead of create new transport msg.
@@ -427,7 +465,13 @@ func (s *session) teardown(gracefullyExit bool) error {
 	s.closed = true
 	conns := s.conns
 	s.conns = nil
+	rawCancel := s.rawCancel
+	s.rawCancel = nil
 	s.mu.Unlock()
+
+	if rawCancel != nil {
+		rawCancel()
+	}
 
 	s.log.Infof("closing all peer connections")
 	for _, container := range conns {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -56,18 +57,20 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn,
 		Tracer:            connectionTracer(quicURL),
 	}
 
-	udpConn, err := nbnet.ListenUDP("udp", &net.UDPAddr{Port: 0})
-	if err != nil {
-		return nil, fmt.Errorf("listen udp: %w", err)
-	}
-
 	udpAddr, err := net.ResolveUDPAddr("udp", quicURL)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", quicURL, err)
 	}
 
-	session, err := quic.Dial(ctx, udpConn, udpAddr, tlsClientConfig, quicConfig)
+	udpConn, err := nbnet.ListenUDP("udp", &net.UDPAddr{Port: 0})
 	if err != nil {
+		return nil, fmt.Errorf("listen udp: %w", err)
+	}
+
+	transport := &quic.Transport{Conn: udpConn}
+	session, err := transport.Dial(ctx, udpAddr, tlsClientConfig, quicConfig)
+	if err != nil {
+		closeTransport(transport, udpConn)
 		if errors.Is(err, context.Canceled) {
 			return nil, err
 		}
@@ -75,7 +78,7 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn,
 		return nil, err
 	}
 
-	conn := NewConn(session)
+	conn := NewConn(session, transport, udpConn)
 	return conn, nil
 }
 
@@ -105,4 +108,13 @@ func prepareURL(address string) (string, error) {
 	}
 
 	return net.JoinHostPort(finalHost, finalPort), nil
+}
+
+func closeTransport(transport *quic.Transport, packetConn io.Closer) {
+	if err := transport.Close(); err != nil {
+		log.Debugf("failed to close relay quic transport: %v", err)
+	}
+	if err := packetConn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		log.Debugf("failed to close relay quic socket: %v", err)
+	}
 }

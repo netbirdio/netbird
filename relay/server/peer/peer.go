@@ -43,6 +43,8 @@ type Peer struct {
 	router        *Router
 	store         *Store
 	notifier      *Notifier
+	rawConn       listener.RawConn
+	sessionIDs    *sessionPeerIDs
 
 	ctx       context.Context
 	ctxCancel context.CancelFunc
@@ -73,6 +75,7 @@ func New(metrics *metrics.Metrics, id messages.PeerID, version messages.Protocol
 		ctxCancel:     cancel,
 		sendQueue:     make(chan *[]byte, SendQueueSize),
 	}
+	p.initSessionIDs()
 
 	return p
 }
@@ -168,6 +171,10 @@ func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *
 		p.handleSubscribePeerState(msg)
 	case messages.MsgTypeUnsubscribePeerState:
 		p.handleUnsubscribePeerState(msg)
+	case messages.MsgTypeRawTransport:
+		p.metrics.TransferBytesRecv.Add(ctx, int64(len(msg)))
+		p.metrics.PeerActivity(p.String())
+		return p.router.ForwardRaw(p, msg, bufPtr)
 	default:
 		p.Log.Tracef("drop %s message: not allowed after authentication", msgType)
 	}
@@ -207,6 +214,29 @@ func (p *Peer) Close() {
 // String returns the peer ID
 func (p *Peer) String() string {
 	return p.id.String()
+}
+
+func (p *Peer) RawDestination(sessionID messages.SessionPeerID) (messages.PeerID, bool) {
+	if p.sessionIDs == nil {
+		return messages.PeerID{}, false
+	}
+	return p.sessionIDs.PeerID(sessionID)
+}
+
+func (p *Peer) RawRoute(src messages.PeerID) (messages.SessionPeerID, bool) {
+	if p.sessionIDs == nil || !p.rawConn.RawReady() {
+		return messages.SessionPeerID{}, false
+	}
+	return p.sessionIDs.SessionID(src)
+}
+
+func (p *Peer) WriteRaw(ctx context.Context, msg []byte) {
+	n, err := p.rawConn.WriteRaw(msg)
+	if err != nil {
+		p.Log.Tracef("failed to write raw transport message: %s", err)
+		return
+	}
+	p.metrics.TransferBytesSent.Add(ctx, int64(n))
 }
 
 func (p *Peer) writeWithTimeout(ctx context.Context, buf []byte) error {
@@ -266,6 +296,10 @@ func (p *Peer) handleSubscribePeerState(msg []byte) {
 	}
 
 	p.Log.Debugf("received subscription message for %d peers", len(peerIDs))
+
+	if p.sessionIDs != nil {
+		p.sessionIDs.Add(peerIDs)
+	}
 
 	// collect online peers to response back to the caller
 	p.notificationMutex.Lock()
@@ -373,4 +407,18 @@ func (p *Peer) drainSendQueue() {
 			return
 		}
 	}
+}
+
+func (p *Peer) initSessionIDs() {
+	rawConn, ok := p.conn.(listener.RawConn)
+	if !ok {
+		return
+	}
+	key, enabled := rawConn.RawKey()
+	if !enabled {
+		return
+	}
+
+	p.rawConn = rawConn
+	p.sessionIDs = newSessionPeerIDs(key)
 }

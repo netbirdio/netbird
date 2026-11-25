@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	log "github.com/sirupsen/logrus"
+
 	"github.com/netbirdio/netbird/relay/server/listener"
 	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/relay/messages"
@@ -34,7 +36,8 @@ type Validator interface {
 
 // preparedMsg contains the marshalled success response message for every supported protocol version
 type preparedMsg struct {
-	responseAuthMsg map[messages.ProtocolVersion][]byte
+	responseAuthMsg    map[messages.ProtocolVersion][]byte
+	rawResponseAuthMsg map[messages.ProtocolVersion][]byte
 }
 
 type handshake struct {
@@ -48,28 +51,51 @@ type handshake struct {
 	advertisedVersion messages.ProtocolVersion
 	selectedVersion   messages.ProtocolVersion
 	authenticated     bool
+	rawGranted        bool
 }
 
 func newPreparedMsg(instanceURL string) (*preparedMsg, error) {
+	rawGrant, err := messages.AppendExtEntry(nil, messages.ExtTypeRawPath, nil)
+	if err != nil {
+		return nil, fmt.Errorf("marshal raw path grant: %w", err)
+	}
+
 	responses := make(map[messages.ProtocolVersion][]byte, supportedProtocolVersion)
+	rawResponses := make(map[messages.ProtocolVersion][]byte, supportedProtocolVersion)
 	for version := messages.ProtocolV1; ; version++ {
-		ram, err := messages.NewEncoder(version, messages.MaxMessageSize).AuthResponse(instanceURL)
+		enc := messages.NewEncoder(version, messages.MaxMessageSize)
+		ram, err := enc.AuthResponse(instanceURL)
 		if err != nil {
 			return nil, fmt.Errorf("marshal auth response for version %d: %w", version, err)
 		}
 		responses[version] = ram
+
+		if version >= messages.ProtocolV2 {
+			rawRam, err := enc.AuthResponseEnvelope(instanceURL, rawGrant)
+			if err != nil {
+				return nil, fmt.Errorf("marshal raw path auth response for version %d: %w", version, err)
+			}
+			rawResponses[version] = rawRam
+		}
+
 		if version == supportedProtocolVersion {
 			break
 		}
 	}
 
 	return &preparedMsg{
-		responseAuthMsg: responses,
+		responseAuthMsg:    responses,
+		rawResponseAuthMsg: rawResponses,
 	}, nil
 }
 
-func (p *preparedMsg) authResponse(version messages.ProtocolVersion) ([]byte, error) {
-	msg, ok := p.responseAuthMsg[version]
+func (p *preparedMsg) authResponse(version messages.ProtocolVersion, rawGranted bool) ([]byte, error) {
+	responses := p.responseAuthMsg
+	if rawGranted {
+		responses = p.rawResponseAuthMsg
+	}
+
+	msg, ok := responses[version]
 	if !ok {
 		return nil, fmt.Errorf("no prepared auth response for protocol version %d", version)
 	}
@@ -111,7 +137,7 @@ func (h *handshake) handshakeReceive(ctx context.Context) (*messages.PeerID, err
 }
 
 func (h *handshake) handshakeResponse(ctx context.Context) error {
-	msg, err := h.preparedMsg.authResponse(h.selectedVersion)
+	msg, err := h.preparedMsg.authResponse(h.selectedVersion, h.rawGranted)
 	if err != nil {
 		return err
 	}
@@ -148,6 +174,7 @@ func (h *handshake) handleAuthMsg(buf []byte) (*messages.PeerID, error) {
 		return rawPeerID, fmt.Errorf("verify %s (%s): %w: %w", rawPeerID, h.conn.RemoteAddr(), errInvalidCredentials, err)
 	}
 	h.authenticated = true
+	h.grantRawPath(ext)
 	return rawPeerID, nil
 }
 
@@ -159,6 +186,23 @@ func (h *handshake) validateLegacy(peerID *messages.PeerID, token []byte) error 
 		return fmt.Errorf("validate %s (%s): %w", peerID, h.conn.RemoteAddr(), err)
 	}
 	return nil
+}
+
+func (h *handshake) grantRawPath(ext []byte) {
+	if !messages.HasExtEntry(ext, messages.ExtTypeRawPath) {
+		return
+	}
+
+	rawConn, ok := h.conn.(listener.RawConn)
+	if !ok {
+		return
+	}
+
+	if err := rawConn.EnableRaw(); err != nil {
+		log.Debugf("raw path not granted to %s: %s", h.conn.RemoteAddr(), err)
+		return
+	}
+	h.rawGranted = true
 }
 
 // verifyBoundToken checks the token and its proof, and that the peer ID it claims is the one of

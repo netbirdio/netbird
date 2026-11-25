@@ -44,6 +44,11 @@ const (
 	MsgTypePeersOnline          = 10
 	MsgTypePeersWentOffline     = 11
 
+	MsgTypeRawProbeAck   = 12
+	MsgTypeRawTransport  = 13
+	MsgTypeRawProbe      = 14
+	MsgTypeRawProbeReply = 15
+
 	// base size of the message
 	sizeOfVersionByte = 1
 	sizeOfMsgType     = 1
@@ -125,6 +130,14 @@ func (m MsgType) String() string {
 		return "peers online"
 	case MsgTypePeersWentOffline:
 		return "peers went offline"
+	case MsgTypeRawProbeAck:
+		return "raw probe ack"
+	case MsgTypeRawTransport:
+		return "raw transport"
+	case MsgTypeRawProbe:
+		return "raw probe"
+	case MsgTypeRawProbeReply:
+		return "raw probe reply"
 	default:
 		return "unknown"
 	}
@@ -287,7 +300,9 @@ func DetermineClientMessageType(msg []byte) (MsgType, error) {
 		MsgTypeClose,
 		MsgTypeHealthCheck,
 		MsgTypeSubscribePeerState,
-		MsgTypeUnsubscribePeerState:
+		MsgTypeUnsubscribePeerState,
+		MsgTypeRawProbeAck,
+		MsgTypeRawTransport:
 		return msgType, nil
 	case MsgTypeHello, MsgTypeHelloResponse:
 		return MsgTypeUnknown, fmt.Errorf("%d: %w", msgType, ErrReservedMsgType)
