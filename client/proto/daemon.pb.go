@@ -1505,6 +1505,8 @@ type GetConfigResponse struct {
 	RemoteJobsAllowed             bool   `protobuf:"varint,29,opt,name=remoteJobsAllowed,proto3" json:"remoteJobsAllowed,omitempty"`
 	ServerVNCAllowed              bool   `protobuf:"varint,30,opt,name=serverVNCAllowed,proto3" json:"serverVNCAllowed,omitempty"`
 	DisableVNCApproval            bool   `protobuf:"varint,31,opt,name=disableVNCApproval,proto3" json:"disableVNCApproval,omitempty"`
+	// dnsPrimaryMode is the effective DNS primary mode: "auto", "never", or "always".
+	DnsPrimaryMode string `protobuf:"bytes,35,opt,name=dnsPrimaryMode,proto3" json:"dnsPrimaryMode,omitempty"`
 	// mDMManagedFields lists the names of configuration keys whose value is
 	// currently enforced by an MDM policy. Names match mdm.Key* constants
 	// (e.g. "managementURL", "disableClientRoutes"). UI/CLI clients should
@@ -1759,6 +1761,13 @@ func (x *GetConfigResponse) GetDisableVNCApproval() bool {
 		return x.DisableVNCApproval
 	}
 	return false
+}
+
+func (x *GetConfigResponse) GetDnsPrimaryMode() string {
+	if x != nil {
+		return x.DnsPrimaryMode
+	}
+	return ""
 }
 
 func (x *GetConfigResponse) GetMDMManagedFields() []string {
@@ -4754,6 +4763,8 @@ type SetConfigRequest struct {
 	// unchanged.
 	PqMlkemEnabled *bool `protobuf:"varint,42,opt,name=pqMlkemEnabled,proto3,oneof" json:"pqMlkemEnabled,omitempty"`
 	PqMlkemStrict  *bool `protobuf:"varint,43,opt,name=pqMlkemStrict,proto3,oneof" json:"pqMlkemStrict,omitempty"`
+	// dnsPrimaryMode overrides whether this client is the default resolver; absent leaves it unchanged.
+	DnsPrimaryMode *string `protobuf:"bytes,44,opt,name=dnsPrimaryMode,proto3,oneof" json:"dnsPrimaryMode,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -5087,6 +5098,13 @@ func (x *SetConfigRequest) GetPqMlkemStrict() bool {
 		return *x.PqMlkemStrict
 	}
 	return false
+}
+
+func (x *SetConfigRequest) GetDnsPrimaryMode() string {
+	if x != nil && x.DnsPrimaryMode != nil {
+		return *x.DnsPrimaryMode
+	}
+	return ""
 }
 
 type SetConfigResponse struct {
@@ -7996,7 +8014,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\fDownResponse\"P\n" +
 	"\x10GetConfigRequest\x12 \n" +
 	"\vprofileName\x18\x01 \x01(\tR\vprofileName\x12\x1a\n" +
-	"\busername\x18\x02 \x01(\tR\busername\"\xa3\v\n" +
+	"\busername\x18\x02 \x01(\tR\busername\"\xcb\v\n" +
 	"\x11GetConfigResponse\x12$\n" +
 	"\rmanagementUrl\x18\x01 \x01(\tR\rmanagementUrl\x12\x1e\n" +
 	"\n" +
@@ -8031,7 +8049,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\fdisable_ipv6\x18\x1b \x01(\bR\vdisableIpv6\x12,\n" +
 	"\x11remoteJobsAllowed\x18\x1d \x01(\bR\x11remoteJobsAllowed\x12*\n" +
 	"\x10serverVNCAllowed\x18\x1e \x01(\bR\x10serverVNCAllowed\x12.\n" +
-	"\x12disableVNCApproval\x18\x1f \x01(\bR\x12disableVNCApproval\x12*\n" +
+	"\x12disableVNCApproval\x18\x1f \x01(\bR\x12disableVNCApproval\x12&\n" +
+	"\x0ednsPrimaryMode\x18# \x01(\tR\x0ednsPrimaryMode\x12*\n" +
 	"\x10mDMManagedFields\x18\x1c \x03(\tR\x10mDMManagedFields\x12\x1f\n" +
 	"\vforce_relay\x18  \x01(\bR\n" +
 	"forceRelay\x12&\n" +
@@ -8277,7 +8296,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\f_profileNameB\v\n" +
 	"\t_username\"'\n" +
 	"\x15SwitchProfileResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xc9\x15\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\x89\x16\n" +
 	"\x10SetConfigRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12 \n" +
 	"\vprofileName\x18\x02 \x01(\tR\vprofileName\x12$\n" +
@@ -8326,7 +8345,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\vforce_relay\x18) \x01(\bH\x1eR\n" +
 	"forceRelay\x88\x01\x01\x12+\n" +
 	"\x0epqMlkemEnabled\x18* \x01(\bH\x1fR\x0epqMlkemEnabled\x88\x01\x01\x12)\n" +
-	"\rpqMlkemStrict\x18+ \x01(\bH R\rpqMlkemStrict\x88\x01\x01B\x13\n" +
+	"\rpqMlkemStrict\x18+ \x01(\bH R\rpqMlkemStrict\x88\x01\x01\x12+\n" +
+	"\x0ednsPrimaryMode\x18, \x01(\tH!R\x0ednsPrimaryMode\x88\x01\x01B\x13\n" +
 	"\x11_rosenpassEnabledB\x10\n" +
 	"\x0e_interfaceNameB\x10\n" +
 	"\x0e_wireguardPortB\x17\n" +
@@ -8359,7 +8379,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\x13_disableVNCApprovalB\x0e\n" +
 	"\f_force_relayB\x11\n" +
 	"\x0f_pqMlkemEnabledB\x10\n" +
-	"\x0e_pqMlkemStrict\"\x13\n" +
+	"\x0e_pqMlkemStrictB\x11\n" +
+	"\x0f_dnsPrimaryMode\"\x13\n" +
 	"\x11SetConfigResponse\"Q\n" +
 	"\x11AddProfileRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12 \n" +

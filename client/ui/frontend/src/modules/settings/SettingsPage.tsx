@@ -9,7 +9,7 @@ import { VerticalTabs } from "@/components/VerticalTabs.tsx";
 import { SettingsNavigation } from "@/modules/settings/SettingsNavigation.tsx";
 import { AutostartSettingsProvider, SettingsProvider } from "@/contexts/SettingsContext.tsx";
 import { SettingsGeneral } from "@/modules/settings/SettingsGeneral.tsx";
-import { SettingsNetwork, networkTabHasControls } from "@/modules/settings/SettingsNetwork.tsx";
+import { SettingsNetwork } from "@/modules/settings/SettingsNetwork.tsx";
 import { SettingsSecurity, securityTabHasControls } from "@/modules/settings/SettingsSecurity.tsx";
 import { ProfilesTab } from "@/modules/profiles/ProfilesTab.tsx";
 import { SettingsSSH, sshTabHasControls } from "@/modules/settings/SettingsSSH.tsx";
@@ -75,7 +75,7 @@ export const SettingsPage = () => {
         const editable = !features.disableUpdateSettings;
         const visibility: Record<Tab, boolean> = {
             [Tab.General]: true,
-            [Tab.Network]: editable && networkTabHasControls(mdm),
+            [Tab.Network]: editable,
             [Tab.Security]: editable && securityTabHasControls(mdm),
             [Tab.Profiles]: !features.disableProfiles,
             [Tab.SSH]: (mdm.allowServerSSH ?? editable) && sshTabHasControls(mdm),
