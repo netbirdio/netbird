@@ -1,4 +1,4 @@
-package store
+package peer
 
 import (
 	"sync"
@@ -14,7 +14,7 @@ import (
 const listenerWaitTimeout = 2 * time.Second
 
 type stalledListener struct {
-	notifier *PeerNotifier
+	notifier *Notifier
 	listener *Listener
 	release  func()
 
@@ -29,7 +29,7 @@ func newStalledListener(t *testing.T) *stalledListener {
 	release := make(chan struct{})
 
 	s := &stalledListener{
-		notifier:  NewPeerNotifier(),
+		notifier:  NewNotifier(),
 		release:   sync.OnceFunc(func() { close(release) }),
 		delivered: make(map[messages.PeerID][]bool),
 	}

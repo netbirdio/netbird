@@ -182,7 +182,7 @@ func TestRelay_AuthV1ResponseIsUnchanged(t *testing.T) {
 
 	item, ok := relay.store.Peer(peerID)
 	require.True(t, ok, "the peer must be stored after the response")
-	assert.Equal(t, messages.ProtocolV1, item.(*Peer).Version(), "a v1 client selects v1")
+	assert.Equal(t, messages.ProtocolV1, item.Version(), "a v1 client selects v1")
 }
 
 // An envelope without a proof is a legacy token: the validator checks it and the relay selects
@@ -219,8 +219,8 @@ func TestRelay_AuthEnvelopeWithoutProofIsLegacy(t *testing.T) {
 
 			item, ok := relay.store.Peer(peerID)
 			require.True(t, ok, "the peer must be stored after the response")
-			assert.Equal(t, messages.ProtocolV2, item.(*Peer).Version(), "the connection must use the selected v2")
-			assert.False(t, item.(*Peer).Authenticated(), "a legacy token does not authenticate the peer")
+			assert.Equal(t, messages.ProtocolV2, item.Version(), "the connection must use the selected v2")
+			assert.False(t, item.Authenticated(), "a legacy token does not authenticate the peer")
 		})
 	}
 }
@@ -360,7 +360,9 @@ func TestRelay_ReconnectClosesPreviousConnection(t *testing.T) {
 	assert.False(t, second.isClosed(), "the reconnecting client must keep its new connection")
 	item, ok := relay.store.Peer(peerID)
 	require.True(t, ok, "the peer must stay stored after a reconnect")
-	assert.Same(t, second, item.(*Peer).conn, "the store must hold the new connection")
+	_, err = item.Write(context.Background(), messages.MarshalCloseMsg())
+	require.NoError(t, err)
+	assert.Len(t, second.waitFrames(t, 2), 2, "the store must hold the new connection")
 }
 
 func newTestRelay(t *testing.T, validator Validator) *Relay {

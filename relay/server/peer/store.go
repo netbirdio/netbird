@@ -1,4 +1,4 @@
-package store
+package peer
 
 import (
 	"errors"
@@ -7,13 +7,6 @@ import (
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
-type IPeer interface {
-	Close()
-	ID() messages.PeerID
-	// Authenticated reports whether the peer proved it holds the keys its token is bound to.
-	Authenticated() bool
-}
-
 // ErrAuthenticatedPeerExists refuses a peer that would replace an authenticated one with the same
 // ID without being authenticated itself, which would let anyone knowing the ID take it over.
 var ErrAuthenticatedPeerExists = errors.New("an authenticated peer with this ID is connected")
@@ -21,14 +14,14 @@ var ErrAuthenticatedPeerExists = errors.New("an authenticated peer with this ID 
 // Store is a thread-safe store of peers
 // It is used to store the peers that are connected to the relay server
 type Store struct {
-	peers     map[messages.PeerID]IPeer
+	peers     map[messages.PeerID]*Peer
 	peersLock sync.RWMutex
 }
 
 // NewStore creates a new Store instance
 func NewStore() *Store {
 	return &Store{
-		peers: make(map[messages.PeerID]IPeer),
+		peers: make(map[messages.PeerID]*Peer),
 	}
 }
 
@@ -38,14 +31,14 @@ func NewStore() *Store {
 // Returns true if the peer was replaced, false if it was added for the first time. When an
 // unauthenticated peer claims the ID of an authenticated one it returns ErrAuthenticatedPeerExists:
 // the new peer is not stored and the old one stays open.
-func (s *Store) AddPeer(peer IPeer) (bool, error) {
+func (s *Store) AddPeer(p *Peer) (bool, error) {
 	s.peersLock.Lock()
-	oldPeer, ok := s.peers[peer.ID()]
-	if ok && oldPeer.Authenticated() && !peer.Authenticated() {
+	oldPeer, ok := s.peers[p.ID()]
+	if ok && oldPeer.Authenticated() && !p.Authenticated() {
 		s.peersLock.Unlock()
 		return false, ErrAuthenticatedPeerExists
 	}
-	s.peers[peer.ID()] = peer
+	s.peers[p.ID()] = p
 	s.peersLock.Unlock()
 
 	if ok {
@@ -55,24 +48,24 @@ func (s *Store) AddPeer(peer IPeer) (bool, error) {
 }
 
 // DeletePeer deletes a peer from the store
-func (s *Store) DeletePeer(peer IPeer) bool {
+func (s *Store) DeletePeer(p *Peer) bool {
 	s.peersLock.Lock()
 	defer s.peersLock.Unlock()
 
-	dp, ok := s.peers[peer.ID()]
+	dp, ok := s.peers[p.ID()]
 	if !ok {
 		return false
 	}
-	if dp != peer {
+	if dp != p {
 		return false
 	}
 
-	delete(s.peers, peer.ID())
+	delete(s.peers, p.ID())
 	return true
 }
 
 // Peer returns a peer by its ID
-func (s *Store) Peer(id messages.PeerID) (IPeer, bool) {
+func (s *Store) Peer(id messages.PeerID) (*Peer, bool) {
 	s.peersLock.RLock()
 	defer s.peersLock.RUnlock()
 
@@ -81,11 +74,11 @@ func (s *Store) Peer(id messages.PeerID) (IPeer, bool) {
 }
 
 // Peers returns all the peers in the store
-func (s *Store) Peers() []IPeer {
+func (s *Store) Peers() []*Peer {
 	s.peersLock.RLock()
 	defer s.peersLock.RUnlock()
 
-	peers := make([]IPeer, 0, len(s.peers))
+	peers := make([]*Peer, 0, len(s.peers))
 	for _, p := range s.peers {
 		peers = append(peers, p)
 	}

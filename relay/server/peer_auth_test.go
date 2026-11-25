@@ -104,8 +104,8 @@ func TestRelay_AcceptsBoundTokenWithProof(t *testing.T) {
 
 			item, ok := relay.store.Peer(peer.id)
 			require.True(t, ok, "the authenticated peer must be stored")
-			assert.True(t, item.(*Peer).Authenticated(), "the peer must be marked authenticated")
-			assert.Equal(t, messages.ProtocolV2, item.(*Peer).Version(), "the connection must use v2")
+			assert.True(t, item.Authenticated(), "the peer must be marked authenticated")
+			assert.Equal(t, messages.ProtocolV2, item.Version(), "the connection must use v2")
 		})
 	}
 }
@@ -265,7 +265,7 @@ func TestRelay_LegacyCannotTakeOverAuthenticatedPeer(t *testing.T) {
 	assert.False(t, authConn.isClosed(), "the authenticated connection must stay open")
 	item, ok := relay.store.Peer(peer.id)
 	require.True(t, ok)
-	assert.True(t, item.(*Peer).Authenticated(), "the stored peer must still be the authenticated one")
+	assert.True(t, item.Authenticated(), "the stored peer must still be the authenticated one")
 }
 
 // With Management's public keys configured, the Relay accepts tokens of every listed key, so a
@@ -335,7 +335,7 @@ func TestRelay_Ed25519Keys(t *testing.T) {
 			conn.waitFrames(t, 1)
 			item, ok := relay.store.Peer(peer.id)
 			require.True(t, ok, "the peer must be stored")
-			assert.True(t, item.(*Peer).Authenticated(), "the peer must be marked authenticated")
+			assert.True(t, item.Authenticated(), "the peer must be marked authenticated")
 		})
 	}
 }

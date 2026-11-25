@@ -1,7 +1,11 @@
-package store
+package peer
 
 import (
+	"context"
+	"errors"
+	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,48 +17,56 @@ import (
 
 const storeWaitTimeout = 2 * time.Second
 
-type MocPeer struct {
-	id            messages.PeerID
-	authenticated bool
-	closed        bool
+var errWriteFailed = errors.New("write failed")
+
+type fakeConn struct {
+	closed     atomic.Bool
+	writes     atomic.Int32
+	failWrites bool
+	entered    chan struct{}
+	release    chan struct{}
 }
 
-type blockingPeer struct {
-	id      messages.PeerID
-	entered chan struct{}
-	release chan struct{}
+func (c *fakeConn) Read(ctx context.Context, _ []byte) (int, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
 }
 
-func (m *MocPeer) Close() {
-	m.closed = true
+func (c *fakeConn) Write(_ context.Context, b []byte) (int, error) {
+	if c.failWrites {
+		return 0, errWriteFailed
+	}
+	c.writes.Add(1)
+	return len(b), nil
 }
 
-func (m *MocPeer) Authenticated() bool {
-	return m.authenticated
+func (c *fakeConn) RemoteAddr() net.Addr {
+	return &net.TCPAddr{}
 }
 
-func (m *MocPeer) ID() messages.PeerID {
-	return m.id
+func (c *fakeConn) Close() error {
+	c.closed.Store(true)
+	if c.entered == nil {
+		return nil
+	}
+	close(c.entered)
+	<-c.release
+	return nil
 }
 
-func (p *blockingPeer) Close() {
-	close(p.entered)
-	<-p.release
+func (c *fakeConn) Protocol() string {
+	return "fake"
 }
 
-func (p *blockingPeer) Authenticated() bool {
-	return false
-}
-
-func (p *blockingPeer) ID() messages.PeerID {
-	return p.id
+func (c *fakeConn) MaxMessageSize() int {
+	return messages.MaxMessageSize
 }
 
 func TestStore_DeletePeer(t *testing.T) {
 	s := NewStore()
 
 	pID := messages.HashID("peer_one")
-	p := &MocPeer{id: pID}
+	p := newTestPeer(pID, false, &fakeConn{})
 	_, _ = s.AddPeer(p)
 	s.DeletePeer(p)
 	if _, ok := s.Peer(pID); ok {
@@ -68,8 +80,8 @@ func TestStore_DeleteDeprecatedPeer(t *testing.T) {
 	pID1 := messages.HashID("peer_one")
 	pID2 := messages.HashID("peer_one")
 
-	p1 := &MocPeer{id: pID1}
-	p2 := &MocPeer{id: pID2}
+	p1 := newTestPeer(pID1, false, &fakeConn{})
+	p2 := newTestPeer(pID2, false, &fakeConn{})
 
 	_, _ = s.AddPeer(p1)
 	_, _ = s.AddPeer(p2)
@@ -96,8 +108,9 @@ func TestStore_AuthenticatedPeerIsNotTakenOver(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NewStore()
-			oldPeer := &MocPeer{id: id, authenticated: tc.oldAuthenticated}
-			newPeer := &MocPeer{id: id, authenticated: tc.newAuthenticated}
+			oldConn := &fakeConn{}
+			oldPeer := newTestPeer(id, tc.oldAuthenticated, oldConn)
+			newPeer := newTestPeer(id, tc.newAuthenticated, &fakeConn{})
 			_, err := s.AddPeer(oldPeer)
 			require.NoError(t, err)
 
@@ -106,13 +119,13 @@ func TestStore_AuthenticatedPeerIsNotTakenOver(t *testing.T) {
 			if !tc.wantReplaced {
 				assert.ErrorIs(t, err, ErrAuthenticatedPeerExists)
 				assert.Same(t, oldPeer, stored, "the authenticated peer must stay")
-				assert.False(t, oldPeer.closed, "the authenticated peer must not be closed")
+				assert.False(t, oldConn.closed.Load(), "the authenticated peer must not be closed")
 				return
 			}
 			require.NoError(t, err)
 			assert.True(t, replaced, "the second peer is a reconnection")
 			assert.Same(t, newPeer, stored, "the new peer must replace the old one")
-			assert.True(t, oldPeer.closed, "the replaced peer must be closed")
+			assert.True(t, oldConn.closed.Load(), "the replaced peer must be closed")
 		})
 	}
 }
@@ -121,10 +134,11 @@ func TestStore_AddPeerClosesReplacedPeerOutsideLock(t *testing.T) {
 	s := NewStore()
 
 	id := messages.HashID("peer_one")
-	old := &blockingPeer{id: id, entered: make(chan struct{}), release: make(chan struct{})}
-	releaseOld := sync.OnceFunc(func() { close(old.release) })
+	oldConn := &fakeConn{entered: make(chan struct{}), release: make(chan struct{})}
+	old := newTestPeer(id, false, oldConn)
+	releaseOld := sync.OnceFunc(func() { close(oldConn.release) })
 	t.Cleanup(releaseOld)
-	replacement := &MocPeer{id: id}
+	replacement := newTestPeer(id, false, &fakeConn{})
 	_, err := s.AddPeer(old)
 	require.NoError(t, err)
 
@@ -134,15 +148,15 @@ func TestStore_AddPeerClosesReplacedPeerOutsideLock(t *testing.T) {
 		replaced <- ok
 	}()
 	select {
-	case <-old.entered:
+	case <-oldConn.entered:
 	case <-time.After(storeWaitTimeout):
 		require.Fail(t, "the replaced peer must be closed")
 	}
 
-	stored := make(chan IPeer, 1)
+	stored := make(chan *Peer, 1)
 	go func() {
 		p, _ := s.Peer(id)
-		bystander := &MocPeer{id: messages.HashID("bystander")}
+		bystander := newTestPeer(messages.HashID("bystander"), false, &fakeConn{})
 		_, _ = s.AddPeer(bystander)
 		s.DeletePeer(bystander)
 		stored <- p
@@ -161,4 +175,9 @@ func TestStore_AddPeerClosesReplacedPeerOutsideLock(t *testing.T) {
 	case <-time.After(storeWaitTimeout):
 		assert.Fail(t, "adding the peer must finish once the replaced peer is closed")
 	}
+}
+
+func newTestPeer(id messages.PeerID, authenticated bool, conn *fakeConn) *Peer {
+	peers := NewStore()
+	return New(nil, id, messages.CurrentProtocolVersion, authenticated, conn, NewRouter(peers), peers, NewNotifier())
 }

@@ -22,7 +22,7 @@ import (
 
 	//nolint:staticcheck
 	"github.com/netbirdio/netbird/relay/metrics"
-	"github.com/netbirdio/netbird/relay/server/store"
+	"github.com/netbirdio/netbird/relay/server/peer"
 )
 
 // repeatedRefusalLogInterval bounds a refusal logged on every peer retry, as a misconfigured
@@ -91,8 +91,9 @@ type Relay struct {
 	hostnameLog   *rate.Sometimes
 	clockLog      *rate.Sometimes
 
-	store          *store.Store
-	notifier       *store.PeerNotifier
+	store          *peer.Store
+	notifier       *peer.Notifier
+	router         *peer.Router
 	instanceURL    url.URL
 	exposedAddress string
 	preparedMsg    *preparedMsg
@@ -144,9 +145,10 @@ func NewRelay(config Config) (*Relay, error) {
 		clockLog:       &rate.Sometimes{First: 1, Interval: repeatedRefusalLogInterval},
 		instanceURL:    config.instanceURL,
 		exposedAddress: config.ExposedAddress,
-		store:          store.NewStore(),
-		notifier:       store.NewPeerNotifier(),
+		store:          peer.NewStore(),
+		notifier:       peer.NewNotifier(),
 	}
+	r.router = peer.NewRouter(r.store)
 
 	r.preparedMsg, err = newPreparedMsg(r.instanceURL.String())
 	if err != nil {
@@ -189,7 +191,7 @@ func (r *Relay) Accept(conn listener.Conn) {
 	}
 
 	if r.takesOverAuthenticatedPeer(*peerID, h.authenticated) {
-		log.Infof("refused peer %s from %s: %s", peerID, conn.RemoteAddr(), store.ErrAuthenticatedPeerExists)
+		log.Infof("refused peer %s from %s: %s", peerID, conn.RemoteAddr(), peer.ErrAuthenticatedPeerExists)
 		if cErr := conn.Close(); cErr != nil {
 			log.Errorf("failed to close connection, %s: %s", conn.RemoteAddr(), cErr)
 		}
@@ -205,34 +207,33 @@ func (r *Relay) Accept(conn listener.Conn) {
 	}
 	r.metrics.RecordAuthenticationTime(time.Since(acceptTime))
 
-	peer := NewPeer(r.metrics, *peerID, h.selectedVersion, conn, r.store, r.notifier)
-	peer.authenticated = h.authenticated
+	p := peer.New(r.metrics, *peerID, h.selectedVersion, h.authenticated, conn, r.router, r.store, r.notifier)
 	storeTime := time.Now()
-	isReconnection, err := r.store.AddPeer(peer)
+	isReconnection, err := r.store.AddPeer(p)
 	if err != nil {
-		peer.log.Infof("refused peer from %s: %s", conn.RemoteAddr(), err)
+		p.Log.Infof("refused peer from %s: %s", conn.RemoteAddr(), err)
 		if cErr := conn.Close(); cErr != nil {
 			log.Errorf("failed to close connection, %s: %s", conn.RemoteAddr(), cErr)
 		}
 		return
 	}
-	peer.log.Infof("peer connected from: %s, advertised protocol version: %d, selected: %d, authenticated: %t", conn.RemoteAddr(), h.advertisedVersion, h.selectedVersion, h.authenticated)
+	p.Log.Infof("peer connected from: %s, advertised protocol version: %d, selected: %d, authenticated: %t", conn.RemoteAddr(), h.advertisedVersion, h.selectedVersion, h.authenticated)
 	if isReconnection {
 		r.metrics.RecordPeerReconnection()
 	}
-	r.notifier.PeerCameOnline(peer.ID())
+	r.notifier.PeerCameOnline(p.ID())
 
 	transport := conn.Protocol()
 	r.metrics.RecordPeerStoreTime(time.Since(storeTime))
-	r.metrics.PeerConnected(peer.String(), transport)
+	r.metrics.PeerConnected(p.String(), transport)
 	r.metrics.RecordProtocolVersion(h.advertisedVersion, h.selectedVersion)
 	go func() {
-		peer.Work()
-		if deleted := r.store.DeletePeer(peer); deleted {
-			r.notifier.PeerWentOffline(peer.ID())
+		p.Work()
+		if deleted := r.store.DeletePeer(p); deleted {
+			r.notifier.PeerWentOffline(p.ID())
 		}
-		peer.log.Debugf("relay connection closed")
-		r.metrics.PeerDisconnected(peer.String(), transport)
+		p.Log.Debugf("relay connection closed")
+		r.metrics.PeerDisconnected(p.String(), transport)
 	}()
 }
 
@@ -247,10 +248,10 @@ func (r *Relay) Shutdown(ctx context.Context) {
 	peers := r.store.Peers()
 	for _, v := range peers {
 		wg.Add(1)
-		go func(p *Peer) {
+		go func(p *peer.Peer) {
 			p.CloseGracefully(ctx)
 			wg.Done()
-		}(v.(*Peer))
+		}(v)
 	}
 	wg.Wait()
 	r.metricsCancel()

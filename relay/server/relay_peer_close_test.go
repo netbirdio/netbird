@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/relay/server/peer"
 	"github.com/netbirdio/netbird/shared/relay/auth/allow"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
@@ -44,13 +45,13 @@ func TestPeer_CloseDoesNotWaitForStalledWrite(t *testing.T) {
 	conn := newStalledWriteConn()
 	t.Cleanup(func() { _ = conn.Close() })
 	peerID := messages.HashID("stalled")
-	peer := NewPeer(relay.metrics, peerID, messages.CurrentProtocolVersion, conn, relay.store, relay.notifier)
+	p := peer.New(relay.metrics, peerID, messages.CurrentProtocolVersion, false, conn, relay.router, relay.store, relay.notifier)
 
 	transport, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, peerID, []byte("payload"))
 	require.NoError(t, err)
 	writeErr := make(chan error, 1)
 	go func() {
-		_, err := peer.Write(context.Background(), transport)
+		_, err := p.Write(context.Background(), transport)
 		writeErr <- err
 	}()
 	require.True(t, signaled(conn.entered), "the write must reach the connection")
@@ -58,7 +59,7 @@ func TestPeer_CloseDoesNotWaitForStalledWrite(t *testing.T) {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
-		peer.Close()
+		p.Close()
 	}()
 	require.True(t, signaled(closed), "closing a peer must not wait for a stalled write")
 
@@ -113,7 +114,9 @@ func TestRelay_ReconnectDoesNotStallOnOldConnectionWrite(t *testing.T) {
 	assert.False(t, newConn.isClosed(), "the new connection must stay open")
 	stored, ok := relay.store.Peer(targetID)
 	require.True(t, ok, "the reconnected peer must be in the store")
-	assert.Same(t, newConn, stored.(*Peer).conn, "the store must hold the new connection")
+	_, err = stored.Write(context.Background(), messages.MarshalCloseMsg())
+	require.NoError(t, err)
+	assert.Len(t, newConn.waitFrames(t, 2), 2, "the store must hold the new connection")
 }
 
 func authFrame(t *testing.T, name string) []byte {

@@ -1,4 +1,4 @@
-package store
+package peer
 
 import (
 	"context"
@@ -7,19 +7,19 @@ import (
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
-type PeerNotifier struct {
+type Notifier struct {
 	listeners      map[*Listener]context.CancelFunc
 	listenersMutex sync.RWMutex
 }
 
-func NewPeerNotifier() *PeerNotifier {
-	pn := &PeerNotifier{
+func NewNotifier() *Notifier {
+	pn := &Notifier{
 		listeners: make(map[*Listener]context.CancelFunc),
 	}
 	return pn
 }
 
-func (pn *PeerNotifier) NewListener(onPeersComeOnline, onPeersWentOffline func([]messages.PeerID)) *Listener {
+func (pn *Notifier) NewListener(onPeersComeOnline, onPeersWentOffline func([]messages.PeerID)) *Listener {
 	ctx, cancel := context.WithCancel(context.Background())
 	listener := newListener(ctx)
 	go listener.listenForEvents(onPeersComeOnline, onPeersWentOffline)
@@ -30,7 +30,7 @@ func (pn *PeerNotifier) NewListener(onPeersComeOnline, onPeersWentOffline func([
 	return listener
 }
 
-func (pn *PeerNotifier) RemoveListener(listener *Listener) {
+func (pn *Notifier) RemoveListener(listener *Listener) {
 	pn.listenersMutex.Lock()
 	defer pn.listenersMutex.Unlock()
 
@@ -42,7 +42,7 @@ func (pn *PeerNotifier) RemoveListener(listener *Listener) {
 	delete(pn.listeners, listener)
 }
 
-func (pn *PeerNotifier) PeerWentOffline(peerID messages.PeerID) {
+func (pn *Notifier) PeerWentOffline(peerID messages.PeerID) {
 	pn.listenersMutex.RLock()
 	defer pn.listenersMutex.RUnlock()
 
@@ -51,7 +51,7 @@ func (pn *PeerNotifier) PeerWentOffline(peerID messages.PeerID) {
 	}
 }
 
-func (pn *PeerNotifier) PeerCameOnline(peerID messages.PeerID) {
+func (pn *Notifier) PeerCameOnline(peerID messages.PeerID) {
 	pn.listenersMutex.RLock()
 	defer pn.listenersMutex.RUnlock()
 

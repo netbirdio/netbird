@@ -1,4 +1,4 @@
-package server
+package peer
 
 import (
 	"context"
@@ -11,14 +11,13 @@ import (
 
 	"github.com/netbirdio/netbird/relay/metrics"
 	"github.com/netbirdio/netbird/relay/server/listener"
-	"github.com/netbirdio/netbird/relay/server/store"
 	"github.com/netbirdio/netbird/shared/relay/healthcheck"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
 const (
 	bufferSize    = messages.MaxMessageSize
-	sendQueueSize = 128
+	SendQueueSize = 128
 
 	errCloseConn = "failed to close connection to peer: %s"
 )
@@ -33,43 +32,46 @@ var msgBufPool = sync.Pool{
 // Peer represents a peer connection
 type Peer struct {
 	metrics *metrics.Metrics
-	log     *log.Entry
+	Log     *log.Entry
 	id      messages.PeerID
 	version messages.ProtocolVersion
 	enc     messages.Encoder
-	// authenticated is set before the peer is stored and never changes after.
+	// authenticated is set at creation and never changes after.
 	authenticated bool
 	conn          listener.Conn
 	connMu        sync.RWMutex
-	store         *store.Store
-	notifier      *store.PeerNotifier
+	router        *Router
+	store         *Store
+	notifier      *Notifier
 
 	ctx       context.Context
 	ctxCancel context.CancelFunc
 
 	sendQueue chan *[]byte
 
-	peersListener *store.Listener
+	peersListener *Listener
 
 	// between the online peer collection step and the notification sending should not be sent offline notifications from another thread
 	notificationMutex sync.Mutex
 }
 
-// NewPeer creates a new Peer instance and prepare custom logging
-func NewPeer(metrics *metrics.Metrics, id messages.PeerID, version messages.ProtocolVersion, conn listener.Conn, store *store.Store, notifier *store.PeerNotifier) *Peer {
+// New creates a new Peer instance and prepare custom logging
+func New(metrics *metrics.Metrics, id messages.PeerID, version messages.ProtocolVersion, authenticated bool, conn listener.Conn, router *Router, store *Store, notifier *Notifier) *Peer {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Peer{
-		metrics:   metrics,
-		log:       log.WithField("peer_id", id.String()),
-		id:        id,
-		version:   version,
-		enc:       messages.NewEncoder(version, conn.MaxMessageSize()),
-		conn:      conn,
-		store:     store,
-		notifier:  notifier,
-		ctx:       ctx,
-		ctxCancel: cancel,
-		sendQueue: make(chan *[]byte, sendQueueSize),
+		metrics:       metrics,
+		Log:           log.WithField("peer_id", id.String()),
+		id:            id,
+		version:       version,
+		enc:           messages.NewEncoder(version, conn.MaxMessageSize()),
+		authenticated: authenticated,
+		conn:          conn,
+		router:        router,
+		store:         store,
+		notifier:      notifier,
+		ctx:           ctx,
+		ctxCancel:     cancel,
+		sendQueue:     make(chan *[]byte, SendQueueSize),
 	}
 
 	return p
@@ -85,13 +87,13 @@ func (p *Peer) Work() {
 		p.notifier.RemoveListener(p.peersListener)
 
 		if err := p.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			p.log.Errorf(errCloseConn, err)
+			p.Log.Errorf(errCloseConn, err)
 		}
 	}()
 
 	ctx := p.ctx
 
-	hc := healthcheck.NewSender(p.log)
+	hc := healthcheck.NewSender(p.Log)
 	go hc.StartHealthCheck(ctx)
 	go p.handleHealthcheckEvents(ctx, hc)
 	go p.sendLoop(ctx)
@@ -106,26 +108,26 @@ func (p *Peer) Work() {
 		n, err := p.conn.Read(ctx, buf)
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
-				p.log.Errorf("failed to read message: %s", err)
+				p.Log.Errorf("failed to read message: %s", err)
 			}
 			return
 		}
 
 		if n == 0 {
-			p.log.Errorf("received empty message")
+			p.Log.Errorf("received empty message")
 			return
 		}
 
 		msg := buf[:n]
 
 		if err := messages.ValidateConnectionVersion(msg, p.version); err != nil {
-			p.log.Tracef("drop message: %s", err)
+			p.Log.Tracef("drop message: %s", err)
 			continue
 		}
 
 		msgType, err := messages.DetermineClientMessageType(msg)
 		if err != nil {
-			p.log.Tracef("drop message: %s", err)
+			p.Log.Tracef("drop message: %s", err)
 			continue
 		}
 
@@ -158,7 +160,7 @@ func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *
 		p.metrics.PeerActivity(p.String())
 		return p.handleTransportMsg(msg, bufPtr)
 	case messages.MsgTypeClose:
-		p.log.Infof("peer exited gracefully")
+		p.Log.Infof("peer exited gracefully")
 		if err := p.conn.Close(); err != nil {
 			log.Errorf(errCloseConn, err)
 		}
@@ -167,7 +169,7 @@ func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *
 	case messages.MsgTypeUnsubscribePeerState:
 		p.handleUnsubscribePeerState(msg)
 	default:
-		p.log.Tracef("drop %s message: not allowed after authentication", msgType)
+		p.Log.Tracef("drop %s message: not allowed after authentication", msgType)
 	}
 	return false
 }
@@ -186,19 +188,19 @@ func (p *Peer) CloseGracefully(ctx context.Context) {
 	defer p.connMu.Unlock()
 	err := p.writeWithTimeout(ctx, p.enc.CloseMsg())
 	if err != nil {
-		p.log.Errorf("failed to send close message to peer: %s", p.String())
+		p.Log.Errorf("failed to send close message to peer: %s", p.String())
 	}
 
 	p.ctxCancel()
 	if err := p.conn.Close(); err != nil {
-		p.log.Errorf(errCloseConn, err)
+		p.Log.Errorf(errCloseConn, err)
 	}
 }
 
 func (p *Peer) Close() {
 	p.ctxCancel()
 	if err := p.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-		p.log.Errorf(errCloseConn, err)
+		p.Log.Errorf(errCloseConn, err)
 	}
 }
 
@@ -225,7 +227,7 @@ func (p *Peer) handleHealthcheckEvents(ctx context.Context, hc *healthcheck.Send
 				continue
 			}
 			if _, err := p.Write(ctx, p.enc.Healthcheck()); err != nil {
-				p.log.Errorf("failed to send healthcheck message: %s", err)
+				p.Log.Errorf("failed to send healthcheck message: %s", err)
 				p.Close()
 				return
 			}
@@ -233,12 +235,12 @@ func (p *Peer) handleHealthcheckEvents(ctx context.Context, hc *healthcheck.Send
 			if !ok {
 				return
 			}
-			p.log.Errorf("peer healthcheck timeout")
+			p.Log.Errorf("peer healthcheck timeout")
 			err := p.conn.Close()
 			if err != nil {
-				p.log.Errorf("failed to close connection to peer: %s", err)
+				p.Log.Errorf("failed to close connection to peer: %s", err)
 			}
-			p.log.Info("peer connection closed due healthcheck timeout")
+			p.Log.Info("peer connection closed due healthcheck timeout")
 			return
 		case <-ctx.Done():
 			return
@@ -249,36 +251,21 @@ func (p *Peer) handleHealthcheckEvents(ctx context.Context, hc *healthcheck.Send
 func (p *Peer) handleTransportMsg(msg []byte, bufPtr *[]byte) bool {
 	peerID, err := messages.UnmarshalTransportID(msg)
 	if err != nil {
-		p.log.Errorf("failed to unmarshal transport message: %s", err)
+		p.Log.Errorf("failed to unmarshal transport message: %s", err)
 		return false
 	}
 
-	item, ok := p.store.Peer(*peerID)
-	if !ok {
-		p.log.Debugf("peer not found: %s", peerID)
-		return false
-	}
-	dp := item.(*Peer)
-
-	err = messages.UpdateTransportMsg(msg, dp.version, p.id)
-	if err != nil {
-		p.log.Errorf("failed to update transport message: %s", err)
-		return false
-	}
-
-	*bufPtr = msg
-	dp.enqueueTransport(bufPtr)
-	return true
+	return p.router.Forward(p, *peerID, msg, bufPtr)
 }
 
 func (p *Peer) handleSubscribePeerState(msg []byte) {
 	peerIDs, err := messages.UnmarshalSubPeerStateMsg(msg)
 	if err != nil {
-		p.log.Errorf("failed to unmarshal open connection message: %s", err)
+		p.Log.Errorf("failed to unmarshal open connection message: %s", err)
 		return
 	}
 
-	p.log.Debugf("received subscription message for %d peers", len(peerIDs))
+	p.Log.Debugf("received subscription message for %d peers", len(peerIDs))
 
 	// collect online peers to response back to the caller
 	p.notificationMutex.Lock()
@@ -289,14 +276,14 @@ func (p *Peer) handleSubscribePeerState(msg []byte) {
 		return
 	}
 
-	p.log.Debugf("response with %d online peers", len(onlinePeers))
+	p.Log.Debugf("response with %d online peers", len(onlinePeers))
 	p.sendPeersOnline(onlinePeers)
 }
 
 func (p *Peer) handleUnsubscribePeerState(msg []byte) {
 	peerIDs, err := messages.UnmarshalUnsubPeerStateMsg(msg)
 	if err != nil {
-		p.log.Errorf("failed to unmarshal open connection message: %s", err)
+		p.Log.Errorf("failed to unmarshal open connection message: %s", err)
 		return
 	}
 
@@ -306,13 +293,13 @@ func (p *Peer) handleUnsubscribePeerState(msg []byte) {
 func (p *Peer) sendPeersOnline(peers []messages.PeerID) {
 	msgs, err := p.enc.PeersOnline(peers)
 	if err != nil {
-		p.log.Errorf("failed to marshal peers online message: %s", err)
+		p.Log.Errorf("failed to marshal peers online message: %s", err)
 		return
 	}
 
 	for n, msg := range msgs {
 		if _, err := p.Write(p.ctx, msg); err != nil {
-			p.log.Errorf("failed to write %d. peers online message: %s", n, err)
+			p.Log.Errorf("failed to write %d. peers online message: %s", n, err)
 		}
 	}
 }
@@ -323,18 +310,18 @@ func (p *Peer) sendPeersWentOffline(peers []messages.PeerID) {
 
 	msgs, err := p.enc.PeersWentOffline(peers)
 	if err != nil {
-		p.log.Errorf("failed to marshal peers went offline message: %s", err)
+		p.Log.Errorf("failed to marshal peers went offline message: %s", err)
 		return
 	}
 
 	for n, msg := range msgs {
 		if _, err := p.Write(p.ctx, msg); err != nil {
-			p.log.Errorf("failed to write %d. peers went offline message: %s", n, err)
+			p.Log.Errorf("failed to write %d. peers went offline message: %s", n, err)
 		}
 	}
 }
 
-func (p *Peer) enqueueTransport(bufPtr *[]byte) {
+func (p *Peer) Enqueue(bufPtr *[]byte) {
 	for {
 		select {
 		case p.sendQueue <- bufPtr:
@@ -349,7 +336,7 @@ func (p *Peer) dropOldestQueued() {
 	select {
 	case oldest := <-p.sendQueue:
 		msgBufPool.Put(oldest)
-		p.log.Tracef("drop the oldest queued transport message: send queue is full")
+		p.Log.Tracef("drop the oldest queued transport message: send queue is full")
 	default:
 	}
 }
@@ -366,8 +353,8 @@ func (p *Peer) sendLoop(ctx context.Context) {
 				return
 			}
 			if err != nil {
-				p.log.Error("failed to write transport message")
-				p.log.Debugf("transport message write error: %s", err)
+				p.Log.Error("failed to write transport message")
+				p.Log.Debugf("transport message write error: %s", err)
 				continue
 			}
 			p.metrics.TransferBytesSent.Add(ctx, int64(n))

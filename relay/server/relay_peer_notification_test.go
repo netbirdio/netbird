@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/relay/server/peer"
 	"github.com/netbirdio/netbird/shared/relay/auth/allow"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
@@ -92,9 +93,8 @@ func TestPeer_StalledSubscriberDoesNotBlockPeerLifecycle(t *testing.T) {
 	watched = append(watched, anchor.ID())
 	deliverSubscription(t, subscriberConn, watched)
 	subscriberConn.waitFrames(t, 2)
-	stored, ok := relay.store.Peer(subscriberID)
+	_, ok := relay.store.Peer(subscriberID)
 	require.True(t, ok, "the subscriber must be in the store")
-	subscriberListener := stored.(*Peer).peersListener
 
 	firstWriteEntered, releaseFirstWrite := gate.arm(t)
 	publishOnline(relay, "first")
@@ -142,13 +142,8 @@ func TestPeer_StalledSubscriberDoesNotBlockPeerLifecycle(t *testing.T) {
 	assert.ElementsMatch(t, wantOnline, online, "each online notification must be delivered exactly once")
 	assert.Equal(t, []messages.PeerID{anchor.ID()}, offline, "the offline notification must be delivered exactly once")
 
-	removeDone := make(chan struct{})
-	go func() {
-		defer close(removeDone)
-		relay.notifier.RemoveListener(subscriberListener)
-	}()
-	assertCompletes(t, removeDone, "the subscriber's listener must be removable")
-
+	// The read loop removes the listener before the peer leaves the store, so the removal
+	// below also proves the listener is removable.
 	require.NoError(t, subscriberConn.Close())
 	assert.Eventually(t, func() bool {
 		_, ok := relay.store.Peer(subscriberID)
@@ -156,18 +151,18 @@ func TestPeer_StalledSubscriberDoesNotBlockPeerLifecycle(t *testing.T) {
 	}, testWaitTimeout, 5*time.Millisecond, "the disconnected subscriber must be removed from the store")
 }
 
-func publishOnline(relay *Relay, name string) *Peer {
-	peer := NewPeer(relay.metrics, messages.HashID(name), messages.CurrentProtocolVersion, newScriptedConn(), relay.store, relay.notifier)
-	_, _ = relay.store.AddPeer(peer)
-	relay.notifier.PeerCameOnline(peer.ID())
-	return peer
+func publishOnline(relay *Relay, name string) *peer.Peer {
+	p := peer.New(relay.metrics, messages.HashID(name), messages.CurrentProtocolVersion, false, newScriptedConn(), relay.router, relay.store, relay.notifier)
+	_, _ = relay.store.AddPeer(p)
+	relay.notifier.PeerCameOnline(p.ID())
+	return p
 }
 
-func publishOffline(relay *Relay, peer *Peer) {
-	if relay.store.DeletePeer(peer) {
-		relay.notifier.PeerWentOffline(peer.ID())
+func publishOffline(relay *Relay, p *peer.Peer) {
+	if relay.store.DeletePeer(p) {
+		relay.notifier.PeerWentOffline(p.ID())
 	}
-	peer.Close()
+	p.Close()
 }
 
 func deliverSubscription(t *testing.T, conn *scriptedConn, ids []messages.PeerID) {

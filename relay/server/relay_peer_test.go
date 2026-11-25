@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/relay/server/peer"
 	"github.com/netbirdio/netbird/shared/relay/auth/allow"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
@@ -116,7 +117,7 @@ func TestRelay_StalledTargetDoesNotHoldOtherTargets(t *testing.T) {
 	require.NoError(t, err)
 	sender.deliver(t, toStalled)
 	require.True(t, signaled(stalled.entered), "the forwarded frame must stall on the stalled target")
-	for i := 0; i < sendQueueSize+10; i++ {
+	for i := 0; i < peer.SendQueueSize+10; i++ {
 		sender.deliver(t, toStalled)
 	}
 
