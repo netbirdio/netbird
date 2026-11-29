@@ -24,10 +24,10 @@ const (
 
 	// DefaultAlignedInactivityThreshold applies to the check on the aligned
 	// heartbeat tick, which only mobile clients get. An idle peer there
-	// wakes the phone with its keepalives, so it is closed after a few
-	// seconds without traffic. The minimum matches the resolution of the
-	// interface activity recorder.
-	DefaultAlignedInactivityThreshold = 10 * time.Second
+	// wakes the phone with its keepalives, so it is closed after a minute
+	// without traffic instead of 15. The minimum matches the resolution of
+	// the interface activity recorder.
+	DefaultAlignedInactivityThreshold = 1 * time.Minute
 	MinimumAlignedInactivityThreshold = 5 * time.Second
 )
 
