@@ -5,6 +5,12 @@ import (
 	"time"
 )
 
+// earlyFireTolerance is how far the wall clock may be behind the slot when
+// its timer fires for the fire to still count as that slot. The timer runs
+// on the monotonic clock, so clock slew makes it fire a little early on the
+// wall clock. A larger difference is a wall clock step back.
+const earlyFireTolerance = time.Second
+
 // NextDelay returns the time from now until the first unix millisecond
 // strictly after now whose offset inside the period equals phase.
 func NextDelay(period, phase time.Duration, now time.Time) time.Duration {
@@ -38,8 +44,11 @@ func Ticker(ctx context.Context, period, phase time.Duration, now func() time.Ti
 				case ch <- fired:
 				default:
 				}
-				target = nextFire(period, phase, target, now())
-				t.Reset(target.Sub(now().Round(0)))
+				// One reading for both, so a clock step between two
+				// readings cannot stretch the wait.
+				n := now().Round(0)
+				target = nextFire(period, phase, target, n)
+				t.Reset(target.Sub(n))
 			}
 		}
 	}()
@@ -47,14 +56,15 @@ func Ticker(ctx context.Context, period, phase time.Duration, now func() time.Ti
 }
 
 // nextFire returns the slot after the one that fired at slot. Both times are
-// read on the wall clock only, because the phase lives on the wall clock: a
-// timer that fires early, or a wall clock stepped back after the fire, would
-// otherwise select the fired slot again. A step back of a full period or more
-// restarts the schedule from now, so the ticker never pauses that long.
+// read on the wall clock only, because the phase lives on the wall clock. A
+// timer that fires early by up to earlyFireTolerance moves to the next slot.
+// Any other position of the wall clock restarts the schedule from now: after
+// a step back the next fire comes at most one period after this one, not one
+// period plus the step.
 func nextFire(period, phase time.Duration, slot, now time.Time) time.Time {
 	slot, now = slot.Round(0), now.Round(0)
 	base := now
-	if now.Before(slot) && slot.Sub(now) < period {
+	if early := slot.Sub(now); early > 0 && early <= earlyFireTolerance && early < period {
 		base = slot
 	}
 	return base.Add(NextDelay(period, phase, base))
