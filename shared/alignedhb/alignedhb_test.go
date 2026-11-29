@@ -201,7 +201,8 @@ func TestTickerKeepsOneTickForLateReader(t *testing.T) {
 
 // TestTickerFollowsWallClockSteps steps the wall clock of the Ticker while it
 // waits for the fire at 120 s and checks every fire after it on the
-// monotonic clock of the bubble. No gap may exceed one period.
+// monotonic clock of the bubble. No gap may exceed one period plus
+// earlyFireTolerance.
 func TestTickerFollowsWallClockSteps(t *testing.T) {
 	period := 60 * time.Second
 	for _, tc := range []struct {
@@ -216,6 +217,20 @@ func TestTickerFollowsWallClockSteps(t *testing.T) {
 			name: "forward 90 s",
 			step: 90 * time.Second,
 			want: []time.Duration{120 * time.Second, 150 * time.Second, 210 * time.Second},
+		},
+		{
+			// The timer fires at 120 s with the wall clock on 90 s, the
+			// next slot on the wall clock is 120 s.
+			name: "back 30 s",
+			step: -30 * time.Second,
+			want: []time.Duration{120 * time.Second, 150 * time.Second, 210 * time.Second},
+		},
+		{
+			// Within the tolerance the fired slot stays: the timer fires
+			// at 120 s with the wall clock on 119.5 s and waits for 180 s.
+			name: "back 0.5 s",
+			step: -500 * time.Millisecond,
+			want: []time.Duration{120 * time.Second, 180500 * time.Millisecond, 240500 * time.Millisecond},
 		},
 		{
 			// The timer fires at 120 s with the wall clock on 30 s, the
@@ -245,7 +260,7 @@ func TestTickerFollowsWallClockSteps(t *testing.T) {
 				for i, want := range tc.want {
 					f := <-tick
 					assert.Equal(t, want, f.Sub(origin), "fire %d after the step", i)
-					assert.LessOrEqual(t, f.Sub(last), period, "gap before fire %d after the step", i)
+					assert.LessOrEqual(t, f.Sub(last), period+earlyFireTolerance, "gap before fire %d after the step", i)
 					last = f
 				}
 			})
@@ -253,9 +268,9 @@ func TestTickerFollowsWallClockSteps(t *testing.T) {
 	}
 }
 
-// TestNextFireOnWallClock covers the slot choice after a fire. A wall clock
-// stepped back must not pick the fired slot again; a long step back restarts
-// from the wall clock instead of pausing for the whole step.
+// TestNextFireOnWallClock covers the slot choice after a fire. A timer early
+// by clock slew moves to the next slot; any larger step back restarts from
+// the wall clock, so the wait never exceeds one period.
 func TestNextFireOnWallClock(t *testing.T) {
 	period := 60 * time.Second
 	phase := 5 * time.Second
@@ -265,8 +280,14 @@ func TestNextFireOnWallClock(t *testing.T) {
 		"a timer that fires early must move to the next slot")
 	assert.Equal(t, slot.Add(period), nextFire(period, phase, slot, slot.Add(2*time.Millisecond)),
 		"a fire on time must move to the next slot")
-	assert.Equal(t, slot.Add(period), nextFire(period, phase, slot, slot.Add(-5*time.Second)),
-		"a wall clock stepped back must not fire the same slot again")
+	assert.Equal(t, slot.Add(period), nextFire(period, phase, slot, slot.Add(-earlyFireTolerance)),
+		"a timer early by the tolerance must move to the next slot")
+	assert.Equal(t, slot, nextFire(period, phase, slot, slot.Add(-earlyFireTolerance-time.Millisecond)),
+		"a step back past the tolerance must restart from the wall clock")
+	assert.Equal(t, slot, nextFire(period, phase, slot, slot.Add(-5*time.Second)),
+		"a step back of 5 s must restart from the wall clock, not wait a period plus the step")
+	assert.Equal(t, slot, nextFire(period, phase, slot, slot.Add(-30*time.Second)),
+		"a step back of half a period must restart from the wall clock")
 	assert.Equal(t, slot.Add(-period), nextFire(period, phase, slot, slot.Add(-90*time.Second)),
 		"a step back of over a period must restart from the wall clock")
 	assert.Equal(t, slot.Add(2*period), nextFire(period, phase, slot, slot.Add(period+time.Second)),
