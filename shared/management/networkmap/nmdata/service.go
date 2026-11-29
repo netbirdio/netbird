@@ -15,8 +15,10 @@ type Service struct {
 	Targets      []*ServiceTarget
 }
 
-// ServiceTarget is the slim twin of service.Target.
+// ServiceTarget is the slim twin of service.Target. ID is the target row's
+// primary key, zero for targets synthesised in memory.
 type ServiceTarget struct {
+	ID         uint
 	Enabled    bool
 	Path       string
 	Port       uint16
