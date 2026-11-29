@@ -3,7 +3,9 @@ package alignedhb
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -129,48 +131,125 @@ func TestNextDelay(t *testing.T) {
 	assert.Equal(t, time.Millisecond, NextDelay(0, 0, base), "sub-millisecond period cannot divide by zero")
 }
 
-func TestTickerFiresOnPhase(t *testing.T) {
-	period := 200 * time.Millisecond
-	phase := 50 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+// The Ticker tests run inside synctest.Test: the timer runs on the bubble's
+// fake clock, so every fire is checked exactly. The bubble clock starts on a
+// period boundary.
 
-	tick := Ticker(ctx, period, phase, time.Now)
-	var fires []time.Time
-	for len(fires) < 3 {
-		select {
-		case f := <-tick:
-			fires = append(fires, f)
-		case <-time.After(2 * time.Second):
-			t.Fatal("ticker did not fire")
+func TestTickerFiresOnPhase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		period := 60 * time.Second
+		phase := 5 * time.Second
+		origin := time.Now()
+		require.Zero(t, origin.UnixMilli()%period.Milliseconds(), "the bubble clock starts on a period boundary")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		// Start in the middle of a period, after this period's phase.
+		time.Sleep(17 * time.Second)
+		tick := Ticker(ctx, period, phase, time.Now)
+		for i, want := range []time.Duration{65 * time.Second, 125 * time.Second, 185 * time.Second} {
+			f := <-tick
+			assert.Equal(t, want, f.Sub(origin), "fire %d", i)
 		}
-	}
-	for i, f := range fires {
-		off := time.Duration(f.UnixMilli()%period.Milliseconds()) * time.Millisecond
-		assert.InDelta(t, phase.Milliseconds(), off.Milliseconds(), 30, "fire %d offset %s", i, off)
-		if i > 0 {
-			// A slow reader can lose a tick, so a gap of whole periods is fine.
-			gap := f.Sub(fires[i-1])
-			slots := int64((gap + period/2) / period)
-			assert.GreaterOrEqual(t, slots, int64(1), "fire %d came less than a period after the last", i)
-			assert.InDelta(t, slots*period.Milliseconds(), gap.Milliseconds(), 30, "fire %d spacing %s", i, gap)
-		}
-	}
+	})
 }
 
 func TestTickerStopsWithContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	tick := Ticker(ctx, 50*time.Millisecond, 0, time.Now)
-	cancel()
-	// Drain a fire that may have raced the cancel, then expect silence.
-	select {
-	case <-tick:
-	case <-time.After(60 * time.Millisecond):
-	}
-	select {
-	case <-tick:
-		t.Fatal("ticker fired after cancel")
-	case <-time.After(150 * time.Millisecond):
+	synctest.Test(t, func(t *testing.T) {
+		period := 60 * time.Second
+		ctx, cancel := context.WithCancel(context.Background())
+		tick := Ticker(ctx, period, 0, time.Now)
+		cancel()
+		time.Sleep(3 * period)
+		select {
+		case f := <-tick:
+			t.Fatalf("ticker fired after cancel at %s", f)
+		default:
+		}
+	})
+}
+
+// TestTickerKeepsOneTickForLateReader covers the one-tick buffer: a reader
+// that was busy over two fires must still get the first one, and only that.
+func TestTickerKeepsOneTickForLateReader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		period := 60 * time.Second
+		origin := time.Now()
+		require.Zero(t, origin.UnixMilli()%period.Milliseconds(), "the bubble clock starts on a period boundary")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		tick := Ticker(ctx, period, 0, time.Now)
+		// Fires at 60 s and 120 s happen while the reader sleeps.
+		time.Sleep(2*period + period/2)
+
+		select {
+		case f := <-tick:
+			assert.Equal(t, period, f.Sub(origin), "the first unread tick must wait for the reader")
+		default:
+			t.Fatal("a tick that fired while the reader was busy must wait for it")
+		}
+		select {
+		case f := <-tick:
+			t.Fatalf("only one unread tick must wait, got a second one from %s", f.Sub(origin))
+		default:
+		}
+		f := <-tick
+		assert.Equal(t, 3*period, f.Sub(origin), "the next fire stays on the schedule")
+	})
+}
+
+// TestTickerFollowsWallClockSteps steps the wall clock of the Ticker while it
+// waits for the fire at 120 s and checks every fire after it on the
+// monotonic clock of the bubble. No gap may exceed one period.
+func TestTickerFollowsWallClockSteps(t *testing.T) {
+	period := 60 * time.Second
+	for _, tc := range []struct {
+		name string
+		step time.Duration
+		// want are the fires after the step, measured from the start.
+		want []time.Duration
+	}{
+		{
+			// The timer fires at 120 s with the wall clock on 210 s, the
+			// next slot on the wall clock is 240 s.
+			name: "forward 90 s",
+			step: 90 * time.Second,
+			want: []time.Duration{120 * time.Second, 150 * time.Second, 210 * time.Second},
+		},
+		{
+			// The timer fires at 120 s with the wall clock on 30 s, the
+			// next slot on the wall clock is 60 s.
+			name: "back 90 s",
+			step: -90 * time.Second,
+			want: []time.Duration{120 * time.Second, 150 * time.Second, 210 * time.Second},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				origin := time.Now()
+				require.Zero(t, origin.UnixMilli()%period.Milliseconds(), "the bubble clock starts on a period boundary")
+				var offset atomic.Int64
+				now := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+
+				tick := Ticker(ctx, period, 0, now)
+				f := <-tick
+				require.Equal(t, period, f.Sub(origin), "first fire")
+				// Let the Ticker arm the timer for 120 s before the step.
+				synctest.Wait()
+				offset.Store(int64(tc.step))
+
+				last := f
+				for i, want := range tc.want {
+					f := <-tick
+					assert.Equal(t, want, f.Sub(origin), "fire %d after the step", i)
+					assert.LessOrEqual(t, f.Sub(last), period, "gap before fire %d after the step", i)
+					last = f
+				}
+			})
+		})
 	}
 }
 
@@ -192,32 +271,6 @@ func TestNextFireOnWallClock(t *testing.T) {
 		"a step back of over a period must restart from the wall clock")
 	assert.Equal(t, slot.Add(2*period), nextFire(period, phase, slot, slot.Add(period+time.Second)),
 		"a wall clock stepped forward must skip the passed slots")
-}
-
-// TestTickerKeepsOneTickForLateReader covers the one-tick buffer: a reader
-// that was busy over a fire must still get that tick, and only one.
-func TestTickerKeepsOneTickForLateReader(t *testing.T) {
-	period := 200 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	tick := Ticker(ctx, period, 0, time.Now)
-	// Read in the middle of a period after at least two fires, so a late
-	// fire before the read and the next fire after it are both far away.
-	time.Sleep(NextDelay(period, 0, time.Now()) + 2*period + period/2)
-
-	select {
-	case <-tick:
-	default:
-		t.Fatal("a tick that fired while the reader was busy must wait for it")
-	}
-	// The window ends before the next slot, so only a queued tick can
-	// arrive in it. It is computed after the read, as the sleep may overshoot.
-	select {
-	case <-tick:
-		t.Fatal("only one unread tick must wait, the later ones are dropped")
-	case <-time.After(NextDelay(period, 0, time.Now()) / 2):
-	}
 }
 
 func TestReceiveTimeoutAndKeepAliveIdle(t *testing.T) {
