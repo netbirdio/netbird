@@ -10,9 +10,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -26,15 +28,17 @@ import (
 const (
 	httpUpstreamImage   = "nginx:alpine"
 	httpUpstreamAlias   = "httpupstream"
-	httpUpstreamPort    = "8080/tcp"
+	httpUpstreamPort    = 8080
 	httpUpstreamLogPath = "/tmp/e2e-access.log"
 )
 
 // httpUpstreamNginxConf returns request details from a plain HTTP upstream and
 // writes every request URI to an unbuffered file. Tests use unique path markers
 // to distinguish requests that reached the upstream from proxy-generated
-// responses with the same status.
-const httpUpstreamNginxConf = `pid /tmp/nginx.pid;
+// responses with the same status, and the upstream name to tell several
+// upstreams apart.
+func httpUpstreamNginxConf(name string, port int) string {
+	return fmt.Sprintf(`pid /tmp/nginx.pid;
 worker_processes 1;
 events {}
 http {
@@ -42,14 +46,34 @@ http {
   access_log /tmp/e2e-access.log e2e;
 
   server {
-    listen 8080;
+    listen %d;
     location / {
       default_type application/json;
-      return 200 '{"source":"netbird-e2e-http-upstream","path":"$uri","request_uri":"$request_uri","configured_auth":"$http_x_e2e_proxy_key","authorization":"$http_authorization","cookie":"$http_cookie","netbird_user":"$http_x_netbird_user","netbird_groups":"$http_x_netbird_groups"}';
+      return 200 '{"source":"netbird-e2e-http-upstream","upstream":"%s","path":"$uri","request_uri":"$request_uri","configured_auth":"$http_x_e2e_proxy_key","authorization":"$http_authorization","cookie":"$http_cookie","netbird_user":"$http_x_netbird_user","netbird_groups":"$http_x_netbird_groups"}';
     }
   }
 }
-`
+`, port, name)
+}
+
+type httpUpstreamOptions struct {
+	name string
+	port int
+}
+
+// HTTPUpstreamOption adjusts how StartHTTPUpstream runs the upstream.
+type HTTPUpstreamOption func(*httpUpstreamOptions)
+
+// WithHTTPUpstreamName sets the upstream's network alias and the name it reports
+// in every response. Required to run more than one upstream on the same server.
+func WithHTTPUpstreamName(name string) HTTPUpstreamOption {
+	return func(o *httpUpstreamOptions) { o.name = name }
+}
+
+// WithHTTPUpstreamPort sets the port the upstream listens on.
+func WithHTTPUpstreamPort(port int) HTTPUpstreamOption {
+	return func(o *httpUpstreamOptions) { o.port = port }
+}
 
 // HTTPUpstream is a plain HTTP server on the combined server's network. It
 // reflects selected request properties and records request URIs for tests that
@@ -59,11 +83,21 @@ type HTTPUpstream struct {
 	workDir       string
 	directAddress string
 	syncSequence  atomic.Uint64
-	URL           string
+	// Name is the upstream's network alias and the name it reports in responses.
+	Name string
+	// Port is the port the upstream listens on inside the shared network.
+	Port int
+	URL  string
 }
 
 // StartHTTPUpstream runs a request-observing nginx server on the shared network.
-func StartHTTPUpstream(ctx context.Context, c *Combined) (*HTTPUpstream, error) {
+func StartHTTPUpstream(ctx context.Context, c *Combined, opts ...HTTPUpstreamOption) (*HTTPUpstream, error) {
+	o := httpUpstreamOptions{name: httpUpstreamAlias, port: httpUpstreamPort}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	exposedPort := fmt.Sprintf("%d/tcp", o.port)
+
 	workDir, err := os.MkdirTemp("/tmp", "nb-e2e-http-upstream-*")
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP upstream work dir: %w", err)
@@ -72,21 +106,22 @@ func StartHTTPUpstream(ctx context.Context, c *Combined) (*HTTPUpstream, error) 
 		_ = os.RemoveAll(workDir)
 		return nil, fmt.Errorf("chmod HTTP upstream dir: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(workDir, "nginx.conf"), []byte(httpUpstreamNginxConf), 0o644); err != nil { //nolint:gosec // non-secret e2e config
+	if err := os.WriteFile(filepath.Join(workDir, "nginx.conf"), []byte(httpUpstreamNginxConf(o.name, o.port)), 0o644); err != nil { //nolint:gosec // non-secret e2e config
 		_ = os.RemoveAll(workDir)
 		return nil, fmt.Errorf("write HTTP upstream config: %w", err)
 	}
 
 	req := testcontainers.ContainerRequest{
 		Image:          httpUpstreamImage,
-		ExposedPorts:   []string{httpUpstreamPort},
+		Hostname:       o.name,
+		ExposedPorts:   []string{exposedPort},
 		Networks:       []string{c.network.Name},
-		NetworkAliases: map[string][]string{c.network.Name: {httpUpstreamAlias}},
+		NetworkAliases: map[string][]string{c.network.Name: {o.name}},
 		Cmd:            []string{"nginx", "-c", "/conf/nginx.conf", "-g", "daemon off;"},
 		HostConfigModifier: func(hc *container.HostConfig) {
 			hc.Binds = append(hc.Binds, workDir+":/conf:ro")
 		},
-		WaitingFor: wait.ForListeningPort(httpUpstreamPort).WithStartupTimeout(60 * time.Second),
+		WaitingFor: wait.ForListeningPort(nat.Port(exposedPort)).WithStartupTimeout(60 * time.Second),
 	}
 
 	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
@@ -102,7 +137,7 @@ func StartHTTPUpstream(ctx context.Context, c *Combined) (*HTTPUpstream, error) 
 		cleanupHTTPUpstreamStart(ctr, workDir)
 		return nil, fmt.Errorf("HTTP upstream container host: %w", err)
 	}
-	mapped, err := ctr.MappedPort(ctx, nat.Port(httpUpstreamPort))
+	mapped, err := ctr.MappedPort(ctx, nat.Port(exposedPort))
 	if err != nil {
 		cleanupHTTPUpstreamStart(ctr, workDir)
 		return nil, fmt.Errorf("HTTP upstream mapped port: %w", err)
@@ -112,8 +147,23 @@ func StartHTTPUpstream(ctx context.Context, c *Combined) (*HTTPUpstream, error) 
 		container:     ctr,
 		workDir:       workDir,
 		directAddress: net.JoinHostPort(host, mapped.Port()),
-		URL:           "http://" + httpUpstreamAlias + ":8080",
+		Name:          o.name,
+		Port:          o.port,
+		URL:           "http://" + net.JoinHostPort(o.name, strconv.Itoa(o.port)),
 	}, nil
+}
+
+// IP returns the upstream's address on the shared network.
+func (u *HTTPUpstream) IP(ctx context.Context) (netip.Addr, error) {
+	raw, err := u.container.ContainerIP(ctx)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("HTTP upstream container IP: %w", err)
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("parse HTTP upstream container IP %q: %w", raw, err)
+	}
+	return addr.Unmap(), nil
 }
 
 func cleanupHTTPUpstreamStart(ctr testcontainers.Container, workDir string) {

@@ -26,7 +26,14 @@ the feature.
 
 The suite checks inherited service authentication, anonymous bypass, blocked
 paths, longest-prefix precedence, credential stripping, live action updates,
-service restrictions, deletion, and private-service bypass rejection. Upstream
+service restrictions, deletion, and private-service bypass rejection.
+
+Subnet-target coverage adds a NetBird client as a routing peer for the Docker
+network, modelled as a subnet network resource, and three upstreams inside it on
+distinct ports. Services with one target, with three targets on distinct paths,
+and growing from one to three must forward every path to its own upstream
+through the tunnel. On failure the test prints the routing peer's status,
+firewall rules, and log tails. Upstream
 request markers distinguish successful forwarding from proxy-generated
 responses and verify that denied requests never reach the backend.
 

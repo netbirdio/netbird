@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	dockernetwork "github.com/docker/docker/api/types/network"
 	"github.com/docker/go-connections/nat"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
@@ -341,6 +343,31 @@ func (c *Combined) Restart(ctx context.Context) error {
 // cluster, attaches them here.
 func (c *Combined) NetworkName() string {
 	return c.network.Name
+}
+
+// NetworkIPv4Prefix returns the IPv4 subnet of the Docker network the
+// deployment runs on, for tests that model it as a routed network resource.
+func (c *Combined) NetworkIPv4Prefix(ctx context.Context) (netip.Prefix, error) {
+	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("docker client: %w", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	inspect, err := cli.NetworkInspect(ctx, c.network.ID, dockernetwork.InspectOptions{})
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("inspect network %s: %w", c.network.Name, err)
+	}
+	for _, cfg := range inspect.IPAM.Config {
+		prefix, err := netip.ParsePrefix(cfg.Subnet)
+		if err != nil {
+			continue
+		}
+		if prefix.Addr().Is4() {
+			return prefix.Masked(), nil
+		}
+	}
+	return netip.Prefix{}, fmt.Errorf("network %s has no IPv4 subnet", c.network.Name)
 }
 
 // Logs returns the combined server container logs, for diagnostics.
