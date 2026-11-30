@@ -128,7 +128,7 @@ func (s *BaseServer) Store() store.Store {
 func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 	return Create(s, func() *networkmapdb.NetworkMapDBStoreImpl {
 		nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
-			WithEnvOrConfig(s.Config.StoreConfig.Engine).
+			WithKind(s.Config.StoreConfig.Engine).
 			WithSqliteDataDir(s.Config.Datadir).
 			WithPostgresDSNFromEnv().
 			Finish()
