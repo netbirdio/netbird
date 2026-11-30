@@ -128,7 +128,7 @@ func (s *BaseServer) Store() store.Store {
 func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 	return Create(s, func() *networkmapdb.NetworkMapDBStoreImpl {
 		nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
-			WithKind(s.Config.StoreConfig.Engine).
+			WithKind(s.DBConn().Engine()).
 			WithSqliteDataDir(s.Config.Datadir).
 			WithPostgresDSNFromEnv().
 			Finish()
@@ -158,7 +158,7 @@ func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 func (s *BaseServer) NetworkMapReplicaPool() *pgxpool.Pool {
 	return CreateNamed(s, "NetworkMapReplica", func() *pgxpool.Pool {
 		dsn := os.Getenv(networkmapdbfactory.ReplicaDsnEnv)
-		if dsn == "" || s.Config.StoreConfig.Engine != types.PostgresStoreEngine {
+		if dsn == "" || s.DBConn().Engine() != types.PostgresStoreEngine {
 			return nil
 		}
 		pool, err := db.OpenPgxPool(context.Background(), dsn, db.DefaultPoolConfig)
