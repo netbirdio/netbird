@@ -105,7 +105,7 @@ func (nmd *NetworkMapData) addInjectedPolicy(policy *nmdata.Policy) {
 }
 
 func proxyAccessPolicy(svc *nmdata.Service, target *nmdata.ServiceTarget, proxyPeer *nmdata.Peer, port uint16) *nmdata.Policy {
-	policyID := fmt.Sprintf("proxy-access-%s-%s-%s", svc.ID, proxyPeer.ID, target.Path)
+	policyID := fmt.Sprintf("proxy-access-%s-%s-%s-%d-%s", svc.ID, proxyPeer.ID, target.TargetID, port, target.Path)
 
 	protocol := types.PolicyRuleProtocolTCP
 	if svc.Mode == serviceModeUDP {
