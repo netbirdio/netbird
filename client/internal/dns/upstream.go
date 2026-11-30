@@ -60,8 +60,10 @@ var currentMTU uint16 = iface.DefaultMTU
 
 // nonRetryableEDECodes lists EDE info codes (RFC 8914) for which a SERVFAIL
 // from one upstream means another upstream would return the same answer:
-// DNSSEC validation outcomes and policy-based blocks. Transient errors
-// (network, cached, not ready) are not included.
+// DNSSEC validation outcomes and policy blocks on the name. Transient errors
+// (network, cached, not ready) are not included. Prohibited is left out: it
+// refuses the client, not the name (RFC 8914 section 4.19), so another
+// upstream may still answer.
 var nonRetryableEDECodes = map[uint16]struct{}{
 	dns.ExtendedErrorCodeUnsupportedDNSKEYAlgorithm: {},
 	dns.ExtendedErrorCodeUnsupportedDSDigestType:    {},
@@ -76,7 +78,6 @@ var nonRetryableEDECodes = map[uint16]struct{}{
 	dns.ExtendedErrorCodeBlocked:                    {},
 	dns.ExtendedErrorCodeCensored:                   {},
 	dns.ExtendedErrorCodeFiltered:                   {},
-	dns.ExtendedErrorCodeProhibited:                 {},
 }
 
 // privateClientIface is the subset of the WireGuard interface needed by GetClientPrivate.
