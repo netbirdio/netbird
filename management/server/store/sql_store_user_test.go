@@ -516,6 +516,31 @@ func TestSqlStore_GetAccountUsersPaginated(t *testing.T) {
 			assert.Equal(t, []string{"paged-user-00", "paged-service-00", "paged-user-01"}, ids, "the user who logged in, then the rest by id")
 		})
 
+		t.Run("users saved before the search hashes existed are found once migrated", func(t *testing.T) {
+			require.NoError(t, db.Exec("UPDATE users SET name_hash_1 = NULL, name_hash_2 = NULL, name_hash_3 = NULL, email_hash = NULL WHERE id IN ?",
+				[]string{users[0].Id, users[7].Id}).Error)
+			ids, _ := listIDs(t, allUsers, UserFilters{Name: "smith"}, UserSorting{})
+			require.Equal(t, []string{"paged-user-01"}, ids, "users without hashes can't be found yet")
+
+			// The migrations run on every start, and fill the hashes only when they have the key.
+			_, err := NewSqlStore(ctx, store.(*SqlStore).conn, nil, false)
+			require.NoError(t, err)
+			var missing int64
+			require.NoError(t, db.Table("users").Where("id IN ? AND email_hash IS NULL", []string{users[0].Id, users[7].Id}).Count(&missing).Error)
+			assert.Equal(t, int64(2), missing, "without the key the migrations should leave the hashes unset")
+
+			_, err = NewSqlStore(ctx, store.(*SqlStore).conn, nil, false, WithFieldEncrypt(fieldEncrypt))
+			require.NoError(t, err)
+			ids, _ = listIDs(t, allUsers, UserFilters{Name: "smith"}, UserSorting{})
+			assert.Equal(t, []string{"paged-service-00", "paged-user-00", "paged-user-01"}, ids, "users found by name after the migration")
+			ids, _ = listIDs(t, allUsers, UserFilters{Email: "alice@example.com"}, UserSorting{})
+			assert.Equal(t, []string{"paged-user-00"}, ids, "user found by email after the migration")
+
+			// the fixture's users are inserted without hashes too
+			require.NoError(t, db.Table("users").Where("email_hash IS NULL").Count(&missing).Error)
+			assert.Zero(t, missing, "every user should have hashes after the migration")
+		})
+
 		t.Run("is_current sorts the current user first", func(t *testing.T) {
 			sorting := UserSorting{CurrentUserID: "paged-user-04", Fields: []UserSortingKey{{Field: UserSortByIsCurrent, Order: DescOrderBy}}}
 			ids, _ := listIDs(t, PaginationState{Page: 1, PageSize: 3}, UserFilters{}, sorting)

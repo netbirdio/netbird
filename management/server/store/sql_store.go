@@ -61,12 +61,26 @@ type SqlStore struct {
 
 type migrationFunc func(*gorm.DB) error
 
+// SqlStoreOption configures a SqlStore before its migrations run.
+type SqlStoreOption func(*SqlStore)
+
+// WithFieldEncrypt sets the field encryptor for sensitive user data, so the migrations can
+// also fill what is derived from the decrypted values.
+func WithFieldEncrypt(enc *crypt.FieldEncrypt) SqlStoreOption {
+	return func(s *SqlStore) {
+		s.fieldEncrypt = enc
+	}
+}
+
 // NewSqlStore creates a new SqlStore instance on top of an open connection.
-func NewSqlStore(ctx context.Context, conn *db.Conn, metrics telemetry.AppMetrics, skipMigration bool) (*SqlStore, error) {
+func NewSqlStore(ctx context.Context, conn *db.Conn, metrics telemetry.AppMetrics, skipMigration bool, opts ...SqlStoreOption) (*SqlStore, error) {
 	if metrics != nil {
 		conn.SetTxMetrics(metrics.StoreMetrics())
 	}
 	store := &SqlStore{conn: conn, db: conn.DB(nil), metrics: metrics, installationPK: 1}
+	for _, opt := range opts {
+		opt(store)
+	}
 
 	if skipMigration {
 		log.WithContext(ctx).Infof("skipping migration")
@@ -93,7 +107,7 @@ func NewSqlStore(ctx context.Context, conn *db.Conn, metrics telemetry.AppMetric
 	if err != nil {
 		return nil, fmt.Errorf("auto migratePreAuto: %w", err)
 	}
-	if err := migratePostAuto(ctx, store.db); err != nil {
+	if err := migratePostAuto(ctx, store.db, store.fieldEncrypt); err != nil {
 		return nil, fmt.Errorf("migratePostAuto: %w", err)
 	}
 

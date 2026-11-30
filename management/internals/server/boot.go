@@ -107,17 +107,18 @@ func (s *BaseServer) DBConn() *db.Conn {
 
 func (s *BaseServer) Store() store.Store {
 	return Create(s, func() store.Store {
-		store, err := store.NewSqlStore(context.Background(), s.DBConn(), s.Metrics(), false)
-		if err != nil {
-			log.Fatalf("failed to create store: %v", err)
-		}
-
+		var opts []store.SqlStoreOption
 		if s.Config.DataStoreEncryptionKey != "" {
 			fieldEncrypt, err := crypt.NewFieldEncrypt(s.Config.DataStoreEncryptionKey)
 			if err != nil {
 				log.Fatalf("failed to create field encryptor: %v", err)
 			}
-			store.SetFieldEncrypt(fieldEncrypt)
+			opts = append(opts, store.WithFieldEncrypt(fieldEncrypt))
+		}
+
+		store, err := store.NewSqlStore(context.Background(), s.DBConn(), s.Metrics(), false, opts...)
+		if err != nil {
+			log.Fatalf("failed to create store: %v", err)
 		}
 
 		return store

@@ -686,8 +686,8 @@ func getMigrationsPreAuto(ctx context.Context) []migrationFunc {
 }
 
 // migratePostAuto migrates the SQLite database to the latest schema
-func migratePostAuto(ctx context.Context, db *gorm.DB) error {
-	migrations := getMigrationsPostAuto(ctx)
+func migratePostAuto(ctx context.Context, db *gorm.DB, enc *crypt.FieldEncrypt) error {
+	migrations := getMigrationsPostAuto(ctx, enc)
 
 	for _, m := range migrations {
 		if err := m(db); err != nil {
@@ -698,7 +698,7 @@ func migratePostAuto(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
-func getMigrationsPostAuto(ctx context.Context) []migrationFunc {
+func getMigrationsPostAuto(ctx context.Context, enc *crypt.FieldEncrypt) []migrationFunc {
 	return []migrationFunc{
 		func(db *gorm.DB) error {
 			return migration.MigrateCustomDomainValidationExpiry(ctx, db)
@@ -734,6 +734,9 @@ func getMigrationsPostAuto(ctx context.Context) []migrationFunc {
 		},
 		func(db *gorm.DB) error {
 			return migration.FoldCostAggregatesIntoBuckets[agentNetworkTypes.AgentNetworkUsage](ctx, db)
+		},
+		func(db *gorm.DB) error {
+			return migration.MigrateUserSearchHashes(ctx, db, enc)
 		},
 	}
 }
