@@ -128,19 +128,22 @@ func (s *BaseServer) Store() store.Store {
 // this way we don't need to spread defensive checks throughout the codebase
 func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 	return Create(s, func() *networkmapdb.NetworkMapDBStoreImpl {
+		// The configured engine may be empty; the connection holds the engine it resolved and opened.
+		engine := s.DBConn().Engine()
 		store, err := networkmapdbfactory.NewNetworkMapDBStore(
 			context.Background(),
-			s.Config.StoreConfig.Engine,
+			engine,
 			s.Config.Datadir,
 			s.IntegratedValidator(),
 			s.SettingsManager(),
 			s.NetworkMapReplicaPool(),
 			s.Metrics().GetMeter(),
 		)
-		// networkmap db store supports postgres and sqlite backends only
-		// for other backends a fallback is used, so NotSupportedStoreEngineError
-		// is not a fatal error
-		if err != nil && !errors.Is(err, networkmapdbfactory.ErrNotSupportedStoreEngine) {
+		if errors.Is(err, networkmapdbfactory.ErrNotSupportedStoreEngine) {
+			log.Warnf("network map store does not support the %s store engine, network maps are computed from the full account", engine)
+			return nil
+		}
+		if err != nil {
 			log.Fatalf("failed to create network map store: %v", err)
 		}
 		return store
@@ -153,7 +156,7 @@ func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 func (s *BaseServer) NetworkMapReplicaPool() *pgxpool.Pool {
 	return CreateNamed(s, "NetworkMapReplica", func() *pgxpool.Pool {
 		dsn := os.Getenv(networkmapdbfactory.ReplicaDsnEnv)
-		if dsn == "" || s.Config.StoreConfig.Engine != types.PostgresStoreEngine {
+		if dsn == "" || s.DBConn().Engine() != types.PostgresStoreEngine {
 			return nil
 		}
 		pool, err := db.OpenPgxPool(context.Background(), dsn, db.DefaultPoolConfig)
