@@ -31,7 +31,9 @@ func bindingResponse(value []byte) []byte {
 // its capacity equals its length and the library cannot read past the packet.
 func decodeLikeReader(t *testing.T, pkt []byte) *stun.Message {
 	t.Helper()
-	msg := &stun.Message{Raw: append([]byte{}, pkt...)}
+	raw := make([]byte, len(pkt))
+	copy(raw, pkt)
+	msg := &stun.Message{Raw: raw}
 	require.NoError(t, msg.Decode())
 	return msg
 }
@@ -58,6 +60,7 @@ func TestHandleSTUNMessageRejectsTruncatedXORMappedAddress(t *testing.T) {
 		{name: "empty", value: nil},
 		{name: "one byte", value: []byte{0x00}},
 		{name: "family only", value: []byte{0x00, 0x01}},
+		{name: "unknown family", value: []byte{0x00, 0x03, 0x00, 0x00}},
 		{name: "family and port, no address", value: []byte{0x00, 0x01, 0x00, 0x00}},
 		{name: "ipv4 truncated", value: []byte{0x00, 0x01, 0x00, 0x00, 0x01, 0x02, 0x03}},
 		{name: "ipv6 truncated", value: append([]byte{0x00, 0x02, 0x00, 0x00}, make([]byte, 15)...)},
