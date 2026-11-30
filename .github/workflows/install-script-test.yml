@@ -43,7 +43,7 @@ jobs:
         run: command -v netbird
 
       - name: check ui binary
-        if: ${{ runner.os == 'Linux' && runner.arch != 'ARM64' && !matrix.skip_ui_mode }}
+        if: ${{ runner.os == 'Linux' && !matrix.skip_ui_mode }}
         run: command -v netbird-ui
 
   test-install-script-arm64-ui-unavailable:
