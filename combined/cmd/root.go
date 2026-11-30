@@ -31,7 +31,6 @@ import (
 	mgmtServer "github.com/netbirdio/netbird/management/internals/server"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/telemetry"
-	"github.com/netbirdio/netbird/relay/healthcheck"
 	relayServer "github.com/netbirdio/netbird/relay/server"
 	"github.com/netbirdio/netbird/relay/server/listener"
 	"github.com/netbirdio/netbird/relay/server/listener/ws"
@@ -117,14 +116,14 @@ func execute(cmd *cobra.Command, _ []string) error {
 
 	// Start all other servers
 	wg := sync.WaitGroup{}
-	startServers(&wg, servers.relaySrv, servers.healthcheck, servers.stunServer, servers.metricsServer)
+	startServers(&wg, servers.relaySrv, servers.stunServer, servers.metricsServer)
 
 	waitForExitSignal()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	err = shutdownServers(ctx, servers.relaySrv, servers.healthcheck, servers.stunServer, servers.mgmtSrv, servers.signalSrv, servers.metricsServer)
+	err = shutdownServers(ctx, servers.relaySrv, servers.stunServer, servers.mgmtSrv, servers.signalSrv, servers.metricsServer)
 	wg.Wait()
 	return err
 }
@@ -203,7 +202,6 @@ type serverInstances struct {
 	relaySrv      *relayServer.Server
 	mgmtSrv       mgmtServer.Server
 	signalSrv     *signalServer.Server
-	healthcheck   *healthcheck.Server
 	stunServer    *stun.Server
 	stunListeners []*net.UDPConn
 	metricsServer *sharedMetrics.Metrics
@@ -237,10 +235,6 @@ func createAllServers(ctx context.Context, cfg *CombinedConfig) (*serverInstance
 	}
 
 	if err := servers.createSignalServer(ctx, cfg); err != nil {
-		return nil, err
-	}
-
-	if err := servers.createHealthcheckServer(cfg); err != nil {
 		return nil, err
 	}
 
@@ -391,17 +385,6 @@ func localPeerAuthKeys(cfg *CombinedConfig) (peerauth.TokenKeys, error) {
 	return peerauth.NewEd25519Keys([]ed25519.PublicKey{key.Public().(ed25519.PublicKey)})
 }
 
-func (s *serverInstances) createHealthcheckServer(cfg *CombinedConfig) error {
-	hCfg := healthcheck.Config{
-		ListenAddress:  cfg.Server.HealthcheckAddress,
-		ServiceChecker: s.relaySrv,
-	}
-
-	var err error
-	s.healthcheck, err = createHealthCheck(hCfg, s.stunListeners)
-	return err
-}
-
 // setupServerHooks registers services with management's gRPC server.
 func setupServerHooks(servers *serverInstances, cfg *CombinedConfig) {
 	if servers.mgmtSrv == nil {
@@ -427,7 +410,7 @@ func setupServerHooks(servers *serverInstances, cfg *CombinedConfig) {
 	}
 }
 
-func startServers(wg *sync.WaitGroup, srv *relayServer.Server, httpHealthcheck *healthcheck.Server, stunServer *stun.Server, metricsServer *sharedMetrics.Metrics) {
+func startServers(wg *sync.WaitGroup, srv *relayServer.Server, stunServer *stun.Server, metricsServer *sharedMetrics.Metrics) {
 	if srv != nil {
 		instanceURL := srv.InstanceURL()
 		log.Infof("Relay server instance URL: %s", instanceURL.String())
@@ -438,12 +421,6 @@ func startServers(wg *sync.WaitGroup, srv *relayServer.Server, httpHealthcheck *
 		log.Infof("running metrics server: %s%s", metricsServer.Addr, metricsServer.Endpoint)
 		if err := metricsServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("failed to start metrics server: %v", err)
-		}
-	})
-
-	wg.Go(func() {
-		if err := httpHealthcheck.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("failed to start healthcheck server: %v", err)
 		}
 	})
 
@@ -459,12 +436,8 @@ func startServers(wg *sync.WaitGroup, srv *relayServer.Server, httpHealthcheck *
 	}
 }
 
-func shutdownServers(ctx context.Context, srv *relayServer.Server, httpHealthcheck *healthcheck.Server, stunServer *stun.Server, mgmtSrv mgmtServer.Server, signalSrv *signalServer.Server, metricsServer *sharedMetrics.Metrics) error {
+func shutdownServers(ctx context.Context, srv *relayServer.Server, stunServer *stun.Server, mgmtSrv mgmtServer.Server, signalSrv *signalServer.Server, metricsServer *sharedMetrics.Metrics) error {
 	var errs error
-
-	if err := httpHealthcheck.Shutdown(ctx); err != nil {
-		errs = multierror.Append(errs, fmt.Errorf("failed to close healthcheck server: %w", err))
-	}
 
 	if stunServer != nil {
 		if err := stunServer.Shutdown(); err != nil {
@@ -497,15 +470,6 @@ func shutdownServers(ctx context.Context, srv *relayServer.Server, httpHealthche
 	}
 
 	return errs
-}
-
-func createHealthCheck(hCfg healthcheck.Config, stunListeners []*net.UDPConn) (*healthcheck.Server, error) {
-	httpHealthcheck, err := healthcheck.NewServer(hCfg)
-	if err != nil {
-		cleanupSTUNListeners(stunListeners)
-		return nil, fmt.Errorf("failed to create healthcheck server: %w", err)
-	}
-	return httpHealthcheck, nil
 }
 
 func createRelayServer(cfg relayServer.Config, stunListeners []*net.UDPConn) (*relayServer.Server, error) {
@@ -733,7 +697,6 @@ func logServerConfig(cfg *CombinedConfig) {
 	log.Info("--- Server ---")
 	log.Infof("  Listen address: %s", cfg.Server.ListenAddress)
 	log.Infof("  Exposed address: %s", cfg.Server.ExposedAddress)
-	log.Infof("  Healthcheck address: %s", cfg.Server.HealthcheckAddress)
 	log.Infof("  Metrics port: %d", cfg.Server.MetricsPort)
 	log.Infof("  Log level: %s", cfg.Server.LogLevel)
 	log.Infof("  Data dir: %s", cfg.Server.DataDir)
