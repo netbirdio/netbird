@@ -786,7 +786,7 @@ func TestEncodeNetworkMapEnvelope_ProxyServiceTargetsOnSamePath(t *testing.T) {
 		id := fmt.Sprintf("res-%d", i)
 		resources = append(resources, &nmdata.NetworkResource{ID: id, PublicID: fmt.Sprintf("2%d", i), NetworkID: "net-1",
 			Name: id, Type: string(types.ResourceTypeSubnet), Prefix: netip.MustParsePrefix(prefix), Enabled: true})
-		targets = append(targets, &nmdata.ServiceTarget{Enabled: true, Path: "/", Port: uint16(8080 + i), Protocol: "http",
+		targets = append(targets, &nmdata.ServiceTarget{ID: uint(i + 1), Enabled: true, Path: "/", Port: uint16(8080 + i), Protocol: "http",
 			TargetID: id, TargetType: string(types.ResourceTypeSubnet)})
 	}
 
