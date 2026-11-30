@@ -77,6 +77,27 @@ func NewNetworkMapDBStoreConfig() *networkMapDBStoreConfigGeneratorState {
 	return &networkMapDBStoreConfigGeneratorState{}
 }
 
+func (nmc *networkMapDBStoreConfigGeneratorState) WithEnvOrConfig(kind types.Engine) *networkMapDBStoreConfigGeneratorState {
+	var storeKind types.Engine
+	storeKindFromEnv, ok := os.LookupEnv("NETBIRD_STORE_ENGINE")
+	if !ok {
+		storeKind = kind
+	} else {
+		storeKind = types.Engine(storeKindFromEnv)
+	}
+
+	switch storeKind {
+	case types.PostgresStoreEngine:
+		nmc.Kind = types.PostgresStoreEngine
+	case "", types.SqliteStoreEngine:
+		nmc.Kind = types.SqliteStoreEngine
+		nmc.SqliteDBFileName = storeSqliteFileName
+	default:
+		nmc.err = fmt.Errorf("invalid kind when configuring postgres networkmap store: %s, %w", kind, ErrNetworkMapDBStoreConfig)
+	}
+	return nmc
+}
+
 func (nmc *networkMapDBStoreConfigGeneratorState) WithKind(kind types.Engine) *networkMapDBStoreConfigGeneratorState {
 	switch kind {
 	case types.PostgresStoreEngine:
