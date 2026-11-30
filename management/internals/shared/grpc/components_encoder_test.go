@@ -468,6 +468,7 @@ func TestEncodeNetworkMapEnvelope_PeerLoginExpirationFields(t *testing.T) {
 	c.Peers["peer-a"].UserID = "user-1"
 	c.Peers["peer-a"].LoginExpirationEnabled = true
 	c.Peers["peer-a"].LastLogin = &now
+	c.Peers["peer-a"].StatusLoginExpired = true
 
 	full := EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{Components: c}).GetFull()
 
@@ -481,6 +482,7 @@ func TestEncodeNetworkMapEnvelope_PeerLoginExpirationFields(t *testing.T) {
 	assert.True(t, pa.AddedWithSsoLogin)
 	assert.True(t, pa.LoginExpirationEnabled)
 	assert.Equal(t, now.UnixNano(), pa.LastLoginUnixNano)
+	assert.True(t, pa.LoginExpired)
 
 	// peer-b has no UserID and no LastLogin → all fields zero-value.
 	var pb *proto.PeerCompact
@@ -493,6 +495,7 @@ func TestEncodeNetworkMapEnvelope_PeerLoginExpirationFields(t *testing.T) {
 	assert.False(t, pb.AddedWithSsoLogin)
 	assert.False(t, pb.LoginExpirationEnabled)
 	assert.Zero(t, pb.LastLoginUnixNano)
+	assert.False(t, pb.LoginExpired)
 }
 
 func TestEncodeNetworkMapEnvelope_RoutesRoundTrip(t *testing.T) {
@@ -717,6 +720,7 @@ func TestEncodeNetworkMapEnvelope_NilComponentsGracefulDegrade(t *testing.T) {
 	// nil Components → minimal envelope, no crash. Matches the legacy
 	// behaviour for missing/unvalidated peers.
 	env := EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{
+		Peer:       &nmdata.Peer{ID: "missing-peer", SSHKey: "missing-peer-key"},
 		Components: emptyNetworkMapComponents(),
 		DNSDomain:  "netbird.cloud",
 	})
@@ -731,6 +735,8 @@ func TestEncodeNetworkMapEnvelope_NilComponentsGracefulDegrade(t *testing.T) {
 	require.NotNil(t, full.Network, "client runs Calculate() over the envelope and dereferences Network unconditionally; a nil here would crash the receiver")
 	assert.Equal(t, "net-empty", full.Network.Identifier)
 	assert.Equal(t, uint64(9), full.Serial)
+	assert.Len(t, env.GetFull().Peers, 1)
+	assert.Equal(t, string(env.GetFull().Peers[0].SshPubKey), "missing-peer-key")
 }
 
 func TestEncodeNetworkMapEnvelope_AccountSettingsAlwaysEmitted(t *testing.T) {

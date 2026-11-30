@@ -2,7 +2,10 @@ package profilemanager
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -20,6 +23,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/client/iface"
+	"github.com/netbirdio/netbird/client/internal/ipcauth"
 	"github.com/netbirdio/netbird/client/internal/routemanager/dynamic"
 	"github.com/netbirdio/netbird/client/mdm"
 	"github.com/netbirdio/netbird/client/ssh"
@@ -36,7 +40,8 @@ const (
 	DefaultManagementURL = "https://api.netbird.io:443"
 	// oldDefaultManagementURL points to the NetBird's old cloud management endpoint
 	oldDefaultManagementURL = "https://api.wiretrustee.com:443"
-	// DefaultAdminURL points to NetBird's cloud management console
+	// DefaultAdminURL points to NetBird's cloud management console. It is only
+	// reported by the deprecated mobile admin URL getters.
 	DefaultAdminURL = "https://app.netbird.io:443"
 )
 
@@ -60,12 +65,13 @@ var DefaultInterfaceBlacklist = []string{
 // ConfigInput carries configuration changes to the client
 type ConfigInput struct {
 	ManagementURL                 string
-	AdminURL                      string
 	ConfigPath                    string
 	StateFilePath                 string
 	PreSharedKey                  *string
 	ServerSSHAllowed              *bool
 	RemoteJobsAllowed             *bool
+	ServerVNCAllowed              *bool
+	DisableVNCApproval            *bool
 	EnableSSHRoot                 *bool
 	EnableSSHSFTP                 *bool
 	EnableSSHLocalPortForwarding  *bool
@@ -102,6 +108,11 @@ type ConfigInput struct {
 
 	LocalMetricsEnabled *bool
 	LocalMetricsAddress *string
+
+	// Name is the profile's display name, independent of the on-disk
+	// filename. Empty leaves the stored name unchanged.
+	Name  string
+	Owner *ipcauth.Identity
 }
 
 // Config Configuration type
@@ -114,7 +125,6 @@ type Config struct {
 	PrivateKey                    string
 	PreSharedKey                  string
 	ManagementURL                 *url.URL
-	AdminURL                      *url.URL
 	WgIface                       string
 	WgPort                        int
 	NetworkMonitor                *bool
@@ -124,6 +134,8 @@ type Config struct {
 	RosenpassPermissive           bool
 	ServerSSHAllowed              *bool
 	RemoteJobsAllowed             *bool
+	ServerVNCAllowed              *bool
+	DisableVNCApproval            *bool
 	EnableSSHRoot                 *bool
 	EnableSSHSFTP                 *bool
 	EnableSSHLocalPortForwarding  *bool
@@ -151,6 +163,10 @@ type Config struct {
 
 	// SSHKey is a private SSH key in a PEM format
 	SSHKey string
+
+	// AuthKey is the base64 Ed25519 seed the peer signs its Signal and Relay proofs with.
+	// It is regenerated together with PrivateKey.
+	AuthKey string
 
 	// ExternalIP mappings, if different from the host interface IP
 	//
@@ -218,6 +234,8 @@ type Config struct {
 	// state via Policy() and the mdm.Policy API (HasKey, ManagedKeys,
 	// IsEmpty).
 	policy *mdm.Policy `json:"-"`
+
+	Owners []string
 }
 
 // ApplyMDMPolicy overlays the supplied MDM Policy on top of the current
@@ -286,7 +304,7 @@ func baseConfigDir() (string, error) {
 	return os.UserConfigDir()
 }
 
-func getConfigDirForUser(username string) (string, error) {
+func getConfigDirForUserLegacy(username string) (string, error) {
 	if ConfigDirOverride != "" {
 		return ConfigDirOverride, nil
 	}
@@ -351,7 +369,9 @@ func newConfigSkeleton() *Config {
 // ServerSSHAllowed is the one field whose default depends on the config's age.
 // A brand-new profile gets false from newConfigSkeleton, which runs before
 // this, so what is resolved here is only the legacy case: a config written by a
-// version that had no such field keeps SSH on, for backwards compatibility.
+// version that had no such field keeps SSH on, for backwards compatibility, when
+// it carries the peer's private key. A config without one never ran an SSH
+// server and resolves to off, as does every config on Android.
 func (config *Config) resolveUnsetDefaults() (updated bool) {
 	// Fields that default to false on every platform.
 	for _, field := range []**bool{
@@ -363,6 +383,8 @@ func (config *Config) resolveUnsetDefaults() (updated bool) {
 		// Remote jobs are an explicit opt-in: unlike SSH, a pre-existing config
 		// with no value defaults to disabled rather than being turned on.
 		&config.RemoteJobsAllowed,
+		&config.ServerVNCAllowed,
+		&config.DisableVNCApproval,
 	} {
 		if *field == nil {
 			*field = util.False()
@@ -390,11 +412,17 @@ func (config *Config) resolveUnsetDefaults() (updated bool) {
 	}
 
 	if config.ServerSSHAllowed == nil {
-		if runtime.GOOS == "android" {
+		switch {
+		case runtime.GOOS == "android":
 			// default to disabled SSH on Android for security
 			log.Infof("setting SSH server to false by default on Android")
 			config.ServerSSHAllowed = util.False()
-		} else {
+		case config.PrivateKey == "":
+			// Old versions wrote the peer's key together with the config, so a file
+			// without one never ran an SSH server and there is nothing to preserve.
+			log.Infof("setting SSH server to false by default for a configuration without identity")
+			config.ServerSSHAllowed = util.False()
+		default:
 			// enables SSH for configs from old versions to preserve backwards compatibility
 			log.Infof("falling back to enabled SSH server for pre-existing configuration")
 			config.ServerSSHAllowed = util.True()
@@ -449,6 +477,17 @@ func (config *Config) EnsureIdentity() (bool, error) {
 	if config.PrivateKey == "" {
 		log.Infof("generated new Wireguard key")
 		config.PrivateKey = generateKey()
+		config.AuthKey = ""
+		generated = true
+	}
+
+	if _, err := config.AuthSigningKey(); err != nil {
+		log.Infof("generated new peer auth key")
+		key, err := generateAuthKey()
+		if err != nil {
+			return generated, err
+		}
+		config.AuthKey = key
 		generated = true
 	}
 
@@ -465,9 +504,40 @@ func (config *Config) EnsureIdentity() (bool, error) {
 	return generated, nil
 }
 
+// AuthSigningKey returns the key the peer signs its Signal and Relay proofs with.
+func (config *Config) AuthSigningKey() (ed25519.PrivateKey, error) {
+	seed, err := base64.StdEncoding.DecodeString(config.AuthKey)
+	if err != nil {
+		return nil, fmt.Errorf("decode auth key: %w", err)
+	}
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("auth key size %d", len(seed))
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// ManagementAuthKeyOption sends the auth public key on login. A profile without a usable auth
+// key logs in without one and keeps the legacy Signal and Relay credentials.
+func (config *Config) ManagementAuthKeyOption() mgm.Option {
+	if config == nil || config.AuthKey == "" {
+		log.Debugf("no peer auth key, logging in without it")
+		return mgm.WithAuthKey(nil)
+	}
+	key, err := config.AuthSigningKey()
+	if err != nil {
+		log.Warnf("peer auth key unusable, logging in without it: %v", err)
+		return mgm.WithAuthKey(nil)
+	}
+	return mgm.WithAuthKey(key.Public().(ed25519.PublicKey))
+}
+
 func (config *Config) apply(input ConfigInput) (updated bool, err error) {
-	if config.Name != "" {
-		sanitized, err := sanitizeDisplayName(config.Name)
+	name := config.Name
+	if input.Name != "" {
+		name = input.Name
+	}
+	if name != "" {
+		sanitized, err := sanitizeDisplayName(name)
 		if err != nil {
 			return false, fmt.Errorf("invalid profile name: %w", err)
 		}
@@ -504,29 +574,6 @@ func (config *Config) apply(input ConfigInput) (updated bool, err error) {
 			log.Infof("new Management URL provided, updated to %#v (old value %#v)",
 				URL.String(), config.ManagementURL.String())
 			config.ManagementURL = URL
-			updated = true
-		}
-	}
-
-	if config.AdminURL == nil {
-		log.Infof("using default Admin URL %s", DefaultAdminURL)
-		config.AdminURL, err = parseURL("Admin URL", DefaultAdminURL)
-		if err != nil {
-			return false, err
-		}
-	}
-	// The admin panel is opened, not dialed, so unlike the Management URL its
-	// path is part of what identifies it: a panel served under /netbird is not
-	// the one served at the root.
-	if input.AdminURL != "" {
-		newURL, err := parseURL("Admin Panel URL", input.AdminURL)
-		if err != nil {
-			return updated, err
-		}
-		if !SameServiceURLIncludingPath(newURL, config.AdminURL) {
-			log.Infof("new Admin Panel URL provided, updated to %#v (old value %#v)",
-				newURL.String(), config.AdminURL.String())
-			config.AdminURL = newURL
 			updated = true
 		}
 	}
@@ -639,6 +686,26 @@ func (config *Config) apply(input ConfigInput) (updated bool, err error) {
 			log.Infof("disabling SSH server")
 		}
 		config.ServerSSHAllowed = input.ServerSSHAllowed
+		updated = true
+	}
+
+	if input.ServerVNCAllowed != nil && *input.ServerVNCAllowed != *config.ServerVNCAllowed {
+		if *input.ServerVNCAllowed {
+			log.Infof("enabling VNC server")
+		} else {
+			log.Infof("disabling VNC server")
+		}
+		config.ServerVNCAllowed = input.ServerVNCAllowed
+		updated = true
+	}
+
+	if input.DisableVNCApproval != nil && *input.DisableVNCApproval != *config.DisableVNCApproval {
+		if *input.DisableVNCApproval {
+			log.Infof("disabling VNC connection approval prompt")
+		} else {
+			log.Infof("enabling VNC connection approval prompt")
+		}
+		config.DisableVNCApproval = input.DisableVNCApproval
 		updated = true
 	}
 
@@ -849,6 +916,13 @@ func (config *Config) apply(input ConfigInput) (updated bool, err error) {
 		updated = true
 	}
 
+	if input.Owner != nil {
+		ownerString := ipcauth.OwnerPrincipalForIdentity(*input.Owner)
+		config.Owners = append([]string{}, ownerString)
+		log.Infof("setting '%s' as owner for profile %s", ownerString, config.Name)
+		updated = true
+	}
+
 	// Initialise the MDM overlay to "no enforcement" so Config.Policy()
 	// never returns a stale or nil policy on a freshly applied Config.
 	// Lifecycle owners that want to enforce a real MDM policy invoke
@@ -922,6 +996,8 @@ func (config *Config) applyMDMPolicy(policy *mdm.Policy) {
 
 	applyBool(mdm.KeyAllowServerSSH, func(v bool) { bv := v; config.ServerSSHAllowed = &bv })
 	applyBool(mdm.KeyRemoteJobsAllowed, func(v bool) { bv := v; config.RemoteJobsAllowed = &bv })
+	applyBool(mdm.KeyAllowServerVNC, func(v bool) { bv := v; config.ServerVNCAllowed = &bv })
+	applyBool(mdm.KeyDisableVNCApproval, func(v bool) { bv := v; config.DisableVNCApproval = &bv })
 	applyBool(mdm.KeyDisableClientRoutes, func(v bool) { config.DisableClientRoutes = v })
 	applyBool(mdm.KeyDisableServerRoutes, func(v bool) { config.DisableServerRoutes = v })
 	applyBool(mdm.KeyBlockInbound, func(v bool) { config.BlockInbound = v })
@@ -956,6 +1032,32 @@ func (config *Config) applyMDMPolicy(policy *mdm.Policy) {
 		logApplied(mdm.KeyLazyConnection, state)
 	}
 
+	config.applyMDMExtraIFaceBlackList(policy)
+}
+
+// applyMDMExtraIFaceBlackList appends the MDM interface prefixes missing from
+// the resolved blacklist. It runs after every write of the profile file, so the
+// MDM entries stay in memory only and vanish once the policy drops them.
+func (config *Config) applyMDMExtraIFaceBlackList(policy *mdm.Policy) {
+	if !policy.HasKey(mdm.KeyExtraIFaceBlackList) {
+		return
+	}
+
+	values, ok := policy.GetStringSlice(mdm.KeyExtraIFaceBlackList)
+	if !ok {
+		log.Warnf("MDM %s is not a list of interface names; ignoring it", mdm.KeyExtraIFaceBlackList)
+		return
+	}
+
+	entries := mdm.SplitList(values)
+	added := util.SliceDiff(entries, config.IFaceBlackList)
+	// Clip so the append never writes into a backing array shared with the
+	// slice the policy was applied to.
+	config.IFaceBlackList = append(slices.Clip(config.IFaceBlackList), added...)
+
+	log.Infof("MDM override %s = [ %s ] (added [ %s ])",
+		mdm.KeyExtraIFaceBlackList, strings.Join(entries, " "), strings.Join(added, " "))
+	log.Debugf("interface blacklist with MDM entries: [ %s ]", strings.Join(config.IFaceBlackList, " "))
 }
 
 // ValidateBundleUploadURL sanity-checks a debug-bundle upload URL. An empty
@@ -1027,8 +1129,7 @@ func ParseServiceURL(serviceName, serviceURL string) (*url.URL, error) {
 // matches only another nil one.
 //
 // The path plays no part: a management URL is dialed, and only its host and
-// port are. util.SameServiceURL is this comparison plus the path, which is
-// what SameServiceURLIncludingPath needs and delegates to.
+// port are. util.SameServiceURL is this comparison plus the path.
 func SameServiceURL(a, b *url.URL) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -1037,25 +1138,6 @@ func SameServiceURL(a, b *url.URL) bool {
 	return strings.EqualFold(a.Scheme, b.Scheme) &&
 		strings.EqualFold(a.Hostname(), b.Hostname()) &&
 		util.ServiceURLPort(a) == util.ServiceURLPort(b)
-}
-
-// SameServiceURLIncludingPath is SameServiceURL plus everything a URL carries
-// past its endpoint: path, query, fragment and userinfo.
-//
-// Use it for a URL that gets opened rather than dialed. The admin panel can
-// live under a path, so two URLs with the same endpoint and different paths are
-// two different panels — where for a URL the client dials over gRPC only the
-// endpoint is ever used. Equivalent spellings still compare equal: a missing
-// path and "/" are the same root, and so is a trailing slash on any path.
-func SameServiceURLIncludingPath(a, b *url.URL) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-
-	return util.SameServiceURL(a, b) &&
-		a.RawQuery == b.RawQuery &&
-		a.Fragment == b.Fragment &&
-		a.User.String() == b.User.String()
 }
 
 func parseURL(serviceName, serviceURL string) (*url.URL, error) {
@@ -1092,6 +1174,14 @@ func generateKey() string {
 		panic(err)
 	}
 	return key.String()
+}
+
+func generateAuthKey() (string, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(priv.Seed()), nil
 }
 
 // don't overwrite pre-shared key if we receive asterisks from UI
@@ -1234,15 +1324,17 @@ func update(input ConfigInput) (*Config, error) {
 		return nil, err
 	}
 
-	// A write path is a provisioning point: a stored profile can legitimately
-	// carry no identity (a mobile logout clears the keys in place), and the
-	// next config write is what has to mint a new one. Reads leave that alone.
-	identityGenerated, err := config.EnsureIdentity()
+	// apply runs first so the defaults it resolves see the identity that is
+	// stored, not one minted a moment ago.
+	updated, err := config.apply(input)
 	if err != nil {
 		return nil, err
 	}
 
-	updated, err := config.apply(input)
+	// A write path is a provisioning point: a stored profile can legitimately
+	// carry no identity (a mobile logout clears the keys in place), and the
+	// next config write is what has to mint a new one. Reads leave that alone.
+	identityGenerated, err := config.EnsureIdentity()
 	if err != nil {
 		return nil, err
 	}
@@ -1437,13 +1529,13 @@ func directUpdate(input ConfigInput) (*Config, error) {
 		return nil, err
 	}
 
-	// Same provisioning point as update(); see the note there.
-	identityGenerated, err := config.EnsureIdentity()
+	// Same order as update(); see the notes there.
+	updated, err := config.apply(input)
 	if err != nil {
 		return nil, err
 	}
 
-	updated, err := config.apply(input)
+	identityGenerated, err := config.EnsureIdentity()
 	if err != nil {
 		return nil, err
 	}

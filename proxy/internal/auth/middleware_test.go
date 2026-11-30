@@ -370,12 +370,13 @@ func TestProtect_PrivateService_TunnelPeerGroupsPropagate(t *testing.T) {
 }
 
 // TestProtect_PrivateService_TunnelPeerDenied verifies the deny path: when
-// ValidateTunnelPeer rejects the peer, a Private service 403s and never reaches
+// ValidateTunnelPeer rejects the peer, a Private service refuses and never reaches
 // the upstream handler (no fall-through to unauthenticated pass-through).
 func TestProtect_PrivateService_TunnelPeerDenied(t *testing.T) {
 	validator := &stubTunnelValidator{resp: &proto.ValidateTunnelPeerResponse{
-		Valid:        false,
-		DeniedReason: "not_in_group",
+		Valid:            false,
+		DeniedReason:     "not_in_group",
+		HasPrivateAccess: true,
 	}}
 	mw := NewMiddleware(log.StandardLogger(), validator, nil)
 	kp := generateTestKeyPair(t)
@@ -398,7 +399,7 @@ func TestProtect_PrivateService_TunnelPeerDenied(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	assert.Equal(t, http.StatusForbidden, rec.Code, "private service must 403 when the tunnel peer is rejected")
+	assert.Equal(t, http.StatusForbidden, rec.Code, "private service must 403 a rejected peer with other private access")
 	assert.False(t, reached, "denied private request must not reach the upstream handler")
 }
 
@@ -1601,6 +1602,69 @@ func TestStripSessionTokenParam(t *testing.T) {
 			u, err := url.Parse(tc.in)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, stripSessionTokenParam(u))
+		})
+	}
+}
+
+func TestProtect_RequiresMatchingAccountIds(t *testing.T) {
+	mw := NewMiddleware(log.StandardLogger(), nil, nil)
+	kp := generateTestKeyPair(t)
+
+	hdr := newHeaderScheme(t, "Authorization", "Bearer token", "Bearer token")
+	require.NoError(t, mw.AddDomain("example.com", []Scheme{hdr}, kp.PublicKey, time.Hour, "test-account-1", "", nil, false, nil))
+
+	var backendCalled bool
+
+	handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		backendCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	tests := []struct {
+		description   string
+		backendCalled bool
+		httpStatus    int
+		requestFunc   func(*http.Request) *http.Request
+	}{
+		{
+			description:   "account id is present and matching",
+			backendCalled: true,
+			httpStatus:    http.StatusOK,
+			requestFunc: func(req *http.Request) *http.Request {
+				d := proxy.CapturedData{}
+				d.SetAccountID("test-account-1")
+				return req.WithContext(proxy.WithCapturedData(req.Context(), &d))
+			},
+		},
+		{
+			description:   "account id is present and not matching",
+			backendCalled: false,
+			httpStatus:    http.StatusForbidden,
+			requestFunc: func(req *http.Request) *http.Request {
+				d := proxy.CapturedData{}
+				d.SetAccountID("test-account-not-matching")
+				return req.WithContext(proxy.WithCapturedData(req.Context(), &d))
+			},
+		},
+		{
+			description:   "account id not present",
+			backendCalled: true,
+			httpStatus:    http.StatusOK,
+			requestFunc:   func(req *http.Request) *http.Request { return req },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.description, func(t *testing.T) {
+			backendCalled = false
+			req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+			req.Header.Set("Authorization", "Bearer token")
+
+			req = tt.requestFunc(req)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			assert.Equal(t, tt.httpStatus, rec.Code)
+			assert.Equal(t, tt.backendCalled, backendCalled)
 		})
 	}
 }

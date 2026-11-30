@@ -13,12 +13,8 @@ const (
 	noActiveSession = 0xFFFFFFFF
 	servicesSession = 0
 
-	// wtsCurrentServer is WTS_CURRENT_SERVER_HANDLE; wtsActive and wtsDisconnected are
-	// WTSActive and WTSDisconnected of WTS_CONNECTSTATE_CLASS. None is exported by
-	// x/sys/windows.
+	// wtsCurrentServer is WTS_CURRENT_SERVER_HANDLE, which x/sys/windows does not export.
 	wtsCurrentServer = windows.Handle(0)
-	wtsActive        = 0
-	wtsDisconnected  = 4
 )
 
 // DesktopUser is an interactive session and the account signed into it. The user's
@@ -27,6 +23,7 @@ const (
 type DesktopUser struct {
 	Session uint32
 	Name    string
+	SID     string
 	Token   windows.Token
 }
 
@@ -37,8 +34,9 @@ func (u DesktopUser) Close() {
 	}
 }
 
-// CurrentDesktopUser returns a token for the session whose certificate store should be
-// asked: a session of owner, the account the active profile belongs to, with the
+// currentDesktopUser returns a token for the session whose certificate store should be
+// asked: a session of owner, the account the active profile belongs to, named by SID or
+// by account name, with the
 // physical console preferred over remote sessions. With no owner only the console user
 // counts. Picking any signed-in user instead would let whoever else is logged in to a
 // terminal server or VDI host decide the result. The second return is false when no
@@ -46,7 +44,7 @@ func (u DesktopUser) Close() {
 //
 // Obtaining the token needs SE_TCB_NAME, which the LocalSystem service has and an
 // ordinary process does not.
-func CurrentDesktopUser(owner string) (DesktopUser, bool) {
+func currentDesktopUser(owner string) (DesktopUser, bool) {
 	console := windows.WTSGetActiveConsoleSessionId()
 	if owner == "" {
 		return consoleUser(console)
@@ -65,7 +63,7 @@ func CurrentDesktopUser(owner string) (DesktopUser, bool) {
 			continue
 		}
 		switch {
-		case !sameAccountName(user.Name, owner):
+		case !ownsSession(user, owner):
 			user.Close()
 		case !ok:
 			found, ok = user, true
@@ -99,6 +97,19 @@ func consoleUser(console uint32) (DesktopUser, bool) {
 	return user, ok
 }
 
+// ownsSession reports whether owner, a SID or an account name, is the account signed
+// into the session.
+func ownsSession(user DesktopUser, owner string) bool {
+	if isSID(owner) {
+		return strings.EqualFold(user.SID, owner)
+	}
+	return sameAccountName(user.Name, owner)
+}
+
+func isSID(owner string) bool {
+	return len(owner) > 2 && strings.EqualFold(owner[:2], "S-")
+}
+
 // sameAccountName compares DOMAIN\account names case-insensitively, as Windows does, and an
 // owner given without a domain against the account part alone. The session side comes from
 // the session token's own SID, which Windows resolves from its cache of signed-in users.
@@ -122,7 +133,7 @@ func desktopUser(session uint32) (DesktopUser, bool) {
 		return DesktopUser{}, false
 	}
 
-	name, err := tokenAccount(token)
+	name, sid, err := tokenAccount(token)
 	if err != nil {
 		log.Debugf("session %d token has no readable account: %v", session, err)
 		if closeErr := token.Close(); closeErr != nil {
@@ -130,22 +141,23 @@ func desktopUser(session uint32) (DesktopUser, bool) {
 		}
 		return DesktopUser{}, false
 	}
-	return DesktopUser{Session: session, Name: name, Token: token}, true
+	return DesktopUser{Session: session, Name: name, SID: sid, Token: token}, true
 }
 
-func tokenAccount(token windows.Token) (string, error) {
+func tokenAccount(token windows.Token) (string, string, error) {
 	user, err := token.GetTokenUser()
 	if err != nil {
-		return "", fmt.Errorf("read token user: %w", err)
+		return "", "", fmt.Errorf("read token user: %w", err)
 	}
+	sid := user.User.Sid.String()
 	account, domain, _, err := user.User.Sid.LookupAccount("")
 	if err != nil {
-		return "", fmt.Errorf("look up account: %w", err)
+		return "", "", fmt.Errorf("look up account: %w", err)
 	}
 	if domain == "" {
-		return account, nil
+		return account, sid, nil
 	}
-	return domain + `\` + account, nil
+	return domain + `\` + account, sid, nil
 }
 
 // userSessions lists the sessions a user can be signed in to, console first, then
@@ -163,7 +175,7 @@ func userSessions(console uint32) ([]uint32, error) {
 	if console != noActiveSession && console != servicesSession {
 		sessions = append(sessions, console)
 	}
-	for _, state := range []uint32{wtsActive, wtsDisconnected} {
+	for _, state := range []uint32{windows.WTSActive, windows.WTSDisconnected} {
 		for _, session := range unsafe.Slice(info, count) {
 			if session.SessionID == servicesSession || session.SessionID == console || session.State != state {
 				continue

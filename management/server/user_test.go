@@ -14,6 +14,7 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	nbcache "github.com/netbirdio/netbird/management/server/cache"
+	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/permissions/modules"
 	"github.com/netbirdio/netbird/management/server/permissions/roles"
@@ -704,6 +705,69 @@ func TestUser_InviteNewUser(t *testing.T) {
 	})
 
 	assert.Errorf(t, err, "Invite user with owner role should throw error")
+}
+
+func TestUser_InviteNewUser_ServiceUserAfterCreatorRemoved(t *testing.T) {
+	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	const (
+		creatorID    = "creatorID"
+		newOwnerID   = "newOwnerID"
+		newOwnerMail = "new-owner@test.com"
+	)
+
+	account := newAccountWithId(context.Background(), mockAccountID, creatorID, "", "", "", false)
+	delete(account.Users, creatorID)
+	account.Users[newOwnerID] = &types.User{
+		Id:        newOwnerID,
+		AccountID: mockAccountID,
+		Role:      types.UserRoleOwner,
+	}
+	account.Users[mockServiceUserID] = &types.User{
+		Id:              mockServiceUserID,
+		AccountID:       mockAccountID,
+		Role:            types.UserRoleAdmin,
+		IsServiceUser:   true,
+		ServiceUserName: mockServiceUserName,
+	}
+	require.NoError(t, s.SaveAccount(context.Background(), account))
+
+	am := DefaultAccountManager{
+		Store:              s,
+		eventStore:         &activity.InMemoryEventStore{},
+		cacheLoading:       map[string]chan struct{}{},
+		permissionsManager: permissions.NewManager(s),
+	}
+
+	cs, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
+	require.NoError(t, err)
+	cacheManager := nbcache.NewAccountUserDataCache(am.loadAccount, cs)
+	t.Cleanup(func() { assert.NoError(t, cacheManager.Close()) })
+	am.cacheManager = cacheManager
+
+	idpUsers := []*idp.UserData{{ID: newOwnerID, Email: newOwnerMail, Name: "new owner"}}
+	var invitedBy string
+	am.idpManager = &idp.MockIDP{
+		CreateUserFunc: func(_ context.Context, email, name, _, invitedByEmail string) (*idp.UserData, error) {
+			invitedBy = invitedByEmail
+			newUser := &idp.UserData{ID: "invitedID", Email: email, Name: name}
+			idpUsers = append(idpUsers, newUser)
+			return newUser, nil
+		},
+		GetAccountFunc: func(_ context.Context, _ string) ([]*idp.UserData, error) {
+			return idpUsers, nil
+		},
+	}
+
+	_, err = am.inviteNewUser(context.Background(), mockAccountID, mockServiceUserID, &types.UserInfo{
+		Name:  "invited",
+		Email: "invited@test.com",
+		Role:  mockRole,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, newOwnerMail, invitedBy, "service user invites should be sent on behalf of the current owner")
 }
 
 func TestUser_DeleteUser_ServiceUser(t *testing.T) {
@@ -1626,11 +1690,11 @@ func TestUserAccountPeersUpdate(t *testing.T) {
 		// drain any buffered updates from previous subtests
 		drainPeerUpdates(updMsg)
 
-		// deleting user with no linked peers should not update account peers and not send peer update
+		// deleting a user with no linked peers changes the allowed-user set and sends peer update
 		step(t, "deleting user with no linked peers", func(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
-				peerShouldNotReceiveUpdate(t, updMsg)
+				peerShouldReceiveUpdate(t, updMsg)
 				close(done)
 			}()
 
@@ -1639,8 +1703,8 @@ func TestUserAccountPeersUpdate(t *testing.T) {
 
 			select {
 			case <-done:
-			case <-time.After(time.Second):
-				t.Error("timeout waiting for peerShouldNotReceiveUpdate")
+			case <-time.After(peerUpdateTimeout):
+				t.Error("timeout waiting for peerShouldReceiveUpdate")
 			}
 		})
 
@@ -1709,6 +1773,102 @@ func TestUserAccountPeersUpdate(t *testing.T) {
 			}
 		})
 	})
+}
+
+// sshUserAuthorizations are the ways an SSH rule authorizes a single user: through
+// a group mapping the user, or by naming the user ID directly.
+var sshUserAuthorizations = map[string]func(rule *types.PolicyRule, sshUserID string){
+	"authorized group": func(rule *types.PolicyRule, _ string) {
+		rule.AuthorizedGroups = map[string][]string{"sshUsers": {"root"}}
+	},
+	"authorized user": func(rule *types.PolicyRule, sshUserID string) {
+		rule.AuthorizedUser = sshUserID
+	},
+}
+
+func setupSSHAuthorizedUserTest(t *testing.T, sshUser *types.User, authorize func(rule *types.PolicyRule, sshUserID string)) (*DefaultAccountManager, *types.Account, <-chan *network_map.UpdateMessage) {
+	t.Helper()
+	ctx := context.Background()
+
+	manager, updateManager, account, _, peer2, peer3 := setupNetworkMapTest(t)
+
+	policies, err := manager.Store.GetAccountPolicies(ctx, store.LockingStrengthNone, account.Id)
+	require.NoError(t, err)
+	for _, p := range policies {
+		require.NoError(t, manager.Store.DeletePolicy(ctx, account.Id, p.ID))
+	}
+
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshSources", Name: "sshSources", Peers: []string{peer3.ID}}))
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshDestinations", Name: "sshDestinations", Peers: []string{peer2.ID}}))
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshUsers", Name: "sshUsers"}))
+
+	rule := &types.PolicyRule{
+		Enabled:      true,
+		Sources:      []string{"sshSources"},
+		Destinations: []string{"sshDestinations"},
+		Protocol:     types.PolicyRuleProtocolNetbirdSSH,
+		Action:       types.PolicyTrafficActionAccept,
+	}
+	authorize(rule, sshUser.Id)
+	_, err = manager.SavePolicy(ctx, account.Id, userID, &types.Policy{Enabled: true, Rules: []*types.PolicyRule{rule}}, true)
+	require.NoError(t, err)
+
+	sshUser.AccountID = account.Id
+	sshUser.Role = types.UserRoleUser
+	sshUser.Issued = types.UserIssuedAPI
+	sshUser.AutoGroups = []string{"sshUsers"}
+	_, err = manager.SaveOrAddUser(ctx, account.Id, userID, sshUser, true)
+	require.NoError(t, err)
+
+	updMsg := updateManager.CreateChannel(ctx, peer2.ID)
+	t.Cleanup(func() {
+		updateManager.CloseChannel(ctx, peer2.ID)
+	})
+	settleAffectedUpdates(updMsg)
+
+	return manager, account, updMsg
+}
+
+func TestUser_Block_RefreshesSSHDestinationsAuthorizingUser(t *testing.T) {
+	for name, authorize := range sshUserAuthorizations {
+		t.Run(name, func(t *testing.T) {
+			runPeerUpdateTest(t, func(t *testing.T) {
+				sshUser := &types.User{Id: "sshUser"}
+				manager, account, destUpdates := setupSSHAuthorizedUserTest(t, sshUser, authorize)
+				ctx := context.Background()
+
+				key, err := wgtypes.GeneratePrivateKey()
+				require.NoError(t, err)
+				_, _, _, _, err = manager.AddPeer(ctx, "", "", sshUser.Id, &nbpeer.Peer{
+					Key:  key.PublicKey().String(),
+					Meta: nbpeer.PeerSystemMeta{Hostname: "ssh-user-peer"},
+				}, false)
+				require.NoError(t, err)
+				settleAffectedUpdates(destUpdates)
+
+				blocked := sshUser.Copy()
+				blocked.Blocked = true
+				_, err = manager.SaveOrAddUser(ctx, account.Id, userID, blocked, false)
+				require.NoError(t, err)
+
+				peerShouldReceiveUpdate(t, destUpdates)
+			})
+		})
+	}
+}
+
+func TestUser_Delete_WithoutPeers_RefreshesSSHDestinationsAuthorizingUser(t *testing.T) {
+	for name, authorize := range sshUserAuthorizations {
+		t.Run(name, func(t *testing.T) {
+			runPeerUpdateTest(t, func(t *testing.T) {
+				manager, account, destUpdates := setupSSHAuthorizedUserTest(t, &types.User{Id: "sshUser"}, authorize)
+
+				require.NoError(t, manager.DeleteUser(context.Background(), account.Id, userID, "sshUser"))
+
+				peerShouldReceiveUpdate(t, destUpdates)
+			})
+		})
+	}
 }
 
 func TestSaveOrAddUser_PreventAccountSwitch(t *testing.T) {
@@ -2288,4 +2448,25 @@ func TestUser_Operations_WithEmbeddedIDP(t *testing.T) {
 		assert.Error(t, err, "Creating user with duplicate email should fail")
 		t.Logf("Duplicate email error: %v", err)
 	})
+}
+
+func TestDefaultAccountManager_UserMutations_BumpNetworkSerial(t *testing.T) {
+	manager, _, account, _, _, _ := setupNetworkMapTest(t)
+
+	account, err := manager.Store.GetAccount(context.Background(), account.Id)
+	require.NoError(t, err)
+	account.Users["regular-user"] = types.NewRegularUser("regular-user", "", "")
+	require.NoError(t, manager.Store.SaveAccount(context.Background(), account))
+
+	ctx := nbcontext.WithRole(context.Background(), string(types.UserRoleOwner))
+
+	before := networkSerial(t, manager, account.Id)
+	_, err = manager.SaveUser(ctx, account.Id, userID, &types.User{Id: "regular-user", Role: types.UserRoleUser, Blocked: true})
+	require.NoError(t, err)
+	afterSave := networkSerial(t, manager, account.Id)
+	assert.Greater(t, afterSave, before, "SaveUser must bump the serial")
+
+	_, err = manager.deleteRegularUser(ctx, account.Id, userID, &types.UserInfo{ID: "regular-user"})
+	require.NoError(t, err)
+	assert.Greater(t, networkSerial(t, manager, account.Id), afterSave, "deleteRegularUser must bump the serial")
 }

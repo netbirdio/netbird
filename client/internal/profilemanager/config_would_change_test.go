@@ -1,12 +1,14 @@
 package profilemanager
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/client/iface"
@@ -160,6 +162,75 @@ func TestEnsureIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, generated, "a config that already has an identity keeps it")
 	require.Equal(t, key, cfg.PrivateKey)
+}
+
+// The auth key lives and dies with the WireGuard key: a new WireGuard identity
+// never inherits the signing key of the previous one.
+func TestEnsureIdentity_AuthKeyFollowsWireGuardKey(t *testing.T) {
+	cfg := newConfigSkeleton()
+	_, err := cfg.EnsureIdentity()
+	require.NoError(t, err)
+	require.NotEmpty(t, cfg.AuthKey, "a new identity must carry an auth key")
+	signer, err := cfg.AuthSigningKey()
+	require.NoError(t, err)
+	require.Len(t, signer, ed25519.PrivateKeySize)
+
+	authKey := cfg.AuthKey
+	_, err = cfg.EnsureIdentity()
+	require.NoError(t, err)
+	assert.Equal(t, authKey, cfg.AuthKey, "an existing identity keeps its auth key")
+
+	// What mobile logout leaves behind: the next login mints a new WireGuard key.
+	cfg.PrivateKey = ""
+	_, err = cfg.EnsureIdentity()
+	require.NoError(t, err)
+	assert.NotEqual(t, authKey, cfg.AuthKey, "a new WireGuard key must come with a new auth key")
+}
+
+// A profile written before the auth key existed gets one on upgrade and keeps
+// its WireGuard identity, so the peer does not re-register.
+func TestEnsureIdentity_UpgradeAddsAuthKey(t *testing.T) {
+	cfg := newConfigSkeleton()
+	_, err := cfg.EnsureIdentity()
+	require.NoError(t, err)
+	wgKey, sshKey := cfg.PrivateKey, cfg.SSHKey
+	cfg.AuthKey = ""
+
+	generated, err := cfg.EnsureIdentity()
+	require.NoError(t, err)
+	assert.True(t, generated, "the caller must persist the new auth key")
+	assert.NotEmpty(t, cfg.AuthKey, "an upgraded profile must get an auth key")
+	assert.Equal(t, wgKey, cfg.PrivateKey, "the WireGuard identity must survive the upgrade")
+	assert.Equal(t, sshKey, cfg.SSHKey, "the SSH key must survive the upgrade")
+}
+
+// A stored auth key that does not decode is replaced, so the peer does not log in without one.
+func TestEnsureIdentity_RepairsMalformedAuthKey(t *testing.T) {
+	cfg := newConfigSkeleton()
+	_, err := cfg.EnsureIdentity()
+	require.NoError(t, err)
+	wgKey := cfg.PrivateKey
+	cfg.AuthKey = "AAAA"
+
+	generated, err := cfg.EnsureIdentity()
+	require.NoError(t, err)
+	assert.True(t, generated, "the caller must persist the repaired auth key")
+	_, err = cfg.AuthSigningKey()
+	assert.NoError(t, err, "the repaired auth key must be usable")
+	assert.Equal(t, wgKey, cfg.PrivateKey, "the WireGuard identity must survive the repair")
+}
+
+func TestAuthSigningKey_Malformed(t *testing.T) {
+	for name, key := range map[string]string{
+		"empty":      "",
+		"not base64": "%%%",
+		"wrong size": "AAAA",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := (&Config{AuthKey: key}).AuthSigningKey()
+			assert.Error(t, err)
+		})
+	}
 }
 
 // One endpoint written several ways is one endpoint. A gate that compared
@@ -334,40 +405,34 @@ func TestCreateInMemoryConfigCarriesAnIdentity(t *testing.T) {
 	require.NotEmpty(t, cfg.SSHKey)
 }
 
-// The admin panel is opened, not dialed, so its path identifies it. Comparing
-// it as a bare endpoint left a custom panel URL unable to change.
-func TestAdminURLPathIsPartOfTheIdentity(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "panel.json")
-	_, err := UpdateOrCreateConfig(ConfigInput{
-		ConfigPath: path,
-		AdminURL:   "https://app.example.com/netbird",
-	})
+// Profiles written before the admin URL was dropped still carry an AdminURL key.
+// It must not break loading, and the next write must drop it.
+func TestLegacyAdminURLIsIgnored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.json")
+	_, err := UpdateOrCreateConfig(ConfigInput{ConfigPath: path})
 	require.NoError(t, err)
 
-	cfg, err := GetExistingConfig(path)
+	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.Equal(t, "https://app.example.com:443/netbird", cfg.AdminURL.String())
-
-	// Equivalent spellings of the same panel are still not a change.
-	for _, same := range []string{
-		"https://app.example.com/netbird",
-		"https://app.example.com:443/netbird",
-		"https://app.example.com/netbird/",
-		"https://APP.example.com/netbird",
-	} {
-		changed, err := cfg.WouldChange(ConfigInput{AdminURL: same})
-		require.NoError(t, err)
-		require.False(t, changed, "%q is the stored panel written differently", same)
-	}
-
-	// A different path is a different panel, and it must be persisted.
-	changed, err := cfg.WouldChange(ConfigInput{AdminURL: "https://app.example.com/other"})
+	var stored map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	stored["AdminURL"] = json.RawMessage(`{"Scheme":"https","Host":"panel.example.com:443","Path":"/netbird"}`)
+	rewritten, err := json.Marshal(stored)
 	require.NoError(t, err)
-	require.True(t, changed, "a different panel path is a change")
+	require.NoError(t, os.WriteFile(path, rewritten, 0600))
 
-	updated, err := UpdateConfig(ConfigInput{ConfigPath: path, AdminURL: "https://app.example.com/other"})
+	_, err = GetExistingConfig(path)
+	require.NoError(t, err, "a legacy AdminURL key must not prevent loading the profile")
+
+	port := 51999
+	_, err = UpdateConfig(ConfigInput{ConfigPath: path, WireguardPort: &port})
 	require.NoError(t, err)
-	require.Equal(t, "https://app.example.com:443/other", updated.AdminURL.String(), "the new panel path was not persisted")
+
+	raw, err = os.ReadFile(path)
+	require.NoError(t, err)
+	stored = nil
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	require.NotContains(t, stored, "AdminURL", "the legacy AdminURL key should be dropped on write")
 }
 
 // unsetOnDisk rewrites the stored config so the named fields carry a JSON null,

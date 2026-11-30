@@ -227,6 +227,13 @@ func TestCheckDomainAvailable_EdgeCases(t *testing.T) {
 	})
 }
 
+func networkSerial(t *testing.T, s store.Store, accountID string) uint64 {
+	t.Helper()
+	account, err := s.GetAccount(context.Background(), accountID)
+	require.NoError(t, err)
+	return account.Network.Serial
+}
+
 func TestPersistNewService(t *testing.T) {
 	ctx := context.Background()
 	accountID := "test-account"
@@ -253,6 +260,9 @@ func TestPersistNewService(t *testing.T) {
 					Return(nil, status.Errorf(status.NotFound, "not found"))
 				txMock.EXPECT().
 					CreateService(ctx, service).
+					Return(nil)
+				txMock.EXPECT().
+					IncrementNetworkSerial(ctx, accountID).
 					Return(nil)
 
 				return fn(txMock)
@@ -465,6 +475,9 @@ func TestDeletePeerService_SourcePeerValidation(t *testing.T) {
 				txMock.EXPECT().
 					DeleteService(ctx, accountID, serviceID).
 					Return(nil)
+				txMock.EXPECT().
+					IncrementNetworkSerial(ctx, accountID).
+					Return(nil)
 				return fn(txMock)
 			})
 		mockStore.EXPECT().
@@ -570,6 +583,9 @@ func TestDeletePeerService_SourcePeerValidation(t *testing.T) {
 				txMock.EXPECT().
 					DeleteService(ctx, accountID, serviceID).
 					Return(nil)
+				txMock.EXPECT().
+					IncrementNetworkSerial(ctx, accountID).
+					Return(nil)
 				return fn(txMock)
 			})
 		mockStore.EXPECT().
@@ -616,6 +632,9 @@ func TestDeletePeerService_SourcePeerValidation(t *testing.T) {
 					Return(nil)
 				txMock.EXPECT().
 					DeleteService(ctx, accountID, serviceID).
+					Return(nil)
+				txMock.EXPECT().
+					IncrementNetworkSerial(ctx, accountID).
 					Return(nil)
 				return fn(txMock)
 			})
@@ -679,6 +698,7 @@ func setupIntegrationTest(t *testing.T) (*Manager, store.Store) {
 	err = testStore.SaveAccount(ctx, &types.Account{
 		Id:        testAccountID,
 		CreatedBy: testUserID,
+		Network:   types.NewNetwork(),
 		Settings: &types.Settings{
 			PeerExposeEnabled: true,
 			PeerExposeGroups:  []string{testGroupID},
@@ -843,6 +863,7 @@ func TestCreateServiceFromPeer(t *testing.T) {
 		assert.Equal(t, rpservice.SourceEphemeral, persisted.Source, "source should be ephemeral")
 		assert.Equal(t, testPeerID, persisted.SourcePeer, "source peer should be set")
 		assert.NotNil(t, persisted.Meta.LastRenewedAt, "last renewed should be set")
+		assert.Equal(t, uint64(1), networkSerial(t, testStore, testAccountID), "network serial should be incremented")
 	})
 
 	t.Run("creates service with custom domain", func(t *testing.T) {
@@ -1049,8 +1070,10 @@ func TestDeleteService_DeletesEphemeralExpose(t *testing.T) {
 	svc, err := testStore.GetServiceByDomain(ctx, resp.Domain)
 	require.NoError(t, err)
 
+	serial := networkSerial(t, testStore, testAccountID)
 	err = mgr.DeleteService(ctx, testAccountID, testUserID, svc.ID)
 	require.NoError(t, err)
+	assert.Equal(t, serial+1, networkSerial(t, testStore, testAccountID), "network serial should be incremented")
 
 	count, err = mgr.store.CountEphemeralServicesByPeer(ctx, store.LockingStrengthNone, testAccountID, testPeerID)
 	require.NoError(t, err)
@@ -1065,7 +1088,7 @@ func TestDeleteService_DeletesEphemeralExpose(t *testing.T) {
 
 func TestDeleteAllServices_DeletesEphemeralExposes(t *testing.T) {
 	ctx := context.Background()
-	mgr, _ := setupIntegrationTest(t)
+	mgr, testStore := setupIntegrationTest(t)
 
 	for i := range 3 {
 		_, err := mgr.CreateServiceFromPeer(ctx, testAccountID, testPeerID, &rpservice.ExposeServiceRequest{
@@ -1079,8 +1102,10 @@ func TestDeleteAllServices_DeletesEphemeralExposes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), count, "all ephemeral services should exist")
 
+	serial := networkSerial(t, testStore, testAccountID)
 	err = mgr.DeleteAllServices(ctx, testAccountID, testUserID)
 	require.NoError(t, err)
+	assert.Equal(t, serial+1, networkSerial(t, testStore, testAccountID), "network serial should be incremented")
 
 	count, err = mgr.store.CountEphemeralServicesByPeer(ctx, store.LockingStrengthNone, testAccountID, testPeerID)
 	require.NoError(t, err)
@@ -1223,8 +1248,10 @@ func TestDeleteExpiredPeerService_DeletesTargets(t *testing.T) {
 	require.Len(t, targets, 1, "ephemeral peer-exposed service should have exactly one persisted target before reaping")
 
 	expireEphemeralService(t, testStore, testAccountID, resp.Domain)
+	serial := networkSerial(t, testStore, testAccountID)
 	err = mgr.deleteExpiredPeerService(ctx, testAccountID, testPeerID, svcID)
 	require.NoError(t, err)
+	assert.Equal(t, serial+1, networkSerial(t, testStore, testAccountID), "network serial should be incremented")
 
 	_, err = testStore.GetServiceByDomain(ctx, resp.Domain)
 	require.Error(t, err, "expired peer-exposed service should be deleted")
@@ -1253,8 +1280,10 @@ func TestDeleteServiceFromPeer_DeletesTargets(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, targets, 1, "ephemeral peer-exposed service should have exactly one persisted target before stopping")
 
+	serial := networkSerial(t, testStore, testAccountID)
 	err = mgr.StopServiceFromPeer(ctx, testAccountID, testPeerID, svcID)
 	require.NoError(t, err)
+	assert.Equal(t, serial+1, networkSerial(t, testStore, testAccountID), "network serial should be incremented")
 
 	_, err = testStore.GetServiceByDomain(ctx, resp.Domain)
 	require.Error(t, err, "stopped peer-exposed service should be deleted")
@@ -1483,6 +1512,76 @@ func TestReplaceHostByLookup_SkipsClusterTarget(t *testing.T) {
 	assert.Equal(t, "127.0.0.1", svc.Targets[0].Host, "operator-supplied host must be preserved for cluster target")
 }
 
+func TestReplaceHostByLookup_PlaceholderOnlyForMissingTarget(t *testing.T) {
+	ctx := context.Background()
+	accountID := "test-account"
+
+	tests := []struct {
+		name      string
+		lookupErr error
+		wantErr   bool
+		wantHost  string
+	}{
+		{name: "peer found", wantHost: "100.70.0.9"},
+		{name: "peer deleted", lookupErr: status.NewPeerNotFoundError("peer-1"), wantHost: unknownHostPlaceholder},
+		{name: "store failure", lookupErr: status.Errorf(status.Internal, "failed to get peer from store"), wantErr: true, wantHost: "100.64.0.1"},
+		{name: "context canceled", lookupErr: context.Canceled, wantErr: true, wantHost: "100.64.0.1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockStore := store.NewMockStore(ctrl)
+			var peer *nbpeer.Peer
+			if tt.lookupErr == nil {
+				peer = &nbpeer.Peer{ID: "peer-1", IP: netip.MustParseAddr("100.70.0.9")}
+			}
+			mockStore.EXPECT().GetPeerByID(ctx, store.LockingStrengthNone, accountID, "peer-1").Return(peer, tt.lookupErr)
+
+			mgr := &Manager{store: mockStore}
+			svc := &rpservice.Service{
+				ID:      "svc-1",
+				Targets: []*rpservice.Target{{TargetId: "peer-1", TargetType: rpservice.TargetTypePeer, Host: "100.64.0.1"}},
+			}
+
+			err := mgr.replaceHostByLookup(ctx, accountID, svc)
+			if tt.wantErr {
+				require.ErrorIs(t, err, tt.lookupErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantHost, svc.Targets[0].Host)
+		})
+	}
+}
+
+func TestReloadAllServicesForAccount_SkipsServiceOnLookupFailure(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+	mockStore := store.NewMockStore(ctrl)
+	proxyController := proxy.NewMockController(ctrl)
+	accountID := "test-account"
+
+	svc := &rpservice.Service{
+		ID:           "svc-1",
+		AccountID:    accountID,
+		ProxyCluster: "eu.proxy.netbird.io",
+		Targets:      []*rpservice.Target{{TargetId: "peer-1", TargetType: rpservice.TargetTypePeer, Protocol: "http", Port: 8080, Enabled: true}},
+	}
+
+	mockStore.EXPECT().GetAccountServices(ctx, store.LockingStrengthNone, accountID).Return([]*rpservice.Service{svc}, nil)
+	mockStore.EXPECT().GetPeerByID(ctx, store.LockingStrengthNone, accountID, "peer-1").
+		Return(nil, status.Errorf(status.Internal, "failed to get peer from store"))
+	proxyController.EXPECT().GetOIDCValidationConfig().Return(proxy.OIDCValidationConfig{})
+	proxyController.EXPECT().SendServiceUpdateToCluster(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+	mgr := &Manager{store: mockStore, proxyController: proxyController}
+
+	err := mgr.ReloadAllServicesForAccount(ctx, accountID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "svc-1")
+}
+
 func TestReloadAllServicesForAccount_ContinuesAfterFailedService(t *testing.T) {
 	ctx := context.Background()
 	ctrl := gomock.NewController(t)
@@ -1520,4 +1619,93 @@ func TestReloadAllServicesForAccount_ContinuesAfterFailedService(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "svc-broken")
 	assert.NotContains(t, err.Error(), "svc-healthy")
+}
+
+func TestServiceWrites_IncrementNetworkSerial(t *testing.T) {
+	ctx := context.Background()
+	mgr, testStore, _ := setupL4Test(t, nil)
+
+	created, err := mgr.CreateService(ctx, testAccountID, testUserID, &rpservice.Service{
+		Name: "serial", Domain: "serial.test.netbird.io", Mode: rpservice.ModeHTTP, Enabled: true,
+		Targets: []*rpservice.Target{{
+			AccountID: testAccountID, TargetId: testPeerID,
+			TargetType: rpservice.TargetTypePeer, Protocol: "http", Port: 8080, Enabled: true,
+		}},
+	})
+	require.NoError(t, err)
+	serial := networkSerial(t, testStore, testAccountID)
+	assert.Equal(t, uint64(1), serial, "create should increment the network serial")
+
+	updated := created.Copy()
+	updated.Name = "serial renamed"
+	_, err = mgr.UpdateService(ctx, testAccountID, testUserID, updated)
+	require.NoError(t, err)
+	assert.Equal(t, serial+1, networkSerial(t, testStore, testAccountID), "update should increment the network serial")
+	serial++
+
+	require.NoError(t, mgr.SetStatus(ctx, testAccountID, created.ID, rpservice.StatusActive))
+	require.NoError(t, mgr.SetCertificateIssuedAt(ctx, testAccountID, created.ID, time.Now().UTC().Truncate(time.Second)))
+	assert.Equal(t, serial, networkSerial(t, testStore, testAccountID), "meta-only writes must not increment the network serial")
+}
+
+func TestServiceMetaReports_SkipUnchanged(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+	mockStore := store.NewMockStore(ctrl)
+	issuedAt := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	mockStore.EXPECT().
+		GetServiceByID(gomock.Any(), store.LockingStrengthNone, testAccountID, "svc").
+		DoAndReturn(func(context.Context, store.LockingStrength, string, string) (*rpservice.Service, error) {
+			stored := issuedAt
+			return &rpservice.Service{ID: "svc", AccountID: testAccountID, Meta: rpservice.Meta{Status: string(rpservice.StatusActive), CertificateIssuedAt: &stored}}, nil
+		}).
+		Times(3)
+
+	mgr := &Manager{store: mockStore}
+
+	require.NoError(t, mgr.SetStatus(ctx, testAccountID, "svc", rpservice.StatusActive))
+	require.NoError(t, mgr.SetCertificateIssuedAt(ctx, testAccountID, "svc", issuedAt))
+	require.NoError(t, mgr.SetCertificateIssuedAt(ctx, testAccountID, "svc", time.Time{}))
+}
+
+func TestServiceMetaReports_WriteChanges(t *testing.T) {
+	ctx := context.Background()
+	mgr, testStore, _ := setupL4Test(t, nil)
+
+	created, err := mgr.CreateService(ctx, testAccountID, testUserID, &rpservice.Service{
+		Name: "meta", Domain: "meta.test.netbird.io", Mode: rpservice.ModeHTTP, Enabled: true,
+		Targets: []*rpservice.Target{{
+			AccountID: testAccountID, TargetId: testPeerID,
+			TargetType: rpservice.TargetTypePeer, Protocol: "http", Port: 8080, Enabled: true,
+		}},
+	})
+	require.NoError(t, err)
+
+	stored := func() rpservice.Meta {
+		t.Helper()
+		svc, err := testStore.GetServiceByID(ctx, store.LockingStrengthNone, testAccountID, created.ID)
+		require.NoError(t, err)
+		return svc.Meta
+	}
+
+	require.NoError(t, mgr.SetStatus(ctx, testAccountID, created.ID, rpservice.StatusTunnelNotCreated))
+	assert.Equal(t, string(rpservice.StatusTunnelNotCreated), stored().Status)
+
+	require.NoError(t, mgr.SetCertificateIssuedAt(ctx, testAccountID, created.ID, time.Time{}))
+	legacyStamp := stored().CertificateIssuedAt
+	require.NotNil(t, legacyStamp, "a report without issue time must set a missing timestamp")
+
+	require.NoError(t, mgr.SetCertificateIssuedAt(ctx, testAccountID, created.ID, time.Time{}))
+	assert.True(t, legacyStamp.Equal(*stored().CertificateIssuedAt), "a report without issue time must keep an existing timestamp")
+
+	olderAt := legacyStamp.Add(-time.Hour).Truncate(time.Second)
+	require.NoError(t, mgr.SetCertificateIssuedAt(ctx, testAccountID, created.ID, olderAt))
+	assert.True(t, legacyStamp.Equal(*stored().CertificateIssuedAt), "an older certificate must not move the timestamp back")
+
+	renewedAt := legacyStamp.Add(time.Hour).Truncate(time.Second)
+	require.NoError(t, mgr.SetCertificateIssuedAt(ctx, testAccountID, created.ID, renewedAt))
+	assert.True(t, renewedAt.Equal(*stored().CertificateIssuedAt), "a renewed certificate must move the timestamp")
+	svc, err := testStore.GetServiceByID(ctx, store.LockingStrengthNone, testAccountID, created.ID)
+	require.NoError(t, err)
+	assert.Len(t, svc.Targets, 1, "a metadata write must keep the targets")
 }
