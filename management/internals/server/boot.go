@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"net/http"
 	"net/netip"
 	"os"
@@ -128,21 +127,24 @@ func (s *BaseServer) Store() store.Store {
 // this way we don't need to spread defensive checks throughout the codebase
 func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 	return Create(s, func() *networkmapdb.NetworkMapDBStoreImpl {
-		// The configured engine may be empty; the connection holds the engine it resolved and opened.
-		engine := s.DBConn().Engine()
+		nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+			WithKind(s.DBConn().Engine()).
+			WithSqliteDataDir(s.Config.Datadir).
+			WithPostgresDSNFromEnv().
+			Finish()
+		if err != nil {
+			log.Fatalf("failed to create network map store config: %v", err)
+		}
+
 		store, err := networkmapdbfactory.NewNetworkMapDBStore(
 			context.Background(),
-			engine,
-			s.Config.Datadir,
+			nmapStoreConfig,
 			s.IntegratedValidator(),
 			s.SettingsManager(),
 			s.NetworkMapReplicaPool(),
 			s.Metrics().GetMeter(),
 		)
-		if errors.Is(err, networkmapdbfactory.ErrNotSupportedStoreEngine) {
-			log.Warnf("network map store does not support the %s store engine, network maps are computed from the full account", engine)
-			return nil
-		}
+
 		if err != nil {
 			log.Fatalf("failed to create network map store: %v", err)
 		}
