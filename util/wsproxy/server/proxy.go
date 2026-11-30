@@ -88,12 +88,13 @@ func (ph *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	log.Debugf("WebSocket proxy established: %s -> gRPC handler", r.RemoteAddr)
 
-	(&http2.Server{ //nolint:staticcheck
+	//nolint:staticcheck // deprecated API, to be replaced in a follow-up PR
+	(&http2.Server{
 		// TODO (dmitri) we should limit the number of concurrent streams per connection (peer)
 		// and idle timeouts
 		// MaxConcurrentStreams: 20,
 		// IdleTimeout: 10 * time.Second,
-	}).ServeConn(serverConn, &http2.ServeConnOpts{ //nolint:staticcheck
+	}).ServeConn(serverConn, &http2.ServeConnOpts{
 		Context:    ctx,
 		Handler:    ph.handler,
 		BaseConfig: &http.Server{
