@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
@@ -18,6 +19,8 @@ import (
 	"github.com/netbirdio/netbird/shared/management/http/util"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
+
+const minNameSearchLength = 4
 
 type Handler struct {
 	accountManager account.Manager
@@ -204,8 +207,13 @@ func filtersFromQuery(v url.Values) (store.UserFilters, error) {
 		roles = append(roles, role)
 	}
 
+	name := strings.TrimSpace(v.Get("name"))
+	if name != "" && utf8.RuneCountInString(name) < minNameSearchLength {
+		return store.UserFilters{}, fmt.Errorf("name must have at least %d characters", minNameSearchLength)
+	}
+
 	return store.UserFilters{
-		Name:            strings.TrimSpace(v.Get("name")),
+		Name:            name,
 		Email:           strings.TrimSpace(v.Get("email")),
 		ServiceUser:     serviceUser,
 		PendingApproval: pendingApproval,

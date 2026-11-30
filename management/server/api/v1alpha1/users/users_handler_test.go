@@ -133,21 +133,7 @@ func TestGetUsers(t *testing.T) {
 				return infos, totalUsers, nil
 			}
 
-			recorder := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodGet, tc.requestPath, nil)
-			req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
-				UserId:    existingUserID,
-				Domain:    testDomain,
-				AccountId: existingAccountID,
-			})
-
-			v1validator, err := apiv1alpha1.CreateV1ApiValidatingMiddleware()
-			require.NoError(t, err)
-			router := mux.NewRouter()
-			router.Use(v1validator.Handler)
-
-			router = userHandler.WithEndpointsForRouter(router)
-			router.ServeHTTP(recorder, req)
+			recorder := serveUsersRequest(t, userHandler, tc.requestPath)
 
 			res := recorder.Result()
 			defer res.Body.Close()
@@ -186,6 +172,8 @@ func TestGetUsersRejectsInvalidQuery(t *testing.T) {
 		"/users?role=nosuchrole",
 		// shorter names match too many users by chance
 		"/users?name=Lee",
+		// the spec checks the length before the spaces are trimmed
+		"/users?name=%20Lee%20",
 		// name is not sortable, as names are encrypted at rest
 		"/users?sort_by=name",
 		"/users?sort_by=role,sideways",
@@ -199,20 +187,7 @@ func TestGetUsersRejectsInvalidQuery(t *testing.T) {
 				return nil, 0, nil
 			}
 
-			recorder := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodGet, requestPath, nil)
-			req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
-				UserId:    existingUserID,
-				Domain:    testDomain,
-				AccountId: existingAccountID,
-			})
-
-			v1validator, err := apiv1alpha1.CreateV1ApiValidatingMiddleware()
-			require.NoError(t, err)
-			router := mux.NewRouter()
-			router.Use(v1validator.Handler)
-			router = userHandler.WithEndpointsForRouter(router)
-			router.ServeHTTP(recorder, req)
+			recorder := serveUsersRequest(t, userHandler, requestPath)
 
 			assert.Equal(t, http.StatusUnprocessableEntity, recorder.Code, "status code for %s, body: %s", requestPath, recorder.Body.String())
 			assert.False(t, called, "the manager must not be called for %s", requestPath)

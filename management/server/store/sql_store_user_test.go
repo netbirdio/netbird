@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	idpmigration "github.com/netbirdio/netbird/management/server/idp/migration"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/management/server/util"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -665,6 +666,42 @@ func TestSqlStore_FillUserEmailAndName(t *testing.T) {
 	assert.Equal(t, 1, search(UserFilters{Email: "alice@example.com"}), "the filled email should be searchable")
 	assert.Equal(t, 1, search(UserFilters{Name: "alice"}), "the filled name should be searchable")
 	assert.Zero(t, search(UserFilters{Name: "bob"}), "a name that wasn't filled should not be searchable")
+}
+
+func TestSqlStore_UpdateUserInfo(t *testing.T) {
+	store, cleanup, err := NewTestStoreFromSQL(context.Background(), "../testdata/extended-store.sql", t.TempDir())
+	t.Cleanup(cleanup)
+	require.NoError(t, err)
+
+	key, err := crypt.GenerateKey()
+	require.NoError(t, err)
+	fieldEncrypt, err := crypt.NewFieldEncrypt(key)
+	require.NoError(t, err)
+	store.SetFieldEncrypt(fieldEncrypt)
+	sqlStore := store.(*SqlStore)
+
+	// The IdP migration tool checks these columns before it writes user info.
+	assert.Empty(t, sqlStore.CheckSchema(idpmigration.RequiredSchema), "a migrated store should have every column the IdP migration needs")
+
+	ctx := context.Background()
+	accountID := "bf1c8084-ba50-4ce7-9439-34653001fc3b"
+	userID := "f4f6d672-63fb-11ec-90d6-0242ac120003"
+	search := func(filters UserFilters) int {
+		_, count, err := store.GetAccountUsersPaginated(ctx, LockingStrengthNone, accountID, PaginationState{Page: 1, PageSize: 10}, filters, UserSorting{})
+		require.NoError(t, err)
+		return count
+	}
+
+	require.NoError(t, sqlStore.UpdateUserInfo(ctx, userID, "alice@example.com", "Alice Smith"))
+	assert.Equal(t, 1, search(UserFilters{Email: "alice@example.com"}), "the updated email should be searchable")
+	assert.Equal(t, 1, search(UserFilters{Name: "smith"}), "the updated name should be searchable")
+
+	// The update replaces the stored values, so the old ones must stop matching.
+	require.NoError(t, sqlStore.UpdateUserInfo(ctx, userID, "bob@example.com", "Bob Jones"))
+	assert.Equal(t, 1, search(UserFilters{Email: "bob@example.com"}), "the new email should be searchable")
+	assert.Equal(t, 1, search(UserFilters{Name: "jones"}), "the new name should be searchable")
+	assert.Zero(t, search(UserFilters{Email: "alice@example.com"}), "the old email should no longer be searchable")
+	assert.Zero(t, search(UserFilters{Name: "smith"}), "the old name should no longer be searchable")
 }
 
 func TestSqlStore_GetUsersMissingEmailOrName(t *testing.T) {

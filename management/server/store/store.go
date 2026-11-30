@@ -1016,7 +1016,7 @@ func openDBWithRetry(dsn string, maxRetries int) (*gorm.DB, error) {
 	var err error
 
 	for i := range maxRetries {
-		gormDB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Info)})
+		gormDB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{})
 		if err == nil {
 			return gormDB, nil
 		}
