@@ -207,9 +207,15 @@ func (p pqHandshaker) SignalOfferInFlight(remoteKey string) bool {
 
 // AnswerPayload processes a received KEM offer (nil when absent) and returns the KEM
 // answer to attach to the outgoing signalling answer, plus the data-path port to announce
-// (0 when on DefaultPort). An empty offer is treated as a capability signal.
-func (p pqHandshaker) AnswerPayload(remoteKey string, recvOffer []byte) ([]byte, uint16) {
+// (0 when on DefaultPort). An empty offer from a peer announcing no PQ port is treated as
+// a capability signal.
+func (p pqHandshaker) AnswerPayload(remoteKey string, recvOffer []byte, remotePort uint16) ([]byte, uint16) {
 	if len(recvOffer) == 0 {
+		if remotePort != 0 {
+			// A peer announcing a PQ port runs the KEM. Signal messages can be reflected
+			// back to their sender, so a KEM-less one is not proof of a downgrade.
+			return nil, p.announcedPort()
+		}
 		// Capability signal (responder side): the KEM offer flows initiator->responder,
 		// so if we are the responder for this peer (it is the KEM initiator by role) an
 		// empty offer means it does not run the KEM. If we are the initiator, an empty
@@ -228,9 +234,13 @@ func (p pqHandshaker) AnswerPayload(remoteKey string, recvOffer []byte) ([]byte,
 }
 
 // OnAnswer feeds a received KEM answer (nil when absent) into the exchange. An empty
-// answer to our offer is treated as a capability signal on the initiator side.
-func (p pqHandshaker) OnAnswer(remoteKey string, recvAnswer []byte) {
+// answer to our offer from a peer announcing no PQ port is treated as a capability signal
+// on the initiator side.
+func (p pqHandshaker) OnAnswer(remoteKey string, recvAnswer []byte, remotePort uint16) {
 	if len(recvAnswer) == 0 {
+		if remotePort != 0 {
+			return
+		}
 		// Capability signal (initiator side): an empty answer to our KEM offer means the
 		// peer does not run the KEM, so mark it non-capable to stop offering (no
 		// failure/recovery storm). Answering an offer that carried no KEM, an empty answer

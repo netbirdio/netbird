@@ -289,9 +289,9 @@ func pqSignalBootstrap(t *testing.T, hI, hR pqHandshaker) {
 	t.Helper()
 	offer, _ := hI.OfferPayload(pqTestPeerKey)
 	require.NotEmpty(t, offer, "the initiator must offer the KEM")
-	answer, _ := hR.AnswerPayload(pqInitiatorKey, offer)
+	answer, _ := hR.AnswerPayload(pqInitiatorKey, offer, hI.announcedPort())
 	require.NotEmpty(t, answer, "the responder must answer the KEM")
-	hI.OnAnswer(pqTestPeerKey, answer)
+	hI.OnAnswer(pqTestPeerKey, answer, hR.announcedPort())
 	_, okI := hI.PSK(pqTestPeerKey)
 	_, okR := hR.PSK(pqInitiatorKey)
 	require.True(t, okI && okR, "precondition: both sides hold a PQ PSK")
@@ -308,7 +308,7 @@ func TestPQHandshaker_InitiatorDowngrade(t *testing.T) {
 	require.NoError(t, status.MarkPeerQuantumResistant(pqInitiatorKey))
 	hR.status = status
 
-	hR.AnswerPayload(pqInitiatorKey, nil)
+	hR.AnswerPayload(pqInitiatorKey, nil, 0)
 
 	_, ok := hR.PSK(pqInitiatorKey)
 	assert.False(t, ok, "a KEM-less offer from an established initiator must drop the PQ PSK")
@@ -328,13 +328,48 @@ func TestPQHandshaker_ResponderDowngrade(t *testing.T) {
 
 	offer, _ := hI.OfferPayload(pqTestPeerKey)
 	require.NotEmpty(t, offer, "an established initiator still offers on a new signalling round")
-	hI.OnAnswer(pqTestPeerKey, nil)
+	hI.OnAnswer(pqTestPeerKey, nil, 0)
 
 	_, ok := hI.PSK(pqTestPeerKey)
 	assert.False(t, ok, "a KEM-less answer to our KEM offer must drop the PQ PSK")
 	st, err := status.GetPeer(pqTestPeerKey)
 	require.NoError(t, err)
 	assert.False(t, st.RosenpassEnabled, "a downgraded peer must not be reported quantum resistant")
+}
+
+// TestPQHandshaker_ReflectedOfferKeepsPSK: a Signal attacker bounces the responder's own
+// KEM-less offer back to it as if the initiator sent it. The NaCl box key is the same in
+// both directions, so it decrypts fine, and it carries the responder's own non-zero PQ
+// port. A peer that announces a PQ port runs the KEM, so this must not downgrade.
+func TestPQHandshaker_ReflectedOfferKeepsPSK(t *testing.T) {
+	hI, hR := newPQHandshakerPair(t)
+	pqSignalBootstrap(t, hI, hR)
+	ownPort := hR.announcedPort()
+	require.NotZero(t, ownPort, "precondition: a peer running ML-KEM announces its PQ port")
+
+	// The handshaker registers the announced endpoint, then builds the answer.
+	hR.SetRemoteAddr(pqInitiatorKey, netip.AddrPortFrom(pqTestOverlay, ownPort))
+	hR.AnswerPayload(pqInitiatorKey, nil, ownPort)
+
+	_, ok := hR.PSK(pqInitiatorKey)
+	assert.True(t, ok, "a KEM-less offer announcing a PQ port must not drop the PQ PSK")
+}
+
+// TestPQHandshaker_ReflectedAnswerKeepsPSK: with the initiator's KEM offer in flight, an
+// attacker delivers a KEM-less answer that still announces a PQ port, either the
+// initiator's own reflected answer or the responder's answer to a reflected offer. It must
+// not mark a peer that runs the KEM non-capable.
+func TestPQHandshaker_ReflectedAnswerKeepsPSK(t *testing.T) {
+	hI, hR := newPQHandshakerPair(t)
+	pqSignalBootstrap(t, hI, hR)
+	offer, _ := hI.OfferPayload(pqTestPeerKey)
+	require.NotEmpty(t, offer, "precondition: a KEM offer is in flight")
+
+	hI.SetRemoteAddr(pqTestPeerKey, netip.AddrPortFrom(pqTestOverlay, hI.announcedPort()))
+	hI.OnAnswer(pqTestPeerKey, nil, hI.announcedPort())
+
+	_, ok := hI.PSK(pqTestPeerKey)
+	assert.True(t, ok, "a KEM-less answer announcing a PQ port must not drop the PQ PSK")
 }
 
 // TestPQHandshaker_NonCapablePeerUpgrades: the responder ran without ML-KEM, so the
@@ -345,10 +380,10 @@ func TestPQHandshaker_NonCapablePeerUpgrades(t *testing.T) {
 
 	offer, _ := hI.OfferPayload(pqTestPeerKey)
 	require.NotEmpty(t, offer)
-	hI.OnAnswer(pqTestPeerKey, nil)
+	hI.OnAnswer(pqTestPeerKey, nil, 0)
 	require.False(t, hI.ShouldSendBootstrapOffer(pqTestPeerKey), "precondition: marked non-capable")
 
-	_, port := hR.AnswerPayload(pqInitiatorKey, nil)
+	_, port := hR.AnswerPayload(pqInitiatorKey, nil, 0)
 	require.NotZero(t, port, "a peer running ML-KEM must announce its PQ port")
 	hI.SetRemoteAddr(pqTestPeerKey, netip.AddrPortFrom(pqTestOverlay, port))
 
@@ -364,10 +399,10 @@ func TestPQHandshaker_EmptyAnswerWithoutOfferKeepsHint(t *testing.T) {
 
 	offer, _ := hI.OfferPayload(pqTestPeerKey)
 	require.NotEmpty(t, offer)
-	hI.OnAnswer(pqTestPeerKey, nil)
+	hI.OnAnswer(pqTestPeerKey, nil, 0)
 
 	hI.SetRemoteAddr(pqTestPeerKey, netip.AddrPortFrom(pqTestOverlay, 1))
-	hI.OnAnswer(pqTestPeerKey, nil)
+	hI.OnAnswer(pqTestPeerKey, nil, 0)
 
 	assert.True(t, hI.ShouldSendBootstrapOffer(pqTestPeerKey), "an empty answer with no KEM offer in flight must not mark the peer non-capable")
 }

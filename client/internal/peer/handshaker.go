@@ -190,7 +190,7 @@ func (h *Handshaker) handleRemoteAnswer(remoteOfferAnswer OfferAnswer) {
 	// endpoint config pulls the real PSK for the first handshake instead of racing ahead
 	// of the KEM exchange.
 	if h.config.PQ != nil {
-		h.config.PQ.OnAnswer(h.config.Key, remoteOfferAnswer.MlkemPayload)
+		h.config.PQ.OnAnswer(h.config.Key, remoteOfferAnswer.MlkemPayload, remoteOfferAnswer.MlkemPort)
 	}
 	h.notifyListeners(&remoteOfferAnswer)
 }
@@ -328,10 +328,11 @@ func (h *Handshaker) sendAnswer(remoteOffer *OfferAnswer) error {
 	answer := h.buildOfferAnswer()
 	if h.config.PQ != nil {
 		var recvOffer []byte
+		var remotePort uint16
 		if remoteOffer != nil {
-			recvOffer = remoteOffer.MlkemPayload
+			recvOffer, remotePort = remoteOffer.MlkemPayload, remoteOffer.MlkemPort
 		}
-		answer.MlkemPayload, answer.MlkemPort = h.config.PQ.AnswerPayload(h.config.Key, recvOffer)
+		answer.MlkemPayload, answer.MlkemPort = h.config.PQ.AnswerPayload(h.config.Key, recvOffer, remotePort)
 	}
 	h.log.Debugf("sending answer with serial: %s, relay server: %s, relay IP: %s", answer.SessionIDString(), answer.RelaySrvAddress, answer.RelaySrvIP)
 
