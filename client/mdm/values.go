@@ -101,15 +101,24 @@ func dropUnusableValues(values map[string]any) map[string]any {
 	}
 	for _, key := range drop {
 		log.Warnf("MDM %s has an unusable value; ignoring the key, the user keeps control of it", key)
-		log.Debugf("MDM %s unusable value: %v", key, values[key])
+		log.Debugf("MDM %s unusable value: %v", key, loggableValue(key, values[key]))
 		delete(kept, key)
 	}
 	for _, key := range restrict {
 		log.Warnf("MDM %s has an unreadable value; enforcing the restrictive value %t", key, securityBoolFallbacks[key])
-		log.Debugf("MDM %s unreadable value: %v", key, values[key])
+		log.Debugf("MDM %s unreadable value: %v", key, loggableValue(key, values[key]))
 		kept[key] = securityBoolFallbacks[key]
 	}
 	return kept
+}
+
+// loggableValue redacts the values of SecretKeys, so a secret key that later
+// gains a value check cannot reach the debug log.
+func loggableValue(key string, v any) any {
+	if _, secret := SecretKeys[key]; secret {
+		return "********** (secret)"
+	}
+	return v
 }
 
 func intIn(lo, hi int64) func(*Policy, string) bool {

@@ -1,8 +1,11 @@
 package mdm
 
 import (
+	"bytes"
 	"runtime"
 	"testing"
+
+	log "github.com/sirupsen/logrus"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -165,3 +168,26 @@ func TestBoolKeysAreNotTuningKeys(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestUnusableSecretValueIsRedactedInLog(t *testing.T) {
+	// No secret key has a value check today; register one so the drop path
+	// sees a secret, as it would if a check were added later.
+	valueChecks[KeyPreSharedKey] = func(*Policy, string) bool { return false }
+	t.Cleanup(func() { delete(valueChecks, KeyPreSharedKey) })
+
+	var buf bytes.Buffer
+	prevOut, prevLevel := log.StandardLogger().Out, log.GetLevel()
+	log.SetOutput(&buf)
+	log.SetLevel(log.DebugLevel)
+	t.Cleanup(func() {
+		log.SetOutput(prevOut)
+		log.SetLevel(prevLevel)
+	})
+
+	const psk = "c2VjcmV0LXByZS1zaGFyZWQta2V5LXZhbHVlLTAwMDAwMDA="
+	kept := dropUnusableValues(map[string]any{KeyPreSharedKey: psk})
+
+	assert.NotContains(t, kept, KeyPreSharedKey, "the unusable secret should be dropped")
+	assert.Contains(t, buf.String(), "MDM "+KeyPreSharedKey+" unusable value", "the drop should be logged")
+	assert.NotContains(t, buf.String(), psk, "the secret value must not reach the log")
+}
