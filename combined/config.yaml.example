@@ -27,9 +27,6 @@ server:
   # Metrics endpoint port
   metricsPort: 9090
 
-  # Healthcheck endpoint address
-  healthcheckAddress: ":9000"
-
   # Logging configuration
   logLevel: "info"    # Default log level for all components: panic, fatal, error, warn, info, debug, trace
   logFile: "console"  # "console" or path to log file
