@@ -66,6 +66,19 @@ func (c *Conn) Write(ctx context.Context, b []byte) (int, error) {
 	return 0, c.remoteCloseErrHandling(err)
 }
 
+// WriteBatch sends every payload as its own datagram.
+func (c *Conn) WriteBatch(ctx context.Context, bufs [][]byte) (int, error) {
+	total := 0
+	for _, b := range bufs {
+		n, err := c.Write(ctx, b)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
 func (c *Conn) RemoteAddr() net.Addr {
 	return c.session.RemoteAddr()
 }
@@ -78,6 +91,11 @@ func (c *Conn) Protocol() string {
 // MaxMessageSize returns the largest message a single Write carries.
 func (c *Conn) MaxMessageSize() int {
 	return nbRelay.QUICMaxDatagramSize
+}
+
+// BatchSize returns how many messages a single WriteBatch should carry at most.
+func (c *Conn) BatchSize() int {
+	return 1
 }
 
 func (c *Conn) Close() error {

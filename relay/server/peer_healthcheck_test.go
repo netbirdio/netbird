@@ -23,6 +23,10 @@ func (c *failingWriteConn) Write(context.Context, []byte) (int, error) {
 	return 0, errWriteFailed
 }
 
+func (c *failingWriteConn) WriteBatch(ctx context.Context, bufs [][]byte) (int, error) {
+	return writeEach(ctx, c.Write, bufs)
+}
+
 func TestPeer_HealthcheckWriteErrorClosesConnection(t *testing.T) {
 	relay := newTestRelay(t, &allow.Auth{})
 	conn := &failingWriteConn{scriptedConn: newScriptedConn()}

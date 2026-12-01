@@ -357,11 +357,14 @@ func (p *Peer) dropOldestQueued() {
 func (p *Peer) sendLoop(ctx context.Context) {
 	defer p.drainSendQueue()
 
+	batchSize := max(p.conn.BatchSize(), 1)
+	queued := make([]*[]byte, 0, batchSize)
+	bufs := make([][]byte, 0, batchSize)
 	for {
 		select {
 		case bufPtr := <-p.sendQueue:
-			n, err := p.Write(ctx, *bufPtr)
-			msgBufPool.Put(bufPtr)
+			queued = p.takeQueued(append(queued[:0], bufPtr), batchSize)
+			n, err := p.writeBatch(ctx, queued, bufs)
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
@@ -375,6 +378,36 @@ func (p *Peer) sendLoop(ctx context.Context) {
 			return
 		}
 	}
+}
+
+func (p *Peer) takeQueued(queued []*[]byte, limit int) []*[]byte {
+	for len(queued) < limit {
+		select {
+		case bufPtr := <-p.sendQueue:
+			queued = append(queued, bufPtr)
+		default:
+			return queued
+		}
+	}
+	return queued
+}
+
+func (p *Peer) writeBatch(ctx context.Context, queued []*[]byte, bufs [][]byte) (int, error) {
+	bufs = bufs[:0]
+	for _, bufPtr := range queued {
+		bufs = append(bufs, *bufPtr)
+	}
+
+	p.connMu.RLock()
+	n, err := p.conn.WriteBatch(ctx, bufs)
+	p.connMu.RUnlock()
+
+	for _, bufPtr := range queued {
+		msgBufPool.Put(bufPtr)
+	}
+	clear(queued)
+	clear(bufs)
+	return n, err
 }
 
 func (p *Peer) drainSendQueue() {

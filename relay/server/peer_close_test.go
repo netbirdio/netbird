@@ -39,6 +39,10 @@ func (c *stalledWriteConn) Write(ctx context.Context, b []byte) (int, error) {
 	return 0, net.ErrClosed
 }
 
+func (c *stalledWriteConn) WriteBatch(ctx context.Context, bufs [][]byte) (int, error) {
+	return writeEach(ctx, c.Write, bufs)
+}
+
 func TestPeer_CloseDoesNotWaitForStalledWrite(t *testing.T) {
 	relay := newTestRelay(t, &allow.Auth{})
 	conn := newStalledWriteConn()
