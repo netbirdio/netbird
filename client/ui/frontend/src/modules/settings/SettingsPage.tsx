@@ -86,6 +86,8 @@ export const SettingsPage = () => {
         return (Object.keys(visibility) as Tab[]).filter((t) => visibility[t]);
     }, [features.disableUpdateSettings, features.disableProfiles, mdm]);
 
+    const visibleTabSet = useMemo<ReadonlySet<string>>(() => new Set(visibleTabs), [visibleTabs]);
+
     const defaultTab = visibleTabs[0];
     // The window carries its tab in the URL, so the first render opens on the
     // requested one rather than on the default and then correcting itself.
@@ -117,7 +119,7 @@ export const SettingsPage = () => {
             )}
             <main className={"flex min-h-0 flex-1"}>
                 <VerticalTabs value={active} onValueChange={setActive}>
-                    <SettingsNavigation />
+                    <SettingsNavigation visibleTabs={visibleTabSet} />
                     <AppRightPanel>
                         <AutostartSettingsProvider>
                             <WithSettings enabled={CONFIG_TABS.has(active as Tab)}>
