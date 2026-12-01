@@ -323,6 +323,10 @@ func TestEngine_MultiplePeers(t *testing.T) {
 			err = engine.Start(nil, nil)
 			if err != nil {
 				t.Errorf("unable to start engine for peer %d with error %v", j, err)
+				// A failed Start tears down its own state but not the Management client.
+				if errClose := engine.mgmClient.Close(); errClose != nil {
+					t.Logf("close management client of peer %d: %v", j, errClose)
+				}
 				wg.Done()
 				return
 			}
