@@ -22,3 +22,12 @@ type Packet struct {
 	Conn    net.Conn
 	Payload []byte
 }
+
+// WriterOf returns the batch writer of conn, or nil when conn has none.
+func WriterOf(conn net.Conn) Writer {
+	batchConn, ok := conn.(Conn)
+	if !ok {
+		return nil
+	}
+	return batchConn.BatchWriter()
+}

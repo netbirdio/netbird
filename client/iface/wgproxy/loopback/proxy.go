@@ -276,11 +276,9 @@ func (p *Proxy) routePacket(rb *readBatch, msg *ipv4.Message) error {
 	}
 
 	payload := msg.Buffers[0][:msg.N]
-	if batchConn, ok := conn.(batch.Conn); ok {
-		if writer := batchConn.BatchWriter(); writer != nil {
-			rb.add(writer, conn, payload)
-			return nil
-		}
+	if writer := batch.WriterOf(conn); writer != nil {
+		rb.add(writer, conn, payload)
+		return nil
 	}
 
 	if _, err := conn.Write(payload); err != nil {

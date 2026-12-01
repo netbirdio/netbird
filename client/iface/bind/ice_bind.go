@@ -395,7 +395,7 @@ func (c *ICEBind) receiveRelayed(buffs [][]byte, sizes []int, eps []wgbackend.En
 }
 
 func (b *ICEBind) sendRelayed(conn net.Conn, bufs [][]byte) error {
-	writer := relayBatchWriter(conn)
+	writer := batch.WriterOf(conn)
 	if writer == nil || len(bufs) < 2 {
 		for _, buf := range bufs {
 			if _, err := conn.Write(buf); err != nil {
@@ -459,12 +459,4 @@ func isTransportPkg(buffers [][]byte, n int) bool {
 
 	msgType := binary.LittleEndian.Uint32(buffers[0][:4])
 	return msgType == wgMsgTypeTransport && n > wgMinMsgSize
-}
-
-func relayBatchWriter(conn net.Conn) batch.Writer {
-	batchConn, ok := conn.(batch.Conn)
-	if !ok {
-		return nil
-	}
-	return batchConn.BatchWriter()
 }
