@@ -20,6 +20,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
 	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	nbnet "github.com/netbirdio/netbird/client/net"
+	"github.com/netbirdio/netbird/shared/relay/batch"
 )
 
 const (
@@ -56,6 +57,7 @@ type ICEBind struct {
 
 	endpoints   map[netip.Addr]net.Conn
 	endpointsMu sync.Mutex
+	pktsPool    sync.Pool
 	recvChan    chan recvMessage
 	// Close() (i.e. BindUpdate()) closes closedChan to release receiveRelayed,
 	// and the following Open() installs a fresh one. closedChanMu guards both
@@ -85,6 +87,12 @@ func NewICEBind(transportNet transport.Net, address wgaddr.Address, mtu uint16) 
 		closedChan:       make(chan struct{}),
 		closed:           true,
 		activityRecorder: NewActivityRecorder(),
+		pktsPool: sync.Pool{
+			New: func() any {
+				pkts := make([]batch.Packet, 0, wgbackend.IdealBatchSize)
+				return &pkts
+			},
+		},
 	}
 
 	rc := receiverCreator{
@@ -198,13 +206,7 @@ func (b *ICEBind) Send(bufs [][]byte, ep wgbackend.Endpoint) error {
 	if !ok {
 		return b.StdNetBind.Send(bufs, ep)
 	}
-
-	for _, buf := range bufs {
-		if _, err := conn.Write(buf); err != nil {
-			return err
-		}
-	}
-	return nil
+	return b.sendRelayed(conn, bufs)
 }
 
 func (s *ICEBind) createReceiverFn(pc wgbackend.BatchReader, conn *net.UDPConn, rxOffload bool, msgsPool *sync.Pool) wgbackend.ReceiveFunc {
@@ -392,6 +394,29 @@ func (c *ICEBind) receiveRelayed(buffs [][]byte, sizes []int, eps []wgbackend.En
 	}
 }
 
+func (b *ICEBind) sendRelayed(conn net.Conn, bufs [][]byte) error {
+	writer := relayBatchWriter(conn)
+	if writer == nil || len(bufs) < 2 {
+		for _, buf := range bufs {
+			if _, err := conn.Write(buf); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	pktsPtr := b.pktsPool.Get().(*[]batch.Packet)
+	pkts := (*pktsPtr)[:0]
+	for _, buf := range bufs {
+		pkts = append(pkts, batch.Packet{Conn: conn, Payload: buf})
+	}
+	err := writer.WritePackets(pkts)
+	clear(pkts)
+	*pktsPtr = pkts[:0]
+	b.pktsPool.Put(pktsPtr)
+	return err
+}
+
 func getMessages(msgsPool *sync.Pool) *[]ipv6.Message {
 	return msgsPool.Get().(*[]ipv6.Message)
 }
@@ -434,4 +459,12 @@ func isTransportPkg(buffers [][]byte, n int) bool {
 
 	msgType := binary.LittleEndian.Uint32(buffers[0][:4])
 	return msgType == wgMsgTypeTransport && n > wgMinMsgSize
+}
+
+func relayBatchWriter(conn net.Conn) batch.Writer {
+	batchConn, ok := conn.(batch.Conn)
+	if !ok {
+		return nil
+	}
+	return batchConn.BatchWriter()
 }
