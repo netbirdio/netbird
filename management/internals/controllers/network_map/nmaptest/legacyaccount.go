@@ -447,6 +447,7 @@ func accountServices(services []*nmdata.Service) []*service.Service {
 				continue
 			}
 			target := &service.Target{
+				ID:         t.ID,
 				Enabled:    t.Enabled,
 				Port:       t.Port,
 				Protocol:   t.Protocol,
