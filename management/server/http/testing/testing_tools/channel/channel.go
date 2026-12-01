@@ -118,6 +118,10 @@ func buildTestAPI(t testing_tools.TB, sqlFile string, peersUpdateManager network
 	if err != nil {
 		t.Fatalf("Failed to create networkmap db store: %v", err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		_ = nmapDbStore.Store.Close()
+	})
 
 	networkMapController := controller.NewController(ctx, store, metrics, peersUpdateManager, requestBuffer, server.MockIntegratedValidator{}, settingsManager, "", ephemeral_manager.NewEphemeralManager(store, peersManager), &config.Config{}, nmapDbStore)
 	am, err := server.BuildManager(ctx, nil, store, networkMapController, jobManager, nil, "", &activity.InMemoryEventStore{}, geoMock, false, validatorMock, metrics, settingsManager, permissionsManager, false, cacheStore, peerLiveness)

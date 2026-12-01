@@ -159,6 +159,7 @@ func startManagement(t *testing.T, configure ...func(*config.Config)) (*grpc.Ser
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, testStore, metrics, updateManager, requestBuffer, mgmt.MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeral_manager.NewEphemeralManager(testStore, peersManger), config, nmapDbStore)
 	accountManager, err := mgmt.BuildManager(context.Background(), config, testStore, networkMapController, jobManager, nil, "", eventStore, nil, false, ia, metrics, settingsMockManager, permissionsManagerMock, false, cacheStore, peerLiveness)
