@@ -49,5 +49,6 @@ func init() {
 
 	upCmd.PersistentFlags().BoolVar(&forceRelay, forceRelayFlag, false,
 		"Force relay. If enabled, the client never tries a direct connection and always connects to peers through a relay.\n"+
-			"NB_FORCE_RELAY in the daemon environment overrides it.")
+			"The value is saved in the profile configuration, whether set by this flag or by NB_FORCE_RELAY in the CLI environment.\n"+
+			"NB_FORCE_RELAY in the daemon environment overrides the saved value.")
 }
