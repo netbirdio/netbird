@@ -231,14 +231,22 @@ func (s *Server) echoRegistrationProbe(p *peer.Peer) {
 	if err != nil {
 		return
 	}
+	_ = s.echoProbe(p, msg)
+}
+
+// echoProbe writes msg back to p if it is from and to p, and drops it otherwise.
+// It returns an error only when the echo could not be written.
+func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
 	if msg.GetKey() != p.Id || msg.GetRemoteKey() != p.Id {
 		log.Tracef("dropping a stream message from peer [%s] that is not a probe", p.Id)
-		return
+		return nil
 	}
 	s.metrics.ProbeMessages.Add(p.Stream.Context(), 1, metric.WithAttributes(attribute.String(labelRoute, labelRouteStream)))
 	if err := p.Send(msg); err != nil {
-		log.Tracef("failed to echo the registration probe to peer [%s]: %v", p.Id, err)
+		log.Tracef("failed to echo a probe to peer [%s]: %v", p.Id, err)
+		return err
 	}
+	return nil
 }
 
 func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, cancel context.CancelFunc) (*peer.Peer, error) {
