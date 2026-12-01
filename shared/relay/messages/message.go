@@ -450,12 +450,15 @@ func MarshalCloseMsg() []byte {
 // destination peer hashed ID.
 func MarshalTransportMsg(version ProtocolVersion, peerID PeerID, payload []byte) ([]byte, error) {
 	// todo validate size
-	msg := make([]byte, headerTotalSizeTransport+len(payload))
-	msg[0] = byte(version)
-	msg[1] = byte(MsgTypeTransport)
-	copy(msg[sizeOfProtoHeader:], peerID[:])
-	copy(msg[sizeOfProtoHeader+peerIDSize:], payload)
-	return msg, nil
+	msg := make([]byte, 0, headerTotalSizeTransport+len(payload))
+	return AppendTransportMsg(msg, version, peerID, payload), nil
+}
+
+// AppendTransportMsg appends a transport message to dst and returns the extended slice.
+func AppendTransportMsg(dst []byte, version ProtocolVersion, peerID PeerID, payload []byte) []byte {
+	dst = append(dst, byte(version), byte(MsgTypeTransport))
+	dst = append(dst, peerID[:]...)
+	return append(dst, payload...)
 }
 
 // UnmarshalTransportMsg extracts the peerID and the payload from the transport message.

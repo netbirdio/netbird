@@ -505,3 +505,21 @@ func TestEncoder_ClientFramesCarrySelectedVersion(t *testing.T) {
 		assert.NoErrorf(t, ValidateConnectionVersion(msg, 2), "%s must carry the selected version", name)
 	}
 }
+
+func TestAppendTransportMsgKeepsExistingBytes(t *testing.T) {
+	peerID := HashID("dst")
+	payload := []byte("payload")
+	prefix := []byte("kept")
+
+	got := AppendTransportMsg(append([]byte(nil), prefix...), CurrentProtocolVersion, peerID, payload)
+	require.Greater(t, len(got), len(prefix), "the message must be appended")
+	assert.Equal(t, prefix, got[:len(prefix)], "the bytes already in dst must be kept")
+
+	msg := got[len(prefix):]
+	assert.Equal(t, byte(CurrentProtocolVersion), msg[0], "the header must carry the version")
+	assert.Equal(t, byte(MsgTypeTransport), msg[1], "the header must carry the transport type")
+	gotID, gotPayload, err := UnmarshalTransportMsg(msg)
+	require.NoError(t, err)
+	assert.Equal(t, peerID, *gotID, "the destination must be preserved")
+	assert.Equal(t, payload, gotPayload, "the payload must be preserved")
+}
