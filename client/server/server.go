@@ -871,14 +871,16 @@ func (s *Server) startSSOLogin(ctx context.Context, msg *proto.LoginRequest, con
 		return nil, err
 	}
 
-	s.replaceOAuthFlow(oauthAuthFlow{
+	if err := s.replaceOAuthFlow(oauthAuthFlow{
 		flow:            oAuthFlow,
 		info:            authInfo,
 		config:          config,
 		expiresAt:       time.Now().Add(time.Duration(authInfo.ExpiresIn) * time.Second),
 		hint:            hint,
 		accountPrompted: promptForAccount,
-	})
+	}); err != nil {
+		return nil, err
+	}
 
 	state.Set(internal.StatusNeedsLogin)
 
@@ -898,8 +900,17 @@ func (s *Server) startSSOLogin(ctx context.Context, msg *proto.LoginRequest, con
 // The displaced cancel is read in the same critical section that replaces the
 // record, so two callers racing here cannot both take the same predecessor. The
 // cancel runs after the unlock — the displaced wait takes s.mutex as it unwinds.
-func (s *Server) replaceOAuthFlow(next oauthAuthFlow) {
+//
+// A flow opened for a profile that is no longer active is refused: the switch
+// already dropped the pending flows, and storing this one would let the new
+// profile's waiter collect it.
+func (s *Server) replaceOAuthFlow(next oauthAuthFlow) error {
 	s.mutex.Lock()
+	if !sameLoginTarget(s.config, next.config) {
+		s.mutex.Unlock()
+		log.Warnf("auth flow discarded: %s", errActiveProfileChanged)
+		return gstatus.Error(codes.Aborted, errActiveProfileChanged)
+	}
 	staleCancel := s.oauthAuthFlow.waitCancel
 	s.oauthAuthFlow = next
 	s.mutex.Unlock()
@@ -907,6 +918,7 @@ func (s *Server) replaceOAuthFlow(next oauthAuthFlow) {
 	if staleCancel != nil {
 		staleCancel()
 	}
+	return nil
 }
 
 func (s *Server) expireOAuthFlow(flow auth.OAuthFlow) {
@@ -2235,13 +2247,15 @@ func (s *Server) RequestJWTAuth(
 	// This flow carries no profile hint: leaving the previous login's hint and
 	// accountPrompted in place would have WaitSSOLogin judge a later token
 	// against them.
-	s.replaceOAuthFlow(oauthAuthFlow{
+	if err := s.replaceOAuthFlow(oauthAuthFlow{
 		flow:            oAuthFlow,
 		info:            authInfo,
 		config:          config,
 		expiresAt:       time.Now().Add(time.Duration(authInfo.ExpiresIn) * time.Second),
 		cacheGeneration: cacheGeneration,
-	})
+	}); err != nil {
+		return nil, err
+	}
 
 	return &proto.RequestJWTAuthResponse{
 		VerificationURI:         authInfo.VerificationURI,

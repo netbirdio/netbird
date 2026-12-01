@@ -288,6 +288,30 @@ func TestReuseOAuthFlow_RefusesAFlowOpenedForAnotherLoginTarget(t *testing.T) {
 		"a login stopped reusing its own live flow")
 }
 
+// A login or RequestJWTAuth opens its flow, then talks to the IdP without the
+// lock. A switch landing then drops the pending flows, and the flow must not be
+// stored afterwards, or the new profile's waiter would collect it.
+func TestReplaceOAuthFlow_RefusesAFlowForAProfileNoLongerActive(t *testing.T) {
+	s := New(internal.CtxInitState(context.Background()), "console", "", false, false, false, false)
+	ownConfig, err := profilemanager.CreateInMemoryConfig(profilemanager.ConfigInput{ManagementURL: "https://own.example:443"})
+	require.NoError(t, err)
+	otherConfig, err := profilemanager.CreateInMemoryConfig(profilemanager.ConfigInput{ManagementURL: "https://other.example:443"})
+	require.NoError(t, err)
+
+	// The switch to the other profile already ran and left no pending flow.
+	s.config = otherConfig
+
+	err = s.replaceOAuthFlow(oauthAuthFlow{
+		flow:   &stubOAuthFlow{},
+		info:   auth.AuthFlowInfo{UserCode: "stale"},
+		config: ownConfig,
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.Aborted, gstatus.Code(err), "want a retryable refusal, got %v", err)
+	assert.Nil(t, s.oauthAuthFlow.flow, "a flow of the previous profile was stored after the switch")
+	assert.Empty(t, s.oauthAuthFlow.info.UserCode, "a flow of the previous profile was stored after the switch")
+}
+
 // Configs without a key name no peer, so sharing a Management URL must not make
 // two of them the same login target.
 func TestSameLoginTarget_KeylessConfigsMatchNothing(t *testing.T) {

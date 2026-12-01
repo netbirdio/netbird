@@ -294,6 +294,9 @@ func TestReuseOAuthFlow_ForcedPromptRefusesTheCachedFlow(t *testing.T) {
 
 func TestReplaceOAuthFlow_CancelsTheDisplacedWait(t *testing.T) {
 	s := New(internal.CtxInitState(context.Background()), "console", "", false, false, false, false)
+	config, err := profilemanager.CreateInMemoryConfig(profilemanager.ConfigInput{ManagementURL: "https://own.example:443"})
+	require.NoError(t, err)
+	s.config = config
 	cancelled := false
 	s.oauthAuthFlow = oauthAuthFlow{
 		flow:            &stubOAuthFlow{},
@@ -305,7 +308,7 @@ func TestReplaceOAuthFlow_CancelsTheDisplacedWait(t *testing.T) {
 	}
 
 	next := &stubOAuthFlow{}
-	s.replaceOAuthFlow(oauthAuthFlow{flow: next, info: auth.AuthFlowInfo{UserCode: "next"}})
+	require.NoError(t, s.replaceOAuthFlow(oauthAuthFlow{flow: next, info: auth.AuthFlowInfo{UserCode: "next"}, config: config}))
 
 	require.True(t, cancelled, "the displaced wait was left without an owner")
 	require.Equal(t, next, s.oauthAuthFlow.flow)
