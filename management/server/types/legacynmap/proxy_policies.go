@@ -100,7 +100,7 @@ func legacyPrivateServicePolicies(a *Account, svc *service.Service, proxyPeers [
 }
 
 func legacyProxyPolicy(svc *service.Service, target *service.Target, proxyPeer *nbpeer.Peer, port uint16, path string) *Policy {
-	policyID := fmt.Sprintf("proxy-access-%s-%s-%s", svc.ID, proxyPeer.ID, path)
+	policyID := fmt.Sprintf("proxy-access-%s-%s-%d-%s-%d-%s", svc.ID, proxyPeer.ID, target.ID, target.TargetId, port, path)
 
 	protocol := PolicyRuleProtocolTCP
 	if svc.Mode == service.ModeUDP {

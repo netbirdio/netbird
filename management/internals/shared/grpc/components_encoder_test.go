@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -769,6 +770,62 @@ func emptyNetworkMapComponents() *types.NetworkMapComponents {
 			},
 		},
 	)
+}
+
+// TestEncodeNetworkMapEnvelope_ProxyServiceTargetsOnSamePath covers a
+// reverse-proxy service with several targets on the same path and different
+// ports. Each target gets its own synthesised proxy-access policy, and the
+// routing peer must allow the proxy peer to reach every target on its own port
+// after the envelope round trip.
+func TestEncodeNetworkMapEnvelope_ProxyServiceTargetsOnSamePath(t *testing.T) {
+	ctx := context.Background()
+
+	proxy := &nmdata.Peer{ID: "peer-proxy", Key: testWgKeyA, IP: netip.MustParseAddr("100.64.0.1"), DNSLabel: "proxy",
+		ProxyMeta: nmdata.ProxyMeta{Embedded: true, Cluster: "cluster-1"}}
+	router := &nmdata.Peer{ID: "peer-router", Key: testWgKeyB, IP: netip.MustParseAddr("100.64.0.2"), DNSLabel: "router"}
+
+	resources := make([]*nmdata.NetworkResource, 0, 3)
+	targets := make([]*nmdata.ServiceTarget, 0, 3)
+	for i, prefix := range []string{"10.10.0.0/24", "10.20.0.0/24", "10.30.0.0/24"} {
+		id := fmt.Sprintf("res-%d", i)
+		resources = append(resources, &nmdata.NetworkResource{ID: id, PublicID: fmt.Sprintf("2%d", i), NetworkID: "net-1",
+			Name: id, Type: string(types.ResourceTypeSubnet), Prefix: netip.MustParsePrefix(prefix), Enabled: true})
+		targets = append(targets, &nmdata.ServiceTarget{ID: uint(i + 1), Enabled: true, Path: "/", Port: uint16(8080 + i), Protocol: "http",
+			TargetID: id, TargetType: string(types.ResourceTypeSubnet)})
+	}
+
+	nmd := &networkmap.NetworkMapData{
+		Peers:            map[string]*nmdata.Peer{proxy.ID: proxy, router.ID: router},
+		Groups:           map[string]*nmdata.Group{},
+		ValidatedPeers:   map[string]struct{}{proxy.ID: {}, router.ID: {}},
+		Network:          &nmdata.Network{Identifier: "network-1", Serial: 1},
+		AccountSettings:  &nmdata.AccountSettingsInfo{},
+		DNSSettings:      &nmdata.DNSSettings{},
+		NetworkResources: resources,
+		Routers: map[string]map[string]*nmdata.NetworkRouter{
+			"net-1": {router.ID: {PublicID: "30", Metric: 100, Enabled: true}},
+		},
+		NetworkXIDToPublicID: map[string]string{"net-1": "5"},
+		Services:             []*nmdata.Service{{ID: "svc-1", Enabled: true, Mode: "http", ProxyCluster: "cluster-1", Targets: targets}},
+	}
+
+	components := nmd.GetPeerNetworkMapComponents(router.ID, nmdata.CustomZone{})
+	require.NotNil(t, components)
+
+	wire, err := goproto.Marshal(EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{Components: components}))
+	require.NoError(t, err)
+	env := &proto.NetworkMapEnvelope{}
+	require.NoError(t, goproto.Unmarshal(wire, env))
+	res, err := networkmap.EnvelopeToNetworkMap(ctx, env, testWgKeyB, "netbird.test", false)
+	require.NoError(t, err)
+
+	allowed := make(map[string]uint32, len(res.NetworkMap.GetRoutesFirewallRules()))
+	for _, r := range res.NetworkMap.GetRoutesFirewallRules() {
+		assert.Equal(t, []string{"100.64.0.1/32"}, r.GetSourceRanges(), "only the proxy peer may reach %s", r.GetDestination())
+		allowed[r.GetDestination()] = r.GetPortInfo().GetRange().GetStart()
+	}
+	assert.Equal(t, map[string]uint32{"10.10.0.0/24": 8080, "10.20.0.0/24": 8081, "10.30.0.0/24": 8082}, allowed,
+		"the routing peer must allow each target on its own port")
 }
 
 // TestEncodeNetworkMapEnvelope_AccountPathKeepsGroupResources runs the account
