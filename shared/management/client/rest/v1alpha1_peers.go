@@ -96,7 +96,7 @@ func (a *V1Alpha1PeersAPI) Update(ctx context.Context, peerID string, request ap
 
 // Delete deletes a peer.
 func (a *V1Alpha1PeersAPI) Delete(ctx context.Context, peerID string) error {
-	resp, err := a.c.v1alpha1Request(ctx, "DELETE", "/peers/"+peerID, nil, nil)
+	resp, err := a.c.v1alpha1Request(ctx, "DELETE", "/peers/"+url.PathEscape(peerID), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func (a *V1Alpha1PeersAPI) Delete(ctx context.Context, peerID string) error {
 }
 
 func (a *V1Alpha1PeersAPI) do(ctx context.Context, method, peerID string, request any) (*apiv1alpha1.Peer, error) {
-	resp, err := a.c.v1alpha1Request(ctx, method, "/peers/"+peerID, request, nil)
+	resp, err := a.c.v1alpha1Request(ctx, method, "/peers/"+url.PathEscape(peerID), request, nil)
 	if err != nil {
 		return nil, err
 	}

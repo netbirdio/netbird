@@ -274,3 +274,55 @@ func TestV1Alpha1Groups_RemovePeers_Err(t *testing.T) {
 		assert.Equal(t, 404, apiErr.StatusCode)
 	})
 }
+
+func TestV1Alpha1Groups_GetByName_EmptyName(t *testing.T) {
+	withMockClient(func(c *rest.Client, mux *http.ServeMux) {
+		// An empty name filter makes the server list every group, so the
+		// client must not send the request at all.
+		mux.HandleFunc("/api/v1alpha1/groups", func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+		})
+		ret, err := c.V1Alpha1.Groups.GetByName(context.Background(), "")
+		assert.ErrorIs(t, err, rest.ErrGroupNotFound)
+		assert.Nil(t, ret)
+	})
+}
+
+// IDs are sent as a single escaped path segment, so an ID containing a
+// slash or query characters cannot reach a different route.
+func TestV1Alpha1_PathIDsAreEscaped(t *testing.T) {
+	tt := []struct {
+		name         string
+		call         func(c *rest.Client) error
+		expectedPath string
+	}{
+		{"group get", func(c *rest.Client) error {
+			_, err := c.V1Alpha1.Groups.Get(context.Background(), "a/b?c")
+			return err
+		}, "/api/v1alpha1/groups/a%2Fb%3Fc"},
+		{"group peers", func(c *rest.Client) error {
+			_, err := c.V1Alpha1.Groups.AddPeers(context.Background(), "a/b", []string{"p1"})
+			return err
+		}, "/api/v1alpha1/groups/a%2Fb/peers"},
+		{"peer delete", func(c *rest.Client) error {
+			return c.V1Alpha1.Peers.Delete(context.Background(), "a/b")
+		}, "/api/v1alpha1/peers/a%2Fb"},
+		{"user update", func(c *rest.Client) error {
+			_, err := c.V1Alpha1.Users.Update(context.Background(), "a#b", apiv1alpha1.UserRequest{})
+			return err
+		}, "/api/v1alpha1/users/a%23b"},
+	}
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			withMockClient(func(c *rest.Client, mux *http.ServeMux) {
+				var got string
+				mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+					got = r.URL.EscapedPath()
+					writeJSON(t, w, http.StatusOK, map[string]any{})
+				})
+				require.NoError(t, tc.call(c))
+				assert.Equal(t, tc.expectedPath, got, "escaped request path")
+			})
+		})
+	}
+}

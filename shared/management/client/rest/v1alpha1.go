@@ -41,7 +41,9 @@ func addQueryString(q url.Values, key, value string) {
 
 func addQueryStrings(q url.Values, key string, values []string) {
 	for _, v := range values {
-		q.Add(key, v)
+		if v != "" {
+			q.Add(key, v)
+		}
 	}
 }
 

@@ -48,12 +48,12 @@ func (a *V1Alpha1UsersAPI) Create(ctx context.Context, request apiv1alpha1.UserC
 
 // Update updates a user.
 func (a *V1Alpha1UsersAPI) Update(ctx context.Context, userID string, request apiv1alpha1.UserRequest) (*apiv1alpha1.User, error) {
-	return a.do(ctx, "PUT", "/users/"+userID, request)
+	return a.do(ctx, "PUT", "/users/"+url.PathEscape(userID), request)
 }
 
 // Delete deletes a user.
 func (a *V1Alpha1UsersAPI) Delete(ctx context.Context, userID string) error {
-	resp, err := a.c.v1alpha1Request(ctx, "DELETE", "/users/"+userID, nil, nil)
+	resp, err := a.c.v1alpha1Request(ctx, "DELETE", "/users/"+url.PathEscape(userID), nil, nil)
 	if err != nil {
 		return err
 	}

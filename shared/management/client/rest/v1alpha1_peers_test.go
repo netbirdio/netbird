@@ -200,3 +200,19 @@ func TestV1Alpha1Peers_Delete_Err(t *testing.T) {
 		assert.Equal(t, "forbidden", apiErr.Message)
 	})
 }
+
+func TestV1Alpha1Peers_List_EmptyListValuesOmitted(t *testing.T) {
+	withMockClient(func(c *rest.Client, mux *http.ServeMux) {
+		var raw string
+		mux.HandleFunc("/api/v1alpha1/peers", func(w http.ResponseWriter, r *http.Request) {
+			raw = r.URL.RawQuery
+			writeJSON(t, w, http.StatusOK, apiv1alpha1.PeerBatch{Peers: []apiv1alpha1.Peer{}})
+		})
+		_, err := c.V1Alpha1.Peers.List(context.Background(), &rest.V1Alpha1PeersListOptions{
+			GroupIDs: []string{"", "g1"},
+			SortBy:   []string{""},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "group_ids=g1", raw, "empty list values must not be sent")
+	})
+}
