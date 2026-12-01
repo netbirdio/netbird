@@ -242,12 +242,24 @@ func twinGroup(g *Group) *nmdata.Group {
 	if g == nil {
 		return nil
 	}
-	return &nmdata.Group{
-		ID:       g.ID,
-		Name:     g.Name,
-		PublicID: g.PublicID,
-		Peers:    g.Peers,
+	var resources []nmdata.Resource
+	if len(g.Resources) > 0 {
+		resources = make([]nmdata.Resource, len(g.Resources))
+		for i, r := range g.Resources {
+			resources[i] = twinResource(r)
+		}
 	}
+	return &nmdata.Group{
+		ID:        g.ID,
+		Name:      g.Name,
+		PublicID:  g.PublicID,
+		Peers:     g.Peers,
+		Resources: resources,
+	}
+}
+
+func twinResource(r Resource) nmdata.Resource {
+	return nmdata.Resource{ID: r.ID, Type: string(r.Type)}
 }
 
 func twinPolicy(p *Policy) *nmdata.Policy {
@@ -287,8 +299,8 @@ func twinRule(r *PolicyRule) *nmdata.PolicyRule {
 		Bidirectional:       r.Bidirectional,
 		Sources:             r.Sources,
 		Destinations:        r.Destinations,
-		SourceResource:      nmdata.Resource{ID: r.SourceResource.ID, Type: string(r.SourceResource.Type)},
-		DestinationResource: nmdata.Resource{ID: r.DestinationResource.ID, Type: string(r.DestinationResource.Type)},
+		SourceResource:      twinResource(r.SourceResource),
+		DestinationResource: twinResource(r.DestinationResource),
 		Ports:               r.Ports,
 		PortRanges:          portRanges,
 		AuthorizedGroups:    r.AuthorizedGroups,
