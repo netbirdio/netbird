@@ -5,7 +5,7 @@ package ws
 import (
 	"net"
 
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 )
 
 func createDialOptions(serverName, host string, underlyingOut *net.Conn) *websocket.DialOptions {
