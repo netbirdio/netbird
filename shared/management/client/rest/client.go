@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/netbirdio/netbird/shared/management/http/util"
 )
@@ -147,6 +148,10 @@ type Client struct {
 	// AgentNetwork NetBird Agent Network (AI/LLM gateway) APIs: catalog,
 	// providers, policies, guardrails, budget rules and account settings.
 	AgentNetwork *AgentNetworkAPI
+
+	// V1Alpha1 preview (alpha) APIs served under /api/v1alpha1. They may
+	// change or be removed without notice.
+	V1Alpha1 *V1Alpha1API
 }
 
 // New initialize new Client instance using PAT token
@@ -209,10 +214,24 @@ func (c *Client) initialize() {
 	c.ReverseProxyDomains = &ReverseProxyDomainsAPI{c}
 	c.ReverseProxyTokens = &ReverseProxyTokensAPI{c}
 	c.AgentNetwork = &AgentNetworkAPI{c}
+	c.V1Alpha1 = newV1Alpha1API(c)
 }
 
 // NewRequest creates and executes new management API request
 func (c *Client) NewRequest(ctx context.Context, method, path string, body io.Reader, query map[string]string) (*http.Response, error) {
+	var values url.Values
+	if len(query) != 0 {
+		values = make(url.Values, len(query))
+		for k, v := range query {
+			values.Add(k, v)
+		}
+	}
+	return c.newRequestValues(ctx, method, path, body, values)
+}
+
+// newRequestValues creates and executes a management API request. Unlike
+// NewRequest it can send a query key more than once.
+func (c *Client) newRequestValues(ctx context.Context, method, path string, body io.Reader, query url.Values) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.managementURL+path, body)
 	if err != nil {
 		return nil, err
@@ -229,8 +248,10 @@ func (c *Client) NewRequest(ctx context.Context, method, path string, body io.Re
 
 	if len(query) != 0 {
 		q := req.URL.Query()
-		for k, v := range query {
-			q.Add(k, v)
+		for k, vs := range query {
+			for _, v := range vs {
+				q.Add(k, v)
+			}
 		}
 		req.URL.RawQuery = q.Encode()
 	}
