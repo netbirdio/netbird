@@ -142,6 +142,7 @@ func TwinServices(services []*service.Service) []*nmdata.Service {
 				path = *t.Path
 			}
 			targets = append(targets, &nmdata.ServiceTarget{
+				ID:         t.ID,
 				Enabled:    t.Enabled,
 				Path:       path,
 				Port:       t.Port,
