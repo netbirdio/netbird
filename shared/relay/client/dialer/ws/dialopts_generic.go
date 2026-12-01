@@ -20,8 +20,10 @@ func createDialOptions(serverName, host string, underlyingOut *net.Conn) *websoc
 	}
 }
 
-// writeBufferSize is raised only on Linux, the one platform whose proxy hands over batches.
-// Elsewhere the library default keeps the memory of a connection where it was.
+// writeBufferSize is raised only on Linux, the one platform where packets reach the relay
+// connection in batches: from the loopback and UDP proxies in kernel mode and from the bind
+// in userspace mode. Elsewhere the library default keeps the memory of a connection where
+// it was.
 func writeBufferSize() int {
 	if runtime.GOOS != "linux" {
 		return 0
