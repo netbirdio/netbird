@@ -19,6 +19,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface/bufsize"
 	"github.com/netbirdio/netbird/client/iface/wgproxy/rawsocket"
 	nbnet "github.com/netbirdio/netbird/client/net"
+	"github.com/netbirdio/netbird/shared/relay/batch"
 )
 
 const (
@@ -213,24 +214,45 @@ func (p *Proxy) Free() error {
 // proxyToRemote reads packets from the local WireGuard instance and forwards
 // them to the relayed connection the destination address belongs to.
 func (p *Proxy) proxyToRemote() {
-	buf := make([]byte, p.mtu+bufsize.WGBufferOverhead)
+	rb := newReadBatch(int(p.mtu + bufsize.WGBufferOverhead))
 	for p.ctx.Err() == nil {
-		if err := p.readAndForwardPacket(buf); err != nil {
+		if err := p.readAndForwardBatch(rb); err != nil {
 			if p.ctx.Err() != nil {
 				return
 			}
-			log.Errorf("failed to proxy packet to remote conn: %s", err)
+			log.Errorf("failed to proxy packets to remote conn: %s", err)
 		}
 	}
 }
 
-func (p *Proxy) readAndForwardPacket(buf []byte) error {
-	n, cm, _, err := p.packetConn.ReadFrom(buf)
+func (p *Proxy) readAndForwardBatch(rb *readBatch) error {
+	n, err := p.packetConn.ReadBatch(rb.msgs, 0)
 	if err != nil {
-		return fmt.Errorf("read UDP packet from WG: %w", err)
+		return fmt.Errorf("read UDP packets from WG: %w", err)
 	}
+	defer rb.reset()
 
-	if cm == nil {
+	var merr *multierror.Error
+	for i := range n {
+		if err := p.routePacket(rb, &rb.msgs[i]); err != nil {
+			merr = multierror.Append(merr, err)
+		}
+	}
+	for i := range rb.groups {
+		group := &rb.groups[i]
+		if err := group.writer.WritePackets(group.pkts); err != nil {
+			merr = multierror.Append(merr, fmt.Errorf("forward %d local WG packets to relay: %w", len(group.pkts), err))
+		}
+	}
+	return nberrors.FormatErrorOrNil(merr)
+}
+
+func (p *Proxy) routePacket(rb *readBatch, msg *ipv4.Message) error {
+	var cm ipv4.ControlMessage
+	if err := cm.Parse(msg.OOB[:msg.NN]); err != nil {
+		return fmt.Errorf("parse control message: %w", err)
+	}
+	if cm.Dst == nil {
 		return fmt.Errorf("no control message on packet")
 	}
 
@@ -245,9 +267,7 @@ func (p *Proxy) readAndForwardPacket(buf []byte) error {
 		return nil
 	}
 
-	p.relayedConnMutex.Lock()
-	conn, ok := p.relayedConnStore[dst]
-	p.relayedConnMutex.Unlock()
+	conn, ok := p.lookupConn(rb, dst)
 	if !ok {
 		if p.ctx.Err() == nil {
 			log.Debugf("relayed conn not found by address because conn already has been closed: %s", dst)
@@ -255,10 +275,33 @@ func (p *Proxy) readAndForwardPacket(buf []byte) error {
 		return nil
 	}
 
-	if _, err := conn.Write(buf[:n]); err != nil {
+	payload := msg.Buffers[0][:msg.N]
+	if batchConn, ok := conn.(batch.Conn); ok {
+		if writer := batchConn.BatchWriter(); writer != nil {
+			rb.add(writer, conn, payload)
+			return nil
+		}
+	}
+
+	if _, err := conn.Write(payload); err != nil {
 		return fmt.Errorf("forward local WG packet (%s) to remote relayed conn: %w", dst, err)
 	}
 	return nil
+}
+
+func (p *Proxy) lookupConn(rb *readBatch, dst netip.Addr) (net.Conn, bool) {
+	if rb.lastConn != nil && rb.lastDst == dst {
+		return rb.lastConn, true
+	}
+
+	p.relayedConnMutex.Lock()
+	conn, ok := p.relayedConnStore[dst]
+	p.relayedConnMutex.Unlock()
+	if ok {
+		rb.lastDst = dst
+		rb.lastConn = conn
+	}
+	return conn, ok
 }
 
 func (p *Proxy) storeRelayedConn(relayedConn net.Conn) (netip.Addr, error) {
