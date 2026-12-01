@@ -239,6 +239,7 @@ func startServer(
 	if err != nil {
 		t.Fatalf("Failed to create networkmap db store: %v", err)
 	}
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, str, metrics, updateManager, requestBuffer, server.MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeral_manager.NewEphemeralManager(str, peers.NewManager(str, permissionsManager, peerLiveness)), config, nmapDbStore)
 
