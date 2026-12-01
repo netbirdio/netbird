@@ -15,11 +15,19 @@ import (
 type V1Alpha1API struct {
 	// Groups preview (alpha) groups APIs
 	Groups *V1Alpha1GroupsAPI
+
+	// Peers preview (alpha) peers APIs
+	Peers *V1Alpha1PeersAPI
+
+	// Users preview (alpha) users APIs
+	Users *V1Alpha1UsersAPI
 }
 
 func newV1Alpha1API(c *Client) *V1Alpha1API {
 	return &V1Alpha1API{
 		Groups: &V1Alpha1GroupsAPI{c},
+		Peers:  &V1Alpha1PeersAPI{c},
+		Users:  &V1Alpha1UsersAPI{c},
 	}
 }
 
