@@ -12,11 +12,11 @@ components:
           type: string
           example: devs
         peers_count:
-          description: Count of peers associated to the group
+          description: Number of the group's peers that the caller is allowed to see
           type: integer
           example: 2
         resources_count:
-          description: Count of resources associated to the group
+          description: Number of the group's resources that the caller is allowed to see
           type: integer
           example: 5
         issued:
@@ -60,6 +60,7 @@ components:
                 type: string
                 example: "chacbco6lnnbn6cg5s90"
             resources:
+              description: Resources of the group. A peer resource is listed only when the caller is allowed to see that peer.
               type: array
               items:
                 $ref: '#/components/schemas/Resource'

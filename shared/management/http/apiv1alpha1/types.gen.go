@@ -390,7 +390,8 @@ type UserPermissions struct {
 type Group struct {
 	GroupMinimum
 	// Peers List of IDs of the group's peers that the caller is allowed to see.
-	Peers     []string   `json:"peers"`
+	Peers []string `json:"peers"`
+	// Resources Resources of the group. A peer resource is listed only when the caller is allowed to see that peer.
 	Resources []Resource `json:"resources"`
 }
 
@@ -427,10 +428,10 @@ type GroupMinimum struct {
 	// Name Group Name identifier.
 	// Name example value is defined in the OpenAPI schema.
 	Name string `json:"name"`
-	// PeersCount Count of peers associated to the group.
+	// PeersCount Number of the group's peers that the caller is allowed to see.
 	// PeersCount example value is defined in the OpenAPI schema.
 	PeersCount int `json:"peers_count"`
-	// ResourcesCount Count of resources associated to the group.
+	// ResourcesCount Number of the group's resources that the caller is allowed to see.
 	// ResourcesCount example value is defined in the OpenAPI schema.
 	ResourcesCount int `json:"resources_count"`
 	// Issued How the group was issued (api, integration, jwt).
