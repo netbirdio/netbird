@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +69,8 @@ const (
 	// refusal the caller has to act on.
 	errUpdateSettingsDisabled = "update settings are disabled, you cannot use this feature without update settings enabled"
 	errNetworksDisabled       = "network selection is disabled by the administrator"
-	errActiveProfileChanged   = "the active profile changed during login, try again"
+	errActiveProfileChanged   = "the active profile changed while the request was waiting, try again"
+	errSessionStarted         = "another user's connection started while the request was waiting"
 )
 
 var ErrServiceNotUp = errors.New("service is not up")
@@ -113,7 +115,9 @@ type Server struct {
 	// could land after a concurrent privileged request enabled it.
 	guardedConfigMu sync.Mutex
 
-	mutex  sync.Mutex
+	mutex sync.Mutex
+	// active profile config. Can be switched when mutex is not held during
+	// network calls. Always check if value changed when used for a handler.
 	config *profilemanager.Config
 	proto.UnimplementedDaemonServiceServer
 	// clientRunning tracks "the daemon wants to be connected" — set true by
@@ -180,6 +184,10 @@ type oauthAuthFlow struct {
 	expiresAt time.Time
 	flow      auth.OAuthFlow
 	info      auth.AuthFlowInfo
+
+	// config is the profile this flow was opened for. WaitSSOLogin submits the
+	// token with it, wherever the active profile has moved by then.
+	config *profilemanager.Config
 
 	// cacheGeneration is the SSH JWT cache's generation as of the start of the
 	// request that created this flow. A logout or a profile switch clears the
@@ -394,8 +402,8 @@ func (s *Server) connectWithRetryRuns(ctx context.Context, profileConfig *profil
 		}
 	}()
 
-	if s.config.DisableAutoConnect {
-		if err := s.connect(ctx, s.config, s.statusRecorder, runningChan); err != nil {
+	if profileConfig.DisableAutoConnect {
+		if err := s.connect(ctx, profileConfig, statusRecorder, runningChan); err != nil {
 			log.Debugf("run client connection exited with error: %v", err)
 		}
 		log.Tracef("client connection exited")
@@ -471,19 +479,22 @@ func (s *Server) connectionGoroutineRunning() bool {
 
 // attemptLogin runs a login round trip against Management, or the stand-in a
 // test installed in place of it.
-func (s *Server) attemptLogin(ctx context.Context, setupKey, jwtToken string) (internal.StatusType, error) {
+//
+// config is the profile the login was authorized for.
+func (s *Server) attemptLogin(ctx context.Context, config *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
 	if s.loginAttemptFn != nil {
 		return s.loginAttemptFn(ctx, setupKey, jwtToken)
 	}
-	return s.loginAttempt(ctx, setupKey, jwtToken)
+	return s.loginAttempt(ctx, config, setupKey, jwtToken)
 }
 
-func (s *Server) isLoginRequired(ctx context.Context) (bool, error) {
+// isLoginRequired asks the Management of config whether the peer has to log in.
+func (s *Server) isLoginRequired(ctx context.Context, config *profilemanager.Config) (bool, error) {
 	if s.isLoginRequiredFn != nil {
 		return s.isLoginRequiredFn(ctx)
 	}
 
-	authClient, err := auth.NewAuth(ctx, s.config.PrivateKey, s.config.ManagementURL, s.config)
+	authClient, err := auth.NewAuth(ctx, config.PrivateKey, config.ManagementURL, config)
 	if err != nil {
 		log.Errorf("failed to create auth client: %v", err)
 		return false, err
@@ -497,8 +508,11 @@ func (s *Server) isLoginRequired(ctx context.Context) (bool, error) {
 // StatusNeedsLogin when Management refused the peer's credentials and
 // StatusLoginFailed for every other failure, so callers can tell an
 // authentication decision apart from a login that never got made.
-func (s *Server) loginAttempt(ctx context.Context, setupKey, jwtToken string) (internal.StatusType, error) {
-	authClient, err := auth.NewAuth(ctx, s.config.PrivateKey, s.config.ManagementURL, s.config)
+func (s *Server) loginAttempt(ctx context.Context, config *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
+	if config == nil {
+		return internal.StatusLoginFailed, gstatus.Error(codes.FailedPrecondition, "no profile config for this login")
+	}
+	authClient, err := auth.NewAuth(ctx, config.PrivateKey, config.ManagementURL, config)
 	if err != nil {
 		log.Errorf("failed to create auth client: %v", err)
 		return internal.StatusLoginFailed, err
@@ -737,7 +751,7 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 		}
 	}()
 
-	ctx, activeProf, switched, err := s.authorizeAndPrepareLogin(callerCtx, msg, activeProf)
+	ctx, activeProf, switched, err := s.authorizeAndPrepareLogin(callerCtx, msg)
 	if err != nil {
 		// The RPC boundary is where this gets recorded: nothing logs handler
 		// errors for us, and a caller that retries would otherwise leave no
@@ -796,7 +810,7 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	// while Management is unreachable anyway. Only Management refusing the
 	// peer's key is a decision, and IsLoginRequired reports that as
 	// needsLogin=true rather than an error.
-	needsLogin, err := s.isLoginRequired(ctx)
+	needsLogin, err := s.isLoginRequired(ctx, config)
 	if err != nil {
 		state.Set(internal.StatusLoginFailed)
 		return nil, err
@@ -815,7 +829,7 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	// which returns NeedsLogin and parks on the browser leg.
 	state.Set(internal.StatusConnecting)
 
-	if loginStatus, err := s.attemptLogin(ctx, msg.SetupKey, ""); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, config, msg.SetupKey, ""); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}
@@ -847,7 +861,7 @@ func (s *Server) startSSOLogin(ctx context.Context, msg *proto.LoginRequest, con
 		log.Warnf("the previous login returned a different account, but this flow cannot ask the IdP to choose one")
 	}
 
-	if resp := s.reuseOAuthFlow(ctx, oAuthFlow, state, promptForAccount); resp != nil {
+	if resp := s.reuseOAuthFlow(ctx, oAuthFlow, config, state, promptForAccount); resp != nil {
 		return resp, nil
 	}
 
@@ -860,6 +874,7 @@ func (s *Server) startSSOLogin(ctx context.Context, msg *proto.LoginRequest, con
 	s.replaceOAuthFlow(oauthAuthFlow{
 		flow:            oAuthFlow,
 		info:            authInfo,
+		config:          config,
 		expiresAt:       time.Now().Add(time.Duration(authInfo.ExpiresIn) * time.Second),
 		hint:            hint,
 		accountPrompted: promptForAccount,
@@ -906,6 +921,9 @@ func (s *Server) expireOAuthFlow(flow auth.OAuthFlow) {
 // the same client and still has enough life left, and otherwise cancels the
 // stale wait and returns nil so the caller requests a fresh flow.
 //
+// A flow opened for another peer key or Management is never reused: its token
+// would be submitted with that flow's config, not this login's.
+//
 // promptForAccount rules reuse out: the cached flow was built without the
 // account prompt, so handing its URL back would repeat the silent
 // authorization that returned the wrong account — and with the flag already
@@ -918,12 +936,12 @@ func (s *Server) expireOAuthFlow(flow auth.OAuthFlow) {
 // judged stale, or answer with auth info from a flow that was already replaced.
 // The cancel itself is called after unlocking — it runs arbitrary teardown, and
 // WaitSSOLogin takes s.mutex on the way out.
-func (s *Server) reuseOAuthFlow(ctx context.Context, oAuthFlow auth.OAuthFlow, state statusSetter, promptForAccount bool) *proto.LoginResponse {
+func (s *Server) reuseOAuthFlow(ctx context.Context, oAuthFlow auth.OAuthFlow, config *profilemanager.Config, state statusSetter, promptForAccount bool) *proto.LoginResponse {
 	s.mutex.Lock()
 	current := s.oauthAuthFlow
 	s.mutex.Unlock()
 
-	if current.flow == nil || current.flow.GetClientID(ctx) != oAuthFlow.GetClientID(ctx) {
+	if current.flow == nil || !sameLoginTarget(current.config, config) || current.flow.GetClientID(ctx) != oAuthFlow.GetClientID(ctx) {
 		return nil
 	}
 
@@ -943,6 +961,22 @@ func (s *Server) reuseOAuthFlow(ctx context.Context, oAuthFlow auth.OAuthFlow, s
 		VerificationURIComplete: current.info.VerificationURIComplete,
 		UserCode:                current.info.UserCode,
 	}
+}
+
+// sameLoginTarget reports whether two configs log the same peer in to the same
+// Management. A config without a key names no peer, so it matches nothing.
+func sameLoginTarget(a, b *profilemanager.Config) bool {
+	if a == nil || b == nil || a.PrivateKey == "" {
+		return false
+	}
+	return a.PrivateKey == b.PrivateKey && urlString(a.ManagementURL) == urlString(b.ManagementURL)
+}
+
+func urlString(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return u.String()
 }
 
 // WaitSSOLogin validates the supplied userCode against the in-flight OAuth
@@ -1129,7 +1163,7 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 		log.Warnf("login still returned a different account after the prompt, continuing with it")
 	}
 
-	if loginStatus, err := s.attemptLogin(ctx, "", tokenInfo.GetTokenToUse()); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, pending.config, "", tokenInfo.GetTokenToUse()); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}
@@ -1217,20 +1251,13 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		return nil, fmt.Errorf("config is not defined, please call login command first")
 	}
 
-	activeProf, err := s.profileManager.GetActiveProfileState()
-	if err != nil {
-		s.mutex.Unlock()
-		log.Errorf("failed to get active profile state: %v", err)
-		return nil, fmt.Errorf("failed to get active profile state: %w", err)
-	}
-
 	if msg != nil && msg.ProfileName != nil {
 		resolved, err := s.targetProfile(callerCtx)
 		if err != nil {
 			s.mutex.Unlock()
 			return nil, err
 		}
-		switched, err := s.switchProfileIfNeeded(resolved, activeProf)
+		switched, err := s.switchProfileIfNeeded(callerCtx, resolved)
 		if err != nil {
 			s.mutex.Unlock()
 			log.Errorf("failed to switch profile: %v", err)
@@ -1239,9 +1266,12 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		if switched {
 			s.dropPendingAuthFlows()
 		}
+	} else if err := s.requireTargetStillActive(callerCtx); err != nil {
+		s.mutex.Unlock()
+		return nil, err
 	}
 
-	activeProf, err = s.profileManager.GetActiveProfileState()
+	activeProf, err := s.profileManager.GetActiveProfileState()
 	if err != nil {
 		s.mutex.Unlock()
 		log.Errorf("failed to get active profile state: %v", err)
@@ -1365,10 +1395,19 @@ func callerIdentity(ctx context.Context) (ipcauth.Identity, error) {
 	return id, nil
 }
 
-// switchProfileIfNeeded updates the active profile state when the profile the
-// gate resolved differs from the current one, and reports whether the active
-// profile changed.
-func (s *Server) switchProfileIfNeeded(resolved *profilemanager.Profile, activeProf *profilemanager.ActiveProfileState) (bool, error) {
+// switchProfileIfNeeded makes the profile the gate resolved the active one and
+// installs its config, and reports whether the active profile changed. The
+// caller holds s.mutex.
+//
+// The gate authorizes against the active profile while handlers act on
+// s.config, so the two change together: the config is loaded before the switch
+// is recorded, and a failure here or later in the caller leaves both as they
+// were.
+func (s *Server) switchProfileIfNeeded(ctx context.Context, resolved *profilemanager.Profile) (bool, error) {
+	activeProf, err := s.profileManager.GetActiveProfileState()
+	if err != nil {
+		return false, fmt.Errorf("active profile state: %w", err)
+	}
 	if s.isActiveProfile(activeProf, resolved) {
 		return false, nil
 	}
@@ -1378,16 +1417,72 @@ func (s *Server) switchProfileIfNeeded(resolved *profilemanager.Profile, activeP
 		return false, gstatus.Errorf(codes.Unavailable, errProfilesDisabled)
 	}
 
-	log.Infof("switching to profile %s (%s)", resolved.Name, resolved.ID)
-	if err := s.profileManager.SetActiveProfileState(&profilemanager.ActiveProfileState{
-		ID:       resolved.ID,
-		Username: legacyDirHint(resolved),
-	}); err != nil {
-		log.Errorf("failed to set active profile state: %v", err)
-		return false, fmt.Errorf("failed to set active profile state: %w", err)
+	if err := s.requireSessionHolder(ctx); err != nil {
+		return false, err
 	}
 
+	next := &profilemanager.ActiveProfileState{
+		ID:       resolved.ID,
+		Username: legacyDirHint(resolved),
+	}
+	config, _, err := s.getConfig(next)
+	if err != nil {
+		return false, fmt.Errorf("load config of profile %s: %w", resolved.ID, err)
+	}
+
+	log.Infof("switching to profile %s (%s)", resolved.Name, resolved.ID)
+	if err := s.profileManager.SetActiveProfileState(next); err != nil {
+		return false, fmt.Errorf("set active profile state: %w", err)
+	}
+	s.config = config
+
 	return true, nil
+}
+
+// requireSessionHolder repeats the gate's session-holder check, since a session
+// may have started after the gate ran. The caller holds s.mutex.
+func (s *Server) requireSessionHolder(ctx context.Context) error {
+	if !s.clientRunning || ipcauth.ProfileOwnershipDisabled() {
+		return nil
+	}
+	id, ok := ipcauth.CallerIdentity(ctx)
+	if !ok {
+		return gstatus.Error(codes.PermissionDenied, "caller identity could not be verified on the daemon control channel")
+	}
+	if ipcauth.IsPrivilegedCaller(id) {
+		return nil
+	}
+	if holder, _ := s.sessionHolderLocked(); holder.Matches(id) {
+		return nil
+	}
+	return gstatus.Error(codes.PermissionDenied, errSessionStarted)
+}
+
+// requireTargetStillActive refuses a request that names no profile once a switch
+// has moved the active profile away from the one the gate authorized, since the
+// handler acts on s.config and would reach a profile nobody checked. The caller
+// holds s.mutex.
+func (s *Server) requireTargetStillActive(ctx context.Context) error {
+	if _, ok := ipcauth.TargetFromContext(ctx); !ok {
+		// The gate hands the authorized profile to every request it admits to
+		// these handlers, so none means an in-process call such as the sleep
+		// handler's Up, which acts for the daemon itself.
+		return nil
+	}
+
+	target, err := s.targetProfile(ctx)
+	if err != nil {
+		return err
+	}
+	activeProf, err := s.profileManager.GetActiveProfileState()
+	if err != nil {
+		return fmt.Errorf("active profile state: %w", err)
+	}
+	if !s.isActiveProfile(activeProf, target) {
+		log.Warnf("request for profile %s aborted: %s", target.ID, errActiveProfileChanged)
+		return gstatus.Error(codes.Aborted, errActiveProfileChanged)
+	}
+	return nil
 }
 
 func (s *Server) dropPendingAuthFlows() {
@@ -1415,23 +1510,17 @@ func (s *Server) SwitchProfile(callerCtx context.Context, msg *proto.SwitchProfi
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	activeProf, err := s.profileManager.GetActiveProfileState()
-	if err != nil {
-		log.Errorf("failed to get active profile state: %v", err)
-		return nil, fmt.Errorf("failed to get active profile state: %w", err)
-	}
-
 	if msg != nil && msg.ProfileName != nil {
 		resolved, err := s.targetProfile(callerCtx)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.switchProfileIfNeeded(resolved, activeProf); err != nil {
+		if _, err := s.switchProfileIfNeeded(callerCtx, resolved); err != nil {
 			log.Errorf("failed to switch profile: %v", err)
 			return nil, err
 		}
 	}
-	activeProf, err = s.profileManager.GetActiveProfileState()
+	activeProf, err := s.profileManager.GetActiveProfileState()
 	if err != nil {
 		log.Errorf("failed to get active profile state: %v", err)
 		return nil, fmt.Errorf("failed to get active profile state: %w", err)
@@ -1634,6 +1723,10 @@ func (s *Server) cleanupAfterProfileLogout(profile *profilemanager.Profile) {
 }
 
 func (s *Server) handleActiveProfileLogout(ctx context.Context) (*proto.LogoutResponse, error) {
+	if err := s.requireTargetStillActive(ctx); err != nil {
+		return nil, err
+	}
+
 	if s.config == nil {
 		activeProf, err := s.profileManager.GetActiveProfileState()
 		if err != nil {
@@ -2095,6 +2188,10 @@ func (s *Server) RequestJWTAuth(
 	// read as the generation this flow belongs to. SwitchProfile holds
 	// s.mutex across its own clear(), so the pair cannot be torn.
 	s.mutex.Lock()
+	if err := s.requireTargetStillActive(ctx); err != nil {
+		s.mutex.Unlock()
+		return nil, err
+	}
 	config := s.config
 	cacheGeneration := s.jwtCache.currentGeneration()
 	s.mutex.Unlock()
@@ -2141,6 +2238,7 @@ func (s *Server) RequestJWTAuth(
 	s.replaceOAuthFlow(oauthAuthFlow{
 		flow:            oAuthFlow,
 		info:            authInfo,
+		config:          config,
 		expiresAt:       time.Now().Add(time.Duration(authInfo.ExpiresIn) * time.Second),
 		cacheGeneration: cacheGeneration,
 	})
@@ -3015,7 +3113,7 @@ var afterLoginPrepared func()
 // The exception is a SwitchProfile or Up that moves the active profile off the
 // target. That login is refused with codes.Aborted after the cancel and its own
 // switch.
-func (s *Server) authorizeAndPrepareLogin(callerCtx context.Context, msg *proto.LoginRequest, activeProf *profilemanager.ActiveProfileState) (context.Context, *profilemanager.ActiveProfileState, bool, error) {
+func (s *Server) authorizeAndPrepareLogin(callerCtx context.Context, msg *proto.LoginRequest) (context.Context, *profilemanager.ActiveProfileState, bool, error) {
 	if afterLoginPreCheck != nil {
 		afterLoginPreCheck()
 	}
@@ -3062,18 +3160,18 @@ func (s *Server) authorizeAndPrepareLogin(callerCtx context.Context, msg *proto.
 
 	switched := false
 	if msg.ProfileName != nil {
-		switched, err = s.switchProfileIfNeeded(target, activeProf)
+		s.mutex.Lock()
+		switched, err = s.switchProfileIfNeeded(callerCtx, target)
+		if switched {
+			s.dropPendingAuthFlows()
+		}
+		s.mutex.Unlock()
 		if err != nil {
 			return nil, nil, false, fmt.Errorf("switch profile: %w", err)
 		}
-		if switched {
-			s.mutex.Lock()
-			s.dropPendingAuthFlows()
-			s.mutex.Unlock()
-		}
 	}
 
-	activeProf, err = s.profileManager.GetActiveProfileState()
+	activeProf, err := s.profileManager.GetActiveProfileState()
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("active profile state: %w", err)
 	}
@@ -3110,6 +3208,11 @@ func (s *Server) SessionHolder() (ipcauth.Principal, bool) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
+	return s.sessionHolderLocked()
+}
+
+// sessionHolderLocked is SessionHolder for a caller that holds s.mutex.
+func (s *Server) sessionHolderLocked() (ipcauth.Principal, bool) {
 	if !s.clientRunning {
 		return ipcauth.Principal{}, false
 	}
@@ -3238,8 +3341,8 @@ func (s *Server) targetProfile(ctx context.Context) (*profilemanager.Profile, er
 // from disk, which is where SessionHolder reads the owner of a live session.
 //
 // The active profile is read here and the whole reload runs under s.mutex.
-// SwitchProfile and Up change the active profile and install its config under
-// that same lock.
+// SwitchProfile, Up and Login change the active profile and install its config
+// under that same lock.
 func (s *Server) reloadActiveConfig() {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
