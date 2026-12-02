@@ -106,6 +106,19 @@ func TestFetchOpenAIListing(t *testing.T) {
 	}
 }
 
+func TestFetchCustomListing(t *testing.T) {
+	cl, tr := newStubClient(http.StatusOK, `{"data":[{"id":"local-model"}]}`)
+	models, err := cl.Fetch(t.Context(), Request{
+		CatalogID: "custom", UpstreamURL: "https://models.example.com", APIKey: "test-key",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "https://models.example.com/v1/models", tr.got.URL.String(), "use the OpenAI listing path")
+	assert.Equal(t, "Bearer test-key", tr.got.Header.Get("Authorization"), "use the provider credential")
+	require.Len(t, models, 1, "return the discovered model")
+	assert.Equal(t, "local-model", models[0].ID, "keep the upstream model ID")
+	assert.False(t, models[0].PricingKnown, "an unknown model must remain explicitly unpriced")
+}
+
 func TestFetchAgentgatewayListing(t *testing.T) {
 	cl, tr := newStubClient(http.StatusOK, agentgatewayListing)
 
