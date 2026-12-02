@@ -1190,6 +1190,14 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpResponse, error) {
 	log.Infof("up request received")
 	s.mutex.Lock()
+	// Before the already-running path below, which would otherwise act on a
+	// connection started for another profile.
+	if msg == nil || msg.ProfileName == nil {
+		if err := s.requireTargetStillActive(callerCtx); err != nil {
+			s.mutex.Unlock()
+			return nil, err
+		}
+	}
 	// clientRunning is the daemon-intent flag (set by previous Up/Start, cleared
 	// by Down). connectionGoroutineRunning() reports whether the previous retry-loop
 	// goroutine is still trying. When intent is up AND goroutine is alive,
@@ -1278,9 +1286,6 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		if switched {
 			s.dropPendingAuthFlows()
 		}
-	} else if err := s.requireTargetStillActive(callerCtx); err != nil {
-		s.mutex.Unlock()
-		return nil, err
 	}
 
 	activeProf, err := s.profileManager.GetActiveProfileState()

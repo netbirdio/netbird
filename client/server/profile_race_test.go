@@ -184,6 +184,26 @@ func TestLogin_NamedSwitchRefusedOnceAnotherUsersSessionStarted(t *testing.T) {
 	assertOtherUsersSessionKept(t, s, victimCfg)
 }
 
+// A plain Up is authorized for the profile active when the gate ran. Once
+// another user's connection runs on another profile, the stale Up must neither
+// cancel that connection nor wait on it as if it were its own.
+func TestUp_UnnamedRefusedOnceAnotherProfilesConnectionRuns(t *testing.T) {
+	s, _, _, _, cfgPath := setupServerWithProfile(t)
+	s.rootCtx = internal.CtxInitState(context.Background())
+	runOtherUsersSession(t, s, cfgPath)
+	s.clientGiveUpChan = make(chan struct{})
+	internal.CtxGetState(s.rootCtx).Set(internal.StatusNeedsLogin)
+	cancelled := false
+	s.actCancel = func() { cancelled = true }
+
+	ctx, cancel := context.WithTimeout(withTarget(userCtx(), cfgPath), 2*time.Second)
+	defer cancel()
+	_, err := s.Up(ctx, &proto.UpRequest{})
+	require.Error(t, err)
+	assert.Equal(t, codes.Aborted, gstatus.Code(err), "got: %v", err)
+	assert.False(t, cancelled, "the stale Up cancelled the other profile's connection")
+}
+
 // A plain Logout is authorized for the profile active when the gate ran. After
 // a switch, s.config is another user's, and deregistering it would delete
 // their peer.
