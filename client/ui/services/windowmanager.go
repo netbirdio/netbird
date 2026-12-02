@@ -534,8 +534,12 @@ func (s *WindowManager) OpenApproval(req ApprovalRequest) {
 	})
 }
 
+// approvalWindowWidth must match WINDOW_WIDTH in the frontend ApprovalDialog.
+const approvalWindowWidth = 460
+
 func (s *WindowManager) newApprovalWindow(startURL string) *application.WebviewWindow {
 	opts := DialogWindowOptions(windowApproval, s.title("window.title.approval"), startURL, s.linuxIcon)
+	opts.Width = approvalWindowWidth
 	opts.Height = 380
 	opts.Screen = s.getScreenBasedOnCursorPosition()
 	opts.InitialPosition = application.WindowCentered
