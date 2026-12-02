@@ -1190,13 +1190,18 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpResponse, error) {
 	log.Infof("up request received")
 	s.mutex.Lock()
-	// Before the already-running path below, which would otherwise act on a
-	// connection started for another profile.
+	// The gate approved a plain Up for the profile active then, and a named one
+	// while no other user's connection ran. Both can have changed since, and the
+	// already-running path below would act on that other connection.
+	var err error
 	if msg == nil || msg.ProfileName == nil {
-		if err := s.requireTargetStillActive(callerCtx); err != nil {
-			s.mutex.Unlock()
-			return nil, err
-		}
+		err = s.requireTargetStillActive(callerCtx)
+	} else {
+		err = s.requireNoOtherUsersSession(callerCtx)
+	}
+	if err != nil {
+		s.mutex.Unlock()
+		return nil, err
 	}
 	// clientRunning is the daemon-intent flag (set by previous Up/Start, cleared
 	// by Down). connectionGoroutineRunning() reports whether the previous retry-loop
@@ -1418,8 +1423,8 @@ func callerIdentity(ctx context.Context) (ipcauth.Identity, error) {
 //
 // The gate authorizes against the active profile while handlers act on
 // s.config, so the two change together: the config is loaded before the switch
-// is recorded, and a failure here or later in the caller leaves both as they
-// were.
+// is recorded, and a failure here leaves both as they were. A switch that
+// succeeded stays in place even if the caller fails later.
 func (s *Server) switchProfileIfNeeded(ctx context.Context, resolved *profilemanager.Profile) (bool, error) {
 	activeProf, err := s.profileManager.GetActiveProfileState()
 	if err != nil {
@@ -1434,7 +1439,7 @@ func (s *Server) switchProfileIfNeeded(ctx context.Context, resolved *profileman
 		return false, gstatus.Errorf(codes.Unavailable, errProfilesDisabled)
 	}
 
-	if err := s.requireSessionHolder(ctx); err != nil {
+	if err := s.requireNoOtherUsersSession(ctx); err != nil {
 		return false, err
 	}
 
@@ -1456,9 +1461,10 @@ func (s *Server) switchProfileIfNeeded(ctx context.Context, resolved *profileman
 	return true, nil
 }
 
-// requireSessionHolder repeats the gate's session-holder check, since a session
-// may have started after the gate ran. The caller holds s.mutex.
-func (s *Server) requireSessionHolder(ctx context.Context) error {
+// requireNoOtherUsersSession refuses the caller while a session someone else
+// holds is running. It repeats the gate's check, since such a session may have
+// started after the gate ran. The caller holds s.mutex.
+func (s *Server) requireNoOtherUsersSession(ctx context.Context) error {
 	if !s.clientRunning || ipcauth.ProfileOwnershipDisabled() {
 		return nil
 	}

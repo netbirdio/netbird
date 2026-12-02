@@ -204,6 +204,26 @@ func TestUp_UnnamedRefusedOnceAnotherProfilesConnectionRuns(t *testing.T) {
 	assert.False(t, cancelled, "the stale Up cancelled the other profile's connection")
 }
 
+// An Up naming the caller's own profile, admitted while nothing ran, must not
+// treat another user's connection that started since as its own.
+func TestUp_NamedRefusedOnceAnotherUsersConnectionRuns(t *testing.T) {
+	s, _, profName, username, cfgPath := setupServerWithProfile(t)
+	s.rootCtx = internal.CtxInitState(context.Background())
+	victimCfg := runOtherUsersSession(t, s, cfgPath)
+	s.clientGiveUpChan = make(chan struct{})
+	internal.CtxGetState(s.rootCtx).Set(internal.StatusNeedsLogin)
+	cancelled := false
+	s.actCancel = func() { cancelled = true }
+
+	ctx, cancel := context.WithTimeout(withTarget(userCtx(), cfgPath), 2*time.Second)
+	defer cancel()
+	_, err := s.Up(ctx, &proto.UpRequest{ProfileName: &profName, Username: &username})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, gstatus.Code(err), "got: %v", err)
+	assert.False(t, cancelled, "the Up cancelled another user's connection")
+	assertOtherUsersSessionKept(t, s, victimCfg)
+}
+
 // A plain Logout is authorized for the profile active when the gate ran. After
 // a switch, s.config is another user's, and deregistering it would delete
 // their peer.
