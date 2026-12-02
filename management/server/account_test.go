@@ -3973,6 +3973,17 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 	return manager, updateManager, nil
 }
 
+// peerNetworkMap returns the network map the controller computes for peerID in
+// its account.
+func peerNetworkMap(ctx context.Context, am *DefaultAccountManager, peerID string) (*types.NetworkMap, error) {
+	accountID, err := am.Store.GetAccountIDByPeerID(ctx, store.LockingStrengthNone, peerID)
+	if err != nil {
+		return nil, err
+	}
+	networkMap, _, _, err := am.networkMapController.GetValidatedPeerWithMap(ctx, false, accountID, peerID)
+	return networkMap, err
+}
+
 func createStoreAt(t testing.TB, dataDir string) (*store.SqlStore, error) {
 	t.Helper()
 	store, cleanUp, err := store.NewTestStoreFromSQL(context.Background(), "", dataDir)
