@@ -1,7 +1,6 @@
 package grpc
 
 import (
-	"context"
 	"errors"
 	"net"
 	"testing"
@@ -23,47 +22,13 @@ func withClientPeriod(t *testing.T, period time.Duration, ok bool) {
 	t.Cleanup(SetClientPeriodForTest(func() (time.Duration, bool) { return period, ok }))
 }
 
-func lazyConn(t *testing.T) *grpc.ClientConn {
-	t.Helper()
-	cc, err := grpc.NewClient("passthrough:///test", grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = cc.Close() })
-	return cc
-}
-
 func TestKeepaliveTime(t *testing.T) {
-	addr := "keepalive-time.example:443"
-	ClearStock("/management", addr)
-	t.Cleanup(func() { ClearStock("/management", addr) })
-
 	withClientPeriod(t, 0, false)
-	assert.Equal(t, stockKeepaliveTime, keepaliveTime("/management", addr), "no ask, stock")
+	assert.Equal(t, stockKeepaliveTime, keepaliveTime(), "a client that does not ask keeps the stock time")
 
 	withClientPeriod(t, alignedhb.DefaultPeriod, true)
-	assert.Equal(t, alignedhb.ReceiveTimeout(alignedhb.DefaultPeriod), keepaliveTime("/management", addr),
-		"aligned dial pings after the receive timeout")
-
-	MarkStock("/management", addr)
-	assert.Equal(t, stockKeepaliveTime, keepaliveTime("/management", addr), "marked stock")
-
-	ClearStock("/management", addr)
-	assert.Equal(t, alignedhb.ReceiveTimeout(alignedhb.DefaultPeriod), keepaliveTime("/management", addr),
-		"clearing the mark dials aligned again")
-}
-
-func TestStockMarksArePerComponent(t *testing.T) {
-	addr := "shared.example:443"
-	ClearStock("/management", addr)
-	ClearStock("/signal", addr)
-	t.Cleanup(func() {
-		ClearStock("/management", addr)
-		ClearStock("/signal", addr)
-	})
-
-	assert.True(t, MarkStock("/management", addr), "first mark is new")
-	assert.False(t, MarkStock("/management", addr), "second mark is not")
-	assert.True(t, markedStock("/management", addr))
-	assert.False(t, markedStock("/signal", addr), "the same address on another component is separate")
+	assert.Equal(t, alignedhb.ReceiveTimeout(alignedhb.DefaultPeriod), keepaliveTime(),
+		"a client that asks pings after the receive timeout")
 }
 
 func TestTCPKeepAliveSwitchesTrackedConn(t *testing.T) {
@@ -158,57 +123,4 @@ func TestWithSweeperDials(t *testing.T) {
 				"the connection must come up")
 		})
 	}
-}
-
-func TestRedialConnStockAnswerRedialsOnce(t *testing.T) {
-	addr := "redial.example:443"
-	ClearStock("/signal", addr)
-	t.Cleanup(func() { ClearStock("/signal", addr) })
-	withClientPeriod(t, alignedhb.DefaultPeriod, true)
-
-	first, second := lazyConn(t), lazyConn(t)
-	var r RedialConn[string]
-	_, swapped := r.Swap(first, "first", alignedhb.ReceiveTimeout(alignedhb.DefaultPeriod))
-	require.True(t, swapped)
-
-	dials := make(chan struct{}, 4)
-	dialer := Redialer[string]{
-		Name: "Signal", Component: "/signal", Addr: addr,
-		Dial: func(context.Context) (*grpc.ClientConn, time.Duration, error) {
-			dials <- struct{}{}
-			return second, stockKeepaliveTime, nil
-		},
-		NewClient: func(grpc.ClientConnInterface) string { return "second" },
-	}
-
-	assert.True(t, r.StockAnswer(context.Background(), dialer), "the mark is new")
-	require.Eventually(t, func() bool { return r.Conn() == second }, 5*time.Second, 10*time.Millisecond,
-		"the redial swaps in the stock connection")
-	assert.Equal(t, "second", r.Client())
-	assert.Equal(t, stockKeepaliveTime, r.Keepalive())
-	assert.True(t, markedStock("/signal", addr))
-
-	<-dials // the one wanted redial
-
-	// A second stock answer on the stock connection neither marks anew nor redials.
-	assert.False(t, r.StockAnswer(context.Background(), dialer))
-	select {
-	case <-dials:
-		t.Fatal("a stock connection must not redial again")
-	case <-time.After(200 * time.Millisecond):
-	}
-	assert.Len(t, dials, 0)
-}
-
-func TestRedialConnReadyAndClose(t *testing.T) {
-	conn := lazyConn(t)
-	var r RedialConn[string]
-	_, swapped := r.Swap(conn, "client", stockKeepaliveTime)
-	require.True(t, swapped)
-	assert.NoError(t, r.Ready(context.Background(), conn, "Signal"), "an idle connection is usable")
-
-	require.NoError(t, r.Close())
-	assert.NoError(t, r.Close(), "a second Close is a no-op")
-	_, swapped = r.Swap(lazyConn(t), "late", stockKeepaliveTime)
-	assert.False(t, swapped, "a closed client takes no new connection")
 }

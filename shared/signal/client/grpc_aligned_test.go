@@ -3,7 +3,9 @@ package client
 import (
 	"context"
 	"io"
+	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +23,6 @@ import (
 	"github.com/netbirdio/netbird/encryption"
 	"github.com/netbirdio/netbird/shared/alignedhb"
 	"github.com/netbirdio/netbird/shared/signal/proto"
-	"github.com/netbirdio/netbird/util/wsproxy"
 )
 
 func withSignalAlignedRequest(c *GrpcClient, period time.Duration, ok bool) {
@@ -85,8 +86,6 @@ func newSignalTestClient(t *testing.T, addr string) *GrpcClient {
 
 func TestConnectSendsPeriodAndReadsAlignedAnswer(t *testing.T) {
 	addr := "signal-aligned.example:443"
-	nbgrpc.ClearStock(wsproxy.SignalComponent, addr)
-	t.Cleanup(func() { nbgrpc.ClearStock(wsproxy.SignalComponent, addr) })
 
 	stream := &fakeSignalStream{header: metadata.Pairs(
 		proto.HeaderRegistered, "1",
@@ -95,7 +94,8 @@ func TestConnectSendsPeriodAndReadsAlignedAnswer(t *testing.T) {
 	fake := &fakeSignalClient{stream: stream}
 	c := newSignalTestClient(t, addr)
 	withSignalAlignedRequest(c, alignedhb.DefaultPeriod, true)
-	c.conn.Swap(lazySignalConn(t), fake, 0)
+	c.signalConn = lazySignalConn(t)
+	c.realClient = fake
 
 	got, err := c.connect(context.Background(), func() {}, c.key.PublicKey().String())
 	require.NoError(t, err)
@@ -106,46 +106,98 @@ func TestConnectSendsPeriodAndReadsAlignedAnswer(t *testing.T) {
 		"the watchdog waits for the aligned heartbeat")
 }
 
-// TestConnectStockAnswerMarksAndRedials runs the dial NewClient builds
-// against a real gRPC server: the connection is dialed with the aligned
-// keepalive, and a stock answer marks the server so the redial of the same
-// endpoint gets the stock keepalive.
-func TestConnectStockAnswerMarksAndRedials(t *testing.T) {
+// stockSignalServer answers like a Signal server without the aligned
+// heartbeat: a registration header without the answer key.
+type stockSignalServer struct {
+	proto.UnimplementedSignalExchangeServer
+
+	mu    sync.Mutex
+	opens int
+}
+
+func (s *stockSignalServer) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) error {
+	s.mu.Lock()
+	s.opens++
+	s.mu.Unlock()
+	if err := stream.SendHeader(metadata.Pairs(proto.HeaderRegistered, "1")); err != nil {
+		return err
+	}
+	<-stream.Context().Done()
+	return nil
+}
+
+func (s *stockSignalServer) Send(context.Context, *proto.EncryptedMessage) (*proto.EncryptedMessage, error) {
+	return &proto.EncryptedMessage{}, nil
+}
+
+func (s *stockSignalServer) opened() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.opens
+}
+
+// countingListener counts the connections a server accepts.
+type countingListener struct {
+	net.Listener
+	accepts atomic.Int32
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.accepts.Add(1)
+	}
+	return conn, err
+}
+
+// TestConnectStockAnswerKeepsConnection runs a client that asks against a
+// real gRPC server that answers stock: the stream stays on the first
+// connection, with no second dial and no second registration.
+func TestConnectStockAnswerKeepsConnection(t *testing.T) {
 	t.Cleanup(nbgrpc.SetClientPeriodForTest(func() (time.Duration, bool) { return alignedhb.DefaultPeriod, true }))
-	addr := startTestSignalServer(t)
-	nbgrpc.ClearStock(wsproxy.SignalComponent, addr)
-	t.Cleanup(func() { nbgrpc.ClearStock(wsproxy.SignalComponent, addr) })
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	counted := &countingListener{Listener: lis}
+	impl := &stockSignalServer{}
+	srv := grpc.NewServer()
+	proto.RegisterSignalExchangeServer(srv, impl)
+	go func() { _ = srv.Serve(counted) }()
+	t.Cleanup(srv.Stop)
 
 	key, err := wgtypes.GeneratePrivateKey()
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	c, err := NewClient(ctx, addr, key, false)
+	c, err := NewClient(ctx, lis.Addr().String(), key, false)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = c.Close() })
 	withSignalAlignedRequest(c, alignedhb.DefaultPeriod, true)
-	require.Equal(t, alignedhb.ReceiveTimeout(alignedhb.DefaultPeriod), c.conn.Keepalive(),
-		"the first dial uses the aligned keepalive")
+	conn := c.signalConn
 
-	// The real server of this branch answers aligned, so the stream comes
-	// from a fake service client on the real connection.
-	alignedConn := c.conn.Conn()
-	stream := &fakeSignalStream{header: metadata.Pairs(proto.HeaderRegistered, "1")}
-	c.conn.Swap(alignedConn, &fakeSignalClient{stream: stream}, c.conn.Keepalive())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = c.Receive(ctx, func(*proto.Message) error { return nil })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = c.Close()
+	})
 
-	_, err = c.connect(ctx, func() {}, c.key.PublicKey().String())
-	require.NoError(t, err)
-	assert.Zero(t, c.getAlignedPeriod(), "no answer, the stream runs stock")
-	require.Eventually(t, func() bool { return c.conn.Conn() != alignedConn }, 5*time.Second, 10*time.Millisecond,
-		"a stock answer redials")
-	assert.Equal(t, 30*time.Second, c.conn.Keepalive(), "the redial of the same endpoint uses the stock keepalive")
+	require.Eventually(t, c.StreamConnected, 5*time.Second, 10*time.Millisecond, "the stream registers")
+	// Old code redialed here; give a redial time to show up.
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, 1, impl.opened(), "one registration")
+	assert.Equal(t, int32(1), counted.accepts.Load(), "one connection")
+	assert.Same(t, conn, c.signalConn, "the connection stays")
+	assert.Zero(t, c.getAlignedPeriod(), "the stream runs stock")
 	assert.Equal(t, receiveInactivityThreshold, c.inactivityThreshold(), "the watchdog stays stock")
 }
 
 func TestConnectBadAnswerIsStock(t *testing.T) {
 	c := newSignalTestClient(t, "signal-bad.example:443")
 	withSignalAlignedRequest(c, alignedhb.DefaultPeriod, true)
-	c.conn.Swap(lazySignalConn(t), &fakeSignalClient{}, 30*time.Second)
+	c.signalConn = lazySignalConn(t)
+	c.realClient = &fakeSignalClient{}
 
 	c.applyAlignedAnswer(metadata.Pairs(alignedhb.MetadataKey, "phase=1"), c.key.PublicKey().String())
 	assert.Zero(t, c.getAlignedPeriod(), "a value without a period is a stock answer")
@@ -195,7 +247,8 @@ func TestReceiveWakeCheckReconnectsAlignedStreamWithoutHeartbeat(t *testing.T) {
 	)}
 	c := newSignalTestClient(t, "signal-wake.example:443")
 	withSignalAlignedRequest(c, alignedhb.DefaultPeriod, true)
-	c.conn.Swap(lazySignalConn(t), &blockingSignalClient{stream: stream}, alignedhb.ReceiveTimeout(alignedhb.DefaultPeriod))
+	c.signalConn = lazySignalConn(t)
+	c.realClient = &blockingSignalClient{stream: stream}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

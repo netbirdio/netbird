@@ -60,14 +60,11 @@ type ConnStateNotifier interface {
 }
 
 type GrpcClient struct {
-	key     wgtypes.Key
-	authPub ed25519.PublicKey
-	// conn is the connection, replaced by a redial after a stock answer.
-	conn nbgrpc.RedialConn[proto.ManagementServiceClient]
-	// dial creates a connection with the keepalive the stock marks give.
-	dial nbgrpc.ConnDial
-
+	key                   wgtypes.Key
+	authPub               ed25519.PublicKey
+	realClient            proto.ManagementServiceClient
 	ctx                   context.Context
+	conn                  *grpc.ClientConn
 	connStateCallback     ConnStateNotifier
 	connStateCallbackLock sync.RWMutex
 	serverURL             string
@@ -173,18 +170,24 @@ func NewClient(ctx context.Context, addr string, ourPrivateKey wgtypes.Key, tlsE
 	}
 	extraOpts = append(extraOpts, nbgrpc.WithDialHooks(sweeper, &c.tcpKeepAlive))
 
-	_, asked := alignedRequest()
-	c.dial = nbgrpc.NewConnDial(wsproxy.ManagementComponent, addr, tlsEnabled, func(ka time.Duration) {
-		nbgrpc.LogStockDial("Management", asked, ka)
-	}, extraOpts...)
+	var conn *grpc.ClientConn
+	operation := func() error {
+		var err error
+		conn, err = nbgrpc.CreateConnection(ctx, addr, tlsEnabled, wsproxy.ManagementComponent, extraOpts...)
+		if err != nil {
+			return fmt.Errorf("create connection: %w", err)
+		}
+		return nil
+	}
 
-	conn, ka, err := c.dial(ctx)
+	err := nbgrpc.Retry(ctx, operation, nbgrpc.Backoff(ctx), nil)
 	if err != nil {
 		log.Errorf("failed creating connection to Management Service: %v", err)
 		return nil, err
 	}
 
-	c.conn.Swap(conn, proto.NewManagementServiceClient(conn), ka)
+	c.conn = conn
+	c.realClient = proto.NewManagementServiceClient(conn)
 	return c, nil
 }
 
@@ -221,11 +224,7 @@ func defaultBackoff(ctx context.Context) backoff.BackOff {
 // ready indicates whether the client is okay and ready to be used
 // for now it just checks whether gRPC connection to the service is ready
 func (c *GrpcClient) ready() bool {
-	conn := c.conn.Conn()
-	if conn == nil {
-		return false
-	}
-	return conn.GetState() == connectivity.Ready || conn.GetState() == connectivity.Idle
+	return c.conn.GetState() == connectivity.Ready || c.conn.GetState() == connectivity.Idle
 }
 
 // Sync wraps the real client's Sync endpoint call and takes care of retries and encryption/decryption of messages
@@ -262,17 +261,24 @@ func (c *GrpcClient) withMgmtStream(
 			backOff.Reset()
 			// dials attempted while offline grew the channel's internal backoff;
 			// reset it too, or the reconnect waits out that timer first
-			if conn := c.conn.Conn(); conn != nil {
-				conn.ResetConnectBackoff()
-			}
+			c.conn.ResetConnectBackoff()
 		}
 
-		conn := c.conn.Conn()
-		if conn == nil {
-			return fmt.Errorf("connection to management is not ready")
+		connState := c.conn.GetState()
+		log.Debugf("management connection state %v", connState)
+		if connState == connectivity.Shutdown {
+			return backoff.Permanent(fmt.Errorf("connection to management has been shut down"))
 		}
-		if err := c.conn.Ready(ctx, conn, "Management"); err != nil {
-			return err
+		if !(connState == connectivity.Ready || connState == connectivity.Idle) {
+			// A dial may already be in flight (e.g. the other stream triggered
+			// it after a network change); wait for it to settle and proceed if
+			// the channel became usable, instead of burning a backoff round on
+			// a successful dial. A failed dial errors out as before.
+			c.conn.WaitForStateChange(ctx, connState)
+			connState = c.conn.GetState()
+			if !(connState == connectivity.Ready || connState == connectivity.Idle) {
+				return fmt.Errorf("connection to management is not ready and in %s state", connState)
+			}
 		}
 
 		serverPubKey, err := c.getServerPublicKey()
@@ -301,7 +307,7 @@ func (c *GrpcClient) handleJobStream(
 	ctx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
 
-	stream, err := c.conn.Client().Job(ctx)
+	stream, err := c.realClient.Job(ctx)
 	if err != nil {
 		log.Errorf("failed to open job stream: %v", err)
 		return err
@@ -522,7 +528,7 @@ func (c *GrpcClient) connectToSyncStream(ctx context.Context, serverPubKey wgtyp
 		return nil, err
 	}
 	syncReq := &proto.EncryptedMessage{WgPubKey: myPublicKey.String(), Body: encryptedReq}
-	sync, err := c.conn.Client().Sync(ctx, syncReq)
+	sync, err := c.realClient.Sync(ctx, syncReq)
 	if err != nil {
 		return nil, err
 	}
@@ -539,10 +545,9 @@ func (c *GrpcClient) getAlignedPeriod() time.Duration {
 
 // applyAlignedAnswer reads the aligned heartbeat answer of the first
 // response on a Sync stream that carries a peer config. An aligned answer
-// switches the TCP keepalive and clears the stock mark; a peer config
-// without one, on a stream that asked, is a stock answer and marks and
-// redials the server. decided is false for a response without either, so
-// the next one is read.
+// switches the TCP keepalive; a peer config without one is a stock answer and
+// the stream runs stock on the connection it has. decided is false for a
+// response without either, so the next one is read.
 func (c *GrpcClient) applyAlignedAnswer(resp *proto.SyncResponse) (decided bool) {
 	cfg := alignedConfig(resp)
 	if cfg == nil && resp.GetPeerConfig() == nil && resp.GetNetworkMap().GetPeerConfig() == nil {
@@ -552,7 +557,6 @@ func (c *GrpcClient) applyAlignedAnswer(resp *proto.SyncResponse) (decided bool)
 		period := alignedhb.ClampPeriod(time.Duration(cfg.GetPeriodSeconds()) * time.Second)
 		c.setAlignedPeriod(period)
 		hbwatch.Confirm(hbwatch.Management, period)
-		nbgrpc.ClearStock(wsproxy.ManagementComponent, c.serverURL)
 		c.tcpKeepAlive.SetAligned(period)
 		phase := alignedhb.Phase(messages.HashID(c.key.PublicKey().String()), period)
 		log.Infof("aligned heartbeat on the Management stream, period %s, phase %d ms", period, phase.Milliseconds())
@@ -560,13 +564,7 @@ func (c *GrpcClient) applyAlignedAnswer(resp *proto.SyncResponse) (decided bool)
 	}
 	c.setAlignedPeriod(0)
 	if _, asked := alignedRequest(); asked {
-		c.conn.StockAnswer(c.ctx, nbgrpc.Redialer[proto.ManagementServiceClient]{
-			Name:      "Management",
-			Component: wsproxy.ManagementComponent,
-			Addr:      c.serverURL,
-			Dial:      c.dial,
-			NewClient: proto.NewManagementServiceClient,
-		})
+		log.Infof("Management answered stock, the stream runs stock")
 	}
 	return true
 }
@@ -635,7 +633,7 @@ func (c *GrpcClient) HealthCheck() error {
 func (c *GrpcClient) getServerPublicKey() (*wgtypes.Key, error) {
 	mgmCtx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 	defer cancel()
-	resp, err := c.conn.Client().GetServerKey(mgmCtx, &proto.Empty{})
+	resp, err := c.realClient.GetServerKey(mgmCtx, &proto.Empty{})
 	if err != nil {
 		return nil, fmt.Errorf("failed getting Management Service public key: %w", err)
 	}
@@ -651,11 +649,7 @@ func (c *GrpcClient) getServerPublicKey() (*wgtypes.Key, error) {
 // IsHealthy returns the current connection status without blocking.
 // Used by the engine to monitor connectivity in the background.
 func (c *GrpcClient) IsHealthy() bool {
-	conn := c.conn.Conn()
-	if conn == nil {
-		return false
-	}
-	switch conn.GetState() {
+	switch c.conn.GetState() {
 	case connectivity.TransientFailure:
 		return false
 	case connectivity.Connecting:
@@ -669,7 +663,7 @@ func (c *GrpcClient) IsHealthy() bool {
 	ctx, cancel := context.WithTimeout(c.ctx, healthCheckTimeout)
 	defer cancel()
 
-	_, err := c.conn.Client().IsHealthy(ctx, &proto.Empty{})
+	_, err := c.realClient.IsHealthy(ctx, &proto.Empty{})
 	if err != nil {
 		c.notifyDisconnected(err)
 		log.Warnf("health check returned: %s", err)
@@ -708,7 +702,7 @@ func (c *GrpcClient) login(req *proto.LoginRequest) (*proto.LoginResponse, error
 		defer cancel()
 
 		var err error
-		resp, err = c.conn.Client().Login(mgmCtx, &proto.EncryptedMessage{
+		resp, err = c.realClient.Login(mgmCtx, &proto.EncryptedMessage{
 			WgPubKey: c.key.PublicKey().String(),
 			Body:     loginReq,
 		})
@@ -793,7 +787,7 @@ func (c *GrpcClient) ExtendAuthSession(sysInfo *system.Info, jwtToken string) (*
 	mgmCtx, cancel := context.WithTimeout(c.ctx, ConnectTimeout)
 	defer cancel()
 
-	resp, err := c.conn.Client().ExtendAuthSession(mgmCtx, &proto.EncryptedMessage{
+	resp, err := c.realClient.ExtendAuthSession(mgmCtx, &proto.EncryptedMessage{
 		WgPubKey: c.key.PublicKey().String(),
 		Body:     reqBody,
 	})
@@ -831,7 +825,7 @@ func (c *GrpcClient) GetDeviceAuthorizationFlow() (*proto.DeviceAuthorizationFlo
 		return nil, err
 	}
 
-	resp, err := c.conn.Client().GetDeviceAuthorizationFlow(mgmCtx, &proto.EncryptedMessage{
+	resp, err := c.realClient.GetDeviceAuthorizationFlow(mgmCtx, &proto.EncryptedMessage{
 		WgPubKey: c.key.PublicKey().String(),
 		Body:     encryptedMSG},
 	)
@@ -875,7 +869,7 @@ func (c *GrpcClient) GetPKCEAuthorizationFlow(sessionExtend bool) (*proto.PKCEAu
 		return nil, err
 	}
 
-	resp, err := c.conn.Client().GetPKCEAuthorizationFlow(mgmCtx, &proto.EncryptedMessage{
+	resp, err := c.realClient.GetPKCEAuthorizationFlow(mgmCtx, &proto.EncryptedMessage{
 		WgPubKey: c.key.PublicKey().String(),
 		Body:     encryptedMSG,
 	})
@@ -916,7 +910,7 @@ func (c *GrpcClient) SyncMeta(sysInfo *system.Info) error {
 	mgmCtx, cancel := context.WithTimeout(c.ctx, ConnectTimeout)
 	defer cancel()
 
-	_, err = c.conn.Client().SyncMeta(mgmCtx, &proto.EncryptedMessage{
+	_, err = c.realClient.SyncMeta(mgmCtx, &proto.EncryptedMessage{
 		WgPubKey: c.key.PublicKey().String(),
 		Body:     syncMetaReq,
 	})
@@ -976,7 +970,7 @@ func (c *GrpcClient) Logout() error {
 		return fmt.Errorf("encrypt logout message: %w", err)
 	}
 
-	_, err = c.conn.Client().Logout(mgmCtx, &proto.EncryptedMessage{
+	_, err = c.realClient.Logout(mgmCtx, &proto.EncryptedMessage{
 		WgPubKey: c.key.PublicKey().String(),
 		Body:     encryptedMSG,
 	})
@@ -1007,7 +1001,7 @@ func (c *GrpcClient) CreateExpose(ctx context.Context, req ExposeRequest) (*Expo
 	mgmCtx, cancel := context.WithTimeout(ctx, ConnectTimeout)
 	defer cancel()
 
-	resp, err := c.conn.Client().CreateExpose(mgmCtx, &proto.EncryptedMessage{
+	resp, err := c.realClient.CreateExpose(mgmCtx, &proto.EncryptedMessage{
 		WgPubKey: c.key.PublicKey().String(),
 		Body:     encReq,
 	})
@@ -1039,7 +1033,7 @@ func (c *GrpcClient) RenewExpose(ctx context.Context, domain string) error {
 	mgmCtx, cancel := context.WithTimeout(ctx, ConnectTimeout)
 	defer cancel()
 
-	_, err = c.conn.Client().RenewExpose(mgmCtx, &proto.EncryptedMessage{
+	_, err = c.realClient.RenewExpose(mgmCtx, &proto.EncryptedMessage{
 		WgPubKey: c.key.PublicKey().String(),
 		Body:     encReq,
 	})
@@ -1062,7 +1056,7 @@ func (c *GrpcClient) StopExpose(ctx context.Context, domain string) error {
 	mgmCtx, cancel := context.WithTimeout(ctx, ConnectTimeout)
 	defer cancel()
 
-	_, err = c.conn.Client().StopExpose(mgmCtx, &proto.EncryptedMessage{
+	_, err = c.realClient.StopExpose(mgmCtx, &proto.EncryptedMessage{
 		WgPubKey: c.key.PublicKey().String(),
 		Body:     encReq,
 	})

@@ -67,12 +67,10 @@ type ConnStateNotifier interface {
 type GrpcClient struct {
 	key        wgtypes.Key
 	sharedKeys *encryption.SharedKeyCache
-	// conn is the connection, replaced by a redial after a stock answer.
-	conn nbgrpc.RedialConn[proto.SignalExchangeClient]
-	// dial creates a connection with the keepalive the stock marks give.
-	dial nbgrpc.ConnDial
-	ctx  context.Context
-	// serverURL is the address the client dialed, key of the stock mark.
+	realClient proto.SignalExchangeClient
+	signalConn *grpc.ClientConn
+	ctx        context.Context
+	// serverURL is the address the client dialed, named to hbwatch.
 	serverURL string
 	stream    proto.SignalExchange_ConnectStreamClient
 	// connectedCh used to notify goroutines waiting for the connection to the Signal stream
@@ -167,12 +165,18 @@ func NewClient(ctx context.Context, addr string, key wgtypes.Key, tlsEnabled boo
 	extraOpts = append(extraOpts, nbgrpc.WithDialHooks(sweeper, &c.tcpKeepAlive))
 
 	c.alignedRequest = alignedhb.ClientPeriod
-	_, asked := c.askedPeriod()
-	c.dial = nbgrpc.NewConnDial(wsproxy.SignalComponent, addr, tlsEnabled, func(ka time.Duration) {
-		nbgrpc.LogStockDial("Signal", asked, ka)
-	}, extraOpts...)
 
-	conn, ka, err := c.dial(ctx)
+	var conn *grpc.ClientConn
+	operation := func() error {
+		var err error
+		conn, err = nbgrpc.CreateConnection(ctx, addr, tlsEnabled, wsproxy.SignalComponent, extraOpts...)
+		if err != nil {
+			return fmt.Errorf("create connection: %w", err)
+		}
+		return nil
+	}
+
+	err := nbgrpc.Retry(ctx, operation, nbgrpc.Backoff(ctx), nil)
 	if err != nil {
 		log.Errorf("failed to connect to the signalling server: %v", err)
 		return nil, err
@@ -180,7 +184,8 @@ func NewClient(ctx context.Context, addr string, key wgtypes.Key, tlsEnabled boo
 
 	log.Debugf("connected to Signal Service: %v", conn.Target())
 
-	c.conn.Swap(conn, proto.NewSignalExchangeClient(conn), ka)
+	c.signalConn = conn
+	c.realClient = proto.NewSignalExchangeClient(conn)
 	return c, nil
 }
 
@@ -203,7 +208,7 @@ func (c *GrpcClient) Close() error {
 	c.decryptionWorker = nil
 	c.sharedKeys.Close()
 
-	return c.conn.Close()
+	return c.signalConn.Close()
 }
 
 // UpdateAuthToken sets the auth token presented on every Signal call from now on. An empty token
@@ -269,19 +274,26 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 			backOff.Reset()
 			// dials attempted while offline grew the channel's internal backoff;
 			// reset it too, or the reconnect waits out that timer first
-			if conn := c.conn.Conn(); conn != nil {
-				conn.ResetConnectBackoff()
-			}
+			c.signalConn.ResetConnectBackoff()
 		}
 
 		c.notifyStreamDisconnected()
 
-		conn := c.conn.Conn()
-		if conn == nil {
-			return fmt.Errorf("connection to signal is not ready")
+		connState := c.signalConn.GetState()
+		log.Debugf("signal connection state %v", connState)
+		if connState == connectivity.Shutdown {
+			return backoff.Permanent(fmt.Errorf("connection to signal has been shut down"))
 		}
-		if err := c.conn.Ready(ctx, conn, "Signal"); err != nil {
-			return err
+		if !(connState == connectivity.Ready || connState == connectivity.Idle) {
+			// A dial may already be in flight (e.g. triggered by another RPC
+			// after a network change); wait for it to settle and proceed if
+			// the channel became usable, instead of burning a backoff round on
+			// a successful dial. A failed dial errors out as before.
+			c.signalConn.WaitForStateChange(ctx, connState)
+			connState = c.signalConn.GetState()
+			if !(connState == connectivity.Ready || connState == connectivity.Idle) {
+				return fmt.Errorf("connection to signal is not ready and in %s state", connState)
+			}
 		}
 
 		// connect to Signal stream identifying ourselves with a public WireGuard key
@@ -397,7 +409,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 		md.Append(authPairs[i], authPairs[i+1])
 	}
 	metaCtx := metadata.NewOutgoingContext(ctx, md)
-	stream, err := c.conn.Client().ConnectStream(metaCtx, grpc.WaitForReady(true))
+	stream, err := c.realClient.ConnectStream(metaCtx, grpc.WaitForReady(true))
 	c.stream = stream
 	if err != nil {
 		return nil, err
@@ -432,28 +444,21 @@ func (c *GrpcClient) getAlignedPeriod() time.Duration {
 }
 
 // applyAlignedAnswer reads the aligned heartbeat answer from the registration
-// header. An aligned answer switches the TCP keepalive and clears the stock
-// mark; no or an unreadable answer, on a stream that asked, is a stock answer
-// and marks and redials the server.
+// header. An aligned answer switches the TCP keepalive; no or an unreadable
+// answer, on a stream that asked, is a stock answer and the stream runs stock
+// on the connection it has.
 func (c *GrpcClient) applyAlignedAnswer(header metadata.MD, key string) {
 	if _, asked := c.askedPeriod(); !asked {
 		return
 	}
 	if period, ok := alignedAnswerPeriod(header); ok {
 		c.setAlignedPeriod(period)
-		nbgrpc.ClearStock(wsproxy.SignalComponent, c.serverURL)
 		c.tcpKeepAlive.SetAligned(period)
 		phase := alignedhb.Phase(messages.HashID(key), period)
 		log.Infof("aligned heartbeat on the Signal stream, period %s, phase %d ms", period, phase.Milliseconds())
 		return
 	}
-	c.conn.StockAnswer(c.ctx, nbgrpc.Redialer[proto.SignalExchangeClient]{
-		Name:      "Signal",
-		Component: wsproxy.SignalComponent,
-		Addr:      c.serverURL,
-		Dial:      c.dial,
-		NewClient: proto.NewSignalExchangeClient,
-	})
+	log.Infof("Signal answered stock, the stream runs stock")
 }
 
 // alignedAnswerPeriod returns the clamped period of the aligned heartbeat
@@ -519,8 +524,7 @@ func awaitRegistration(stream proto.SignalExchange_ConnectStreamClient, timeout 
 // Ready indicates whether the client is okay and Ready to be used
 // for now it just checks whether gRPC connection to the service is in state Ready
 func (c *GrpcClient) Ready() bool {
-	conn := c.conn.Conn()
-	return conn != nil && (conn.GetState() == connectivity.Ready || conn.GetState() == connectivity.Idle)
+	return c.signalConn.GetState() == connectivity.Ready || c.signalConn.GetState() == connectivity.Idle
 }
 
 // IsHealthy reports whether the Signal connection is usable, based on the
@@ -535,11 +539,7 @@ func (c *GrpcClient) IsHealthy() bool {
 		return false
 	}
 
-	conn := c.conn.Conn()
-	if conn == nil {
-		return false
-	}
-	switch conn.GetState() {
+	switch c.signalConn.GetState() {
 	case connectivity.TransientFailure:
 		return false
 	case connectivity.Connecting:
@@ -683,7 +683,7 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 		}
 		ctx, cancel := context.WithTimeout(parentCtx, attemptTimeout)
 
-		_, err = c.conn.Client().Send(ctx, encryptedMessage)
+		_, err = c.realClient.Send(ctx, encryptedMessage)
 
 		cancel()
 
