@@ -27,7 +27,6 @@ import (
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/status"
-	auth "github.com/netbirdio/netbird/shared/sessionauth"
 )
 
 const (
@@ -886,80 +885,6 @@ func (a *Account) UserGroupsRemoveFromPeers(userID string, groups ...string) map
 	return groupUpdates
 }
 
-// GetPeerConnectionResources for a given peer
-//
-// This function returns the list of peers and firewall rules that are applicable to a given peer.
-func (a *Account) GetPeerConnectionResources(ctx context.Context, peer *nbpeer.Peer, validatedPeersMap map[string]struct{}, groupIDToUserIDs map[string][]string) ([]*nbpeer.Peer, []*FirewallRule, map[string]map[string]struct{}, map[string]map[string]struct{}, []VNCSessionPubKey, bool) {
-	generateResources, getAccumulatedResources := a.connResourcesGenerator(ctx, peer)
-	ctxState := NewPeerConnResolveState()
-
-	for _, policy := range a.Policies {
-		if !policy.Enabled {
-			continue
-		}
-		for _, rule := range policy.Rules {
-			if !rule.Enabled {
-				continue
-			}
-			a.applyPolicyRule(ctx, peer, rule, policy.SourcePostureChecks, validatedPeersMap, groupIDToUserIDs, generateResources, ctxState)
-		}
-	}
-
-	peers, fwRules := getAccumulatedResources()
-	return peers, fwRules, ctxState.AuthorizedUsers, ctxState.VNCAuthorizedUsers, ctxState.VNCSessionPubKeys, ctxState.SSHEnabled
-}
-
-func (a *Account) applyPolicyRule(
-	ctx context.Context,
-	peer *nbpeer.Peer,
-	rule *PolicyRule,
-	sourcePostureChecks []string,
-	validatedPeersMap map[string]struct{},
-	groupIDToUserIDs map[string][]string,
-	generateResources func(*PolicyRule, []*nbpeer.Peer, int),
-	state *PeerConnResolveState,
-) {
-	sourcePeers, peerInSources := a.resolveRuleEndpoint(ctx, rule.SourceResource, rule.Sources, peer.ID, sourcePostureChecks, validatedPeersMap)
-	destinationPeers, peerInDestinations := a.resolveRuleEndpoint(ctx, rule.DestinationResource, rule.Destinations, peer.ID, nil, validatedPeersMap)
-
-	cb := RuleAuthCallbacks{
-		CollectSSHUsers: func(r *nmdata.PolicyRule, t map[string]map[string]struct{}) {
-			a.collectAuthorizedUsers(ctx, r, groupIDToUserIDs, t)
-		},
-		CollectVNCUsers: func(r *nmdata.PolicyRule, t map[string]map[string]struct{}) {
-			a.collectAuthorizedUsers(ctx, r, groupIDToUserIDs, t)
-		},
-		GetAllowedUserIDs: a.getAllowedUserIDs,
-	}
-	ApplyResolvedRuleToState(rule, sourcePeers, destinationPeers, peerInSources, peerInDestinations, peer.SSHEnabled, generateResources, cb, state)
-}
-
-func (a *Account) resolveRuleEndpoint(
-	ctx context.Context,
-	resource Resource,
-	groups []string,
-	peerID string,
-	postureChecks []string,
-	validatedPeersMap map[string]struct{},
-) ([]*nbpeer.Peer, bool) {
-	if resource.Type == ResourceTypePeer && resource.ID != "" {
-		return a.getPeerFromResource(ctx, resource, peerID, postureChecks, validatedPeersMap)
-	}
-	return a.getAllPeersFromGroups(ctx, groups, peerID, postureChecks, validatedPeersMap)
-}
-
-// collectAuthorizedUsers populates the target map with authorized user mappings from the rule.
-func (a *Account) collectAuthorizedUsers(ctx context.Context, rule *nmdata.PolicyRule, groupIDToUserIDs map[string][]string, target map[string]map[string]struct{}) {
-	switch {
-	case len(rule.AuthorizedGroups) > 0:
-		MergeAuthorizedGroupUsers(ctx, rule.AuthorizedGroups, groupIDToUserIDs, target)
-	case rule.AuthorizedUser != "":
-		EnsureWildcardUser(target, rule.AuthorizedUser)
-	default:
-		target[auth.Wildcard] = a.getAllowedUserIDs()
-	}
-}
-
 // proxyTargetedDomainResourceIDs returns the set of domain network resource IDs
 // targeted by an enabled, non-terminated reverse-proxy service.
 func (a *Account) proxyTargetedDomainResourceIDs() map[string]struct{} {
@@ -990,66 +915,8 @@ func (a *Account) getAllowedUserIDs() map[string]struct{} {
 	return users
 }
 
-// connResourcesGenerator returns generator and accumulator function which returns the result of generator calls
-//
-// The generator function is used to generate the list of peers and firewall rules that are applicable to a given peer.
-// It safe to call the generator function multiple times for same peer and different rules no duplicates will be
-// generated. The accumulator function returns the result of all the generator calls.
-func (a *Account) connResourcesGenerator(ctx context.Context, targetPeer *nbpeer.Peer) (func(*PolicyRule, []*nbpeer.Peer, int), func() ([]*nbpeer.Peer, []*FirewallRule)) {
-	rulesExists := make(map[string]struct{})
-	peersExists := make(map[string]struct{})
-	rules := make([]*FirewallRule, 0)
-	peers := make([]*nbpeer.Peer, 0)
-
-	return func(rule *PolicyRule, groupPeers []*nbpeer.Peer, direction int) {
-			for _, peer := range groupPeers {
-				if peer == nil {
-					continue
-				}
-
-				if _, ok := peersExists[peer.ID]; !ok {
-					peers = append(peers, peer)
-					peersExists[peer.ID] = struct{}{}
-				}
-
-				effectiveRule, protocol := NormalizePolicyRuleProtocol(rule)
-
-				fr := FirewallRule{
-					PolicyID:  effectiveRule.ID,
-					PeerIP:    peer.IP.String(),
-					Direction: direction,
-					Action:    string(effectiveRule.Action),
-					Protocol:  string(protocol),
-				}
-
-				ruleID := effectiveRule.ID + fr.PeerIP + strconv.Itoa(direction) +
-					fr.Protocol + fr.Action + strings.Join(effectiveRule.Ports, ",")
-				if _, ok := rulesExists[ruleID]; ok {
-					continue
-				}
-				rulesExists[ruleID] = struct{}{}
-
-				if len(effectiveRule.Ports) == 0 && len(effectiveRule.PortRanges) == 0 {
-					rules = append(rules, &fr)
-				} else {
-					rules = append(rules, ExpandPortsAndRanges(fr, effectiveRule, targetPeer)...)
-				}
-
-				rules = AppendIPv6FirewallRule(rules, rulesExists, peer, targetPeer, effectiveRule, FirewallRuleContext{
-					Direction:   direction,
-					DirStr:      strconv.Itoa(direction),
-					ProtocolStr: string(protocol),
-					ActionStr:   string(effectiveRule.Action),
-					PortsJoined: strings.Join(effectiveRule.Ports, ","),
-				})
-			}
-		}, func() ([]*nbpeer.Peer, []*FirewallRule) {
-			return peers, rules
-		}
-}
-
 // PeerSSHEnabledFromPolicies is the network-map-free equivalent of the sshEnabled
-// determination in GetPeerConnectionResources / CalculateNetworkMapFromComponents.
+// determination in CalculateNetworkMapFromComponents.
 func PeerSSHEnabledFromPolicies(policies []*Policy, peerID string, peerGroupIDs map[string]struct{}, peerSSHEnabled bool) bool {
 	for _, policy := range policies {
 		if !policy.Enabled {
@@ -1087,79 +954,6 @@ func ruleHasDestination(rule *PolicyRule, peerID string, peerGroupIDs map[string
 		}
 	}
 	return false
-}
-
-// getAllPeersFromGroups for given peer ID and list of groups
-//
-// Returns a list of peers from specified groups that pass specified posture checks
-// and a boolean indicating if the supplied peer ID exists within these groups.
-//
-// Important: Posture checks are applicable only to source group peers,
-// for destination group peers, call this method with an empty list of sourcePostureChecksIDs
-func (a *Account) getAllPeersFromGroups(ctx context.Context, groups []string, peerID string, sourcePostureChecksIDs []string, validatedPeersMap map[string]struct{}) ([]*nbpeer.Peer, bool) {
-	return a.filterPolicyPeers(ctx, a.getUniquePeerIDsFromGroupsIDs(ctx, groups), peerID, sourcePostureChecksIDs, validatedPeersMap)
-}
-
-// getPeerFromResource resolves a rule side that names a peer directly, admitting it
-// like a member of a group holding only that peer.
-func (a *Account) getPeerFromResource(ctx context.Context, resource Resource, peerID string, sourcePostureChecksIDs []string, validatedPeersMap map[string]struct{}) ([]*nbpeer.Peer, bool) {
-	return a.filterPolicyPeers(ctx, []string{resource.ID}, peerID, sourcePostureChecksIDs, validatedPeersMap)
-}
-
-func (a *Account) filterPolicyPeers(ctx context.Context, uniquePeerIDs []string, peerID string, sourcePostureChecksIDs []string, validatedPeersMap map[string]struct{}) ([]*nbpeer.Peer, bool) {
-	peerInGroups := false
-	filteredPeers := make([]*nbpeer.Peer, 0, len(uniquePeerIDs))
-	for _, p := range uniquePeerIDs {
-		peer, ok := a.Peers[p]
-		if !ok || peer == nil || peer.ProxyMeta.Embedded {
-			continue
-		}
-
-		// validate the peer based on policy posture checks applied
-		isValid := a.validatePostureChecksOnPeer(ctx, sourcePostureChecksIDs, peer.ID)
-		if !isValid {
-			continue
-		}
-
-		if _, ok := validatedPeersMap[peer.ID]; !ok {
-			continue
-		}
-
-		if peer.ID == peerID {
-			peerInGroups = true
-			continue
-		}
-
-		filteredPeers = append(filteredPeers, peer)
-	}
-
-	return filteredPeers, peerInGroups
-}
-
-// validatePostureChecksOnPeer validates the posture checks on a peer
-func (a *Account) validatePostureChecksOnPeer(ctx context.Context, sourcePostureChecksID []string, peerID string) bool {
-	peer, ok := a.Peers[peerID]
-	if !ok && peer == nil {
-		return false
-	}
-
-	for _, postureChecksID := range sourcePostureChecksID {
-		postureChecks := a.GetPostureChecks(postureChecksID)
-		if postureChecks == nil {
-			continue
-		}
-
-		for _, check := range postureChecks.GetChecks() {
-			isValid, err := check.Check(ctx, *peer)
-			if err != nil {
-				log.WithContext(ctx).Debugf("an error occurred check %s: on peer: %s :%s", check.Name(), peer.ID, err.Error())
-			}
-			if !isValid {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func (a *Account) GetPostureChecks(postureChecksID string) *posture.Checks {
@@ -1224,32 +1018,6 @@ func (a *Account) GetResourcePoliciesMap() map[string][]*Policy {
 		resourcePolicies[resource.ID] = resourceAppliedPolicies
 	}
 	return resourcePolicies
-}
-
-func (a *Account) getUniquePeerIDsFromGroupsIDs(ctx context.Context, groups []string) []string {
-	peerIDs := make(map[string]struct{}, len(groups)) // we expect at least one peer per group as initial capacity
-	for _, groupID := range groups {
-		group := a.GetGroup(groupID)
-		if group == nil {
-			log.WithContext(ctx).Warnf("group %s doesn't exist under account %s, will continue map generation without it", groupID, a.Id)
-			continue
-		}
-
-		if group.IsGroupAll() || len(groups) == 1 {
-			return group.Peers
-		}
-
-		for _, peerID := range group.Peers {
-			peerIDs[peerID] = struct{}{}
-		}
-	}
-
-	ids := make([]string, 0, len(peerIDs))
-	for peerID := range peerIDs {
-		ids = append(ids, peerID)
-	}
-
-	return ids
 }
 
 // getNetworkResources filters and returns a list of network resources associated with the given network ID.
