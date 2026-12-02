@@ -12,13 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/exp/maps"
 
-	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller/cache"
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	mgmtgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
-	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
-	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
@@ -113,45 +110,9 @@ func testNetworkMapData() *networkmap.NetworkMapData {
 	return nmd
 }
 
-func testAccount() *types.Account {
-	account := &types.Account{
-		Id:       "acc",
-		Network:  &types.Network{Identifier: "network", Net: overlayNet()},
-		Settings: &types.Settings{},
-		Peers:    make(map[string]*nbpeer.Peer),
-		Groups:   make(map[string]*types.Group),
-		Users:    make(map[string]*types.User),
-		Policies: []*types.Policy{{
-			ID:        exitPolicyID,
-			PublicID:  exitPolicyID,
-			AccountID: "acc",
-			Enabled:   true,
-			Rules: []*types.PolicyRule{{
-				ID:                  exitPolicyID,
-				PolicyID:            exitPolicyID,
-				Enabled:             true,
-				Action:              types.PolicyTrafficActionAccept,
-				Protocol:            types.PolicyRuleProtocolALL,
-				Sources:             []string{laptopsGroup},
-				DestinationResource: types.Resource{ID: exitNodeID, Type: exitnodes.PolicyResourceType},
-			}},
-		}},
-	}
-	for id, ip := range testPeerIPs {
-		account.Peers[id] = &nbpeer.Peer{
-			ID: id, AccountID: "acc", Key: peerKey(id), DNSLabel: id, IP: netip.MustParseAddr(ip),
-			Status: &nbpeer.PeerStatus{Connected: true},
-		}
-	}
-	for id, members := range groupMembers() {
-		account.Groups[id] = &types.Group{ID: id, PublicID: id, AccountID: "acc", Name: id, Peers: members}
-	}
-	return account
-}
-
-// networkMapsFor returns the peer's network map as each server path and client builds it:
-// the network map data the store loads, sent as components to new clients or computed on
-// the server for old ones, and the account fallback path.
+// networkMapsFor returns the peer's network map as each server path and client builds it
+// from the network map data the store loads: sent as components to new clients, or
+// computed on the server for old ones.
 func networkMapsFor(t *testing.T, peerID string) map[string]*proto.NetworkMap {
 	t.Helper()
 	return networkMapsForNode(t, peerID, testExitNode())
@@ -174,15 +135,6 @@ func networkMapsForNode(t *testing.T, peerID string, node *exitnodes.ExitNode) m
 
 	fromData := controller.NetworkMapFromData(ctx, nmd, peerID, nmdata.CustomZone{}, nil)
 
-	account := testAccount()
-	exitnodes.InjectIntoAccount(account, nodes)
-	validated := make(map[string]struct{}, len(account.Peers))
-	for id := range account.Peers {
-		validated[id] = struct{}{}
-	}
-	fromAccount := account.GetPeerNetworkMapFromComponents(ctx, peerID, nbdns.CustomZone{}, nil, validated,
-		account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil, account.GetActiveGroupUsers())
-
 	toProto := func(nm *types.NetworkMap) *proto.NetworkMap {
 		return mgmtgrpc.ToSyncResponse(ctx, nil, nil, nil, peer, nil, nil, nm, testDNSDomain, nil,
 			&cache.DNSConfigCache{}, nmd.AccountSettings, nil, nil, 0).NetworkMap
@@ -191,7 +143,6 @@ func networkMapsForNode(t *testing.T, peerID string, node *exitnodes.ExitNode) m
 	return map[string]*proto.NetworkMap{
 		"components client": envelope.NetworkMap,
 		"store path":        toProto(fromData),
-		"account path":      toProto(fromAccount),
 	}
 }
 
@@ -289,24 +240,6 @@ func TestExitNodeNetworkMap_DisabledExitNode(t *testing.T) {
 	exitnodes.InjectIntoNetworkMapData(nmd, []*exitnodes.ExitNode{node})
 	assert.Empty(t, nmd.NetworkResources, "a disabled exit node should not be sent")
 
-	account := testAccount()
-	exitnodes.InjectIntoAccount(account, []*exitnodes.ExitNode{node})
-	assert.Empty(t, account.NetworkResources, "a disabled exit node should not be added to the account")
-
 	nm := controller.NetworkMapFromData(ctx, nmd, "laptop", nmdata.CustomZone{}, nil)
 	assert.Empty(t, nm.Routes, "the laptop should get no route from a disabled exit node")
-}
-
-func TestInjectIntoAccount_DoesNotWriteSharedSlices(t *testing.T) {
-	account := testAccount()
-	account.NetworkResources = make([]*resourceTypes.NetworkResource, 0, 4)
-	shared := account.NetworkResources[:cap(account.NetworkResources)]
-
-	// A shallow copy, as the account request buffer hands out, shares the slices.
-	copied := *account
-	exitnodes.InjectIntoAccount(&copied, []*exitnodes.ExitNode{testExitNode()})
-
-	require.Len(t, copied.NetworkResources, 1)
-	assert.Nil(t, shared[0], "injecting into a copy must not write into the original's backing array")
-	assert.Empty(t, account.NetworkResources, "the original account should keep its resources")
 }
