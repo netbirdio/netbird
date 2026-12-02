@@ -27,8 +27,8 @@ func TestAccountExitNodes_IgnoresRequestCancellation(t *testing.T) {
 	c := &Controller{}
 	c.SetExitNodes(cancellableLister{nodes: []*exitnodes.ExitNode{node}})
 
-	// The HTTP request behind an exit node write can be cancelled while the account path
-	// builds the maps it then sends to every peer.
+	// The HTTP request behind an exit node write can be cancelled while the network map
+	// data it then sends to every peer is built.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 

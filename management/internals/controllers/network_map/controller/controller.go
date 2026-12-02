@@ -171,12 +171,6 @@ func (c *Controller) injectAllProxyPolicies(ctx context.Context, account *types.
 	}
 }
 
-// injectExitNodes adds the account's exit nodes to the account as network resources. Like
-// injectAllProxyPolicies it runs on an account loaded for this cycle.
-func (c *Controller) injectExitNodes(ctx context.Context, account *types.Account) {
-	exitnodes.InjectIntoAccount(account, c.accountExitNodes(ctx, account.Id))
-}
-
 // accountExitNodes returns nil when the exit nodes cannot be read, so the network map is
 // still sent, without them.
 func (c *Controller) accountExitNodes(ctx context.Context, accountID string) []*exitnodes.ExitNode {
@@ -927,7 +921,6 @@ func (c *Controller) GetNetworkMap(ctx context.Context, peerID string) (*types.N
 
 	c.injectAllProxyPolicies(ctx, account)
 
-	c.injectExitNodes(ctx, account)
 	resourcePolicies := account.GetResourcePoliciesMap()
 	routers := account.GetResourceRoutersMap()
 	groupIDToUserIDs := account.GetActiveGroupUsers()
