@@ -2,7 +2,6 @@ package exitnodes
 
 import (
 	"net/netip"
-	"slices"
 
 	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
@@ -75,32 +74,6 @@ func (e *ExitNode) toNetworkObjects() (networkObjects, bool) {
 		},
 		routers: routers,
 	}, true
-}
-
-// InjectIntoAccount adds the exit nodes to the account as networks, resources and routers,
-// so the network map built from the account routes internet traffic through them. Call it
-// before the resource policies and routers maps are derived from the account. The slices
-// are replaced, not appended to, because the account may be a shallow copy sharing them.
-func InjectIntoAccount(account *types.Account, exitNodes []*ExitNode) {
-	var networks []*networkTypes.Network
-	var resources []*resourceTypes.NetworkResource
-	var routers []*routerTypes.NetworkRouter
-	for _, node := range exitNodes {
-		objects, ok := node.toNetworkObjects()
-		if !ok {
-			continue
-		}
-		networks = append(networks, objects.network)
-		resources = append(resources, objects.resource)
-		routers = append(routers, objects.routers...)
-	}
-	if len(resources) == 0 {
-		return
-	}
-
-	account.Networks = slices.Concat(account.Networks, networks)
-	account.NetworkResources = slices.Concat(account.NetworkResources, resources)
-	account.NetworkRouters = slices.Concat(account.NetworkRouters, routers)
 }
 
 // InjectIntoNetworkMapData adds the exit nodes to the network map data as network resources
