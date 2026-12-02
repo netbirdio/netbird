@@ -4,7 +4,6 @@ import (
 	"context"
 
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	nbroute "github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	sharedtypes "github.com/netbirdio/netbird/shared/management/types"
 )
@@ -95,8 +94,7 @@ func NormalizePolicyRuleProtocol(rule *PolicyRule) (*PolicyRule, PolicyRuleProto
 	return &scoped, protocol
 }
 
-// ExpandPortsAndRanges / AppendIPv6FirewallRule / GenerateRouteFirewallRules
-// forward to the shared twin-typed helpers, converting the real types the
+// ExpandPortsAndRanges / AppendIPv6FirewallRule forward to the shared twin-typed helpers, converting the real types the
 // legacy Account calc still uses to nmdata twins at this boundary.
 
 func ExpandPortsAndRanges(base FirewallRule, rule *PolicyRule, peer *nbpeer.Peer) []*FirewallRule {
@@ -109,10 +107,6 @@ func AppendIPv6FirewallRule(rules []*FirewallRule, rulesExists map[string]struct
 
 func CalculateNetworkMapFromComponents(ctx context.Context, components *NetworkMapComponents) *NetworkMap {
 	return sharedtypes.CalculateNetworkMapFromComponents(ctx, components)
-}
-
-func GenerateRouteFirewallRules(ctx context.Context, route *nbroute.Route, rule *PolicyRule, groupPeers []*nbpeer.Peer, direction int, includeIPv6 bool) []*RouteFirewallRule {
-	return sharedtypes.GenerateRouteFirewallRules(ctx, twinRoute(route), twinRule(rule), TwinPeers(groupPeers), direction, includeIPv6)
 }
 
 const (
