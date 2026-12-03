@@ -1474,7 +1474,7 @@ func TestUser_GetUsersFromAccountPaginated(t *testing.T) {
 	account.Users[regularUserID] = &types.User{Id: regularUserID, Role: types.UserRoleUser}
 	account.Users[mockServiceUserID] = &types.User{Id: mockServiceUserID, Role: types.UserRoleUser, IsServiceUser: true}
 	account.Users["integration-user"] = &types.User{Id: "integration-user", Role: types.UserRoleAdmin, IsServiceUser: true, NonDeletable: true}
-	require.NoError(t, s.SaveAccount(context.Background(), account))
+	require.NoError(t, s.SaveAccount(context.Background(), account)) //nolint:staticcheck
 
 	am := DefaultAccountManager{
 		Store:              s,
