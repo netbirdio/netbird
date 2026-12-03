@@ -38,7 +38,7 @@ func TestExchange_TamperedX25519ShareDiverges(t *testing.T) {
 	require.NoError(t, err)
 
 	tampered := append([]byte(nil), answer...)
-	tampered[mlkem.CiphertextSize768] ^= 0x01 // first byte of the X25519 public key
+	tampered[mlkem.CiphertextSize1024] ^= 0x01 // first byte of the X25519 public key
 
 	pskA, err := init.Finish(tampered, Binding{LocalID: wgA, RemoteID: wgB})
 	// Either the point is rejected (error) or the ECDH differs (different PSK);
@@ -59,7 +59,7 @@ func TestExchange_AllZeroX25519Rejected(t *testing.T) {
 	require.NoError(t, err)
 
 	bad := append([]byte(nil), answer...)
-	for i := mlkem.CiphertextSize768; i < len(bad); i++ {
+	for i := mlkem.CiphertextSize1024; i < len(bad); i++ {
 		bad[i] = 0
 	}
 

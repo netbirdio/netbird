@@ -239,7 +239,7 @@ type Body struct {
 	// fallback dial target when DNS resolution of relayServerAddress fails.
 	// SNI/TLS verification still uses relayServerAddress.
 	RelayServerIP []byte `protobuf:"bytes,11,opt,name=relayServerIP,proto3,oneof" json:"relayServerIP,omitempty"`
-	// mlkemPayload carries a post-quantum X25519MLKEM768 handshake message that
+	// mlkemPayload carries a post-quantum X25519 + ML-KEM-1024 handshake message that
 	// seeds the WireGuard PSK, riding this Body's OFFER/ANSWER: on an OFFER it is
 	// the KEM offer, on an ANSWER the KEM answer. It is opaque to signal — the
 	// pqkem library frames and parses it. Absent when the sender does not run the

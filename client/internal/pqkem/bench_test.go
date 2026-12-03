@@ -38,14 +38,14 @@ func BenchmarkX25519ECDH(b *testing.B) {
 
 func BenchmarkMLKEMKeygen(b *testing.B) {
 	for i := 0; i < b.N; i++ {
-		if _, err := mlkem.GenerateKey768(); err != nil {
+		if _, err := mlkem.GenerateKey1024(); err != nil {
 			b.Fatal(err)
 		}
 	}
 }
 
 func BenchmarkMLKEMEncaps(b *testing.B) {
-	dk, err := mlkem.GenerateKey768()
+	dk, err := mlkem.GenerateKey1024()
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func BenchmarkMLKEMEncaps(b *testing.B) {
 }
 
 func BenchmarkMLKEMDecaps(b *testing.B) {
-	dk, err := mlkem.GenerateKey768()
+	dk, err := mlkem.GenerateKey1024()
 	if err != nil {
 		b.Fatal(err)
 	}
