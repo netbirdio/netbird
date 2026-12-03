@@ -684,12 +684,12 @@ func pqFloorFromProto(mode mgmProto.PQMLKEMMode) pqkem.Mode {
 	}
 }
 
-// pqModeChanged reports whether a PeerConfig's floor changes the mode the engine runs,
 // localPQMode is the ML-KEM mode the local settings ask for, before the Management floor.
 func (e *Engine) localPQMode() pqkem.Mode {
 	return pqkem.ModeOf(e.config.MLKEMEnabled, e.config.MLKEMStrict)
 }
 
+// pqModeChanged reports whether a PeerConfig's floor changes the mode the engine runs,
 // which needs a restart: the exchange, its transport and every conn depend on it.
 func (e *Engine) pqModeChanged(conf *mgmProto.PeerConfig) bool {
 	mode := pqkem.EffectiveMode(e.localPQMode(), pqFloorFromProto(conf.GetPqMlkemMode()))
