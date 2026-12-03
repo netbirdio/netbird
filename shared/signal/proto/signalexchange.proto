@@ -87,6 +87,12 @@ message Body {
   // WireGuard overlay IP. Peers send subsequent rekey messages there over the
   // data path. Zero/absent when the ML-KEM PQ exchange is not running.
   optional uint32 mlkemPort = 13;
+
+  // senderKey is the sender's WireGuard public key, inside the encrypted body. The
+  // body is sealed with a key both peers share, so without it a message could be
+  // reflected back to its own sender. Receivers drop a body whose senderKey is not
+  // the peer they decrypted it from. Absent from older clients.
+  optional bytes senderKey = 14;
 }
 
 // Mode indicates a connection mode
