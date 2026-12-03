@@ -1,6 +1,7 @@
 package pqkem
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -62,6 +63,8 @@ type fakeWG struct {
 	mu     sync.Mutex
 	psks   map[RemoteID]PSK
 	failed []RemoteID
+	// failOnce makes the next OnNewPSKReady fail, as a PSK the host could not program.
+	failOnce bool
 }
 
 func newFakeWG() *fakeWG { return &fakeWG{psks: map[RemoteID]PSK{}} }
@@ -77,6 +80,10 @@ func (m *Manager) startExchangeTest(remoteID RemoteID, viaSignal bool, ackID Exc
 func (f *fakeWG) OnNewPSKReady(remoteID RemoteID, _ uint64, psk PSK) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failOnce {
+		f.failOnce = false
+		return errors.New("program PSK")
+	}
 	f.psks[remoteID] = psk
 	return nil
 }

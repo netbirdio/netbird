@@ -30,7 +30,7 @@ func TestTransportBinding_RotationAnswerOverSignalDropped(t *testing.T) {
 	require.NoError(t, err)
 	_, msg, err := Decode(offerBytes)
 	require.NoError(t, err)
-	answerBytes, err := dA.processOffer("bbbb", msg.(*OfferMsg), viaDataPathLabel)
+	answerBytes, err := dA.processOffer("bbbb", msg.(*OfferMsg), viaDataPathLabel, psk1[:])
 	require.NoError(t, err)
 	require.NotNil(t, answerBytes)
 

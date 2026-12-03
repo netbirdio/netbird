@@ -478,7 +478,7 @@ func (m *Manager) SignalOnOffer(remoteID RemoteID, offer []byte) ([]byte, error)
 	if o.AckID != (ExchangeID{}) {
 		return (&ErrorMsg{ExchangeID: o.ExchangeID}).Encode(), fmt.Errorf("rotation offer from %s received over signal", remoteID)
 	}
-	answer, err := m.processOffer(remoteID, o, viaSignalLabel)
+	answer, err := m.processOffer(remoteID, o, viaSignalLabel, nil)
 	if err != nil {
 		// Reply with an error marker rather than an empty answer: the initiator must not
 		// read our transient failure as "peer does not run the KEM" and mark us
@@ -532,7 +532,7 @@ func (m *Manager) onDataPathInbound(src netip.AddrPort, msg []byte) {
 // address, which can be spoofed, so a message that does not carry a valid MAC under a PSK
 // shared with remoteID is rejected.
 func (m *Manager) OnDataPathMessage(remoteID RemoteID, raw []byte) error {
-	frame, key, err := m.openDataPathFrom(remoteID, raw)
+	frame, key, sealedUnder, err := m.openDataPathFrom(remoteID, raw)
 	if err != nil {
 		return err
 	}
@@ -549,7 +549,9 @@ func (m *Manager) OnDataPathMessage(remoteID RemoteID, raw []byte) error {
 			m.debug("pqkem: dropping a bootstrap offer received over the data path", "peer", remoteID, "exchange", idHex(o.ExchangeID))
 			return nil
 		}
-		answer, err := m.processOffer(remoteID, o, viaDataPathLabel)
+		// The initiator seals a rotation offer under the PSK it chains from, so the key
+		// that verified it is the one to chain from here too.
+		answer, err := m.processOffer(remoteID, o, viaDataPathLabel, sealedUnder[:])
 		if err != nil {
 			return err
 		}
@@ -659,9 +661,9 @@ func (m *Manager) pushDataPath(remoteID RemoteID, msg []byte) error {
 
 // openDataPathFrom authenticates a data-path message from a peer under its current PSK,
 // or failing that the previous one: an offer retransmitted after this side committed the
-// PSK it derived was still sealed under the old key. It returns the frame and the key
-// that verified it.
-func (m *Manager) openDataPathFrom(remoteID RemoteID, raw []byte) ([]byte, []byte, error) {
+// PSK it derived was still sealed under the old key. It returns the frame, the key that
+// verified it and the PSK that key came from.
+func (m *Manager) openDataPathFrom(remoteID RemoteID, raw []byte) ([]byte, []byte, PSK, error) {
 	m.mu.Lock()
 	candidates := make([]PSK, 0, 2)
 	if psk, ok := m.psks[remoteID]; ok {
@@ -675,13 +677,13 @@ func (m *Manager) openDataPathFrom(remoteID RemoteID, raw []byte) ([]byte, []byt
 	for _, psk := range candidates {
 		key, err := dataPathMACKey(psk)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, PSK{}, err
 		}
 		if frame, ok := openDataPath(key, raw); ok {
-			return frame, key, nil
+			return frame, key, psk, nil
 		}
 	}
-	return nil, nil, fmt.Errorf("unauthenticated data-path message from %s", remoteID)
+	return nil, nil, PSK{}, fmt.Errorf("unauthenticated data-path message from %s", remoteID)
 }
 
 // sendDataPath resolves the peer's endpoint and sends over the data-path transport,
@@ -706,9 +708,10 @@ func (m *Manager) binding(remoteID RemoteID, previous []byte) Binding {
 	return Binding{LocalID: []byte(m.localID), RemoteID: []byte(remoteID), Secret: m.secret, Previous: previous}
 }
 
-// chainedPSKLocked returns the PSK a rotation acknowledging ackID chains from: the current
-// one, which both sides hold once the acknowledged exchange converged. A bootstrap (zero
-// ackID) chains from nothing. Assumes m.mu is held.
+// chainedPSKLocked returns the PSK the initiator chains a rotation acknowledging ackID
+// from: its current one, which it also seals the offer under, so the responder chains
+// from the key that verified the offer. A bootstrap (zero ackID) chains from nothing.
+// Assumes m.mu is held.
 func (m *Manager) chainedPSKLocked(remoteID RemoteID, ackID ExchangeID) ([]byte, error) {
 	if ackID == (ExchangeID{}) {
 		return nil, nil
