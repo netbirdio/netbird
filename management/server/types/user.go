@@ -1,6 +1,7 @@
 package types
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -98,6 +99,8 @@ type User struct {
 	Blocked bool
 	// PendingApproval indicates whether the user requires approval before being activated
 	PendingApproval bool
+	// InvitePending is set while a user invited through the IdP has not logged in yet
+	InvitePending bool `gorm:"default:false"`
 	// LastLogin is the last time the user logged in to IdP
 	LastLogin *time.Time
 	// CreatedAt records the time the user was created
@@ -149,11 +152,17 @@ func (u *User) IsRestrictable() bool {
 	return u.Role == UserRoleUser || u.Role == UserRoleBillingAdmin || u.Role == UserRoleUsageViewer
 }
 
-// ToUserInfo converts a User object to a UserInfo object.
+// ToUserInfo converts a User object to a UserInfo object. The stored email and name take
+// precedence over userData, which only fills the ones that are still empty.
 func (u *User) ToUserInfo(userData *idp.UserData) (*UserInfo, error) {
 	autoGroups := u.AutoGroups
 	if autoGroups == nil {
 		autoGroups = []string{}
+	}
+
+	userStatus := UserStatusActive
+	if u.InvitePending {
+		userStatus = UserStatusInvited
 	}
 
 	if userData == nil {
@@ -169,7 +178,7 @@ func (u *User) ToUserInfo(userData *idp.UserData) (*UserInfo, error) {
 			Name:            name,
 			Role:            string(u.Role),
 			AutoGroups:      u.AutoGroups,
-			Status:          string(UserStatusActive),
+			Status:          string(userStatus),
 			IsServiceUser:   u.IsServiceUser,
 			IsBlocked:       u.Blocked,
 			LastLogin:       u.GetLastLogin(),
@@ -181,15 +190,14 @@ func (u *User) ToUserInfo(userData *idp.UserData) (*UserInfo, error) {
 		return nil, fmt.Errorf("wrong UserData provided for user %s", u.Id)
 	}
 
-	userStatus := UserStatusActive
 	if userData.AppMetadata.WTPendingInvite != nil && *userData.AppMetadata.WTPendingInvite {
 		userStatus = UserStatusInvited
 	}
 
 	return &UserInfo{
 		ID:              u.Id,
-		Email:           userData.Email,
-		Name:            userData.Name,
+		Email:           cmp.Or(u.Email, userData.Email),
+		Name:            cmp.Or(u.Name, userData.Name),
 		Role:            string(u.Role),
 		AutoGroups:      autoGroups,
 		Status:          string(userStatus),
@@ -221,6 +229,7 @@ func (u *User) Copy() *User {
 		PATs:                 pats,
 		Blocked:              u.Blocked,
 		PendingApproval:      u.PendingApproval,
+		InvitePending:        u.InvitePending,
 		LastLogin:            u.LastLogin,
 		CreatedAt:            u.CreatedAt,
 		Issued:               u.Issued,

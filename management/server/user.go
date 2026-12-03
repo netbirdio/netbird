@@ -130,6 +130,7 @@ func (am *DefaultAccountManager) inviteNewUser(ctx context.Context, accountID, u
 		CreatedAt:            time.Now().UTC(),
 		Email:                invite.Email,
 		Name:                 invite.Name,
+		InvitePending:        idpUser.AppMetadata.WTPendingInvite != nil && *idpUser.AppMetadata.WTPendingInvite,
 	}
 
 	if err = am.Store.SaveUser(ctx, newUser); err != nil {
@@ -245,6 +246,8 @@ func (am *DefaultAccountManager) GetUserFromUserAuth(ctx context.Context, userAu
 		}
 	}
 
+	am.saveUserLoginInfo(ctx, user, userAuth)
+
 	if newLogin {
 		meta := map[string]any{"timestamp": userAuth.LastLogin}
 		am.addLoginLocationMeta(ctx, meta)
@@ -252,6 +255,29 @@ func (am *DefaultAccountManager) GetUserFromUserAuth(ctx context.Context, userAu
 	}
 
 	return user, nil
+}
+
+// saveUserLoginInfo stores the token's name when it changed and its email when none is stored,
+// and clears a pending invite, since the user has now logged in.
+func (am *DefaultAccountManager) saveUserLoginInfo(ctx context.Context, user *types.User, userAuth auth.UserAuth) {
+	if user.IsServiceUser {
+		return
+	}
+
+	var email, name string
+	if user.Email == "" {
+		email = userAuth.Email
+	}
+	if userAuth.Name != user.Name {
+		name = userAuth.Name
+	}
+	if email == "" && name == "" && !user.InvitePending {
+		return
+	}
+
+	if err := am.Store.SaveUserLoginInfo(ctx, user.AccountID, user.Id, email, name); err != nil {
+		log.WithContext(ctx).Debugf("failed to save user %s login info: %v", user.Id, err)
+	}
 }
 
 // addLoginLocationMeta adds the request's source IP and, when geolocation is enabled, its
@@ -1188,21 +1214,11 @@ func (am *DefaultAccountManager) BuildUserInfosForAccount(ctx context.Context, a
 				return nil, err
 			}
 		} else {
-			name := ""
-			if localUser.IsServiceUser {
-				name = localUser.ServiceUserName
+			info, err = localUser.ToUserInfo(nil)
+			if err != nil {
+				return nil, err
 			}
-
-			info = &types.UserInfo{
-				ID:            localUser.Id,
-				Email:         localUser.Email,
-				Name:          name,
-				Role:          string(localUser.Role),
-				AutoGroups:    localUser.AutoGroups,
-				Status:        string(types.UserStatusActive),
-				IsServiceUser: localUser.IsServiceUser,
-				NonDeletable:  localUser.NonDeletable,
-			}
+			info.NonDeletable = localUser.NonDeletable
 		}
 		// Try to decode Dex user ID to extract the IdP ID (connector ID)
 		if _, connectorID, decodeErr := dex.DecodeDexUserID(localUser.Id); decodeErr == nil && connectorID != "" {

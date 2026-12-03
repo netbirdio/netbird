@@ -172,7 +172,7 @@ func (s *SqlStore) GetAccountOwner(ctx context.Context, lockStrength LockingStre
 }
 
 func (s *SqlStore) getUsers(ctx context.Context, accountID string) ([]types.User, error) {
-	const query = `SELECT id, account_id, role, is_service_user, non_deletable, service_user_name, auto_groups, blocked, pending_approval, last_login, created_at, issued, integration_ref_id, integration_ref_integration_type, email, name FROM users WHERE account_id = $1`
+	const query = `SELECT id, account_id, role, is_service_user, non_deletable, service_user_name, auto_groups, blocked, pending_approval, invite_pending, last_login, created_at, issued, integration_ref_id, integration_ref_integration_type, email, name FROM users WHERE account_id = $1`
 	rows, err := s.pgxPool().Query(ctx, query, accountID)
 	if err != nil {
 		return nil, err
@@ -181,8 +181,8 @@ func (s *SqlStore) getUsers(ctx context.Context, accountID string) ([]types.User
 		var u types.User
 		var autoGroups []byte
 		var lastLogin, createdAt sql.NullTime
-		var isServiceUser, nonDeletable, blocked, pendingApproval sql.NullBool
-		err := row.Scan(&u.Id, &u.AccountID, &u.Role, &isServiceUser, &nonDeletable, &u.ServiceUserName, &autoGroups, &blocked, &pendingApproval, &lastLogin, &createdAt, &u.Issued, &u.IntegrationReference.ID, &u.IntegrationReference.IntegrationType, &u.Email, &u.Name)
+		var isServiceUser, nonDeletable, blocked, pendingApproval, invitePending sql.NullBool
+		err := row.Scan(&u.Id, &u.AccountID, &u.Role, &isServiceUser, &nonDeletable, &u.ServiceUserName, &autoGroups, &blocked, &pendingApproval, &invitePending, &lastLogin, &createdAt, &u.Issued, &u.IntegrationReference.ID, &u.IntegrationReference.IntegrationType, &u.Email, &u.Name)
 		if err == nil {
 			if lastLogin.Valid {
 				u.LastLogin = &lastLogin.Time
@@ -201,6 +201,9 @@ func (s *SqlStore) getUsers(ctx context.Context, accountID string) ([]types.User
 			}
 			if pendingApproval.Valid {
 				u.PendingApproval = pendingApproval.Bool
+			}
+			if invitePending.Valid {
+				u.InvitePending = invitePending.Bool
 			}
 			if autoGroups != nil {
 				_ = json.Unmarshal(autoGroups, &u.AutoGroups)
@@ -278,6 +281,34 @@ func (s *SqlStore) SaveUserLastLogin(ctx context.Context, accountID, userID stri
 		if count == 0 {
 			return status.NewUserNotFoundError(userID)
 		}
+	}
+
+	return nil
+}
+
+// SaveUserLoginInfo stores the name and email from a user's login and clears the pending invite.
+// The email is only set when none is stored yet, and an empty name keeps the stored one.
+func (s *SqlStore) SaveUserLoginInfo(ctx context.Context, accountID, userID, email, name string) error {
+	encrypted := &types.User{Email: email, Name: name}
+	if err := encrypted.EncryptSensitiveData(s.fieldEncrypt); err != nil {
+		return fmt.Errorf("encrypt user email and name: %w", err)
+	}
+
+	updates := map[string]any{"invite_pending": false}
+	if email != "" {
+		updates["email"] = gorm.Expr("COALESCE(NULLIF(email, ''), ?)", encrypted.Email)
+	}
+	if name != "" {
+		updates["name"] = encrypted.Name
+	}
+
+	result := s.db.Model(&types.User{}).Where(accountAndIDQueryCondition, accountID, userID).Updates(updates)
+	if result.Error != nil {
+		log.WithContext(ctx).Errorf("failed to save user login info: %s", result.Error)
+		return status.Errorf(status.Internal, "failed to save user login info")
+	}
+	if result.RowsAffected == 0 {
+		return status.NewUserNotFoundError(userID)
 	}
 
 	return nil

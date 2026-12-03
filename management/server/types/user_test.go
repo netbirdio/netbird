@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/util/crypt"
 )
 
@@ -293,6 +294,68 @@ func TestUser_EncryptDecryptRoundTrip(t *testing.T) {
 
 			assert.Equal(t, tc.email, user.Email, "decrypted email should match original")
 			assert.Equal(t, tc.uname, user.Name, "decrypted name should match original")
+		})
+	}
+}
+
+func TestUser_ToUserInfo(t *testing.T) {
+	pending := true
+	tests := []struct {
+		name       string
+		user       *User
+		userData   *idp.UserData
+		wantEmail  string
+		wantName   string
+		wantStatus UserStatus
+	}{
+		{
+			name:       "stored values take precedence over the IdP",
+			user:       &User{Id: "u1", Email: "db@example.com", Name: "DB Name"},
+			userData:   &idp.UserData{ID: "u1", Email: "idp@example.com", Name: "IdP Name"},
+			wantEmail:  "db@example.com",
+			wantName:   "DB Name",
+			wantStatus: UserStatusActive,
+		},
+		{
+			name:       "IdP values fill empty stored ones",
+			user:       &User{Id: "u1"},
+			userData:   &idp.UserData{ID: "u1", Email: "idp@example.com", Name: "IdP Name"},
+			wantEmail:  "idp@example.com",
+			wantName:   "IdP Name",
+			wantStatus: UserStatusActive,
+		},
+		{
+			name:       "pending invite in the IdP",
+			user:       &User{Id: "u1", Email: "db@example.com", Name: "DB Name"},
+			userData:   &idp.UserData{ID: "u1", AppMetadata: idp.AppMetadata{WTPendingInvite: &pending}},
+			wantEmail:  "db@example.com",
+			wantName:   "DB Name",
+			wantStatus: UserStatusInvited,
+		},
+		{
+			name:       "stored pending invite with IdP data",
+			user:       &User{Id: "u1", Email: "db@example.com", Name: "DB Name", InvitePending: true},
+			userData:   &idp.UserData{ID: "u1"},
+			wantEmail:  "db@example.com",
+			wantName:   "DB Name",
+			wantStatus: UserStatusInvited,
+		},
+		{
+			name:       "stored pending invite without IdP data",
+			user:       &User{Id: "u1", Email: "db@example.com", Name: "DB Name", InvitePending: true},
+			wantEmail:  "db@example.com",
+			wantName:   "DB Name",
+			wantStatus: UserStatusInvited,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info, err := tt.user.ToUserInfo(tt.userData)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantEmail, info.Email, "email")
+			assert.Equal(t, tt.wantName, info.Name, "name")
+			assert.Equal(t, string(tt.wantStatus), info.Status, "status")
 		})
 	}
 }

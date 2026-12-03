@@ -4013,6 +4013,20 @@ func (mr *MockStoreMockRecorder) SaveUserLastLogin(ctx, accountID, userID, lastL
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveUserLastLogin", reflect.TypeOf((*MockStore)(nil).SaveUserLastLogin), ctx, accountID, userID, lastLogin)
 }
 
+// SaveUserLoginInfo mocks base method.
+func (m *MockStore) SaveUserLoginInfo(ctx context.Context, accountID, userID, email, name string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SaveUserLoginInfo", ctx, accountID, userID, email, name)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SaveUserLoginInfo indicates an expected call of SaveUserLoginInfo.
+func (mr *MockStoreMockRecorder) SaveUserLoginInfo(ctx, accountID, userID, email, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveUserLoginInfo", reflect.TypeOf((*MockStore)(nil).SaveUserLoginInfo), ctx, accountID, userID, email, name)
+}
+
 // SaveUsers mocks base method.
 func (m *MockStore) SaveUsers(ctx context.Context, users []*types3.User) error {
 	m.ctrl.T.Helper()

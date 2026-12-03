@@ -681,10 +681,12 @@ func TestUser_InviteNewUser(t *testing.T) {
 
 	idpMock := idp.MockIDP{
 		CreateUserFunc: func(_ context.Context, email, name, accountID, invitedByEmail string) (*idp.UserData, error) {
+			pending := true
 			newData := &idp.UserData{
-				Email: email,
-				Name:  name,
-				ID:    "id",
+				Email:       email,
+				Name:        name,
+				ID:          "id",
+				AppMetadata: idp.AppMetadata{WTPendingInvite: &pending},
 			}
 
 			mockData = append(mockData, newData)
@@ -699,7 +701,7 @@ func TestUser_InviteNewUser(t *testing.T) {
 	am.idpManager = &idpMock
 
 	// test if new invite with regular role works
-	_, err = am.inviteNewUser(context.Background(), mockAccountID, mockUserID, &types.UserInfo{
+	info, err := am.inviteNewUser(context.Background(), mockAccountID, mockUserID, &types.UserInfo{
 		Name:          mockServiceUserName,
 		Role:          mockRole,
 		Email:         "test@teste.com",
@@ -708,6 +710,11 @@ func TestUser_InviteNewUser(t *testing.T) {
 	})
 
 	assert.NoErrorf(t, err, "Invite user should not throw error")
+	assert.Equal(t, string(types.UserStatusInvited), info.Status, "an invited user must show as invited")
+
+	invited, err := am.GetUserByID(context.Background(), "id")
+	require.NoError(t, err)
+	assert.True(t, invited.InvitePending, "an invite the IdP reports as pending must be stored as pending")
 
 	// test if new invite with owner role fails
 	_, err = am.inviteNewUser(context.Background(), mockAccountID, mockUserID, &types.UserInfo{
@@ -1277,6 +1284,48 @@ func TestDefaultAccountManager_GetUser(t *testing.T) {
 	assert.False(t, user.IsBlocked())
 }
 
+func TestDefaultAccountManager_GetUserFromUserAuthSavesLoginInfo(t *testing.T) {
+	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
+	invited := types.NewRegularUser("invited-user", "", "")
+	invited.InvitePending = true
+	account.Users[invited.Id] = invited
+
+	//nolint:staticcheck
+	require.NoError(t, s.SaveAccount(context.Background(), account))
+
+	am := DefaultAccountManager{
+		Store:              s,
+		eventStore:         &activity.InMemoryEventStore{},
+		permissionsManager: permissions.NewManager(s),
+	}
+
+	ctx := context.Background()
+	login := func(email, name string) *types.User {
+		_, err := am.GetUserFromUserAuth(ctx, auth.UserAuth{UserId: invited.Id, AccountId: mockAccountID, Email: email, Name: name})
+		require.NoError(t, err)
+		user, err := am.GetUserByID(ctx, invited.Id)
+		require.NoError(t, err)
+		return user
+	}
+
+	user := login("alice@example.com", "Alice")
+	assert.Equal(t, "alice@example.com", user.Email, "the first login must store the email")
+	assert.Equal(t, "Alice", user.Name, "the first login must store the name")
+	assert.False(t, user.InvitePending, "a login must clear the pending invite")
+
+	user = login("alice@new.example.com", "Alice Smith")
+	assert.Equal(t, "alice@example.com", user.Email, "a stored email must not be overwritten")
+	assert.Equal(t, "Alice Smith", user.Name, "a changed name must be stored")
+
+	user = login("", "")
+	assert.Equal(t, "alice@example.com", user.Email, "a token without an email must keep the stored one")
+	assert.Equal(t, "Alice Smith", user.Name, "a token without a name must keep the stored one")
+}
+
 func TestDefaultAccountManager_ListUsers(t *testing.T) {
 	store, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
 	if err != nil {
@@ -1426,6 +1475,53 @@ func TestUser_GetUsersFromAccount_ForAdmin(t *testing.T) {
 	}
 
 	assert.Equal(t, 2, len(users))
+}
+
+func TestUser_GetUsersFromAccount_StoredInfo(t *testing.T) {
+	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
+	account.Users["stored"] = types.NewRegularUser("stored", "db@example.com", "DB Name")
+	account.Users["empty"] = types.NewRegularUser("empty", "", "")
+	// the IdP doesn't return this one, so only the stored values are known
+	notInIdP := types.NewRegularUser("not-in-idp", "invited@example.com", "Invited Name")
+	notInIdP.InvitePending = true
+	account.Users[notInIdP.Id] = notInIdP
+
+	//nolint:staticcheck
+	require.NoError(t, s.SaveAccount(context.Background(), account))
+
+	am := DefaultAccountManager{
+		Store:              s,
+		eventStore:         &activity.InMemoryEventStore{},
+		cacheLoading:       map[string]chan struct{}{},
+		permissionsManager: permissions.NewManager(s),
+		idpManager: &idp.MockIDP{
+			GetAccountFunc: func(_ context.Context, _ string) ([]*idp.UserData, error) {
+				return []*idp.UserData{
+					{ID: "stored", Email: "idp@example.com", Name: "IdP Name"},
+					{ID: "empty", Email: "empty@example.com", Name: "Empty Name"},
+				}, nil
+			},
+		},
+	}
+
+	cs, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
+	require.NoError(t, err)
+	am.cacheManager = nbcache.NewAccountUserDataCache(am.loadAccount, cs)
+
+	users, err := am.GetUsersFromAccount(context.Background(), mockAccountID, mockUserID)
+	require.NoError(t, err)
+
+	assert.Equal(t, "db@example.com", users["stored"].Email, "the stored email must take precedence")
+	assert.Equal(t, "DB Name", users["stored"].Name, "the stored name must take precedence")
+	assert.Equal(t, "empty@example.com", users["empty"].Email, "an empty stored email must come from the IdP")
+	assert.Equal(t, "Empty Name", users["empty"].Name, "an empty stored name must come from the IdP")
+	assert.Equal(t, "invited@example.com", users[notInIdP.Id].Email, "a user missing from the IdP must show its stored email")
+	assert.Equal(t, "Invited Name", users[notInIdP.Id].Name, "a user missing from the IdP must show its stored name")
+	assert.Equal(t, string(types.UserStatusInvited), users[notInIdP.Id].Status, "the stored pending invite must show as invited")
 }
 
 func TestUser_GetUsersFromAccount_ForUser(t *testing.T) {
