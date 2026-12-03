@@ -126,9 +126,9 @@ type Location struct {
 	GeoNameID    uint // city level geoname id
 }
 
-// equal reports whether two locations match. ConnectionIP is a net.IP slice, so it uses
+// Equal reports whether two locations match. ConnectionIP is a net.IP slice, so it uses
 // IP.Equal, not ==.
-func (l Location) equal(other Location) bool {
+func (l Location) Equal(other Location) bool {
 	return l.CountryCode == other.CountryCode &&
 		l.CityName == other.CityName &&
 		l.GeoNameID == other.GeoNameID &&
@@ -451,7 +451,7 @@ func diffMeta(oldMeta, newMeta PeerSystemMeta, oldLocation, newLocation Location
 		add("sync_meta_version", fmt.Sprintf("%d", oldMeta.SyncMessageVersion), fmt.Sprintf("%d", newMeta.SyncMessageVersion))
 	}
 
-	if !oldLocation.equal(newLocation) {
+	if !oldLocation.Equal(newLocation) {
 		add("connection_ip", oldLocation.ConnectionIP, newLocation.ConnectionIP)
 	}
 

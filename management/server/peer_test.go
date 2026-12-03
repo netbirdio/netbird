@@ -3008,17 +3008,58 @@ func TestResolvePeerLocation(t *testing.T) {
 			wantNil: true,
 		},
 		{
-			name: "same IP and same geoname returns nil",
+			name: "same IP and same location returns nil",
 			geo:  &fakeGeo{geoNameID: 100, isoCode: "US", cityName: "City A"},
 			peer: &nbpeer.Peer{
 				ID: "p1",
 				Location: nbpeer.Location{
 					ConnectionIP: realIP,
+					CountryCode:  "US",
+					CityName:     "City A",
 					GeoNameID:    100,
 				},
 			},
 			realIP:  realIP,
 			wantNil: true,
+		},
+		{
+			// An updated GeoLite database can resolve a country for an IP it
+			// previously did not know, while still having no city (GeoNameID 0).
+			name: "same IP and geoname but newly resolved country returns location",
+			geo:  &fakeGeo{geoNameID: 0, isoCode: "IN"},
+			peer: &nbpeer.Peer{
+				ID: "p1",
+				Location: nbpeer.Location{
+					ConnectionIP: realIP,
+					GeoNameID:    0,
+				},
+			},
+			realIP: realIP,
+			want: &nbpeer.Location{
+				ConnectionIP: realIP,
+				CountryCode:  "IN",
+				GeoNameID:    0,
+			},
+		},
+		{
+			name: "same IP and geoname but changed city name returns location",
+			geo:  &fakeGeo{geoNameID: 100, isoCode: "US", cityName: "City A Renamed"},
+			peer: &nbpeer.Peer{
+				ID: "p1",
+				Location: nbpeer.Location{
+					ConnectionIP: realIP,
+					CountryCode:  "US",
+					CityName:     "City A",
+					GeoNameID:    100,
+				},
+			},
+			realIP: realIP,
+			want: &nbpeer.Location{
+				ConnectionIP: realIP,
+				CountryCode:  "US",
+				CityName:     "City A Renamed",
+				GeoNameID:    100,
+			},
 		},
 		{
 			name: "same IP but changed geoname returns location",
