@@ -37,43 +37,58 @@ func newPQTestStatus(t *testing.T) *peer.Status {
 	return status
 }
 
-// TestPQCallbackHandler_MarksPeerQuantumResistant reproduces the stale status flag: when
-// the KEM answer lands after the connection was set up, the per-peer "Quantum resistance"
-// flag was computed without a PSK and never refreshed. Programming the PSK must flag it.
-func TestPQCallbackHandler_MarksPeerQuantumResistant(t *testing.T) {
+// TestPQHandshaker_MarksAfterHandshakeUnderPSK: a derived PQ PSK alone does not make the
+// tunnel quantum resistant. Only a WireGuard handshake completed after the PSK was
+// programmed proves both sides run on it, so only that sets the status flag.
+func TestPQHandshaker_MarksAfterHandshakeUnderPSK(t *testing.T) {
 	status := newPQTestStatus(t)
-	setter := &fakePSKSetter{}
-	h := pqCallbackHandler{wg: setter, applied: newAppliedGenerations(), status: status}
+	applied := newAppliedGenerations()
+	h := pqCallbackHandler{wg: &fakePSKSetter{}, applied: applied}
+	p := pqHandshaker{status: status, applied: applied}
 
+	before := time.Now().Add(-time.Second)
 	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
 
 	st, err := status.GetPeer(pqTestPeerKey)
 	require.NoError(t, err)
-	assert.Equal(t, 1, setter.calls, "the PSK must be programmed once")
-	assert.True(t, st.RosenpassEnabled, "a programmed PQ PSK must mark the peer quantum resistant")
+	assert.False(t, st.RosenpassEnabled, "programming the PSK alone must not mark the peer")
+
+	p.markIfHandshakeUnderPSK(pqTestPeerKey, before)
+	st, err = status.GetPeer(pqTestPeerKey)
+	require.NoError(t, err)
+	assert.False(t, st.RosenpassEnabled, "a handshake older than the PSK ran on the previous key")
+
+	p.markIfHandshakeUnderPSK(pqTestPeerKey, time.Now().Add(time.Second))
+	st, err = status.GetPeer(pqTestPeerKey)
+	require.NoError(t, err)
+	assert.True(t, st.RosenpassEnabled, "a handshake after the PSK was programmed must mark the peer")
 }
 
-// TestPQCallbackHandler_FailedApplyKeepsFlag verifies the flag only follows a PSK that was
-// actually programmed: a failed SetPresharedKey must leave the peer unflagged.
-func TestPQCallbackHandler_FailedApplyKeepsFlag(t *testing.T) {
+// TestPQHandshaker_FailedApplyDoesNotMark: a PSK that failed to program is not on the
+// tunnel, so a later handshake must not flag the peer.
+func TestPQHandshaker_FailedApplyDoesNotMark(t *testing.T) {
 	status := newPQTestStatus(t)
-	h := pqCallbackHandler{wg: &fakePSKSetter{err: errors.New("boom")}, applied: newAppliedGenerations(), status: status}
+	applied := newAppliedGenerations()
+	h := pqCallbackHandler{wg: &fakePSKSetter{err: errors.New("boom")}, applied: applied}
+	p := pqHandshaker{status: status, applied: applied}
 
 	require.Error(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
+	p.markIfHandshakeUnderPSK(pqTestPeerKey, time.Now().Add(time.Second))
 
 	st, err := status.GetPeer(pqTestPeerKey)
 	require.NoError(t, err)
-	assert.False(t, st.RosenpassEnabled, "a PSK that failed to program must not mark the peer quantum resistant")
+	assert.False(t, st.RosenpassEnabled, "a PSK that failed to program must not mark the peer")
 }
 
-// TestPQCallbackHandler_UnknownStatusPeerDoesNotFailApply verifies the status update is
-// best-effort: a peer missing from the status recorder must not fail the PSK apply.
-func TestPQCallbackHandler_UnknownStatusPeerDoesNotFailApply(t *testing.T) {
-	setter := &fakePSKSetter{}
-	h := pqCallbackHandler{wg: setter, applied: newAppliedGenerations(), status: peer.NewRecorder("https://mgm")}
+// TestPQHandshaker_UnknownStatusPeerMarkIsBestEffort: a peer missing from the status
+// recorder must not break the handshake hook.
+func TestPQHandshaker_UnknownStatusPeerMarkIsBestEffort(t *testing.T) {
+	applied := newAppliedGenerations()
+	h := pqCallbackHandler{wg: &fakePSKSetter{}, applied: applied}
+	p := pqHandshaker{status: peer.NewRecorder("https://mgm"), applied: applied}
 
-	assert.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
-	assert.Equal(t, 1, setter.calls, "the PSK must still be programmed")
+	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
+	assert.NotPanics(t, func() { p.markIfHandshakeUnderPSK(pqTestPeerKey, time.Now().Add(time.Second)) })
 }
 
 // TestAppliedGenerations_DropsStale verifies the out-of-order guard: a generation is
@@ -308,13 +323,18 @@ func TestPQHandshaker_InitiatorDowngrade(t *testing.T) {
 	require.NoError(t, status.MarkPeerQuantumResistant(pqInitiatorKey))
 	hR.status = status
 
+	hR.applied = newAppliedGenerations()
+	_, err := hR.applied.apply(pqInitiatorKey, 1, func() error { return nil })
+	require.NoError(t, err)
+
 	hR.AnswerPayload(pqInitiatorKey, nil, 0)
 
 	_, ok := hR.PSK(pqInitiatorKey)
 	assert.False(t, ok, "a KEM-less offer from an established initiator must drop the PQ PSK")
+	hR.markIfHandshakeUnderPSK(pqInitiatorKey, time.Now().Add(time.Second))
 	st, err := status.GetPeer(pqInitiatorKey)
 	require.NoError(t, err)
-	assert.False(t, st.RosenpassEnabled, "a downgraded peer must not be reported quantum resistant")
+	assert.False(t, st.RosenpassEnabled, "a downgraded peer must not be reported quantum resistant, even after a handshake")
 }
 
 // TestPQHandshaker_ResponderDowngrade: the responder restarts without ML-KEM and answers
