@@ -191,3 +191,18 @@ func TestUnusableSecretValueIsRedactedInLog(t *testing.T) {
 	assert.Contains(t, buf.String(), "MDM "+KeyPreSharedKey+" unusable value", "the drop should be logged")
 	assert.NotContains(t, buf.String(), psk, "the secret value must not reach the log")
 }
+
+// An unreadable ML-KEM key is enforced on, matching how the NB_ENABLE_PQ_MLKEM and
+// NB_PQ_MLKEM_STRICT environment variables treat a mistyped value: an administrator who
+// asked for post-quantum protection must not end up with a classical tunnel.
+func TestUnreadableMLKEMKeysEnforceOn(t *testing.T) {
+	policy := NewPolicy(map[string]any{
+		KeyMLKEMEnabled: "yes please",
+		KeyMLKEMStrict:  "strictly",
+	})
+	for _, key := range []string{KeyMLKEMEnabled, KeyMLKEMStrict} {
+		got, ok := policy.GetBool(key)
+		require.True(t, ok, "an unreadable %s must stay managed", key)
+		assert.True(t, got, "an unreadable %s must be enforced on", key)
+	}
+}

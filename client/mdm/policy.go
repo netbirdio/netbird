@@ -51,6 +51,12 @@ const (
 	KeyPreSharedKey        = "preSharedKey"
 	KeyRosenpassEnabled    = "rosenpassEnabled"
 	KeyRosenpassPermissive = "rosenpassPermissive"
+	// KeyMLKEMEnabled and KeyMLKEMStrict enforce the ML-KEM post-quantum PSK
+	// exchange and its fail-closed mode. Either wins over NB_ENABLE_PQ_MLKEM and
+	// NB_PQ_MLKEM_STRICT in the daemon environment. Strict applies only while
+	// ML-KEM is enabled. An unreadable value is enforced as true.
+	KeyMLKEMEnabled        = "mlkemEnabled"
+	KeyMLKEMStrict         = "mlkemStrict"
 	KeyWireguardPort       = "wireguardPort"
 	KeyEnableLocalMetrics  = "enableLocalMetrics"
 	KeyLocalMetricsAddress = "localMetricsAddress"

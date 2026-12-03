@@ -708,6 +708,8 @@ func createEngineConfig(key wgtypes.Key, config *profilemanager.Config, peerConf
 		}
 	}
 
+	mlkemEnabled, mlkemStrict := config.MLKEMInEffect()
+
 	engineConf := &EngineConfig{
 		WgIfaceName:                   config.WgIface,
 		WgAddr:                        wgAddr,
@@ -732,6 +734,8 @@ func createEngineConfig(key wgtypes.Key, config *profilemanager.Config, peerConf
 		DisableSSHAuth:                config.DisableSSHAuth,
 		DNSRouteInterval:              config.DNSRouteInterval,
 		ForceRelay:                    config.ForceRelayInEffect(),
+		MLKEMEnabled:                  mlkemEnabled,
+		MLKEMStrict:                   mlkemStrict,
 
 		DisableClientRoutes: config.DisableClientRoutes,
 		DisableServerRoutes: config.DisableServerRoutes || config.BlockInbound,
