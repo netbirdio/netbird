@@ -46,16 +46,40 @@ func TestEnvFlags(t *testing.T) {
 	}
 }
 
-// An unparseable value never enables the exchange, and never weakens strict mode: a
-// mistyped attempt to turn strict on must not end up permissive.
+// An unparseable value never weakens strict mode: a mistyped attempt to turn strict on
+// must not end up permissive.
 func TestEnvFlagsUnparseable(t *testing.T) {
 	for _, value := range []string{"yes", "garbage", "ture"} {
 		t.Run(value, func(t *testing.T) {
-			t.Setenv(EnvEnabled, value)
+			t.Setenv(EnvEnabled, "")
 			t.Setenv(EnvStrict, value)
-			assert.False(t, Enabled(), "%s=%q must leave ML-KEM disabled", EnvEnabled, value)
 			assert.True(t, Strict(), "%s=%q must select strict mode", EnvStrict, value)
 		})
+	}
+}
+
+// A mistyped enable leaves ML-KEM off on its own, but not when strict mode is set: the
+// operator asked for ML-KEM, and dropping it would leave the tunnel classical.
+func TestEnvEnabledUnparseable(t *testing.T) {
+	cases := []struct {
+		strict string
+		want   bool
+	}{
+		{"", false},
+		{"off", false},
+		{"false", false},
+		{"on", true},
+		{"true", true},
+		{"garbage", true},
+	}
+	for _, value := range []string{"yes", "garbage", "ture"} {
+		for _, c := range cases {
+			t.Run(value+"/strict="+c.strict, func(t *testing.T) {
+				t.Setenv(EnvEnabled, value)
+				t.Setenv(EnvStrict, c.strict)
+				assert.Equal(t, c.want, Enabled(), "%s=%q with %s=%q", EnvEnabled, value, EnvStrict, c.strict)
+			})
+		}
 	}
 }
 
