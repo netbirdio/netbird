@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/exp/maps"
 
-	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -24,26 +23,19 @@ func allPeerMaps(t *testing.T, manager *DefaultAccountManager, accountID string)
 	t.Helper()
 	ctx := context.Background()
 
-	account, err := manager.Store.GetAccount(ctx, accountID)
+	peers, err := manager.Store.GetAccountPeers(ctx, store.LockingStrengthNone, accountID, "", "", "")
 	require.NoError(t, err)
 
-	validated := make(map[string]struct{}, len(account.Peers))
-	for id := range account.Peers {
-		validated[id] = struct{}{}
-	}
-	resourcePolicies := account.GetResourcePoliciesMap()
-	routers := account.GetResourceRoutersMap()
-	groupIDToUserIDs := account.GetActiveGroupUsers()
-
-	out := make(map[string]string, len(account.Peers))
-	for peerID := range account.Peers {
-		nm := account.GetPeerNetworkMapFromComponents(ctx, peerID, nbdns.CustomZone{}, nil, validated, resourcePolicies, routers, nil, groupIDToUserIDs)
+	out := make(map[string]string, len(peers))
+	for _, peer := range peers {
+		nm, err := peerNetworkMap(ctx, manager, peer.ID)
+		require.NoError(t, err)
 		// Network.Serial is an account-global counter bumped on every change; it
 		// is not a per-peer dependency, so normalize it out of the comparison.
 		if nm.Network != nil {
 			nm.Network.Serial = 0
 		}
-		out[peerID] = canonicalJSON(t, nm)
+		out[peer.ID] = canonicalJSON(t, nm)
 	}
 	return out
 }

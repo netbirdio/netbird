@@ -25,17 +25,9 @@ import (
 
 func networkMapFromComponents(t *testing.T, account *types.Account, peerID string, validatedPeers map[string]struct{}) *types.NetworkMap {
 	t.Helper()
-	return account.GetPeerNetworkMapFromComponents(
-		context.Background(),
-		peerID,
-		account.GetPeersCustomZone(context.Background(), "netbird.io"),
-		nil,
-		validatedPeers,
-		account.GetResourcePoliciesMap(),
-		account.GetResourceRoutersMap(),
-		nil,
-		account.GetActiveGroupUsers(),
-	)
+	nmData := nmaptest.StoreNetworkMapData(t, account)
+	nmData.ValidatedPeers = validatedPeers
+	return nmaptest.DataNetworkMap(account.Id, nmData, peerID)
 }
 
 func allPeersValidated(account *types.Account, excludePeerIDs ...string) map[string]struct{} {
@@ -240,18 +232,7 @@ func TestNetworkMapComponents_SkipRouteFirewallRules(t *testing.T) {
 		}},
 	})
 
-	validated := allPeersValidated(account)
-
-	components := account.GetPeerNetworkMapComponents(
-		ctx,
-		"peer-router-1",
-		account.GetPeersCustomZone(ctx, "netbird.io"),
-		nil,
-		validated,
-		account.GetResourcePoliciesMap(),
-		account.GetResourceRoutersMap(),
-		account.GetActiveGroupUsers(),
-	)
+	components := nmaptest.StoreNetworkMapData(t, account).GetPeerNetworkMapComponents("peer-router-1", nmdata.CustomZone{})
 
 	full := components.Calculate(ctx)
 	require.NotEmpty(t, full.RoutesFirewallRules, "baseline: router peer must get route firewall rules")
@@ -610,7 +591,7 @@ func sshPolicy(accountID string, rule *types.PolicyRule) *types.Policy {
 	rule.Protocol = types.PolicyRuleProtocolNetbirdSSH
 	rule.Sources = []string{"group-src"}
 	rule.Destinations = []string{"group-dst"}
-	return &types.Policy{ID: "policy-" + rule.ID, Name: rule.ID, Enabled: true, AccountID: accountID, Rules: []*types.PolicyRule{rule}}
+	return &types.Policy{ID: rule.ID, Name: rule.ID, Enabled: true, AccountID: accountID, Rules: []*types.PolicyRule{rule}}
 }
 
 func TestNetworkMapComponents_DropSSHRuleDoesNotEnableSSH(t *testing.T) {

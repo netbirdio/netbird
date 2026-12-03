@@ -27,15 +27,19 @@ const storeInstanceID = "nmaptest"
 // for a sync from the data StoreNetworkMapData loads for account.
 func StoreNetworkMap(t testing.TB, account *types.Account, peerID string) *types.NetworkMap {
 	t.Helper()
-	ctx := context.Background()
+	return DataNetworkMap(storedAccountID(account), StoreNetworkMapData(t, account), peerID)
+}
 
-	nmData := StoreNetworkMapData(t, account)
+// DataNetworkMap returns peerID's network map as the controller computes it
+// for a sync from nmData, the data loaded for accountID.
+func DataNetworkMap(accountID string, nmData *networkmap.NetworkMapData, peerID string) *types.NetworkMap {
+	ctx := context.Background()
 
 	dnsDomain := StoreDNSDomain
 	if nmData.AccountSettings != nil && nmData.AccountSettings.DNSDomain != "" {
 		dnsDomain = nmData.AccountSettings.DNSDomain
 	}
-	peersCustomZone := networkmap.PeersCustomZone(ctx, storedAccountID(account), dnsDomain, nmData.Peers, controller.IPv6AllowedPeersFromData(nmData))
+	peersCustomZone := networkmap.PeersCustomZone(ctx, accountID, dnsDomain, nmData.Peers, controller.IPv6AllowedPeersFromData(nmData))
 	return controller.NetworkMapFromData(ctx, nmData, peerID, peersCustomZone, nil)
 }
 

@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	nbdns "github.com/netbirdio/netbird/dns"
+	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller"
+	"github.com/netbirdio/netbird/management/internals/controllers/network_map/nmaptest"
 	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
@@ -21,6 +23,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/posture"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/route"
+	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
 // scalableTestAccountWithoutDefaultPolicy creates an account without the blanket "Allow All" policy.
@@ -250,29 +253,20 @@ func buildScalableTestAccount(numPeers, numGroups int, withDefaultPolicy bool) (
 	return account, validatedPeers
 }
 
-// componentsNetworkMap is a convenience wrapper for GetPeerNetworkMapFromComponents.
-func componentsNetworkMap(account *types.Account, peerID string, validatedPeers map[string]struct{}) *types.NetworkMap {
-	return account.GetPeerNetworkMapFromComponents(
-		context.Background(), peerID, nbdns.CustomZone{}, nil,
-		validatedPeers, account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(),
-		nil, account.GetActiveGroupUsers(),
-	)
-}
-
 // ──────────────────────────────────────────────────────────────────────────────
 // 1. PEER VISIBILITY & GROUPS
 // ──────────────────────────────────────────────────────────────────────────────
 
 func TestComponents_PeerVisibility(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.Equal(t, len(validatedPeers)-1-len(nm.OfflinePeers), len(nm.Peers), "peer should see all other validated non-expired peers")
 }
 
 func TestComponents_PeerDoesNotSeeItself(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(50, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	for _, p := range nm.Peers {
 		assert.NotEqual(t, "peer-0", p.ID, "peer should not see itself")
@@ -281,7 +275,7 @@ func TestComponents_PeerDoesNotSeeItself(t *testing.T) {
 
 func TestComponents_IntraGroupConnectivity(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(20, 2)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	peerIDs := make(map[string]bool, len(nm.Peers))
@@ -294,7 +288,7 @@ func TestComponents_IntraGroupConnectivity(t *testing.T) {
 func TestComponents_CrossGroupConnectivity(t *testing.T) {
 	// Without default policy, only per-group policies provide connectivity
 	account, validatedPeers := scalableTestAccountWithoutDefaultPolicy(20, 2)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	peerIDs := make(map[string]bool, len(nm.Peers))
@@ -307,8 +301,8 @@ func TestComponents_CrossGroupConnectivity(t *testing.T) {
 func TestComponents_BidirectionalPolicy(t *testing.T) {
 	// Without default policy so bidirectional visibility comes only from per-group policies
 	account, validatedPeers := scalableTestAccountWithoutDefaultPolicy(100, 5)
-	nm0 := componentsNetworkMap(account, "peer-0", validatedPeers)
-	nm20 := componentsNetworkMap(account, "peer-20", validatedPeers)
+	nm0 := networkMapFromComponents(t, account, "peer-0", validatedPeers)
+	nm20 := networkMapFromComponents(t, account, "peer-20", validatedPeers)
 	require.NotNil(t, nm0)
 	require.NotNil(t, nm20)
 
@@ -334,7 +328,7 @@ func TestComponents_BidirectionalPolicy(t *testing.T) {
 
 func TestComponents_ExpiredPeerInOfflineList(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	offlineIDs := make(map[string]bool, len(nm.OfflinePeers))
@@ -351,7 +345,7 @@ func TestComponents_ExpirationDisabledSetting(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
 	account.Settings.PeerLoginExpirationEnabled = false
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	peerIDs := make(map[string]bool, len(nm.Peers))
@@ -370,7 +364,7 @@ func TestComponents_LoginExpiration_PeerLevel(t *testing.T) {
 	account.Peers["peer-5"].LastLogin = &pastLogin
 	account.Peers["peer-5"].LoginExpirationEnabled = true
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	offlineIDs := make(map[string]bool, len(nm.OfflinePeers))
@@ -386,7 +380,7 @@ func TestComponents_LoginExpiration_PeerLevel(t *testing.T) {
 func TestComponents_NetworkSerial(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(50, 5)
 	account.Network.Serial = 42
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.Equal(t, uint64(42), nm.Network.CurrentSerial(), "network serial should match")
 }
@@ -397,7 +391,7 @@ func TestComponents_NetworkSerial(t *testing.T) {
 
 func TestComponents_NonValidatedPeerExcluded(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	for _, p := range nm.Peers {
 		assert.NotEqual(t, "peer-99", p.ID, "non-validated peer should not appear in Peers")
@@ -409,7 +403,7 @@ func TestComponents_NonValidatedPeerExcluded(t *testing.T) {
 
 func TestComponents_NonValidatedTargetPeerGetsEmptyMap(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-99", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-99", validatedPeers)
 	require.NotNil(t, nm)
 	assert.Empty(t, nm.Peers)
 	assert.Empty(t, nm.FirewallRules)
@@ -417,7 +411,7 @@ func TestComponents_NonValidatedTargetPeerGetsEmptyMap(t *testing.T) {
 
 func TestComponents_NonExistentPeerGetsEmptyMap(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-does-not-exist", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-does-not-exist", validatedPeers)
 	require.NotNil(t, nm)
 	assert.Empty(t, nm.Peers)
 	assert.Empty(t, nm.FirewallRules)
@@ -429,14 +423,14 @@ func TestComponents_NonExistentPeerGetsEmptyMap(t *testing.T) {
 
 func TestComponents_FirewallRulesGenerated(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.NotEmpty(t, nm.FirewallRules, "should have firewall rules from policies")
 }
 
 func TestComponents_DropPolicyGeneratesDropRules(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	hasDropRule := false
@@ -454,7 +448,7 @@ func TestComponents_DisabledPolicyIgnored(t *testing.T) {
 	for _, p := range account.Policies {
 		p.Enabled = false
 	}
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.Empty(t, nm.Peers, "disabled policies should yield no peers")
 	assert.Empty(t, nm.FirewallRules, "disabled policies should yield no firewall rules")
@@ -462,7 +456,7 @@ func TestComponents_DisabledPolicyIgnored(t *testing.T) {
 
 func TestComponents_PortPolicy(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(50, 2)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	has8080, has5432 := false, false
@@ -493,7 +487,7 @@ func TestComponents_PortRangePolicy(t *testing.T) {
 		}},
 	})
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	hasPortRange := false
@@ -508,7 +502,7 @@ func TestComponents_PortRangePolicy(t *testing.T) {
 
 func TestComponents_FirewallRuleDirection(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(50, 2)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	hasIn, hasOut := false, false
@@ -530,7 +524,7 @@ func TestComponents_FirewallRuleDirection(t *testing.T) {
 
 func TestComponents_RoutesIncluded(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.NotEmpty(t, nm.Routes, "should have routes")
 }
@@ -540,7 +534,7 @@ func TestComponents_DisabledRouteExcluded(t *testing.T) {
 	for _, r := range account.Routes {
 		r.Enabled = false
 	}
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	for _, r := range nm.Routes {
 		assert.True(t, r.Enabled, "only enabled routes should appear")
@@ -549,7 +543,7 @@ func TestComponents_DisabledRouteExcluded(t *testing.T) {
 
 func TestComponents_RoutesFirewallRulesForACG(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.NotEmpty(t, nm.RoutesFirewallRules, "should have route firewall rules for access-controlled routes")
 }
@@ -569,7 +563,7 @@ func TestComponents_HARouteDeduplication(t *testing.T) {
 		Groups: []string{"group-all"}, PeerGroups: []string{"group-1"}, AccountID: "test-account",
 	}
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	haRoutes := 0
@@ -596,7 +590,7 @@ func TestComponents_NetworkResourceRoutes_RouterPeer(t *testing.T) {
 	}
 	require.NotEmpty(t, routerPeerID)
 
-	nm := componentsNetworkMap(account, routerPeerID, validatedPeers)
+	nm := networkMapFromComponents(t, account, routerPeerID, validatedPeers)
 	require.NotNil(t, nm)
 	assert.NotEmpty(t, nm.Peers, "router peer should see source peers")
 }
@@ -611,7 +605,7 @@ func TestComponents_NetworkResourceRoutes_SourcePeerSeesRouterPeer(t *testing.T)
 	}
 	require.NotEmpty(t, routerPeerID)
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	peerIDs := make(map[string]bool, len(nm.Peers))
@@ -626,7 +620,7 @@ func TestComponents_DisabledNetworkResourceIgnored(t *testing.T) {
 	for _, nr := range account.NetworkResources {
 		nr.Enabled = false
 	}
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.NotNil(t, nm.Network)
 }
@@ -637,7 +631,7 @@ func TestComponents_DisabledNetworkResourceIgnored(t *testing.T) {
 
 func TestComponents_PostureCheckFiltering_PassingPeer(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.NotEmpty(t, nm.Routes, "passing peer should have routes including resource routes")
 }
@@ -649,8 +643,8 @@ func TestComponents_PostureCheckFiltering_FailingPeer(t *testing.T) {
 	// should not see the router peer for those resources.
 	account, validatedPeers := scalableTestAccountWithoutDefaultPolicy(100, 5)
 
-	nm0 := componentsNetworkMap(account, "peer-0", validatedPeers)
-	nm1 := componentsNetworkMap(account, "peer-1", validatedPeers)
+	nm0 := networkMapFromComponents(t, account, "peer-0", validatedPeers)
+	nm1 := networkMapFromComponents(t, account, "peer-1", validatedPeers)
 	require.NotNil(t, nm0)
 	require.NotNil(t, nm1)
 
@@ -689,12 +683,12 @@ func TestComponents_MultiplePostureChecks(t *testing.T) {
 	})
 
 	// peer-0 (0.40.0, kernel 5.15.0) passes both checks, should see group-1 peers
-	nm0 := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm0 := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm0)
 	assert.NotEmpty(t, nm0.Peers, "peer passing both posture checks should see destination peers")
 
 	// peer-1 (0.25.0, kernel 5.15.0) fails version check, should NOT see group-1 peers
-	nm1 := componentsNetworkMap(account, "peer-1", validatedPeers)
+	nm1 := networkMapFromComponents(t, account, "peer-1", validatedPeers)
 	require.NotNil(t, nm1)
 	assert.Empty(t, nm1.Peers,
 		"peer failing posture check should see no peers when posture-gated policy is the only connectivity")
@@ -706,7 +700,7 @@ func TestComponents_MultiplePostureChecks(t *testing.T) {
 
 func TestComponents_DNSConfigEnabled(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.True(t, nm.DNSConfig.ServiceEnable, "DNS should be enabled")
 	assert.NotEmpty(t, nm.DNSConfig.NameServerGroups, "should have nameserver groups")
@@ -716,7 +710,7 @@ func TestComponents_DNSDisabledByManagementGroup(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(100, 5)
 	account.DNSSettings.DisabledManagementGroups = []string{"group-all"}
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.False(t, nm.DNSConfig.ServiceEnable, "DNS should be disabled for peer in disabled group")
 }
@@ -728,7 +722,7 @@ func TestComponents_DNSNameServerGroupDistribution(t *testing.T) {
 		NameServers: []nbdns.NameServer{{IP: netip.MustParseAddr("1.1.1.1"), NSType: nbdns.UDPNameServerType, Port: 53}},
 	}
 
-	nm0 := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm0 := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm0)
 	hasGroup0NS := false
 	for _, ns := range nm0.DNSConfig.NameServerGroups {
@@ -738,7 +732,7 @@ func TestComponents_DNSNameServerGroupDistribution(t *testing.T) {
 	}
 	assert.True(t, hasGroup0NS, "peer-0 in group-0 should receive ns-group-0")
 
-	nm10 := componentsNetworkMap(account, "peer-10", validatedPeers)
+	nm10 := networkMapFromComponents(t, account, "peer-10", validatedPeers)
 	require.NotNil(t, nm10)
 	hasGroup0NSForPeer10 := false
 	for _, ns := range nm10.DNSConfig.NameServerGroups {
@@ -751,19 +745,17 @@ func TestComponents_DNSNameServerGroupDistribution(t *testing.T) {
 
 func TestComponents_DNSCustomZone(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(20, 2)
-	customZone := nbdns.CustomZone{
+	customZone := nmdata.CustomZone{
 		Domain: "netbird.cloud.",
-		Records: []nbdns.SimpleRecord{
+		Records: []nmdata.SimpleRecord{
 			{Name: "peer0.netbird.cloud.", Type: 1, Class: "IN", TTL: 300, RData: account.Peers["peer-0"].IP.String()},
 			{Name: "peer1.netbird.cloud.", Type: 1, Class: "IN", TTL: 300, RData: account.Peers["peer-1"].IP.String()},
 		},
 	}
 
-	nm := account.GetPeerNetworkMapFromComponents(
-		context.Background(), "peer-0", customZone, nil,
-		validatedPeers, account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(),
-		nil, account.GetActiveGroupUsers(),
-	)
+	nmData := nmaptest.StoreNetworkMapData(t, account)
+	nmData.ValidatedPeers = validatedPeers
+	nm := controller.NetworkMapFromData(context.Background(), nmData, "peer-0", customZone, nil)
 	require.NotNil(t, nm)
 	assert.True(t, nm.DNSConfig.ServiceEnable)
 }
@@ -786,14 +778,14 @@ func TestComponents_SSHPolicy(t *testing.T) {
 		}},
 	})
 
-	nm := componentsNetworkMap(account, "peer-10", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-10", validatedPeers)
 	require.NotNil(t, nm)
 	assert.True(t, nm.EnableSSH, "SSH should be enabled for destination peer of SSH policy")
 }
 
 func TestComponents_SSHNotEnabledWithoutPolicy(t *testing.T) {
 	account, validatedPeers := scalableTestAccount(20, 2)
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 	assert.False(t, nm.EnableSSH, "SSH should not be enabled without SSH policy")
 }
@@ -810,7 +802,7 @@ func TestComponents_AllPeersGetValidMaps(t *testing.T) {
 		if _, validated := validatedPeers[peerID]; !validated {
 			continue
 		}
-		nm := componentsNetworkMap(account, peerID, validatedPeers)
+		nm := networkMapFromComponents(t, account, peerID, validatedPeers)
 		require.NotNil(t, nm, "network map should not be nil for %s", peerID)
 		assert.Equal(t, account.Network.Serial, nm.Network.CurrentSerial(), "serial mismatch for %s", peerID)
 		assert.NotEmpty(t, nm.Peers, "validated peer %s should see other peers", peerID)
@@ -829,7 +821,7 @@ func TestComponents_LargeScaleMapGeneration(t *testing.T) {
 			account, validatedPeers := scalableTestAccount(s.peers, s.groups)
 			testPeers := []string{"peer-0", fmt.Sprintf("peer-%d", s.peers/4), fmt.Sprintf("peer-%d", s.peers/2)}
 			for _, peerID := range testPeers {
-				nm := componentsNetworkMap(account, peerID, validatedPeers)
+				nm := networkMapFromComponents(t, account, peerID, validatedPeers)
 				require.NotNil(t, nm, "network map should not be nil for %s", peerID)
 				assert.NotEmpty(t, nm.Peers, "peer %s should see other peers at scale", peerID)
 				assert.NotEmpty(t, nm.Routes, "peer %s should have routes at scale", peerID)
@@ -862,7 +854,7 @@ func TestComponents_PeerAsSourceResource(t *testing.T) {
 	})
 
 	// peer-0 is the source resource, should see group-1 peers
-	nm0 := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm0 := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm0)
 
 	has443 := false
@@ -906,16 +898,16 @@ func TestComponents_PeerAsSourceResource_PostureChecks(t *testing.T) {
 		})
 	}
 
-	nm0 := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm0 := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm0)
 	assert.False(t, hasFirewallRuleTo(nm0, "100.64.0.1", "9443"), "destination must not see the direct source peer failing the posture check")
 	assert.True(t, hasFirewallRuleTo(nm0, "100.64.0.2", "9443"), "destination must see the direct source peer passing the posture check")
 
-	nm1 := componentsNetworkMap(account, "peer-1", validatedPeers)
+	nm1 := networkMapFromComponents(t, account, "peer-1", validatedPeers)
 	require.NotNil(t, nm1)
 	assert.False(t, hasFirewallRuleTo(nm1, "100.64.0.0", "9443"), "a direct source peer failing the posture check gets no policy connectivity")
 
-	nm2 := componentsNetworkMap(account, "peer-2", validatedPeers)
+	nm2 := networkMapFromComponents(t, account, "peer-2", validatedPeers)
 	require.NotNil(t, nm2)
 	assert.True(t, hasFirewallRuleTo(nm2, "100.64.0.0", "9443"), "a direct source peer passing the posture check gets policy connectivity")
 }
@@ -949,7 +941,7 @@ func TestComponents_PeerAsResource_Unvalidated(t *testing.T) {
 		},
 	)
 
-	nm0 := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm0 := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm0)
 	assert.False(t, hasFirewallRuleTo(nm0, "100.64.0.2", "9443"), "an unvalidated direct source peer must not be admitted")
 	assert.False(t, hasFirewallRuleTo(nm0, "100.64.0.2", "9444"), "an unvalidated direct destination peer must not be admitted")
@@ -977,7 +969,7 @@ func TestComponents_PeerAsDestinationResource(t *testing.T) {
 	})
 
 	// peer-0 is in group-0 (source), should see peer-15 as destination
-	nm0 := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm0 := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm0)
 
 	peerIDs := make(map[string]bool, len(nm0.Peers))
@@ -1014,7 +1006,7 @@ func TestComponents_MultipleRulesPerPolicy(t *testing.T) {
 		},
 	})
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	has80, has443 := false, false
@@ -1054,7 +1046,7 @@ func TestComponents_SSHAuthorizedUsersContent(t *testing.T) {
 	})
 
 	// peer-10 is in group-1 (destination)
-	nm := componentsNetworkMap(account, "peer-10", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-10", validatedPeers)
 	require.NotNil(t, nm)
 	assert.True(t, nm.EnableSSH, "SSH should be enabled")
 	assert.NotNil(t, nm.AuthorizedUsers, "AuthorizedUsers should not be nil")
@@ -1075,7 +1067,7 @@ func TestComponents_SSHLegacyImpliedSSH(t *testing.T) {
 	account.Peers["peer-10"].SSHEnabled = true
 
 	// The default "Allow All" policy with Protocol=ALL + SSHEnabled peer should imply SSH
-	nm := componentsNetworkMap(account, "peer-10", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-10", validatedPeers)
 	require.NotNil(t, nm)
 	assert.True(t, nm.EnableSSH, "SSH should be implied by ALL protocol policy with SSHEnabled peer")
 }
@@ -1100,7 +1092,7 @@ func TestComponents_RouteDefaultPermit(t *testing.T) {
 	}
 
 	// The routing peer should get default permit route firewall rules
-	nm := componentsNetworkMap(account, routingPeerID, validatedPeers)
+	nm := networkMapFromComponents(t, account, routingPeerID, validatedPeers)
 	require.NotNil(t, nm)
 
 	hasDefaultPermit := false
@@ -1136,7 +1128,7 @@ func TestComponents_ExitNodeDefaultPermitIPv6(t *testing.T) {
 		AccountID:           "test-account",
 	}
 
-	nm := componentsNetworkMap(account, routingPeerID, validatedPeers)
+	nm := networkMapFromComponents(t, account, routingPeerID, validatedPeers)
 	require.NotNil(t, nm)
 
 	hasV4 := false
@@ -1187,7 +1179,7 @@ func TestComponents_MultipleRoutersPerNetwork(t *testing.T) {
 	})
 
 	// peer-0 is in group-0 (source), should see both router peers
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	peerIDs := make(map[string]bool, len(nm.Peers))
@@ -1214,7 +1206,7 @@ func TestComponents_PeerIsNameserverExcludedFromNSGroup(t *testing.T) {
 		NameServers: []nbdns.NameServer{{IP: nsIP, NSType: nbdns.UDPNameServerType, Port: 53}},
 	}
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	hasSelfNS := false
@@ -1226,7 +1218,7 @@ func TestComponents_PeerIsNameserverExcludedFromNSGroup(t *testing.T) {
 	assert.False(t, hasSelfNS, "peer serving as nameserver should NOT receive its own NS group")
 
 	// peer-10 is NOT the nameserver, should receive the NS group
-	nm10 := componentsNetworkMap(account, "peer-10", validatedPeers)
+	nm10 := networkMapFromComponents(t, account, "peer-10", validatedPeers)
 	require.NotNil(t, nm10)
 	hasNSForPeer10 := false
 	for _, ns := range nm10.DNSConfig.NameServerGroups {
@@ -1266,7 +1258,7 @@ func TestComponents_DomainNetworkResource(t *testing.T) {
 	})
 
 	// peer-0 is source, should get route to the domain resource via peer-5
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	peerIDs := make(map[string]bool, len(nm.Peers))
@@ -1303,7 +1295,7 @@ func TestComponents_DisabledRuleInEnabledPolicy(t *testing.T) {
 		},
 	})
 
-	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
+	nm := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
 	has3000, has3001 := false, false
@@ -1325,7 +1317,7 @@ func peerGroupIDSet(account *types.Account, peerID string) map[string]struct{} {
 
 func assertSSHEquivalence(t *testing.T, account *types.Account, peerID string, validatedPeers map[string]struct{}) {
 	t.Helper()
-	nm := componentsNetworkMap(account, peerID, validatedPeers)
+	nm := networkMapFromComponents(t, account, peerID, validatedPeers)
 	require.NotNil(t, nm)
 
 	got := types.PeerSSHEnabledFromPolicies(account.Policies, peerID, peerGroupIDSet(account, peerID), account.Peers[peerID].SSHEnabled)
@@ -1440,14 +1432,14 @@ func TestPeerSSHEnabledFromPolicies_MatchesMap_BidirectionalNetbirdSSH(t *testin
 	assertSSHEquivalence(t, account, "peer-0", validatedPeers)
 	assertSSHEquivalence(t, account, "peer-10", validatedPeers)
 
-	sourceOnly := componentsNetworkMap(account, "peer-0", validatedPeers)
+	sourceOnly := networkMapFromComponents(t, account, "peer-0", validatedPeers)
 	require.NotNil(t, sourceOnly)
 	assert.False(t, sourceOnly.EnableSSH,
 		"a bidirectional netbird-ssh rule must not enable SSH on its source-side peer")
 	assert.Empty(t, sourceOnly.AuthorizedUsers,
 		"a source-side peer must carry no authorized users")
 
-	destination := componentsNetworkMap(account, "peer-10", validatedPeers)
+	destination := networkMapFromComponents(t, account, "peer-10", validatedPeers)
 	require.NotNil(t, destination)
 	assert.True(t, destination.EnableSSH, "the destination-side peer must have SSH enabled")
 	assert.NotEmpty(t, destination.AuthorizedUsers["root"],

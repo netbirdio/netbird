@@ -18,9 +18,6 @@ import (
 
 	nbdns "github.com/netbirdio/netbird/dns"
 	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
-	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
-	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
-	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
@@ -828,71 +825,72 @@ func TestEncodeNetworkMapEnvelope_ProxyServiceTargetsOnSamePath(t *testing.T) {
 		"the routing peer must allow each target on its own port")
 }
 
-// TestEncodeNetworkMapEnvelope_AccountPathKeepsGroupResources runs the account
-// based components path through the envelope and the client decoder. The
-// client rebuilds each resource's policies from the decoded groups, so a group
-// that reaches it without its resources loses every policy granted through
-// that group as soon as another policy targets the resource directly.
-func TestEncodeNetworkMapEnvelope_AccountPathKeepsGroupResources(t *testing.T) {
+// TestEncodeNetworkMapEnvelope_KeepsGroupResources runs the components path
+// through the envelope and the client decoder. The client rebuilds each
+// resource's policies from the decoded groups, so a group that reaches it
+// without its resources loses every policy granted through that group as soon
+// as another policy targets the resource directly.
+func TestEncodeNetworkMapEnvelope_KeepsGroupResources(t *testing.T) {
 	ctx := context.Background()
-	const accountID = "account-1"
 
-	account := &types.Account{
-		Id: accountID,
-		Network: &types.Network{
+	polGroup := &nmdata.Policy{
+		ID: "pol-group", PublicID: "10", Enabled: true,
+		Rules: []*nmdata.PolicyRule{{
+			ID: "pol-group", PolicyID: "pol-group", Enabled: true,
+			Action: string(types.PolicyTrafficActionAccept), Protocol: string(types.PolicyRuleProtocolALL),
+			Sources: []string{"grp-users"}, Destinations: []string{"grp-res"},
+		}},
+	}
+	polAdminSubnet := &nmdata.Policy{
+		ID: "pol-admin-subnet", PublicID: "11", Enabled: true,
+		Rules: []*nmdata.PolicyRule{{
+			ID: "pol-admin-subnet", PolicyID: "pol-admin-subnet", Enabled: true,
+			Action: string(types.PolicyTrafficActionAccept), Protocol: string(types.PolicyRuleProtocolALL),
+			Sources:             []string{"grp-admins"},
+			DestinationResource: nmdata.Resource{ID: "res-subnet", Type: string(types.ResourceTypeSubnet)},
+		}},
+	}
+
+	nmd := &networkmap.NetworkMapData{
+		Network: &nmdata.Network{
 			Identifier: "net",
 			Net:        net.IPNet{IP: net.IP{100, 64, 0, 0}, Mask: net.CIDRMask(10, 32)},
 			Serial:     1,
 		},
-		Settings:    &types.Settings{},
-		DNSSettings: types.DNSSettings{},
-		Peers: map[string]*nbpeer.Peer{
-			"peer-client": {ID: "peer-client", AccountID: accountID, Key: testWgKeyA, IP: netip.MustParseAddr("100.64.0.1"), DNSLabel: "client"},
-			"peer-admin":  {ID: "peer-admin", AccountID: accountID, Key: testWgKeyB, IP: netip.MustParseAddr("100.64.0.2"), DNSLabel: "admin"},
-			"peer-router": {ID: "peer-router", AccountID: accountID, Key: testWgKeyC, IP: netip.MustParseAddr("100.64.0.3"), DNSLabel: "router"},
+		AccountSettings: &nmdata.AccountSettingsInfo{},
+		DNSSettings:     &nmdata.DNSSettings{},
+		Peers: map[string]*nmdata.Peer{
+			"peer-client": {ID: "peer-client", Key: testWgKeyA, IP: netip.MustParseAddr("100.64.0.1"), DNSLabel: "client"},
+			"peer-admin":  {ID: "peer-admin", Key: testWgKeyB, IP: netip.MustParseAddr("100.64.0.2"), DNSLabel: "admin"},
+			"peer-router": {ID: "peer-router", Key: testWgKeyC, IP: netip.MustParseAddr("100.64.0.3"), DNSLabel: "router"},
 		},
-		Groups: map[string]*types.Group{
-			"grp-users":  {ID: "grp-users", AccountID: accountID, PublicID: "1", Name: "users", Peers: []string{"peer-client"}},
-			"grp-admins": {ID: "grp-admins", AccountID: accountID, PublicID: "2", Name: "admins", Peers: []string{"peer-admin"}},
-			"grp-res": {ID: "grp-res", AccountID: accountID, PublicID: "3", Name: "resources", Resources: []types.Resource{
-				{ID: "res-subnet", Type: types.ResourceTypeSubnet},
-				{ID: "res-host", Type: types.ResourceTypeHost},
+		Groups: map[string]*nmdata.Group{
+			"grp-users":  {ID: "grp-users", PublicID: "1", Name: "users", Peers: []string{"peer-client"}},
+			"grp-admins": {ID: "grp-admins", PublicID: "2", Name: "admins", Peers: []string{"peer-admin"}},
+			"grp-res": {ID: "grp-res", PublicID: "3", Name: "resources", Resources: []nmdata.Resource{
+				{ID: "res-subnet", Type: string(types.ResourceTypeSubnet)},
+				{ID: "res-host", Type: string(types.ResourceTypeHost)},
 			}},
 		},
-		Policies: []*types.Policy{
-			{
-				ID: "pol-group", AccountID: accountID, PublicID: "10", Enabled: true,
-				Rules: []*types.PolicyRule{{
-					ID: "pol-group", PolicyID: "pol-group", Enabled: true,
-					Action: types.PolicyTrafficActionAccept, Protocol: types.PolicyRuleProtocolALL,
-					Sources: []string{"grp-users"}, Destinations: []string{"grp-res"},
-				}},
-			},
-			{
-				ID: "pol-admin-subnet", AccountID: accountID, PublicID: "11", Enabled: true,
-				Rules: []*types.PolicyRule{{
-					ID: "pol-admin-subnet", PolicyID: "pol-admin-subnet", Enabled: true,
-					Action: types.PolicyTrafficActionAccept, Protocol: types.PolicyRuleProtocolALL,
-					Sources:             []string{"grp-admins"},
-					DestinationResource: types.Resource{ID: "res-subnet", Type: types.ResourceTypeSubnet},
-				}},
-			},
+		Policies: []*nmdata.Policy{polGroup, polAdminSubnet},
+		NetworkResources: []*nmdata.NetworkResource{
+			{ID: "res-subnet", NetworkID: "net-1", PublicID: "30", Name: "subnet",
+				Type: string(resourceTypes.Subnet), Prefix: netip.MustParsePrefix("10.20.0.0/24"), Enabled: true},
+			{ID: "res-host", NetworkID: "net-1", PublicID: "31", Name: "host",
+				Type: string(resourceTypes.Host), Prefix: netip.MustParsePrefix("10.30.0.5/32"), Enabled: true},
 		},
-		Networks: []*networkTypes.Network{{ID: "net-1", AccountID: accountID, PublicID: "20", Name: "office"}},
-		NetworkResources: []*resourceTypes.NetworkResource{
-			{ID: "res-subnet", NetworkID: "net-1", AccountID: accountID, PublicID: "30", Name: "subnet",
-				Type: resourceTypes.Subnet, Prefix: netip.MustParsePrefix("10.20.0.0/24"), Enabled: true},
-			{ID: "res-host", NetworkID: "net-1", AccountID: accountID, PublicID: "31", Name: "host",
-				Type: resourceTypes.Host, Prefix: netip.MustParsePrefix("10.30.0.5/32"), Enabled: true},
+		ResourcePolicies: map[string][]*nmdata.Policy{
+			"res-subnet": {polGroup, polAdminSubnet},
+			"res-host":   {polGroup},
 		},
-		NetworkRouters: []*routerTypes.NetworkRouter{
-			{ID: "router-1", NetworkID: "net-1", AccountID: accountID, PublicID: "40", Peer: "peer-router", Metric: 100, Enabled: true},
+		Routers: map[string]map[string]*nmdata.NetworkRouter{
+			"net-1": {"peer-router": {PublicID: "40", Metric: 100, Enabled: true}},
 		},
+		NetworkXIDToPublicID: map[string]string{"net-1": "20"},
+		ValidatedPeers:       map[string]struct{}{"peer-client": {}, "peer-admin": {}, "peer-router": {}},
 	}
 
-	validated := map[string]struct{}{"peer-client": {}, "peer-admin": {}, "peer-router": {}}
-	components := account.GetPeerNetworkMapComponents(ctx, "peer-client", nbdns.CustomZone{}, nil, validated,
-		account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil)
+	components := nmd.GetPeerNetworkMapComponents("peer-client", nmdata.CustomZone{})
 	require.NotNil(t, components)
 
 	routeNetIDs := func(routes []*proto.Route) []string {
