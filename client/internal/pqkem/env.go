@@ -15,30 +15,30 @@ import (
 // strconv.ParseBool understands (true/false/1/0).
 const EnvEnabled = "NB_ENABLE_PQ_MLKEM"
 
-// Enabled reports whether the ML-KEM PQ exchange is enabled via the environment.
-// An empty value is treated as disabled. An unrecognized value is treated as disabled
-// unless strict mode is set: asking for strict mode is asking for ML-KEM, so a mistyped
-// enable must not leave the tunnel classical.
-func Enabled() bool {
+// EnabledFromEnv reports the EnvEnabled value of this process and whether it is set,
+// so a set value can win over the profile setting. An unrecognized value leaves the
+// decision to the profile unless strict mode is set: asking for strict mode is asking
+// for ML-KEM, so a mistyped enable must not leave the tunnel classical.
+func EnabledFromEnv() (enabled, set bool) {
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv(EnvEnabled)))
 	switch raw {
 	case "":
-		return false
+		return false, false
 	case "on":
-		return true
+		return true, true
 	case "off":
-		return false
+		return false, true
 	}
 	enabled, err := strconv.ParseBool(raw)
 	if err == nil {
-		return enabled
+		return enabled, true
 	}
-	if Strict() {
+	if strict, _ := StrictFromEnv(); strict {
 		log.Warnf("failed to parse %s value %q, enabling ML-KEM because %s is set: %v", EnvEnabled, raw, EnvStrict, err)
-		return true
+		return true, true
 	}
-	log.Warnf("failed to parse %s value %q: %v", EnvEnabled, raw, err)
-	return false
+	log.Warnf("failed to parse %s value %q, using the profile setting: %v", EnvEnabled, raw, err)
+	return false, false
 }
 
 // EnvStrict enables strict (fail-closed) mode: block peer traffic until the ML-KEM
@@ -46,23 +46,25 @@ func Enabled() bool {
 // the tunnel come up classically and upgrades to PQ once the exchange converges.
 const EnvStrict = "NB_PQ_MLKEM_STRICT"
 
-// Strict reports whether strict (fail-closed) mode is enabled via the environment.
-// An empty value leaves it off (opportunistic). An unrecognized value turns it on: a
-// mistyped attempt to enable strict mode must not silently fall back to permissive.
-func Strict() bool {
+// StrictFromEnv reports the EnvStrict value of this process and whether it is set, so
+// a set value can win over the profile setting. An unrecognized value turns strict
+// mode on: a mistyped attempt to enable it must not silently fall back to permissive.
+func StrictFromEnv() (strict, set bool) {
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv(EnvStrict)))
 	switch raw {
+	case "":
+		return false, false
 	case "on":
-		return true
-	case "", "off":
-		return false
+		return true, true
+	case "off":
+		return false, true
 	}
-	enabled, err := strconv.ParseBool(raw)
+	strict, err := strconv.ParseBool(raw)
 	if err != nil {
 		log.Warnf("failed to parse %s value %q, using strict mode: %v", EnvStrict, raw, err)
-		return true
+		return true, true
 	}
-	return enabled
+	return strict, true
 }
 
 // EnvLogLevel overrides the ML-KEM manager's slog level (trace/debug/info/warn/error).

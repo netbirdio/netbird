@@ -13,7 +13,6 @@ func TestEnvFlags(t *testing.T) {
 		value string
 		want  bool
 	}{
-		{"", false},
 		{"on", true},
 		{"ON", true},
 		{"  on  ", true},
@@ -30,19 +29,26 @@ func TestEnvFlags(t *testing.T) {
 
 	flags := []struct {
 		env string
-		get func() bool
+		get func() (bool, bool)
 	}{
-		{EnvEnabled, Enabled},
-		{EnvStrict, Strict},
+		{EnvEnabled, EnabledFromEnv},
+		{EnvStrict, StrictFromEnv},
 	}
 
 	for _, f := range flags {
 		for _, c := range cases {
 			t.Run(f.env+"="+c.value, func(t *testing.T) {
 				t.Setenv(f.env, c.value)
-				assert.Equal(t, c.want, f.get(), "%s=%q", f.env, c.value)
+				got, set := f.get()
+				assert.True(t, set, "%s=%q is a valid value and must decide the setting", f.env, c.value)
+				assert.Equal(t, c.want, got, "%s=%q", f.env, c.value)
 			})
 		}
+		t.Run(f.env+"=empty", func(t *testing.T) {
+			t.Setenv(f.env, "")
+			_, set := f.get()
+			assert.False(t, set, "an empty %s must leave the decision to the profile", f.env)
+		})
 	}
 }
 
@@ -53,31 +59,36 @@ func TestEnvFlagsUnparseable(t *testing.T) {
 		t.Run(value, func(t *testing.T) {
 			t.Setenv(EnvEnabled, "")
 			t.Setenv(EnvStrict, value)
-			assert.True(t, Strict(), "%s=%q must select strict mode", EnvStrict, value)
+			strict, set := StrictFromEnv()
+			assert.True(t, set, "%s=%q must decide the setting", EnvStrict, value)
+			assert.True(t, strict, "%s=%q must select strict mode", EnvStrict, value)
 		})
 	}
 }
 
-// A mistyped enable leaves ML-KEM off on its own, but not when strict mode is set: the
-// operator asked for ML-KEM, and dropping it would leave the tunnel classical.
+// A mistyped enable leaves the decision to the profile, but not when strict mode is set:
+// the operator asked for ML-KEM, and dropping it would leave the tunnel classical.
 func TestEnvEnabledUnparseable(t *testing.T) {
 	cases := []struct {
-		strict string
-		want   bool
+		strict  string
+		want    bool
+		wantSet bool
 	}{
-		{"", false},
-		{"off", false},
-		{"false", false},
-		{"on", true},
-		{"true", true},
-		{"garbage", true},
+		{"", false, false},
+		{"off", false, false},
+		{"false", false, false},
+		{"on", true, true},
+		{"true", true, true},
+		{"garbage", true, true},
 	}
 	for _, value := range []string{"yes", "garbage", "not-a-bool"} {
 		for _, c := range cases {
 			t.Run(value+"/strict="+c.strict, func(t *testing.T) {
 				t.Setenv(EnvEnabled, value)
 				t.Setenv(EnvStrict, c.strict)
-				assert.Equal(t, c.want, Enabled(), "%s=%q with %s=%q", EnvEnabled, value, EnvStrict, c.strict)
+				enabled, set := EnabledFromEnv()
+				assert.Equal(t, c.wantSet, set, "%s=%q with %s=%q: whether the env decides", EnvEnabled, value, EnvStrict, c.strict)
+				assert.Equal(t, c.want, enabled, "%s=%q with %s=%q", EnvEnabled, value, EnvStrict, c.strict)
 			})
 		}
 	}
@@ -88,6 +99,8 @@ func TestEnvFlagsUnset(t *testing.T) {
 		t.Setenv(env, "")
 		require.NoError(t, os.Unsetenv(env))
 	}
-	assert.False(t, Enabled(), "an unset %s must leave ML-KEM disabled", EnvEnabled)
-	assert.False(t, Strict(), "an unset %s must leave strict mode off", EnvStrict)
+	enabled, set := EnabledFromEnv()
+	assert.False(t, enabled || set, "an unset %s must leave the decision to the profile", EnvEnabled)
+	strict, set := StrictFromEnv()
+	assert.False(t, strict || set, "an unset %s must leave the decision to the profile", EnvStrict)
 }

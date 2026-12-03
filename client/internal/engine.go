@@ -148,6 +148,11 @@ type EngineConfig struct {
 	RosenpassEnabled    bool
 	RosenpassPermissive bool
 
+	// MLKEMEnabled runs the ML-KEM post-quantum PSK exchange. MLKEMStrict blocks
+	// peer traffic until its key is established and is set only with MLKEMEnabled.
+	MLKEMEnabled bool
+	MLKEMStrict  bool
+
 	ServerSSHAllowed              bool
 	RemoteJobsAllowed             bool
 	ServerVNCAllowed              bool
@@ -222,7 +227,7 @@ type Engine struct {
 	// rpManager is a Rosenpass manager
 	rpManager *rosenpass.Manager
 
-	// pqkemManager runs the ML-KEM post-quantum PSK exchange (gated by NB_ENABLE_PQ_MLKEM).
+	// pqkemManager runs the ML-KEM post-quantum PSK exchange (gated by EngineConfig.MLKEMEnabled).
 	// It owns the data-path transport and peer endpoint routing.
 	pqkemManager *pqkem.Manager
 	// pqPSKReapplier restores the latest PQ PSK after a conn configures WireGuard with a
@@ -580,10 +585,10 @@ func waitWithContext(ctx context.Context, wg *sync.WaitGroup) error {
 // startRosenpassManager brings up Rosenpass when it is enabled and ML-KEM (which takes
 // precedence) is not, since the two post-quantum mechanisms are mutually exclusive.
 func (e *Engine) startRosenpassManager(publicKey wgtypes.Key) error {
-	if e.config.RosenpassEnabled && pqkem.Enabled() {
+	if e.config.RosenpassEnabled && e.config.MLKEMEnabled {
 		log.Warnf("rosenpass and ML-KEM post-quantum are mutually exclusive; ML-KEM is enabled, so rosenpass is disabled")
 	}
-	if !e.config.RosenpassEnabled || pqkem.Enabled() {
+	if !e.config.RosenpassEnabled || e.config.MLKEMEnabled {
 		return nil
 	}
 
@@ -605,17 +610,17 @@ func (e *Engine) startRosenpassManager(publicKey wgtypes.Key) error {
 	return nil
 }
 
-// startPQKEMManager brings up the ML-KEM post-quantum PSK exchange when NB_ENABLE_PQ_MLKEM
-// is set. It binds the dedicated UDP transport on the WG overlay IP, so the interface must
+// startPQKEMManager brings up the ML-KEM post-quantum PSK exchange when it is enabled.
+// It binds the dedicated UDP transport on the WG overlay IP, so the interface must
 // already be up. In strict mode a bind failure is fatal (fail closed); in opportunistic
 // mode it is logged and the exchange stays disabled.
 func (e *Engine) startPQKEMManager(publicKey wgtypes.Key) error {
-	if !pqkem.Enabled() {
+	if !e.config.MLKEMEnabled {
 		return nil
 	}
 	tr, err := newPQTransport(e.config.WgAddr.IP, e.wgInterface.GetNet())
 	if err != nil {
-		if pqkem.Strict() {
+		if e.config.MLKEMStrict {
 			return fmt.Errorf("pqkem: strict mode enabled but transport bind failed: %w", err)
 		}
 		log.Errorf("pqkem: transport bind failed, exchange disabled: %v", err)
@@ -2141,7 +2146,7 @@ func (e *Engine) createPeerConn(pubKey string, allowedIPs []netip.Prefix, agentV
 	}
 	if e.pqkemManager != nil {
 		config.PQ = pqHandshaker{mgr: e.pqkemManager, reapplier: e.pqPSKReapplier, status: e.statusRecorder, applied: e.pqPSKReapplier.applied}
-		config.PQStrict = pqkem.Strict()
+		config.PQStrict = e.config.MLKEMStrict
 	}
 
 	serviceDependencies := peer.ServiceDependencies{

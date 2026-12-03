@@ -18,7 +18,6 @@ import (
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
 	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	"github.com/netbirdio/netbird/client/internal/netflow"
-	"github.com/netbirdio/netbird/client/internal/pqkem"
 	"github.com/netbirdio/netbird/client/internal/routemanager"
 )
 
@@ -58,7 +57,6 @@ func (pqFirewallWGIface) GetNet() *wgbackend.NetstackNet { return nil }
 // out. The engine sets the firewall up first and starts the transport later, once the
 // interface is up; the port must still end up accepted.
 func TestEngine_PQKEMStartAllowsItsPort(t *testing.T) {
-	t.Setenv(pqkem.EnvEnabled, "true")
 	local := netip.MustParseAddr("100.64.0.1")
 	remote := netip.MustParseAddr("100.64.0.2")
 	fw, err := uspfilter.Create(uspfilter.Config{
@@ -72,7 +70,7 @@ func TestEngine_PQKEMStartAllowsItsPort(t *testing.T) {
 
 	e := &Engine{
 		// The transport binds on loopback: the filter only looks at the packet's port.
-		config:       &EngineConfig{WgAddr: wgaddr.Address{IP: netip.MustParseAddr("127.0.0.1")}},
+		config:       &EngineConfig{WgAddr: wgaddr.Address{IP: netip.MustParseAddr("127.0.0.1")}, MLKEMEnabled: true},
 		firewall:     fw,
 		routeManager: firewallOnlyRouteManager{&routemanager.MockManager{}},
 		wgInterface:  pqFirewallWGIface{},

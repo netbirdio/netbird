@@ -27,7 +27,6 @@ import (
 	"github.com/netbirdio/netbird/client/anonymize"
 	"github.com/netbirdio/netbird/client/configs"
 	"github.com/netbirdio/netbird/client/internal/peer"
-	"github.com/netbirdio/netbird/client/internal/pqkem"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/internal/updater/installer"
 	"github.com/netbirdio/netbird/client/mdm"
@@ -1001,9 +1000,11 @@ func (g *BundleGenerator) addCommonConfigFields(configContent *strings.Builder) 
 	configContent.WriteString(fmt.Sprintf("DisableIPv6Discovery: %v\n", g.internalConfig.DisableIPv6Discovery))
 	configContent.WriteString(fmt.Sprintf("RosenpassEnabled: %v\n", g.internalConfig.RosenpassEnabled))
 	configContent.WriteString(fmt.Sprintf("RosenpassPermissive: %v\n", g.internalConfig.RosenpassPermissive))
-	// ML-KEM (Rosenpass alternative) is env-driven, not part of the config, so read it here.
-	configContent.WriteString(fmt.Sprintf("MLKEMEnabled: %v\n", pqkem.Enabled()))
-	configContent.WriteString(fmt.Sprintf("MLKEMStrict: %v\n", pqkem.Strict()))
+	configContent.WriteString(fmt.Sprintf("MLKEMEnabled: %v\n", g.internalConfig.MLKEMEnabled))
+	configContent.WriteString(fmt.Sprintf("MLKEMStrict: %v\n", g.internalConfig.MLKEMStrict))
+	mlkemEnabled, mlkemStrict := g.internalConfig.MLKEMInEffect()
+	configContent.WriteString(fmt.Sprintf("MLKEMEnabledInEffect: %v\n", mlkemEnabled))
+	configContent.WriteString(fmt.Sprintf("MLKEMStrictInEffect: %v\n", mlkemStrict))
 	if g.internalConfig.ServerSSHAllowed != nil {
 		configContent.WriteString(fmt.Sprintf("ServerSSHAllowed: %v\n", *g.internalConfig.ServerSSHAllowed))
 	}
