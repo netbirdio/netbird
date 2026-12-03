@@ -49,7 +49,7 @@ func TestEnvFlags(t *testing.T) {
 // An unparseable value never weakens strict mode: a mistyped attempt to turn strict on
 // must not end up permissive.
 func TestEnvFlagsUnparseable(t *testing.T) {
-	for _, value := range []string{"yes", "garbage", "ture"} {
+	for _, value := range []string{"yes", "garbage", "not-a-bool"} {
 		t.Run(value, func(t *testing.T) {
 			t.Setenv(EnvEnabled, "")
 			t.Setenv(EnvStrict, value)
@@ -72,7 +72,7 @@ func TestEnvEnabledUnparseable(t *testing.T) {
 		{"true", true},
 		{"garbage", true},
 	}
-	for _, value := range []string{"yes", "garbage", "ture"} {
+	for _, value := range []string{"yes", "garbage", "not-a-bool"} {
 		for _, c := range cases {
 			t.Run(value+"/strict="+c.strict, func(t *testing.T) {
 				t.Setenv(EnvEnabled, value)
