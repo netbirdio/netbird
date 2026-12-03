@@ -87,3 +87,19 @@ func BenchmarkExchange(b *testing.B) {
 	}
 	b.ReportMetric(float64(OfferSize+AnswerSize), "wire-B/exchange")
 }
+
+// Identities whose concatenation is the same ("ab"+"c" and "a"+"bc") must still derive
+// different PSKs: each field of the HKDF input carries its length.
+func TestExchange_FieldBoundariesBound(t *testing.T) {
+	init, err := NewInitiator()
+	require.NoError(t, err)
+	answer, _, err := Respond(init.Offer(), Binding{LocalID: wgB, RemoteID: wgA})
+	require.NoError(t, err)
+
+	pskOne, err := init.Finish(answer, Binding{LocalID: []byte("ab"), RemoteID: []byte("c")})
+	require.NoError(t, err)
+	pskTwo, err := init.Finish(answer, Binding{LocalID: []byte("a"), RemoteID: []byte("bc")})
+	require.NoError(t, err)
+
+	require.NotEqual(t, pskOne, pskTwo, "shifting the boundary between identities must change the PSK")
+}
