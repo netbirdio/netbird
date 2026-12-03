@@ -522,8 +522,7 @@ func buildAppliedZoneCandidates(accountZones []*zones.Zone) []networkmap.Applied
 
 // buildPrivateServiceCandidates precomputes the connected-proxy A records per
 // private service (account-level); the per-peer access-group gate + apex merge
-// run in the components calc. Mirrors the account-level half of
-// SynthesizePrivateServiceZones.
+// run in the components calc.
 func (a *Account) buildPrivateServiceCandidates() []networkmap.PrivateServiceCandidate {
 	if len(a.Services) == 0 {
 		return nil

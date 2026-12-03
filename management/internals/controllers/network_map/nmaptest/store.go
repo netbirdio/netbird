@@ -17,15 +17,36 @@ import (
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 )
 
-const storeDNSDomain = "netbird.selfhosted"
+// StoreDNSDomain is the DNS domain StoreNetworkMap uses when the account
+// settings carry none.
+const StoreDNSDomain = "netbird.selfhosted"
 
-// StoreNetworkMap saves a copy of account to a fresh test store of the engine
-// NETBIRD_STORE_ENGINE selects, reads it back through the network-map store
-// and returns peerID's network map as the controller computes it for a sync.
-// Every peer is validated. Like applyFixtureDefaults, the copy gets the
-// account ID, network, peer keys and DNS labels the schema requires and the
-// fixture leaves empty.
+const storeInstanceID = "nmaptest"
+
+// StoreNetworkMap returns peerID's network map as the controller computes it
+// for a sync from the data StoreNetworkMapData loads for account.
 func StoreNetworkMap(t testing.TB, account *types.Account, peerID string) *types.NetworkMap {
+	t.Helper()
+	ctx := context.Background()
+
+	nmData := StoreNetworkMapData(t, account)
+
+	dnsDomain := StoreDNSDomain
+	if nmData.AccountSettings != nil && nmData.AccountSettings.DNSDomain != "" {
+		dnsDomain = nmData.AccountSettings.DNSDomain
+	}
+	peersCustomZone := networkmap.PeersCustomZone(ctx, storedAccountID(account), dnsDomain, nmData.Peers, controller.IPv6AllowedPeersFromData(nmData))
+	return controller.NetworkMapFromData(ctx, nmData, peerID, peersCustomZone, nil)
+}
+
+// StoreNetworkMapData saves a copy of account to a fresh test store of the
+// engine NETBIRD_STORE_ENGINE selects and reads it back through the
+// network-map store, prepared the way the controller prepares it for a sync.
+// Every peer is validated and a peer whose status is connected gets a live
+// connection. Like applyFixtureDefaults, the copy gets the account ID,
+// network, peer keys and DNS labels the schema requires and the fixture
+// leaves empty.
+func StoreNetworkMapData(t testing.TB, account *types.Account) *networkmap.NetworkMapData {
 	t.Helper()
 	ctx := context.Background()
 
@@ -36,6 +57,14 @@ func StoreNetworkMap(t testing.TB, account *types.Account, peerID string) *types
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 	require.NoError(t, sqlStore.SaveAccount(ctx, stored)) //nolint:staticcheck
+	require.NoError(t, sqlStore.RegisterInstance(ctx, storeInstanceID, storeInstanceID))
+	for id, p := range stored.Peers {
+		if p.Status != nil && p.Status.Connected {
+			applied, err := sqlStore.ConnectPeer(ctx, stored.Id, id, storeInstanceID, 1)
+			require.NoError(t, err)
+			require.True(t, applied)
+		}
+	}
 
 	cfg, err := networkmapdb.NewNetworkMapDBStoreConfig().
 		WithKind(store.GetStoreEngineFromEnv()).
@@ -60,21 +89,14 @@ func StoreNetworkMap(t testing.TB, account *types.Account, peerID string) *types
 	nmData.BuildPrivateServiceCandidates()
 	nmData.InjectProxyPolicies()
 
-	dnsDomain := storeDNSDomain
-	if nmData.AccountSettings != nil && nmData.AccountSettings.DNSDomain != "" {
-		dnsDomain = nmData.AccountSettings.DNSDomain
-	}
-	peersCustomZone := networkmap.PeersCustomZone(ctx, stored.Id, dnsDomain, nmData.Peers, controller.IPv6AllowedPeersFromData(nmData))
-	return controller.NetworkMapFromData(ctx, nmData, peerID, peersCustomZone, nil)
+	return nmData
 }
 
 // storableCopy deep-copies account, since saving it rewrites the value, and
 // fills what the store requires but a fixture may omit.
 func storableCopy(account *types.Account) *types.Account {
 	shallow := *account
-	if shallow.Id == "" {
-		shallow.Id = defaultAccountID
-	}
+	shallow.Id = storedAccountID(account)
 	if shallow.Network == nil {
 		shallow.Network = &types.Network{}
 	}
@@ -89,4 +111,12 @@ func storableCopy(account *types.Account) *types.Account {
 		}
 	}
 	return stored
+}
+
+// storedAccountID returns the ID account is stored under.
+func storedAccountID(account *types.Account) string {
+	if account.Id == "" {
+		return defaultAccountID
+	}
+	return account.Id
 }
