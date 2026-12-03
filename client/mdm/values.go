@@ -51,7 +51,6 @@ var securityBoolFallbacks = map[string]bool{
 	KeyEnableSSHLocalPortForwarding:  false,
 	KeyEnableSSHRemotePortForwarding: false,
 	KeyEnableLocalMetrics:            false,
-	KeyMLKEMEnabled:                  true,
 	KeyMLKEMStrict:                   true,
 }
 

@@ -252,7 +252,7 @@ main() {
   is_set "$disableAdvancedView"       && emit_bool    disableAdvancedView       "$disableAdvancedView"
   is_set "$rosenpassEnabled"          && emit_bool    rosenpassEnabled          "$rosenpassEnabled"
   is_set "$rosenpassPermissive"       && emit_bool    rosenpassPermissive       "$rosenpassPermissive"
-  is_set "$mlkemEnabled"              && emit_secure_bool mlkemEnabled "$mlkemEnabled" true
+  is_set "$mlkemEnabled"              && emit_bool    mlkemEnabled              "$mlkemEnabled"
   is_set "$mlkemStrict"               && emit_secure_bool mlkemStrict "$mlkemStrict" true
   is_set "$wireguardPort"             && emit_int     wireguardPort             "$wireguardPort"
   is_set "$lazyConnection"            && emit_bool    lazyConnection            "$lazyConnection"

@@ -54,7 +54,9 @@ const (
 	// KeyMLKEMEnabled and KeyMLKEMStrict enforce the ML-KEM post-quantum PSK
 	// exchange and its fail-closed mode. Either wins over NB_ENABLE_PQ_MLKEM and
 	// NB_PQ_MLKEM_STRICT in the daemon environment. Strict applies only while
-	// ML-KEM is enabled. An unreadable value is enforced as true.
+	// ML-KEM is enabled. An unreadable mlkemStrict is enforced as true. An
+	// unreadable mlkemEnabled is dropped: turning it on would replace strict
+	// Rosenpass with permissive ML-KEM.
 	KeyMLKEMEnabled        = "mlkemEnabled"
 	KeyMLKEMStrict         = "mlkemStrict"
 	KeyWireguardPort       = "wireguardPort"
