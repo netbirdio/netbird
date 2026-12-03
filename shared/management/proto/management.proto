@@ -244,9 +244,10 @@ message Flags {
 
   bool serverVNCAllowed = 18;
 
-  // pqMlkemEnabled and pqMlkemStrict report the peer's local ML-KEM setting, before
-  // the Management floor (PeerConfig.pqMlkemMode) is applied. The client sets
-  // pqMlkemStrict only together with pqMlkemEnabled.
+  // pqMlkemEnabled and pqMlkemStrict report the ML-KEM mode the peer is running, with
+  // the Management floor (PeerConfig.pqMlkemMode) applied: false when ML-KEM is set
+  // but could not start. pqMlkemStrict is set only together with pqMlkemEnabled. The
+  // client reports its meta again when either changes.
   bool pqMlkemEnabled = 19;
   bool pqMlkemStrict = 20;
 }
@@ -582,6 +583,16 @@ message RemotePeerConfig {
   // flag; LazyStateLazy forces lazy; LazyStateEager forces an always-active
   // connection. A local NB_LAZY_CONN/MDM override still wins over this.
   LazyState lazyState = 6;
+
+  // pqMlkemMode is the ML-KEM mode this remote peer reports running (its Flags).
+  // Unspecified when the remote lacks PeerCapabilityPQMLKEM or does not run ML-KEM.
+  // Permissive and Strict both mean the remote runs ML-KEM, and so does a value the
+  // client does not know. A local peer running ML-KEM never concludes that such a
+  // remote does not run it: a Signal message that would mark it so counts as a failed
+  // exchange to retry, while messages that carry no ML-KEM material because of their
+  // role are handled as before. Until an ML-KEM key exists with that remote, the local
+  // peer installs no classical key for it, as in strict mode, idle peers included.
+  PQMLKEMMode pqMlkemMode = 7;
 }
 
 // LazyState is the management per-peer override for lazy connections.
@@ -1141,6 +1152,10 @@ message PeerCompact {
   // regardless of last_login_unix_nano and the account's expiration settings,
   // so the local peer's Calculate() lists it among the offline peers.
   bool login_expired = 15;
+
+  // Mirror of the peer's reported running ML-KEM mode, the value the local peer's
+  // Calculate() emits as RemotePeerConfig.pqMlkemMode.
+  PQMLKEMMode pq_mlkem_mode = 17;
 }
 
 // PolicyCompact is the compact form of a policy rule. Group references use
@@ -1350,12 +1365,14 @@ message PeerIndexSet {
   repeated uint32 peer_indexes = 1;
 }
 
-// PQMLKEMMode is the ML-KEM mode Management requires of a peer. A value added later
-// comes with its own PeerCapability, and Management sends it only to peers advertising
-// that capability, so a client never receives a mode it would ignore.
+// PQMLKEMMode is an ML-KEM mode: the floor Management requires of a peer
+// (PeerConfig.pqMlkemMode) or a remote peer's effective mode
+// (RemotePeerConfig.pqMlkemMode). A value added later comes with its own
+// PeerCapability. Management sends it, in either field, only to a receiving peer that
+// advertises that capability, and sends older peers the closest value they know.
 enum PQMLKEMMode {
-  // No requirement: the local setting alone decides. Also what an older Management,
-  // which never sets the field, means.
+  // No requirement or expectation: the local setting and the Signal exchange alone
+  // decide. Also what an older Management, which never sets the field, means.
   PQMLKEMModeUnspecified = 0;
   // Run ML-KEM with peers that support it; connect classically to those that do not.
   PQMLKEMModePermissive = 1;
