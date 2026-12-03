@@ -35,6 +35,8 @@ var (
 	// ErrPeerDisconnected is the cancellation cause of a relayed Conn when the
 	// remote peer went offline.
 	ErrPeerDisconnected = fmt.Errorf("remote peer disconnected")
+
+	errReadTimeout = errors.New("read operation timed out")
 )
 
 type internalStopFlag struct {
@@ -537,7 +539,7 @@ func (c *Client) readWithTimeout(ctx context.Context, conn net.Conn, buf []byte)
 
 	select {
 	case <-ctx.Done():
-		return 0, fmt.Errorf("read operation timed out")
+		return 0, errReadTimeout
 	case <-readDone:
 		return n, err
 	}
