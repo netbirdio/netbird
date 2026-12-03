@@ -54,6 +54,9 @@ type Binding struct {
 	// derivation, so peers holding different secrets (or only one holding one) derive
 	// different PSKs and the consumer's channel fails closed.
 	Secret []byte
+	// Previous is the PSK of the exchange a rotation acknowledges, nil for a bootstrap.
+	// Mixing it into the keying material chains each rotation to the ones before it.
+	Previous []byte
 }
 
 // Initiator holds the ephemeral secrets between Offer and Finish.
@@ -170,6 +173,7 @@ func derivePSK(ssMLKEM, ssX, offer, answer []byte, b Binding) (PSK, error) {
 	ikm = appendField(ikm, ssMLKEM)
 	ikm = appendField(ikm, ssX)
 	ikm = appendField(ikm, b.Secret)
+	ikm = appendField(ikm, b.Previous)
 
 	var info []byte
 	info = appendField(info, offer)

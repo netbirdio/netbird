@@ -47,6 +47,10 @@ func (m *Manager) startExchangeLocked(remoteID RemoteID, viaSignal bool, ackID E
 	if m.rootCtx.Err() != nil {
 		return nil, fmt.Errorf("manager stopping")
 	}
+	previous, err := m.chainedPSKLocked(remoteID, ackID)
+	if err != nil {
+		return nil, err
+	}
 	init, err := NewInitiator()
 	if err != nil {
 		return nil, err
@@ -73,6 +77,7 @@ func (m *Manager) startExchangeLocked(remoteID RemoteID, viaSignal bool, ackID E
 		initiator: init,
 		viaSignal: viaSignal,
 		acks:      ackID,
+		previous:  previous,
 	}
 
 	m.wait.Add(1)
@@ -130,11 +135,16 @@ func (m *Manager) processOffer(remoteID RemoteID, o *OfferMsg, via string) ([]by
 		m.trace("pqkem: stale chain offer superseded by a newer round, dropping", "peer", remoteID, "exchange", idHex(o.ExchangeID), "acks", idHex(o.AckID))
 		return nil, nil
 	}
+	previous, err := m.chainedPSKLocked(remoteID, o.AckID)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
 	// Reserve the slot so a concurrent duplicate offer bails.
 	m.exchanges[remoteID] = &exchangeCtl{id: o.ExchangeID, state: stateReserved, gen: m.nextGenLocked(remoteID)}
 	m.mu.Unlock()
 
-	answerBytes, psk, err := Respond(o.KEMOffer, m.binding(remoteID))
+	answerBytes, psk, err := Respond(o.KEMOffer, m.binding(remoteID, previous))
 	if err != nil {
 		// Respond failed before the PSK was committed: clear the reservation so a
 		// retransmission of this offer (a transient or malformed first packet) can retry
@@ -228,13 +238,13 @@ func (m *Manager) processAnswer(remoteID RemoteID, a *AnswerMsg, via string) err
 	// advanced straight to stateAwaitingRekey, a rekey firing before Finish returns would
 	// let the responder commit PSK N+1 before this side commits PSK N.
 	ex.state = stateFinishing
-	init := ex.initiator
+	init, previous := ex.initiator, ex.previous
 	ex.initiator = nil
 	m.mu.Unlock()
 
 	m.trace("pqkem: answer received", "peer", remoteID, "exchange", idHex(a.ExchangeID), "via", via, "kind", kind)
 
-	psk, err := init.Finish(a.KEMAnswer, m.binding(remoteID))
+	psk, err := init.Finish(a.KEMAnswer, m.binding(remoteID, previous))
 	if err != nil {
 		// Finish failed: drop the exchange and raise the failure so recovery re-bootstraps
 		// (the responder already committed its PSK in processOffer, so the peers are split).

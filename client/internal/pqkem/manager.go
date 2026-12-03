@@ -88,6 +88,7 @@ type exchangeCtl struct {
 	initiator *Initiator
 	viaSignal bool
 	acks      ExchangeID // exchange this one acknowledges; zero for a bootstrap
+	previous  []byte     // initiator: PSK of the acknowledged exchange, chained into a rotation
 }
 
 // Manager is the stateful orchestrator — the analogue of go-rosenpass's Server. It
@@ -699,8 +700,24 @@ func (m *Manager) sendDataPath(remoteID RemoteID, msg []byte) error {
 	return t.Send(ep, msg)
 }
 
-func (m *Manager) binding(remoteID RemoteID) Binding {
-	return Binding{LocalID: []byte(m.localID), RemoteID: []byte(remoteID), Secret: m.secret}
+// binding builds the derivation binding for remoteID. previous is the PSK a rotation
+// chains from, nil for a bootstrap.
+func (m *Manager) binding(remoteID RemoteID, previous []byte) Binding {
+	return Binding{LocalID: []byte(m.localID), RemoteID: []byte(remoteID), Secret: m.secret, Previous: previous}
+}
+
+// chainedPSKLocked returns the PSK a rotation acknowledging ackID chains from: the current
+// one, which both sides hold once the acknowledged exchange converged. A bootstrap (zero
+// ackID) chains from nothing. Assumes m.mu is held.
+func (m *Manager) chainedPSKLocked(remoteID RemoteID, ackID ExchangeID) ([]byte, error) {
+	if ackID == (ExchangeID{}) {
+		return nil, nil
+	}
+	psk, ok := m.psks[remoteID]
+	if !ok {
+		return nil, fmt.Errorf("rotation for %s without a current PSK", remoteID)
+	}
+	return psk[:], nil
 }
 
 func newExchangeID() (ExchangeID, error) {

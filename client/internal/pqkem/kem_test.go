@@ -103,3 +103,26 @@ func TestExchange_FieldBoundariesBound(t *testing.T) {
 
 	require.NotEqual(t, pskOne, pskTwo, "shifting the boundary between identities must change the PSK")
 }
+
+// A rotation mixes in the PSK it chains from: the same KEM material with a different (or
+// no) previous PSK must derive a different PSK.
+func TestExchange_RotationChainsPreviousPSK(t *testing.T) {
+	init, err := NewInitiator()
+	require.NoError(t, err)
+	prev := []byte("previous-psk-0123456789abcdef!!!")
+	answer, pskB, err := Respond(init.Offer(), Binding{LocalID: wgB, RemoteID: wgA, Previous: prev})
+	require.NoError(t, err)
+
+	pskA, err := init.Finish(answer, Binding{LocalID: wgA, RemoteID: wgB, Previous: prev})
+	require.NoError(t, err)
+	require.Equal(t, pskB, pskA, "both sides chaining the same previous PSK must agree")
+
+	pskNone, err := init.Finish(answer, Binding{LocalID: wgA, RemoteID: wgB})
+	require.NoError(t, err)
+	require.NotEqual(t, pskA, pskNone, "dropping the previous PSK must change the result")
+
+	other := []byte("another-psk-0123456789abcdef!!!!")
+	pskOther, err := init.Finish(answer, Binding{LocalID: wgA, RemoteID: wgB, Previous: other})
+	require.NoError(t, err)
+	require.NotEqual(t, pskA, pskOther, "a different previous PSK must change the result")
+}
