@@ -67,3 +67,31 @@ func TestManager_RepeatedRotationTimeoutsEscalate(t *testing.T) {
 	assert.Eventually(t, func() bool { return failedCount(wgB) == 1 }, time.Second, 5*time.Millisecond,
 		"consecutive lost rotations must escalate to a rekey failure")
 }
+
+// A rotation chains from the PSK of the exchange it acknowledges; a bootstrap from none.
+// Both sides must use the same previous PSK, or the rotated PSKs would not match.
+func TestManager_RotationChainsFromCurrentPSK(t *testing.T) {
+	dA, dB, wgA, wgB, lbB := pair(t) // dB ("bbbb") initiator
+	defer dA.Stop()
+	defer dB.Stop()
+
+	bootstrap(t, dA, dB)
+	boot := wgB.psk("aaaa")
+
+	dB.mu.Lock()
+	bootPrevious := dB.exchanges["aaaa"].previous
+	dB.mu.Unlock()
+	assert.Nil(t, bootPrevious, "a bootstrap must not chain from any PSK")
+
+	lbB.drop.Store(true)
+	dB.OnDataPathRekeyed("aaaa", 0)
+	dB.mu.Lock()
+	rotPrevious := dB.exchanges["aaaa"].previous
+	dB.mu.Unlock()
+	assert.Equal(t, boot[:], rotPrevious, "a rotation must chain from the PSK it acknowledges")
+	lbB.drop.Store(false)
+
+	require.Eventually(t, func() bool {
+		return wgB.psk("aaaa") != boot && wgA.psk("bbbb") == wgB.psk("aaaa")
+	}, 5*time.Second, 5*time.Millisecond, "the chained rotation must converge on both sides")
+}
