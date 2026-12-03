@@ -19,6 +19,6 @@ func init() {
 			"NB_ENABLE_PQ_MLKEM in the daemon environment overrides the saved value.")
 	upCmd.PersistentFlags().BoolVar(&pqMLKEMStrict, pqMLKEMStrictFlag, false,
 		"[Experimental] Block traffic to a peer until the ML-KEM key is established, so no peer is reached without post-quantum protection. "+
-			"Applies only with --"+enablePQMLKEMFlag+".\n"+
+			"Applies only while ML-KEM is enabled, whether by --"+enablePQMLKEMFlag+", the saved profile, NB_ENABLE_PQ_MLKEM or MDM.\n"+
 			"NB_PQ_MLKEM_STRICT in the daemon environment overrides the saved value.")
 }

@@ -192,9 +192,9 @@ func TestUnusableSecretValueIsRedactedInLog(t *testing.T) {
 	assert.NotContains(t, buf.String(), psk, "the secret value must not reach the log")
 }
 
-// An unreadable ML-KEM key is enforced on, matching how the NB_ENABLE_PQ_MLKEM and
-// NB_PQ_MLKEM_STRICT environment variables treat a mistyped value: an administrator who
-// asked for post-quantum protection must not end up with a classical tunnel.
+// An unreadable ML-KEM key is enforced on, matching how NB_PQ_MLKEM_STRICT treats a
+// mistyped value: an administrator who asked for post-quantum protection must not end
+// up with a classical tunnel.
 func TestUnreadableMLKEMKeysEnforceOn(t *testing.T) {
 	policy := NewPolicy(map[string]any{
 		KeyMLKEMEnabled: "yes please",
