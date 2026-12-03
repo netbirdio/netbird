@@ -488,3 +488,22 @@ func TestPQHandshaker_GateNeverMarksBeforeFirstPSK(t *testing.T) {
 	next, _ := hI.OfferPayload(pqTestPeerKey)
 	assert.NotEmpty(t, next, "a remote Management says runs ML-KEM is never marked non-capable, so the KEM is still offered")
 }
+
+// TestEngine_ForgetPQPeerDropsProgrammedPSK: a peer removed from the engine and added back
+// without ML-KEM runs on a classical key. The PSK programmed in its earlier life must not
+// make the new classical handshake look quantum resistant.
+func TestEngine_ForgetPQPeerDropsProgrammedPSK(t *testing.T) {
+	status := newPQTestStatus(t)
+	applied := newAppliedGenerations()
+	h := pqCallbackHandler{wg: &fakePSKSetter{}, applied: applied}
+	p := pqHandshaker{status: status, applied: applied}
+	e := &Engine{pqPSKReapplier: &pqPSKReapplier{applied: applied}}
+
+	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
+	e.forgetPQPeer(pqTestPeerKey)
+
+	p.markIfHandshakeUnderPSK(pqTestPeerKey, time.Now().Add(time.Second))
+	st, err := status.GetPeer(pqTestPeerKey)
+	require.NoError(t, err)
+	assert.False(t, st.RosenpassEnabled, "a handshake after the peer was removed must not mark it")
+}

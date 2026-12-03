@@ -1090,15 +1090,25 @@ func (e *Engine) removePeer(peerKey string) error {
 
 	e.connMgr.RemovePeerConn(peerKey)
 
-	if e.pqkemManager != nil {
-		e.pqkemManager.RemovePeer(pqkem.RemoteID(peerKey))
-	}
+	e.forgetPQPeer(peerKey)
 
 	err := e.statusRecorder.RemovePeer(peerKey)
 	if err != nil {
 		log.Warnf("received error when removing peer %s from status recorder: %v", peerKey, err)
 	}
 	return nil
+}
+
+// forgetPQPeer drops the ML-KEM state of a removed peer, including when its PSK was
+// programmed: a peer added back later starts on a classical key, and a handshake under
+// that key must not read as one under the old PSK.
+func (e *Engine) forgetPQPeer(peerKey string) {
+	if e.pqkemManager != nil {
+		e.pqkemManager.RemovePeer(pqkem.RemoteID(peerKey))
+	}
+	if e.pqPSKReapplier != nil && e.pqPSKReapplier.applied != nil {
+		e.pqPSKReapplier.applied.forget(peerKey, func() {})
+	}
 }
 
 // PopulateNetbirdConfig populates the DNS cache with infrastructure domains from login response
