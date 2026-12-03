@@ -4,6 +4,9 @@ import (
 	"net/netip"
 	"slices"
 	"time"
+
+	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
+	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
 // Settings represents Account settings structure that can be modified via API and Dashboard
@@ -84,6 +87,10 @@ type Settings struct {
 	// Set for accounts created via netbird.ai signups; users can disable it later.
 	AgentNetworkOnly bool `gorm:"default:false"`
 
+	// PQMLKEMMode is the minimum ML-KEM post-quantum mode Management requires of peers
+	// that support it. An empty value means PQMLKEMModeOff.
+	PQMLKEMMode PQMLKEMMode `gorm:"column:pq_mlkem_mode;default:'off'"`
+
 	// DashboardFeatures holds per-account dashboard section visibility overrides.
 	// It serializes to a single JSON column so new sections can be added without
 	// a schema change.
@@ -129,6 +136,7 @@ func (s *Settings) Copy() *Settings {
 		MetricsPushEnabled:              s.MetricsPushEnabled,
 		PeerHostnameCollisionRejected:   s.PeerHostnameCollisionRejected,
 		AgentNetworkOnly:                s.AgentNetworkOnly,
+		PQMLKEMMode:                     s.PQMLKEMMode,
 		EmbeddedIdpEnabled:              s.EmbeddedIdpEnabled,
 		LocalAuthDisabled:               s.LocalAuthDisabled,
 		LocalMfaEnabled:                 s.LocalMfaEnabled,
@@ -209,4 +217,47 @@ func (e *ExtraSettings) CopyIntegrationFieldsFrom(src *ExtraSettings) {
 	e.FlowENCollectionEnabled = src.FlowENCollectionEnabled
 	e.FlowDnsCollectionEnabled = src.FlowDnsCollectionEnabled
 	e.UserEmailMappingEnabled = src.UserEmailMappingEnabled
+}
+
+// PQMLKEMMode is the minimum ML-KEM post-quantum mode Management requires of a peer.
+// A peer runs the stricter of this mode and its local setting.
+type PQMLKEMMode string
+
+const (
+	// PQMLKEMModeOff sets no requirement: the peer's local setting alone decides.
+	PQMLKEMModeOff PQMLKEMMode = "off"
+	// PQMLKEMModePermissive runs ML-KEM with peers that support it and connects classically to the others.
+	PQMLKEMModePermissive PQMLKEMMode = "permissive"
+	// PQMLKEMModeStrict blocks traffic to a peer until the ML-KEM key with it is established.
+	PQMLKEMModeStrict PQMLKEMMode = "strict"
+)
+
+// IsValid reports whether m is a known mode. The empty mode is valid and means PQMLKEMModeOff.
+func (m PQMLKEMMode) IsValid() bool {
+	switch m {
+	case "", PQMLKEMModeOff, PQMLKEMModePermissive, PQMLKEMModeStrict:
+		return true
+	default:
+		return false
+	}
+}
+
+// ProtoPQMLKEMMode returns the minimum ML-KEM mode peer has to run under the account mode. A peer
+// without PeerCapabilityPQMLKEM gets none, and an embedded proxy peer at most permissive, because
+// strict would block it from every peer that does not run ML-KEM.
+func ProtoPQMLKEMMode(peer *nmdata.Peer, mode PQMLKEMMode) proto.PQMLKEMMode {
+	if !peer.HasCapability(nmdata.PeerCapabilityPQMLKEM) {
+		return proto.PQMLKEMMode_PQMLKEMModeUnspecified
+	}
+	switch mode {
+	case PQMLKEMModeStrict:
+		if peer.ProxyMeta.Embedded {
+			return proto.PQMLKEMMode_PQMLKEMModePermissive
+		}
+		return proto.PQMLKEMMode_PQMLKEMModeStrict
+	case PQMLKEMModePermissive:
+		return proto.PQMLKEMMode_PQMLKEMModePermissive
+	default:
+		return proto.PQMLKEMMode_PQMLKEMModeUnspecified
+	}
 }

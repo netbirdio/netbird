@@ -22,6 +22,7 @@ const (
 	PeerCapabilitySourcePrefixes      = nmdata.PeerCapabilitySourcePrefixes
 	PeerCapabilityIPv6Overlay         = nmdata.PeerCapabilityIPv6Overlay
 	PeerCapabilityComponentNetworkMap = nmdata.PeerCapabilityComponentNetworkMap
+	PeerCapabilityPQMLKEM             = nmdata.PeerCapabilityPQMLKEM
 )
 
 // Peer represents a machine connected to the network.
@@ -171,6 +172,9 @@ type Flags struct {
 	DisableIPv6         bool
 
 	LazyConnectionEnabled bool
+
+	PQMLKEMEnabled bool
+	PQMLKEMStrict  bool
 }
 
 // PeerSystemMeta is a metadata of a Peer machine system
@@ -614,5 +618,7 @@ func (f Flags) isEqual(other Flags) bool {
 		f.BlockLANAccess == other.BlockLANAccess &&
 		f.BlockInbound == other.BlockInbound &&
 		f.LazyConnectionEnabled == other.LazyConnectionEnabled &&
-		f.DisableIPv6 == other.DisableIPv6
+		f.DisableIPv6 == other.DisableIPv6 &&
+		f.PQMLKEMEnabled == other.PQMLKEMEnabled &&
+		f.PQMLKEMStrict == other.PQMLKEMStrict
 }

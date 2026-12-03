@@ -2754,6 +2754,63 @@ func TestDefaultAccountManager_UpdateAccountSettings(t *testing.T) {
 	require.Error(t, err, "expecting to fail when providing PeerLoginExpiration more than 180 days")
 }
 
+func TestDefaultAccountManager_UpdateAccountSettings_PQMLKEMMode(t *testing.T) {
+	manager, _ := createManagerWithNetworkMapStore(t)
+	ctx := context.Background()
+
+	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
+	require.NoError(t, err)
+
+	update := func(mode types.PQMLKEMMode) error {
+		_, err := manager.UpdateAccountSettings(ctx, accountID, userID, &types.Settings{
+			PeerLoginExpiration: time.Hour,
+			Extra:               &types.ExtraSettings{},
+			PQMLKEMMode:         mode,
+		})
+		return err
+	}
+	storedMode := func() types.PQMLKEMMode {
+		account, err := manager.Store.GetAccount(ctx, accountID)
+		require.NoError(t, err)
+		return account.Settings.PQMLKEMMode
+	}
+
+	require.NoError(t, update(types.PQMLKEMModeStrict))
+	assert.Equal(t, types.PQMLKEMModeStrict, storedMode())
+
+	require.NoError(t, update(""))
+	assert.Equal(t, types.PQMLKEMModeStrict, storedMode(), "an omitted mode must keep the current one")
+
+	err = update("bogus")
+	require.Error(t, err)
+	sErr, ok := status.FromError(err)
+	require.True(t, ok)
+	assert.Equal(t, status.InvalidArgument, sErr.Type())
+	assert.Equal(t, types.PQMLKEMModeStrict, storedMode(), "a rejected mode must not be stored")
+
+	require.NoError(t, update(types.PQMLKEMModeOff))
+	assert.Equal(t, types.PQMLKEMModeOff, storedMode())
+
+	var modeEvents []*activity.Event
+	require.Eventually(t, func() bool {
+		events, err := manager.GetEvents(ctx, accountID, userID)
+		require.NoError(t, err)
+		modeEvents = modeEvents[:0]
+		for _, event := range events {
+			if event.Activity == activity.AccountPQMLKEMModeUpdated {
+				modeEvents = append(modeEvents, event)
+			}
+		}
+		return len(modeEvents) >= 2
+	}, time.Second, 10*time.Millisecond)
+	require.Len(t, modeEvents, 2, "only the two real mode changes are recorded")
+	slices.SortFunc(modeEvents, func(a, b *activity.Event) int { return a.Timestamp.Compare(b.Timestamp) })
+	assert.Equal(t, types.PQMLKEMModeOff, modeEvents[0].Meta["old_mode"])
+	assert.Equal(t, types.PQMLKEMModeStrict, modeEvents[0].Meta["new_mode"])
+	assert.Equal(t, types.PQMLKEMModeStrict, modeEvents[1].Meta["old_mode"])
+	assert.Equal(t, types.PQMLKEMModeOff, modeEvents[1].Meta["new_mode"])
+}
+
 func TestDefaultAccountManager_UpdateAccountSettings_OmittedExtraSkipsIntegration(t *testing.T) {
 	manager, _ := createManagerWithNetworkMapStore(t)
 
