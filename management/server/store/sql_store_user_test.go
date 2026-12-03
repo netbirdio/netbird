@@ -467,7 +467,18 @@ func TestSqlStore_SaveUserLoginInfo(t *testing.T) {
 	user = getUser()
 	assert.Equal(t, "alice@example.com", user.Email, "an empty email must be filled")
 	assert.Equal(t, "Alice", user.Name, "the name must be stored")
-	assert.False(t, user.InvitePending, "a login must clear the pending invite")
+	assert.True(t, user.InvitePending, "saving the login info must leave the invite to RedeemUserInvite")
+
+	redeemed, err := store.RedeemUserInvite(ctx, "other-account", userID)
+	require.NoError(t, err)
+	assert.False(t, redeemed, "an invite must not be redeemed through another account")
+	redeemed, err = store.RedeemUserInvite(ctx, accountID, userID)
+	require.NoError(t, err)
+	assert.True(t, redeemed, "a pending invite must be redeemed")
+	assert.False(t, getUser().InvitePending, "a redeemed invite must no longer be pending")
+	redeemed, err = store.RedeemUserInvite(ctx, accountID, userID)
+	require.NoError(t, err)
+	assert.False(t, redeemed, "an invite must only be redeemed once")
 
 	require.NoError(t, store.SaveUserLoginInfo(ctx, accountID, userID, "bob@example.com", "Bob"))
 	user = getUser()
@@ -478,6 +489,7 @@ func TestSqlStore_SaveUserLoginInfo(t *testing.T) {
 	assert.Equal(t, "Bob", getUser().Name, "an empty name must keep the stored one")
 
 	err = store.SaveUserLoginInfo(ctx, "other-account", userID, "", "Carol")
+	require.Error(t, err, "a user of another account must not be updated")
 	sErr, ok := status.FromError(err)
 	require.True(t, ok, "a user of another account must return a status error")
 	assert.Equal(t, status.NotFound, sErr.Type())

@@ -3535,6 +3535,21 @@ func (mr *MockStoreMockRecorder) ReRegisterPeers(ctx, instanceID, sessions any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReRegisterPeers", reflect.TypeOf((*MockStore)(nil).ReRegisterPeers), ctx, instanceID, sessions)
 }
 
+// RedeemUserInvite mocks base method.
+func (m *MockStore) RedeemUserInvite(ctx context.Context, accountID, userID string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RedeemUserInvite", ctx, accountID, userID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RedeemUserInvite indicates an expected call of RedeemUserInvite.
+func (mr *MockStoreMockRecorder) RedeemUserInvite(ctx, accountID, userID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RedeemUserInvite", reflect.TypeOf((*MockStore)(nil).RedeemUserInvite), ctx, accountID, userID)
+}
+
 // RefreshPeerLastSeen mocks base method.
 func (m *MockStore) RefreshPeerLastSeen(ctx context.Context, accountID, peerID string, staleBefore time.Time) (bool, error) {
 	m.ctrl.T.Helper()

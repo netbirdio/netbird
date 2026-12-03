@@ -13,7 +13,6 @@ import (
 	"golang.org/x/exp/maps"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
-	nbcache "github.com/netbirdio/netbird/management/server/cache"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/permissions/modules"
@@ -663,21 +662,7 @@ func TestUser_InviteNewUser(t *testing.T) {
 	am := DefaultAccountManager{
 		Store:              store,
 		eventStore:         &activity.InMemoryEventStore{},
-		cacheLoading:       map[string]chan struct{}{},
 		permissionsManager: permissionsManager,
-	}
-
-	cs, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
-	require.NoError(t, err)
-
-	am.cacheManager = nbcache.NewAccountUserDataCache(am.loadAccount, cs)
-
-	mockData := []*idp.UserData{
-		{
-			Email: "user@test.com",
-			Name:  "user",
-			ID:    mockUserID,
-		},
 	}
 
 	var invitedBy string
@@ -685,19 +670,12 @@ func TestUser_InviteNewUser(t *testing.T) {
 		CreateUserFunc: func(_ context.Context, email, name, accountID, invitedByEmail string) (*idp.UserData, error) {
 			invitedBy = invitedByEmail
 			pending := true
-			newData := &idp.UserData{
+			return &idp.UserData{
 				Email:       email,
 				Name:        name,
 				ID:          "id",
 				AppMetadata: idp.AppMetadata{WTPendingInvite: &pending},
-			}
-
-			mockData = append(mockData, newData)
-
-			return newData, nil
-		},
-		GetAccountFunc: func(_ context.Context, accountId string) ([]*idp.UserData, error) {
-			return mockData, nil
+			}, nil
 		},
 	}
 
@@ -726,6 +704,7 @@ func TestUser_InviteNewUser(t *testing.T) {
 		Role:  mockRole,
 		Email: "TEST@teste.com",
 	})
+	require.Error(t, err, "inviting an existing email must fail")
 	sErr, ok := status.FromError(err)
 	require.True(t, ok, "inviting an existing email must return a status error")
 	assert.Equal(t, status.UserAlreadyExists, sErr.Type(), "inviting an existing email must be rejected")
@@ -740,6 +719,56 @@ func TestUser_InviteNewUser(t *testing.T) {
 	})
 
 	assert.Errorf(t, err, "Invite user with owner role should throw error")
+}
+
+func TestUser_ResendInvite(t *testing.T) {
+	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	ctx := context.Background()
+	account := newAccountWithId(ctx, mockAccountID, mockUserID, "", "", "", false)
+	invited := types.NewRegularUser("invited", "invited@example.com", "")
+	invited.InvitePending = true
+	account.Users[invited.Id] = invited
+	account.Users["active"] = types.NewRegularUser("active", "active@example.com", "")
+	otherAccount := newAccountWithId(ctx, "other-account", "other-owner", "", "", "", false)
+	otherInvited := types.NewRegularUser("other-invited", "other@example.com", "")
+	otherInvited.InvitePending = true
+	otherAccount.Users[otherInvited.Id] = otherInvited
+	for _, acc := range []*types.Account{account, otherAccount} {
+		//nolint:staticcheck
+		require.NoError(t, s.SaveAccount(ctx, acc))
+	}
+
+	var resent []string
+	am := DefaultAccountManager{
+		Store:              s,
+		eventStore:         &activity.InMemoryEventStore{},
+		permissionsManager: permissions.NewManager(s),
+		idpManager: &idp.MockIDP{
+			InviteUserByIDFunc: func(_ context.Context, userID string) error {
+				resent = append(resent, userID)
+				return nil
+			},
+		},
+	}
+
+	require.NoError(t, am.InviteUser(ctx, mockAccountID, mockUserID, invited.Id))
+	assert.Equal(t, []string{invited.Id}, resent, "a pending invite must be sent again")
+
+	err = am.InviteUser(ctx, mockAccountID, mockUserID, "active")
+	require.Error(t, err, "inviting an active user must fail")
+	sErr, ok := status.FromError(err)
+	require.True(t, ok, "inviting an active user must return a status error")
+	assert.Equal(t, status.PreconditionFailed, sErr.Type(), "an active user must not be invited again")
+
+	err = am.InviteUser(ctx, mockAccountID, mockUserID, otherInvited.Id)
+	require.Error(t, err, "inviting a user of another account must fail")
+	sErr, ok = status.FromError(err)
+	require.True(t, ok, "inviting a user of another account must return a status error")
+	assert.Equal(t, status.NotFound, sErr.Type(), "a user of another account must not be found")
+	assert.Len(t, resent, 1, "only the pending invite of the account must be sent")
 }
 
 func TestUser_InviteNewUser_ServiceUserAfterCreatorRemoved(t *testing.T) {
@@ -774,27 +803,14 @@ func TestUser_InviteNewUser_ServiceUserAfterCreatorRemoved(t *testing.T) {
 	am := DefaultAccountManager{
 		Store:              s,
 		eventStore:         &activity.InMemoryEventStore{},
-		cacheLoading:       map[string]chan struct{}{},
 		permissionsManager: permissions.NewManager(s),
 	}
 
-	cs, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
-	require.NoError(t, err)
-	cacheManager := nbcache.NewAccountUserDataCache(am.loadAccount, cs)
-	t.Cleanup(func() { assert.NoError(t, cacheManager.Close()) })
-	am.cacheManager = cacheManager
-
-	idpUsers := []*idp.UserData{{ID: newOwnerID, Email: newOwnerMail, Name: "new owner"}}
 	var invitedBy string
 	am.idpManager = &idp.MockIDP{
 		CreateUserFunc: func(_ context.Context, email, name, _, invitedByEmail string) (*idp.UserData, error) {
 			invitedBy = invitedByEmail
-			newUser := &idp.UserData{ID: "invitedID", Email: email, Name: name}
-			idpUsers = append(idpUsers, newUser)
-			return newUser, nil
-		},
-		GetAccountFunc: func(_ context.Context, _ string) ([]*idp.UserData, error) {
-			return idpUsers, nil
+			return &idp.UserData{ID: "invitedID", Email: email, Name: name}, nil
 		},
 	}
 
@@ -1299,7 +1315,7 @@ func TestDefaultAccountManager_GetUser(t *testing.T) {
 	assert.False(t, user.IsBlocked())
 }
 
-func TestDefaultAccountManager_GetUserFromUserAuthSavesLoginInfo(t *testing.T) {
+func TestDefaultAccountManager_GetAccountIDFromUserAuthSavesLoginInfo(t *testing.T) {
 	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
@@ -1312,25 +1328,38 @@ func TestDefaultAccountManager_GetUserFromUserAuthSavesLoginInfo(t *testing.T) {
 	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account))
 
+	eventStore := &activity.InMemoryEventStore{}
 	am := DefaultAccountManager{
 		Store:              s,
-		eventStore:         &activity.InMemoryEventStore{},
+		eventStore:         eventStore,
 		permissionsManager: permissions.NewManager(s),
 	}
 
 	ctx := context.Background()
+	// Dashboard and device logins both resolve the account, so the login info is saved there.
 	login := func(email, name string) *types.User {
-		_, err := am.GetUserFromUserAuth(ctx, auth.UserAuth{UserId: invited.Id, AccountId: mockAccountID, Email: email, Name: name})
+		_, _, err := am.GetAccountIDFromUserAuth(ctx, auth.UserAuth{UserId: invited.Id, Email: email, Name: name})
 		require.NoError(t, err)
 		user, err := am.GetUserByID(ctx, invited.Id)
 		require.NoError(t, err)
 		return user
 	}
+	joins := func() int {
+		events, _ := eventStore.Get(ctx, mockAccountID, 0, 100, false)
+		count := 0
+		for _, event := range events {
+			if event.Activity == activity.UserJoined && event.TargetID == invited.Id {
+				count++
+			}
+		}
+		return count
+	}
 
 	user := login("alice@example.com", "Alice")
 	assert.Equal(t, "alice@example.com", user.Email, "the first login must store the email")
 	assert.Equal(t, "Alice", user.Name, "the first login must store the name")
-	assert.False(t, user.InvitePending, "a login must clear the pending invite")
+	assert.False(t, user.InvitePending, "the first login must redeem the invite")
+	require.Eventually(t, func() bool { return joins() == 1 }, 5*time.Second, 10*time.Millisecond, "redeeming the invite must record the join")
 
 	user = login("alice@new.example.com", "Alice Smith")
 	assert.Equal(t, "alice@example.com", user.Email, "a stored email must not be overwritten")
@@ -1339,6 +1368,7 @@ func TestDefaultAccountManager_GetUserFromUserAuthSavesLoginInfo(t *testing.T) {
 	user = login("", "")
 	assert.Equal(t, "alice@example.com", user.Email, "a token without an email must keep the stored one")
 	assert.Equal(t, "Alice Smith", user.Name, "a token without a name must keep the stored one")
+	assert.Never(t, func() bool { return joins() > 1 }, 200*time.Millisecond, 10*time.Millisecond, "later logins must not record another join")
 }
 
 func TestDefaultAccountManager_ListUsers(t *testing.T) {
@@ -1382,70 +1412,6 @@ func TestDefaultAccountManager_ListUsers(t *testing.T) {
 	assert.Equal(t, 3, len(users))
 	assert.Equal(t, 1, admins)
 	assert.Equal(t, 2, regular)
-}
-
-func TestDefaultAccountManager_ExternalCache(t *testing.T) {
-	store, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
-	if err != nil {
-		t.Fatalf("Error when creating store: %s", err)
-	}
-	t.Cleanup(cleanup)
-
-	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
-	externalUser := &types.User{
-		Id:     "externalUser",
-		Role:   types.UserRoleUser,
-		Issued: types.UserIssuedIntegration,
-		IntegrationReference: integration_reference.IntegrationReference{
-			ID:              1,
-			IntegrationType: "external",
-		},
-	}
-	account.Users[externalUser.Id] = externalUser
-
-	//nolint:staticcheck
-	err = store.SaveAccount(context.Background(), account)
-	if err != nil {
-		t.Fatalf("Error when saving account: %s", err)
-	}
-
-	permissionsManager := permissions.NewManager(store)
-	am := DefaultAccountManager{
-		Store:              store,
-		eventStore:         &activity.InMemoryEventStore{},
-		idpManager:         &idp.GoogleWorkspaceManager{}, // empty manager
-		cacheLoading:       map[string]chan struct{}{},
-		permissionsManager: permissionsManager,
-	}
-
-	cacheStore, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
-	assert.NoError(t, err)
-	am.externalCacheManager = nbcache.NewUserDataCache(cacheStore)
-	am.cacheManager = nbcache.NewAccountUserDataCache(am.loadAccount, cacheStore)
-	// pretend that we receive mockUserID from IDP
-	err = am.cacheManager.Set(am.ctx, mockAccountID, []*idp.UserData{{Name: mockUserID, ID: mockUserID}}, time.Minute)
-	assert.NoError(t, err)
-
-	cacheManager := am.GetExternalCacheManager()
-	tud := &idp.UserData{ID: externalUser.Id, Name: "Test User", Email: "user@example.com"}
-	cacheKeyUser := externalUser.IntegrationReference.CacheKey(mockAccountID, externalUser.Id)
-	err = cacheManager.Set(context.Background(), cacheKeyUser, tud, time.Minute)
-	assert.NoError(t, err)
-	cacheKeyAccount := externalUser.IntegrationReference.CacheKey(mockAccountID)
-	err = cacheManager.SetUsers(context.Background(), cacheKeyAccount, []*idp.UserData{tud}, time.Minute)
-	assert.NoError(t, err)
-
-	infos, err := am.GetUsersFromAccount(context.Background(), mockAccountID, mockUserID)
-	assert.NoError(t, err)
-	assert.Equal(t, 2, len(infos))
-	var user *types.UserInfo
-	for _, info := range infos {
-		if info.ID == externalUser.Id {
-			user = info
-		}
-	}
-	assert.NotNil(t, user)
-	assert.Equal(t, "user@example.com", user.Email)
 }
 
 func TestUser_IsAdmin(t *testing.T) {
@@ -1499,44 +1465,37 @@ func TestUser_GetUsersFromAccount_StoredInfo(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 	account.Users["stored"] = types.NewRegularUser("stored", "db@example.com", "DB Name")
-	account.Users["empty"] = types.NewRegularUser("empty", "", "")
-	// the IdP doesn't return this one, so only the stored values are known
-	notInIdP := types.NewRegularUser("not-in-idp", "invited@example.com", "Invited Name")
-	notInIdP.InvitePending = true
-	account.Users[notInIdP.Id] = notInIdP
+	invited := types.NewRegularUser("invited", "invited@example.com", "Invited Name")
+	invited.InvitePending = true
+	account.Users[invited.Id] = invited
 
 	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account))
 
+	errAskedIdP := status.Errorf(status.Internal, "user info must come from the store, not the IdP")
 	am := DefaultAccountManager{
 		Store:              s,
 		eventStore:         &activity.InMemoryEventStore{},
-		cacheLoading:       map[string]chan struct{}{},
 		permissionsManager: permissions.NewManager(s),
 		idpManager: &idp.MockIDP{
-			GetAccountFunc: func(_ context.Context, _ string) ([]*idp.UserData, error) {
-				return []*idp.UserData{
-					{ID: "stored", Email: "idp@example.com", Name: "IdP Name"},
-					{ID: "empty", Email: "empty@example.com", Name: "Empty Name"},
-				}, nil
+			GetAccountFunc: func(context.Context, string) ([]*idp.UserData, error) {
+				t.Error(errAskedIdP)
+				return nil, errAskedIdP
+			},
+			GetUserDataByIDFunc: func(context.Context, string, idp.AppMetadata) (*idp.UserData, error) {
+				t.Error(errAskedIdP)
+				return nil, errAskedIdP
 			},
 		},
 	}
 
-	cs, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
-	require.NoError(t, err)
-	am.cacheManager = nbcache.NewAccountUserDataCache(am.loadAccount, cs)
-
 	users, err := am.GetUsersFromAccount(context.Background(), mockAccountID, mockUserID)
 	require.NoError(t, err)
 
-	assert.Equal(t, "db@example.com", users["stored"].Email, "the stored email must take precedence")
-	assert.Equal(t, "DB Name", users["stored"].Name, "the stored name must take precedence")
-	assert.Equal(t, "empty@example.com", users["empty"].Email, "an empty stored email must come from the IdP")
-	assert.Equal(t, "Empty Name", users["empty"].Name, "an empty stored name must come from the IdP")
-	assert.Equal(t, "invited@example.com", users[notInIdP.Id].Email, "a user missing from the IdP must show its stored email")
-	assert.Equal(t, "Invited Name", users[notInIdP.Id].Name, "a user missing from the IdP must show its stored name")
-	assert.Equal(t, string(types.UserStatusInvited), users[notInIdP.Id].Status, "the stored pending invite must show as invited")
+	assert.Equal(t, "db@example.com", users["stored"].Email, "the stored email must be shown")
+	assert.Equal(t, "DB Name", users["stored"].Name, "the stored name must be shown")
+	assert.Equal(t, string(types.UserStatusActive), users["stored"].Status, "a user without a pending invite must be active")
+	assert.Equal(t, string(types.UserStatusInvited), users[invited.Id].Status, "a pending invite must show as invited")
 }
 
 func TestUser_GetUsersFromAccount_ForUser(t *testing.T) {
@@ -2211,6 +2170,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					ID:                   "regular-user",
 					Name:                 "",
 					Role:                 "user",
+					AutoGroups:           []string{},
 					Status:               "active",
 					IsServiceUser:        false,
 					IsBlocked:            false,
@@ -2230,6 +2190,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					ID:                   "admin-user",
 					Name:                 "",
 					Role:                 "admin",
+					AutoGroups:           []string{},
 					Status:               "active",
 					IsServiceUser:        false,
 					IsBlocked:            false,
@@ -2249,6 +2210,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					ID:                   "settings-blocked-user",
 					Name:                 "",
 					Role:                 "user",
+					AutoGroups:           []string{},
 					Status:               "active",
 					IsServiceUser:        false,
 					IsBlocked:            false,
@@ -2270,6 +2232,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					ID:                   "settings-blocked-user",
 					Name:                 "",
 					Role:                 "user",
+					AutoGroups:           []string{},
 					Status:               "active",
 					IsServiceUser:        false,
 					IsBlocked:            false,
@@ -2491,15 +2454,8 @@ func TestUser_Operations_WithEmbeddedIDP(t *testing.T) {
 		eventStore:           &activity.InMemoryEventStore{},
 		permissionsManager:   permissionsManager,
 		idpManager:           embeddedIdp,
-		cacheLoading:         map[string]chan struct{}{},
 		networkMapController: networkMapControllerMock,
 	}
-
-	// Initialize cache manager
-	cacheStore, err := nbcache.NewStore(ctx, nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
-	require.NoError(t, err)
-	am.cacheManager = nbcache.NewAccountUserDataCache(am.loadAccount, cacheStore)
-	am.externalCacheManager = nbcache.NewUserDataCache(cacheStore)
 
 	t.Run("create regular user returns password", func(t *testing.T) {
 		userInfo, err := am.CreateUser(ctx, mockAccountID, mockUserID, &types.UserInfo{

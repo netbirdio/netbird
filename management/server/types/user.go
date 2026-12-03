@@ -1,12 +1,10 @@
 package types
 
 import (
-	"cmp"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/shared/management/integration_reference"
 	"github.com/netbirdio/netbird/util/crypt"
 )
@@ -152,12 +150,16 @@ func (u *User) IsRestrictable() bool {
 	return u.Role == UserRoleUser || u.Role == UserRoleBillingAdmin || u.Role == UserRoleUsageViewer
 }
 
-// ToUserInfo converts a User object to a UserInfo object. The stored email and name take
-// precedence over userData, which only fills the ones that are still empty.
-func (u *User) ToUserInfo(userData *idp.UserData) (*UserInfo, error) {
+// ToUserInfo converts a User object to a UserInfo object.
+func (u *User) ToUserInfo() *UserInfo {
 	autoGroups := u.AutoGroups
 	if autoGroups == nil {
 		autoGroups = []string{}
+	}
+
+	name := u.Name
+	if u.IsServiceUser {
+		name = u.ServiceUserName
 	}
 
 	userStatus := UserStatusActive
@@ -165,49 +167,20 @@ func (u *User) ToUserInfo(userData *idp.UserData) (*UserInfo, error) {
 		userStatus = UserStatusInvited
 	}
 
-	if userData == nil {
-
-		name := u.Name
-		if u.IsServiceUser {
-			name = u.ServiceUserName
-		}
-
-		return &UserInfo{
-			ID:              u.Id,
-			Email:           u.Email,
-			Name:            name,
-			Role:            string(u.Role),
-			AutoGroups:      u.AutoGroups,
-			Status:          string(userStatus),
-			IsServiceUser:   u.IsServiceUser,
-			IsBlocked:       u.Blocked,
-			LastLogin:       u.GetLastLogin(),
-			Issued:          u.Issued,
-			PendingApproval: u.PendingApproval,
-		}, nil
-	}
-	if userData.ID != u.Id {
-		return nil, fmt.Errorf("wrong UserData provided for user %s", u.Id)
-	}
-
-	if userData.AppMetadata.WTPendingInvite != nil && *userData.AppMetadata.WTPendingInvite {
-		userStatus = UserStatusInvited
-	}
-
 	return &UserInfo{
 		ID:              u.Id,
-		Email:           cmp.Or(u.Email, userData.Email),
-		Name:            cmp.Or(u.Name, userData.Name),
+		Email:           u.Email,
+		Name:            name,
 		Role:            string(u.Role),
 		AutoGroups:      autoGroups,
 		Status:          string(userStatus),
 		IsServiceUser:   u.IsServiceUser,
 		IsBlocked:       u.Blocked,
+		NonDeletable:    u.NonDeletable,
 		LastLogin:       u.GetLastLogin(),
 		Issued:          u.Issued,
 		PendingApproval: u.PendingApproval,
-		Password:        userData.Password,
-	}, nil
+	}
 }
 
 // Copy the user

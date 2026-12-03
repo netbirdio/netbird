@@ -137,20 +137,15 @@ func (am *DefaultAccountManager) inviteNewUser(ctx context.Context, accountID, u
 		return nil, err
 	}
 
-	if !IsEmbeddedIdp(am.idpManager) {
-		_, err = am.refreshCache(ctx, accountID)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	eventType := activity.UserInvited
 	if IsEmbeddedIdp(am.idpManager) {
 		eventType = activity.UserCreated
 	}
 	am.StoreEvent(ctx, userID, newUser.Id, accountID, eventType, nil)
 
-	return newUser.ToUserInfo(idpUser)
+	userInfo := newUser.ToUserInfo()
+	userInfo.Password = idpUser.Password
+	return userInfo, nil
 }
 
 // createNewIdpUser validates the invite and creates a new user in the IdP
@@ -236,8 +231,6 @@ func (am *DefaultAccountManager) GetUserFromUserAuth(ctx context.Context, userAu
 		}
 	}
 
-	am.saveUserLoginInfo(ctx, user, userAuth)
-
 	if newLogin {
 		meta := map[string]any{"timestamp": userAuth.LastLogin}
 		am.addLoginLocationMeta(ctx, meta)
@@ -247,8 +240,7 @@ func (am *DefaultAccountManager) GetUserFromUserAuth(ctx context.Context, userAu
 	return user, nil
 }
 
-// saveUserLoginInfo stores the token's name when it changed and its email when none is stored,
-// and clears a pending invite, since the user has now logged in.
+// saveUserLoginInfo stores the token's name when it changed and its email when none is stored.
 func (am *DefaultAccountManager) saveUserLoginInfo(ctx context.Context, user *types.User, userAuth auth.UserAuth) {
 	if user.IsServiceUser {
 		return
@@ -261,12 +253,29 @@ func (am *DefaultAccountManager) saveUserLoginInfo(ctx context.Context, user *ty
 	if userAuth.Name != user.Name {
 		name = userAuth.Name
 	}
-	if email == "" && name == "" && !user.InvitePending {
+	if email == "" && name == "" {
 		return
 	}
 
 	if err := am.Store.SaveUserLoginInfo(ctx, user.AccountID, user.Id, email, name); err != nil {
 		log.WithContext(ctx).Debugf("failed to save user %s login info: %v", user.Id, err)
+	}
+}
+
+// redeemInvite marks a pending invite as accepted once the invited user logs in. Of several
+// concurrent first requests, only the one that clears the invite records the join.
+func (am *DefaultAccountManager) redeemInvite(ctx context.Context, user *types.User) {
+	if !user.InvitePending {
+		return
+	}
+
+	redeemed, err := am.Store.RedeemUserInvite(ctx, user.AccountID, user.Id)
+	if err != nil {
+		log.WithContext(ctx).Debugf("failed to redeem invite of user %s: %v", user.Id, err)
+		return
+	}
+	if redeemed {
+		am.StoreEvent(ctx, user.Id, user.Id, user.AccountID, activity.UserJoined, nil)
 	}
 }
 
@@ -394,12 +403,7 @@ func (am *DefaultAccountManager) DeleteUser(ctx context.Context, accountID, init
 		return am.deleteServiceUser(ctx, accountID, initiatorUserID, targetUser)
 	}
 
-	userInfo, err := am.getUserInfo(ctx, targetUser, accountID)
-	if err != nil {
-		return err
-	}
-
-	_, err = am.deleteRegularUser(ctx, accountID, initiatorUserID, userInfo)
+	_, err = am.deleteRegularUser(ctx, accountID, initiatorUserID, am.getUserInfo(targetUser))
 	if err != nil {
 		return err
 	}
@@ -421,28 +425,25 @@ func (am *DefaultAccountManager) InviteUser(ctx context.Context, accountID strin
 		return status.NewPermissionDeniedError()
 	}
 
-	// check if the user is already registered with this ID
-	user, err := am.lookupUserInCache(ctx, targetUserID, accountID)
+	user, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, targetUserID)
 	if err != nil {
 		return err
 	}
 
-	if user == nil {
+	if user.AccountID != accountID {
 		return status.Errorf(status.NotFound, "user account %s doesn't exist", targetUserID)
 	}
 
-	// check if user account is already invited and account is not activated
-	pendingInvite := user.AppMetadata.WTPendingInvite
-	if pendingInvite == nil || !*pendingInvite {
+	if !user.InvitePending {
 		return status.Errorf(status.PreconditionFailed, "can't invite a user with an activated NetBird account")
 	}
 
-	err = am.idpManager.InviteUserByID(ctx, user.ID)
+	err = am.idpManager.InviteUserByID(ctx, user.Id)
 	if err != nil {
 		return err
 	}
 
-	am.StoreEvent(ctx, initiatorUserID, user.ID, accountID, activity.UserInvited, nil)
+	am.StoreEvent(ctx, initiatorUserID, user.Id, accountID, activity.UserInvited, nil)
 
 	return nil
 }
@@ -979,22 +980,9 @@ func handleOwnerRoleTransfer(ctx context.Context, transaction store.Store, initi
 	return false, nil
 }
 
-// getUserInfo retrieves the UserInfo for a given User and Account.
-// If the AccountManager has a non-nil idpManager and the User is not a service user,
-// it will attempt to look up the UserData from the cache.
-func (am *DefaultAccountManager) getUserInfo(ctx context.Context, user *types.User, accountID string) (*types.UserInfo, error) {
-	if !isNil(am.idpManager) && !user.IsServiceUser && !IsEmbeddedIdp(am.idpManager) {
-		userData, err := am.lookupUserInCache(ctx, user.Id, accountID)
-		if err != nil {
-			return nil, err
-		}
-		return user.ToUserInfo(userData)
-	}
-
-	userInfo, err := user.ToUserInfo(nil)
-	if err != nil {
-		return nil, err
-	}
+// getUserInfo returns the UserInfo of a user.
+func (am *DefaultAccountManager) getUserInfo(user *types.User) *types.UserInfo {
+	userInfo := user.ToUserInfo()
 
 	// For embedded IDP users, extract the IdPID (connector ID) from the encoded user ID
 	if IsEmbeddedIdp(am.idpManager) && !user.IsServiceUser {
@@ -1003,7 +991,7 @@ func (am *DefaultAccountManager) getUserInfo(ctx context.Context, user *types.Us
 		}
 	}
 
-	return userInfo, nil
+	return userInfo
 }
 
 // validateUserUpdate validates the update operation for a user.
@@ -1091,8 +1079,7 @@ func (am *DefaultAccountManager) GetOrCreateAccountByUser(ctx context.Context, u
 	return account, nil
 }
 
-// GetUsersFromAccount performs a batched request for users from IDP by account ID apply filter on what data to return
-// based on provided user role.
+// GetUsersFromAccount returns the users of an account the initiator may see, based on their role.
 func (am *DefaultAccountManager) GetUsersFromAccount(ctx context.Context, accountID, initiatorUserID string) (map[string]*types.UserInfo, error) {
 	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Read)
 	if err != nil {
@@ -1127,94 +1114,15 @@ func (am *DefaultAccountManager) GetUsersFromAccount(ctx context.Context, accoun
 }
 
 // BuildUserInfosForAccount builds user info for the given account.
-func (am *DefaultAccountManager) BuildUserInfosForAccount(ctx context.Context, accountID, _ string, accountUsers []*types.User) (map[string]*types.UserInfo, error) {
-	var queriedUsers []*idp.UserData
-	var err error
-
-	// embedded IdP ensures that we have user data (email and name) stored in the database.
-	if !isNil(am.idpManager) && !IsEmbeddedIdp(am.idpManager) {
-		users := make(map[string]userLoggedInOnce, len(accountUsers))
-		usersFromIntegration := make([]*idp.UserData, 0)
-		filtered := make(map[string]*idp.UserData, len(accountUsers))
-		log.WithContext(ctx).Tracef("Querying users from IDP for account %s", accountID)
-		start := time.Now()
-
-		integrationKeys := make(map[string]struct{})
-		for _, user := range accountUsers {
-			if user.Issued == types.UserIssuedIntegration {
-				integrationKeys[user.IntegrationReference.CacheKey(accountID)] = struct{}{}
-				continue
-			}
-			if !user.IsServiceUser {
-				users[user.Id] = userLoggedInOnce(!user.GetLastLogin().IsZero())
-			}
-		}
-
-		for key := range integrationKeys {
-			usersData, err := am.externalCacheManager.GetUsers(am.ctx, key)
-			if err != nil {
-				log.WithContext(ctx).Debugf("GetUsers from ExternalCache for key: %s, error: %s", key, err)
-				continue
-			}
-			for _, ud := range usersData {
-				filtered[ud.ID] = ud
-			}
-		}
-
-		for _, ud := range filtered {
-			usersFromIntegration = append(usersFromIntegration, ud)
-		}
-
-		log.WithContext(ctx).Tracef("Got user info from external cache after %s", time.Since(start))
-		start = time.Now()
-		queriedUsers, err = am.lookupCache(ctx, users, accountID)
-		log.WithContext(ctx).Tracef("Got user info from cache for %d users after %s", len(queriedUsers), time.Since(start))
-		if err != nil {
-			return nil, err
-		}
-		log.WithContext(ctx).Tracef("Got %d users from ExternalCache for account %s", len(usersFromIntegration), accountID)
-		log.WithContext(ctx).Tracef("Got %d users from InternalCache for account %s", len(queriedUsers), accountID)
-		queriedUsers = append(queriedUsers, usersFromIntegration...)
-	}
-
-	userInfosMap := make(map[string]*types.UserInfo)
-
-	// in case of self-hosted, or IDP doesn't return anything, we will return the locally stored userInfo
-	if len(queriedUsers) == 0 {
-		for _, accountUser := range accountUsers {
-			info, err := accountUser.ToUserInfo(nil)
-			if err != nil {
-				return nil, err
-			}
-			// Try to decode Dex user ID to extract the IdP ID (connector ID)
-			if _, connectorID, decodeErr := dex.DecodeDexUserID(accountUser.Id); decodeErr == nil && connectorID != "" {
-				info.IdPID = connectorID
-			}
-			userInfosMap[accountUser.Id] = info
-		}
-
-		return userInfosMap, nil
-	}
-
-	for _, localUser := range accountUsers {
-		var info *types.UserInfo
-		if queriedUser, contains := findUserInIDPUserdata(localUser.Id, queriedUsers); contains {
-			info, err = localUser.ToUserInfo(queriedUser)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			info, err = localUser.ToUserInfo(nil)
-			if err != nil {
-				return nil, err
-			}
-			info.NonDeletable = localUser.NonDeletable
-		}
+func (am *DefaultAccountManager) BuildUserInfosForAccount(_ context.Context, _, _ string, accountUsers []*types.User) (map[string]*types.UserInfo, error) {
+	userInfosMap := make(map[string]*types.UserInfo, len(accountUsers))
+	for _, user := range accountUsers {
+		info := user.ToUserInfo()
 		// Try to decode Dex user ID to extract the IdP ID (connector ID)
-		if _, connectorID, decodeErr := dex.DecodeDexUserID(localUser.Id); decodeErr == nil && connectorID != "" {
+		if _, connectorID, decodeErr := dex.DecodeDexUserID(user.Id); decodeErr == nil && connectorID != "" {
 			info.IdPID = connectorID
 		}
-		userInfosMap[info.ID] = info
+		userInfosMap[user.Id] = info
 	}
 
 	return userInfosMap, nil
@@ -1344,7 +1252,7 @@ func peerExpirationDue(peer *nbpeer.Peer, settings *types.Settings, reason peerE
 	}
 }
 
-func (am *DefaultAccountManager) deleteUserFromIDP(ctx context.Context, targetUserID, accountID string) error {
+func (am *DefaultAccountManager) deleteUserFromIDP(ctx context.Context, targetUserID string) error {
 	if am.userDeleteFromIDPEnabled {
 		log.WithContext(ctx).Debugf("user %s deleted from IdP", targetUserID)
 		err := am.idpManager.DeleteUser(ctx, targetUserID)
@@ -1356,10 +1264,6 @@ func (am *DefaultAccountManager) deleteUserFromIDP(ctx context.Context, targetUs
 		if err != nil {
 			return fmt.Errorf("failed to remove user %s app metadata in IdP: %s", targetUserID, err)
 		}
-	}
-	err := am.removeUserFromCache(ctx, accountID, targetUserID)
-	if err != nil {
-		log.WithContext(ctx).Errorf("remove user from account (%q) cache failed with error: %v", accountID, err)
 	}
 	return nil
 }
@@ -1432,7 +1336,7 @@ func (am *DefaultAccountManager) deleteRegularUser(ctx context.Context, accountI
 		// was created where a user account was provisioned but the user did not sign in
 		_, err := am.idpManager.GetUserDataByID(ctx, targetUserInfo.ID, idp.AppMetadata{WTAccountID: accountID})
 		if err == nil {
-			err = am.deleteUserFromIDP(ctx, targetUserInfo.ID, accountID)
+			err = am.deleteUserFromIDP(ctx, targetUserInfo.ID)
 			if err != nil {
 				log.WithContext(ctx).Debugf("failed to delete user from IDP: %s", targetUserInfo.ID)
 				return false, err
@@ -1574,21 +1478,7 @@ func (am *DefaultAccountManager) GetOwnerInfo(ctx context.Context, accountID str
 		return nil, status.Errorf(status.NotFound, "owner not found")
 	}
 
-	userInfo, err := am.getUserInfo(ctx, owner, accountID)
-	if err != nil {
-		return nil, err
-	}
-
-	return userInfo, nil
-}
-
-func findUserInIDPUserdata(userID string, userData []*idp.UserData) (*idp.UserData, bool) {
-	for _, user := range userData {
-		if user.ID == userID {
-			return user, true
-		}
-	}
-	return nil, false
+	return am.getUserInfo(owner), nil
 }
 
 func validateUserInvite(invite *types.UserInfo) error {
@@ -1646,10 +1536,7 @@ func (am *DefaultAccountManager) GetCurrentUserInfo(ctx context.Context, userAut
 		return nil, err
 	}
 
-	userInfo, err := am.getUserInfo(ctx, user, accountID)
-	if err != nil {
-		return nil, err
-	}
+	userInfo := am.getUserInfo(user)
 
 	userWithPermissions := &users.UserInfoWithPermissions{
 		UserInfo:   userInfo,
@@ -1697,12 +1584,7 @@ func (am *DefaultAccountManager) ApproveUser(ctx context.Context, accountID, ini
 
 	am.StoreEvent(ctx, initiatorUserID, targetUserID, accountID, activity.UserApproved, nil)
 
-	userInfo, err := am.getUserInfo(ctx, user, accountID)
-	if err != nil {
-		return nil, err
-	}
-
-	return userInfo, nil
+	return am.getUserInfo(user), nil
 }
 
 // RejectUser rejects a user that is pending approval by deleting them

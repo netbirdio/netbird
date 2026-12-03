@@ -97,6 +97,7 @@ type Store interface {
 	GetUsersMissingEmailOrName(ctx context.Context) ([]*types.User, error)
 	FillUserEmailAndName(ctx context.Context, accountID, userID, email, name string) error
 	SaveUserLoginInfo(ctx context.Context, accountID, userID, email, name string) error
+	RedeemUserInvite(ctx context.Context, accountID, userID string) (bool, error)
 	DeleteUser(ctx context.Context, accountID, userID string) error
 	GetTokenIDByHashedToken(ctx context.Context, secret string) (string, error)
 	DeleteHashedPAT2TokenIDIndex(hashedToken string) error

@@ -108,7 +108,6 @@ type MockAccountManager struct {
 	RejectUserFunc                        func(ctx context.Context, accountID, initiatorUserID, targetUserID string) error
 	GetAllConnectedPeersFunc              func() (map[string]struct{}, error)
 	HasConnectedChannelFunc               func(peerID string) bool
-	GetExternalCacheManagerFunc           func() account.ExternalCacheManager
 	GetPostureChecksFunc                  func(ctx context.Context, accountID, postureChecksID, userID string) (*posture.Checks, error)
 	SavePostureChecksFunc                 func(ctx context.Context, accountID, userID string, postureChecks *posture.Checks, create bool) (*posture.Checks, error)
 	DeletePostureChecksFunc               func(ctx context.Context, accountID, postureChecksID, userID string) error
@@ -927,14 +926,6 @@ func (am *MockAccountManager) StoreEvent(ctx context.Context, initiatorID, targe
 	if am.StoreEventFunc != nil {
 		am.StoreEventFunc(ctx, initiatorID, targetID, accountID, activityID, meta)
 	}
-}
-
-// GetExternalCacheManager mocks GetExternalCacheManager of the AccountManager interface
-func (am *MockAccountManager) GetExternalCacheManager() account.ExternalCacheManager {
-	if am.GetExternalCacheManagerFunc() != nil {
-		return am.GetExternalCacheManagerFunc()
-	}
-	return nil
 }
 
 // GetPostureChecks mocks GetPostureChecks of the AccountManager interface

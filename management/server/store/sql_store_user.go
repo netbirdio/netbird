@@ -286,20 +286,25 @@ func (s *SqlStore) SaveUserLastLogin(ctx context.Context, accountID, userID stri
 	return nil
 }
 
-// SaveUserLoginInfo stores the name and email from a user's login and clears the pending invite.
-// The email is only set when none is stored yet, and an empty name keeps the stored one.
+// SaveUserLoginInfo stores the name and email from a user's login. The email is only set when
+// none is stored yet, and an empty name keeps the stored one.
 func (s *SqlStore) SaveUserLoginInfo(ctx context.Context, accountID, userID, email, name string) error {
 	encrypted := &types.User{Email: email, Name: name}
 	if err := encrypted.EncryptSensitiveData(s.fieldEncrypt); err != nil {
 		return fmt.Errorf("encrypt user email and name: %w", err)
 	}
 
-	updates := map[string]any{"invite_pending": false}
+	// TODO: once users have name and email search hashes, update them here too, the email hash
+	// only when the stored email was empty.
+	updates := map[string]any{}
 	if email != "" {
 		updates["email"] = gorm.Expr("COALESCE(NULLIF(email, ''), ?)", encrypted.Email)
 	}
 	if name != "" {
 		updates["name"] = encrypted.Name
+	}
+	if len(updates) == 0 {
+		return nil
 	}
 
 	result := s.db.Model(&types.User{}).Where(accountAndIDQueryCondition, accountID, userID).Updates(updates)
@@ -312,6 +317,21 @@ func (s *SqlStore) SaveUserLoginInfo(ctx context.Context, accountID, userID, ema
 	}
 
 	return nil
+}
+
+// RedeemUserInvite clears the user's pending invite. It reports whether this call cleared it, so
+// concurrent first logins redeem the invite only once.
+func (s *SqlStore) RedeemUserInvite(ctx context.Context, accountID, userID string) (bool, error) {
+	result := s.db.Model(&types.User{}).
+		Where(accountAndIDQueryCondition, accountID, userID).
+		Where("invite_pending = ?", true).
+		Update("invite_pending", false)
+	if result.Error != nil {
+		log.WithContext(ctx).Errorf("failed to redeem user invite: %s", result.Error)
+		return false, status.Errorf(status.Internal, "failed to redeem user invite")
+	}
+
+	return result.RowsAffected == 1, nil
 }
 
 // GetUsersMissingEmailOrName returns non-service users with an empty email or name.

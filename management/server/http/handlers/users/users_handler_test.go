@@ -112,11 +112,7 @@ func initUsersTestData() *handler {
 					return nil, status.Errorf(status.NotFound, "user with ID %s does not exists", userID)
 				}
 
-				info, err := update.Copy().ToUserInfo(nil)
-				if err != nil {
-					return nil, err
-				}
-				return info, nil
+				return update.Copy().ToUserInfo(), nil
 			},
 			InviteUserFunc: func(_ context.Context, accountID string, initiatorUserID string, targetUserID string) error {
 				if initiatorUserID != existingUserID {
