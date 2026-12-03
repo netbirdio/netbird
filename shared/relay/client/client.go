@@ -41,8 +41,9 @@ var (
 	ErrPeerDisconnected = fmt.Errorf("remote peer disconnected")
 
 	errReadTimeout = errors.New("read operation timed out")
-	// errClosedWithoutAuthResponse marks a legacy token sent in the v2 envelope that the Relay
-	// answered by closing the connection, which is how a Relay predating v2 rejects it.
+	// errClosedWithoutAuthResponse marks a v2 handshake of a legacy token whose response read
+	// failed for a reason other than a timeout. A Relay predating v2 rejects it that way, but so
+	// does any connection dropped mid-handshake.
 	errClosedWithoutAuthResponse = errors.New("relay closed the v2 handshake without a response")
 )
 

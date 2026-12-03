@@ -21,7 +21,7 @@ const (
 	// a bound token; without one the Relay validates the token as a legacy one.
 	ProtocolV2 ProtocolVersion = 2
 	// CurrentProtocolVersion is the version of the legacy auth message, which a client falls back
-	// to when the Relay predates ProtocolV2.
+	// to when the Relay predates ProtocolV2, and of the package-level Marshal helpers.
 	CurrentProtocolVersion = ProtocolV1
 
 	// authEnvelopeMinVersion is the first version whose Auth and AuthResponse messages carry a
