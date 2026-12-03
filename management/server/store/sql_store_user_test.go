@@ -678,10 +678,9 @@ func TestSqlStore_UpdateUserInfo(t *testing.T) {
 	fieldEncrypt, err := crypt.NewFieldEncrypt(key)
 	require.NoError(t, err)
 	store.SetFieldEncrypt(fieldEncrypt)
-	sqlStore := store.(*SqlStore)
 
 	// The IdP migration tool checks these columns before it writes user info.
-	assert.Empty(t, sqlStore.CheckSchema(idpmigration.RequiredSchema), "a migrated store should have every column the IdP migration needs")
+	assert.Empty(t, store.CheckSchema(idpmigration.RequiredSchema), "a migrated store should have every column the IdP migration needs")
 
 	ctx := context.Background()
 	accountID := "bf1c8084-ba50-4ce7-9439-34653001fc3b"
@@ -692,12 +691,12 @@ func TestSqlStore_UpdateUserInfo(t *testing.T) {
 		return count
 	}
 
-	require.NoError(t, sqlStore.UpdateUserInfo(ctx, userID, "alice@example.com", "Alice Smith"))
+	require.NoError(t, store.UpdateUserInfo(ctx, userID, "alice@example.com", "Alice Smith"))
 	assert.Equal(t, 1, search(UserFilters{Email: "alice@example.com"}), "the updated email should be searchable")
 	assert.Equal(t, 1, search(UserFilters{Name: "smith"}), "the updated name should be searchable")
 
 	// The update replaces the stored values, so the old ones must stop matching.
-	require.NoError(t, sqlStore.UpdateUserInfo(ctx, userID, "bob@example.com", "Bob Jones"))
+	require.NoError(t, store.UpdateUserInfo(ctx, userID, "bob@example.com", "Bob Jones"))
 	assert.Equal(t, 1, search(UserFilters{Email: "bob@example.com"}), "the new email should be searchable")
 	assert.Equal(t, 1, search(UserFilters{Name: "jones"}), "the new name should be searchable")
 	assert.Zero(t, search(UserFilters{Email: "alice@example.com"}), "the old email should no longer be searchable")
