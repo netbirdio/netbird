@@ -243,6 +243,12 @@ message Flags {
   bool remoteJobsAllowed = 17;
 
   bool serverVNCAllowed = 18;
+
+  // pqMlkemEnabled and pqMlkemStrict report the peer's local ML-KEM setting, before
+  // the Management floor (PeerConfig.pqMlkemMode) is applied. The client sets
+  // pqMlkemStrict only together with pqMlkemEnabled.
+  bool pqMlkemEnabled = 19;
+  bool pqMlkemStrict = 20;
 }
 
 // PeerCapability represents a feature the client binary supports.
@@ -255,6 +261,9 @@ enum PeerCapability {
   PeerCapabilityIPv6Overlay = 2;
   // Client receives NetworkMap as components and assembles it locally.
   PeerCapabilityComponentNetworkMap = 3;
+  // Client can run the ML-KEM post-quantum exchange and applies PeerConfig.pqMlkemMode.
+  // Advertised whether or not ML-KEM is enabled locally.
+  PeerCapabilityPQMLKEM = 6;
 }
 
 // PeerSystemMeta is machine meta data like OS and version.
@@ -433,6 +442,14 @@ message PeerConfig {
 
   // IPv6 overlay address as compact bytes: 16 bytes IP + 1 byte prefix length.
   bytes address_v6 = 9;
+
+  // pqMlkemMode is the minimum ML-KEM mode Management requires of this peer. The
+  // client runs max(local mode, pqMlkemMode), ordered off < permissive < strict, so
+  // Management can raise the mode but never lower or disable a local setting. A value
+  // the client does not know is treated as PQMLKEMModeUnspecified. Management sends a
+  // non-zero value only to peers advertising PeerCapabilityPQMLKEM, and sets it on
+  // every PeerConfig: a PeerConfig without it clears the floor.
+  PQMLKEMMode pqMlkemMode = 12;
 }
 
 message AutoUpdateSettings {
@@ -1331,4 +1348,17 @@ message UserIDList {
 // NetworkMapComponentsFull.posture_failed_peers.
 message PeerIndexSet {
   repeated uint32 peer_indexes = 1;
+}
+
+// PQMLKEMMode is the ML-KEM mode Management requires of a peer. A value added later
+// comes with its own PeerCapability, and Management sends it only to peers advertising
+// that capability, so a client never receives a mode it would ignore.
+enum PQMLKEMMode {
+  // No requirement: the local setting alone decides. Also what an older Management,
+  // which never sets the field, means.
+  PQMLKEMModeUnspecified = 0;
+  // Run ML-KEM with peers that support it; connect classically to those that do not.
+  PQMLKEMModePermissive = 1;
+  // Run ML-KEM and block traffic to a peer until the ML-KEM key is established.
+  PQMLKEMModeStrict = 2;
 }

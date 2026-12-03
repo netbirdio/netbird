@@ -12,6 +12,7 @@ const (
 	PeerCapabilitySourcePrefixes      int32 = 1
 	PeerCapabilityIPv6Overlay         int32 = 2
 	PeerCapabilityComponentNetworkMap int32 = 3
+	PeerCapabilityPQMLKEM             int32 = 6
 )
 
 // Peer is the slim twin of peer.Peer.
