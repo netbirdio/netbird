@@ -210,6 +210,13 @@ func (m *Manager) processAnswer(remoteID RemoteID, a *AnswerMsg, via string) err
 		m.trace("pqkem: unexpected answer dropped (inconsistency)", "peer", remoteID, "answer_for", idHex(a.ExchangeID), "have_exchange", haveID, "via", via)
 		return nil
 	}
+	// The answer must come back on the channel the offer went out on: a bootstrap over
+	// signalling, a rotation over the data path.
+	if ex.viaSignal != (via == viaSignalLabel) {
+		m.mu.Unlock()
+		m.debug("pqkem: answer arrived on a different channel than its offer, dropping", "peer", remoteID, "exchange", idHex(a.ExchangeID), "via", via)
+		return nil
+	}
 	// The initiator's exchange kind: a signalling exchange is a bootstrap/re-bootstrap, a
 	// data-path one is a rotation chained off the previous PSK.
 	kind := "rotation"

@@ -472,6 +472,11 @@ func (m *Manager) SignalOnOffer(remoteID RemoteID, offer []byte) ([]byte, error)
 		return (&ErrorMsg{}).Encode(), fmt.Errorf("expected offer from %s, got type %d", remoteID, typ)
 	}
 	o := msg.(*OfferMsg)
+	// Signalling only carries bootstraps; a rotation belongs to the data path, which
+	// authenticates it under the current PSK.
+	if o.AckID != (ExchangeID{}) {
+		return (&ErrorMsg{ExchangeID: o.ExchangeID}).Encode(), fmt.Errorf("rotation offer from %s received over signal", remoteID)
+	}
 	answer, err := m.processOffer(remoteID, o, viaSignalLabel)
 	if err != nil {
 		// Reply with an error marker rather than an empty answer: the initiator must not
