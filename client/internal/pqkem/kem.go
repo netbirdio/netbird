@@ -18,7 +18,8 @@
 // this group), and ML-KEM_ss ‖ X25519_ss as the KDF input. The PSK is derived with
 // HKDF-SHA256 over that hybrid secret (plus an optional pre-shared secret both peers
 // hold), salted with a domain-separation label and bound (via the HKDF info) to the
-// full transcript and the canonicalised peer identities.
+// full transcript and the canonicalised peer identities. Every HKDF input field is
+// length-prefixed.
 package pqkem
 
 import (
@@ -27,6 +28,7 @@ import (
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 )
 
@@ -161,19 +163,19 @@ func derivePSK(ssMLKEM, ssX, offer, answer []byte, b Binding) (PSK, error) {
 	}
 	lo, hi := canonicalPair(b.LocalID, b.RemoteID)
 
-	// The shared secrets have fixed lengths, so appending the optional pre-shared secret
-	// after them keeps the input unambiguous. It sits in the keying material rather than
-	// the info, so a peer without it cannot derive the PSK at all.
-	ikm := make([]byte, 0, len(ssMLKEM)+len(ssX)+len(b.Secret))
-	ikm = append(ikm, ssMLKEM...)
-	ikm = append(ikm, ssX...)
-	ikm = append(ikm, b.Secret...)
+	// Every field is length-prefixed, so no two different inputs encode to the same
+	// bytes. The optional pre-shared secret sits in the keying material rather than the
+	// info, so a peer without it cannot derive the PSK at all.
+	var ikm []byte
+	ikm = appendField(ikm, ssMLKEM)
+	ikm = appendField(ikm, ssX)
+	ikm = appendField(ikm, b.Secret)
 
-	info := make([]byte, 0, len(offer)+len(answer)+len(lo)+len(hi))
-	info = append(info, offer...)
-	info = append(info, answer...)
-	info = append(info, lo...)
-	info = append(info, hi...)
+	var info []byte
+	info = appendField(info, offer)
+	info = appendField(info, answer)
+	info = appendField(info, lo)
+	info = appendField(info, hi)
 
 	var psk PSK
 	key, err := hkdf.Key(sha256.New, ikm, []byte(pskLabel), string(info), len(psk))
@@ -182,6 +184,12 @@ func derivePSK(ssMLKEM, ssX, offer, answer []byte, b Binding) (PSK, error) {
 	}
 	copy(psk[:], key)
 	return psk, nil
+}
+
+// appendField appends field to dst behind its 4-byte big-endian length.
+func appendField(dst, field []byte) []byte {
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(field)))
+	return append(dst, field...)
 }
 
 func canonicalPair(a, b []byte) (lo, hi []byte) {
