@@ -1,18 +1,19 @@
 // Package pqkem is a spike (NET-1406) for a post-quantum pre-shared-key exchange
-// that could replace Rosenpass. It performs an X25519MLKEM768 hybrid key
+// that could replace Rosenpass. It performs an X25519 + ML-KEM-1024 hybrid key
 // encapsulation and derives a 32-byte pre-shared key (PSK).
 //
 // The exchange is a single round trip designed to ride the (already
 // authenticated) Signal offer/answer channel:
 //
-//	initiator --Offer(1216B)--> responder
-//	initiator <--Answer(1120B)-- responder
+//	initiator --Offer(1600B)--> responder
+//	initiator <--Answer(1600B)-- responder
 //
 // Both sides then hold the same PSK, which is bound to the two peers' identities
 // (their peer identity keys) so the derived key cannot be transplanted
 // to a different peer pair even if the transport authentication were bypassed.
 //
-// Combiner note: this follows draft-ietf-tls-ecdhe-mlkem for X25519MLKEM768 — on
+// Combiner note: this follows draft-ietf-tls-ecdhe-mlkem for X25519MLKEM768, with
+// ML-KEM-1024 in place of ML-KEM-768 for the category 5 security margin. On
 // the wire ML-KEM ‖ X25519 (the draft deliberately reversed the share order for
 // this group), and ML-KEM_ss ‖ X25519_ss as the KDF input. The PSK is derived with
 // HKDF-SHA256 over that hybrid secret (plus an optional pre-shared secret both peers
@@ -30,11 +31,11 @@ import (
 )
 
 const (
-	// OfferSize is the initiator message: ML-KEM-768 encapsulation key ‖ X25519 public key
+	// OfferSize is the initiator message: ML-KEM-1024 encapsulation key ‖ X25519 public key
 	// (share order per draft-ietf-tls-ecdhe-mlkem for X25519MLKEM768).
-	OfferSize = mlkem.EncapsulationKeySize768 + 32 // 1216
-	// AnswerSize is the responder message: ML-KEM-768 ciphertext ‖ X25519 public key.
-	AnswerSize = mlkem.CiphertextSize768 + 32 // 1120
+	OfferSize = mlkem.EncapsulationKeySize1024 + 32 // 1600
+	// AnswerSize is the responder message: ML-KEM-1024 ciphertext ‖ X25519 public key.
+	AnswerSize = mlkem.CiphertextSize1024 + 32 // 1600
 
 	pskLabel = "netbird-pq-psk-v1"
 )
@@ -56,17 +57,17 @@ type Binding struct {
 // Initiator holds the ephemeral secrets between Offer and Finish.
 type Initiator struct {
 	x25519  *ecdh.PrivateKey
-	mlkemDK *mlkem.DecapsulationKey768
+	mlkemDK *mlkem.DecapsulationKey1024
 	offer   []byte
 }
 
-// NewInitiator generates the ephemeral X25519 + ML-KEM-768 keypairs.
+// NewInitiator generates the ephemeral X25519 + ML-KEM-1024 keypairs.
 func NewInitiator() (*Initiator, error) {
 	x, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("x25519 keygen: %w", err)
 	}
-	dk, err := mlkem.GenerateKey768()
+	dk, err := mlkem.GenerateKey1024()
 	if err != nil {
 		return nil, fmt.Errorf("ml-kem keygen: %w", err)
 	}
@@ -88,8 +89,8 @@ func (i *Initiator) Finish(answer []byte, b Binding) (PSK, error) {
 	if len(answer) != AnswerSize {
 		return PSK{}, fmt.Errorf("answer: got %d bytes, want %d", len(answer), AnswerSize)
 	}
-	ct := answer[:mlkem.CiphertextSize768]
-	peerX := answer[mlkem.CiphertextSize768:]
+	ct := answer[:mlkem.CiphertextSize1024]
+	peerX := answer[mlkem.CiphertextSize1024:]
 
 	ssMLKEM, err := i.mlkemDK.Decapsulate(ct)
 	if err != nil {
@@ -112,10 +113,10 @@ func Respond(offer []byte, b Binding) (answer []byte, psk PSK, err error) {
 	if len(offer) != OfferSize {
 		return nil, PSK{}, fmt.Errorf("offer: got %d bytes, want %d", len(offer), OfferSize)
 	}
-	peerEK := offer[:mlkem.EncapsulationKeySize768]
-	peerX := offer[mlkem.EncapsulationKeySize768:]
+	peerEK := offer[:mlkem.EncapsulationKeySize1024]
+	peerX := offer[mlkem.EncapsulationKeySize1024:]
 
-	ek, err := mlkem.NewEncapsulationKey768(peerEK)
+	ek, err := mlkem.NewEncapsulationKey1024(peerEK)
 	if err != nil {
 		return nil, PSK{}, fmt.Errorf("parse peer ml-kem key: %w", err)
 	}

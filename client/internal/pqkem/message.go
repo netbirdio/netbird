@@ -139,4 +139,4 @@ func frame(typ MsgType, id ExchangeID, payload []byte) []byte {
 }
 
 // compile-time assurance the KEM blob sizes referenced here stay in sync with kem.go.
-var _ = [1]struct{}{}[OfferSize-(32+mlkem.EncapsulationKeySize768)]
+var _ = [1]struct{}{}[OfferSize-(32+mlkem.EncapsulationKeySize1024)]

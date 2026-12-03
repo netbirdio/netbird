@@ -91,7 +91,7 @@ type exchangeCtl struct {
 }
 
 // Manager is the stateful orchestrator — the analogue of go-rosenpass's Server. It
-// drives the X25519MLKEM768 exchange, owns the peer endpoint routing and the data-path
+// drives the X25519 + ML-KEM-1024 exchange, owns the peer endpoint routing and the data-path
 // transport, and surfaces the derived PSK and convergence to the host via
 // CallbackHandler. It is event-driven: the bootstrap is triggered by the host
 // (SignalOffer) and each rotation is clocked by OnDataPathRekeyed. The cryptography is
