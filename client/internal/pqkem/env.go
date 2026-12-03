@@ -16,7 +16,9 @@ import (
 const EnvEnabled = "NB_ENABLE_PQ_MLKEM"
 
 // Enabled reports whether the ML-KEM PQ exchange is enabled via the environment.
-// An empty or unrecognized value is treated as disabled.
+// An empty value is treated as disabled. An unrecognized value is treated as disabled
+// unless strict mode is set: asking for strict mode is asking for ML-KEM, so a mistyped
+// enable must not leave the tunnel classical.
 func Enabled() bool {
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv(EnvEnabled)))
 	switch raw {
@@ -28,11 +30,15 @@ func Enabled() bool {
 		return false
 	}
 	enabled, err := strconv.ParseBool(raw)
-	if err != nil {
-		log.Warnf("failed to parse %s value %q: %v", EnvEnabled, raw, err)
-		return false
+	if err == nil {
+		return enabled
 	}
-	return enabled
+	if Strict() {
+		log.Warnf("failed to parse %s value %q, enabling ML-KEM because %s is set: %v", EnvEnabled, raw, EnvStrict, err)
+		return true
+	}
+	log.Warnf("failed to parse %s value %q: %v", EnvEnabled, raw, err)
+	return false
 }
 
 // EnvStrict enables strict (fail-closed) mode: block peer traffic until the ML-KEM
