@@ -95,3 +95,26 @@ func TestManager_RotationChainsFromCurrentPSK(t *testing.T) {
 		return wgB.psk("aaaa") != boot && wgA.psk("bbbb") == wgB.psk("aaaa")
 	}, 5*time.Second, 5*time.Millisecond, "the chained rotation must converge on both sides")
 }
+
+// The responder fails to program a rotated PSK: it drops the exchange but keeps the new
+// PSK as current. The initiator's retransmitted offer is still sealed under the PSK it
+// chains from, now the responder's previous one; chaining from the responder's current
+// PSK would derive a key the initiator cannot, so the retried rotation must converge.
+func TestManager_RotationRetryAfterResponderApplyFailure(t *testing.T) {
+	dA, dB, wgA, wgB, _ := pair(t) // dA ("aaaa") responder, dB ("bbbb") initiator
+	defer dA.Stop()
+	defer dB.Stop()
+	dB.retryInterval = 20 * time.Millisecond
+
+	bootstrap(t, dA, dB)
+	boot := wgB.psk("aaaa")
+
+	wgA.mu.Lock()
+	wgA.failOnce = true
+	wgA.mu.Unlock()
+
+	dB.OnDataPathRekeyed("aaaa", 0)
+	require.Eventually(t, func() bool {
+		return wgB.psk("aaaa") != boot && wgA.psk("bbbb") == wgB.psk("aaaa")
+	}, 5*time.Second, 5*time.Millisecond, "the retried rotation must converge on both sides")
+}

@@ -45,19 +45,23 @@ func (a *appliedGenerations) apply(peer string, gen uint64, set func() error) (b
 	return true, nil
 }
 
-// programmedBefore reports whether the peer's latest PSK was programmed before t.
-func (a *appliedGenerations) programmedBefore(peer string, t time.Time) bool {
+// ifProgrammedBefore runs fn when the peer's latest PSK was programmed before t. fn runs
+// under the apply lock, so a concurrent forget cannot land between the check and fn.
+func (a *appliedGenerations) ifProgrammedBefore(peer string, t time.Time, fn func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	at, ok := a.at[peer]
-	return ok && at.Before(t)
+	if at, ok := a.at[peer]; ok && at.Before(t) {
+		fn()
+	}
 }
 
-// forget drops the record of the peer's programmed PSK, once that PSK is gone.
-func (a *appliedGenerations) forget(peer string) {
+// forget drops the record of the peer's programmed PSK once that PSK is gone, then runs
+// fn under the same lock.
+func (a *appliedGenerations) forget(peer string, fn func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.at, peer)
+	fn()
 }
 
 // locked runs fn under the apply lock, so it is ordered with every PSK push.
@@ -191,15 +195,21 @@ func (p pqHandshaker) markNonCapable(remoteKey string) {
 	if !p.mgr.MarkNonCapable(pqkem.RemoteID(remoteKey)) {
 		return
 	}
-	if p.applied != nil {
-		p.applied.forget(remoteKey)
+	unmark := func() {
+		if p.status == nil {
+			return
+		}
+		if err := p.status.UnmarkPeerQuantumResistant(remoteKey); err != nil {
+			log.Debugf("pqkem: unmark peer %s quantum resistant in status: %v", remoteKey, err)
+		}
 	}
-	if p.status == nil {
+	// Under the apply lock, so a handshake check in flight cannot mark the peer again
+	// after this unmark.
+	if p.applied != nil {
+		p.applied.forget(remoteKey, unmark)
 		return
 	}
-	if err := p.status.UnmarkPeerQuantumResistant(remoteKey); err != nil {
-		log.Debugf("pqkem: unmark peer %s quantum resistant in status: %v", remoteKey, err)
-	}
+	unmark()
 }
 
 // OfferPayload builds the KEM offer to attach to an outgoing signalling offer for the
@@ -323,12 +333,14 @@ func (p pqHandshaker) OnDataPathRekeyed(remoteKey string, sinceActivity time.Dur
 // after its PQ PSK was programmed: WireGuard only completes a handshake when both sides
 // hold the same PSK, so the tunnel now runs on the PQ key.
 func (p pqHandshaker) markIfHandshakeUnderPSK(remoteKey string, handshake time.Time) {
-	if p.status == nil || p.applied == nil || !p.applied.programmedBefore(remoteKey, handshake) {
+	if p.status == nil || p.applied == nil {
 		return
 	}
-	if err := p.status.MarkPeerQuantumResistant(remoteKey); err != nil {
-		log.Debugf("pqkem: mark peer %s quantum resistant in status: %v", remoteKey, err)
-	}
+	p.applied.ifProgrammedBefore(remoteKey, handshake, func() {
+		if err := p.status.MarkPeerQuantumResistant(remoteKey); err != nil {
+			log.Debugf("pqkem: mark peer %s quantum resistant in status: %v", remoteKey, err)
+		}
+	})
 }
 
 // OnDataPathDown signals the peer's tunnel went down.

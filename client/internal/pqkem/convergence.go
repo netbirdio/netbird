@@ -95,7 +95,9 @@ func (m *Manager) startExchangeLocked(remoteID RemoteID, viaSignal bool, ackID E
 // (that offer riding the data path under the freshly adopted key proves it worked),
 // then derives the PSK for the new offer, commits it optimistically, and returns the
 // framed answer. A duplicate offer returns the cached answer without re-deriving.
-func (m *Manager) processOffer(remoteID RemoteID, o *OfferMsg, via string) ([]byte, error) {
+// sealedUnder is the PSK that authenticated a data-path offer, nil over signalling; a
+// rotation chains from it.
+func (m *Manager) processOffer(remoteID RemoteID, o *OfferMsg, via string, sealedUnder []byte) ([]byte, error) {
 	kind := exchangeKind(o.AckID)
 	m.debug("pqkem: offer received", "peer", remoteID, "exchange", idHex(o.ExchangeID), "role", "responder", "via", via, "kind", kind, "acks", idHex(o.AckID))
 
@@ -135,10 +137,13 @@ func (m *Manager) processOffer(remoteID RemoteID, o *OfferMsg, via string) ([]by
 		m.trace("pqkem: stale chain offer superseded by a newer round, dropping", "peer", remoteID, "exchange", idHex(o.ExchangeID), "acks", idHex(o.AckID))
 		return nil, nil
 	}
-	previous, err := m.chainedPSKLocked(remoteID, o.AckID)
-	if err != nil {
-		m.mu.Unlock()
-		return nil, err
+	var previous []byte
+	if o.AckID != (ExchangeID{}) {
+		if sealedUnder == nil {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("rotation offer from %s without the PSK that authenticated it", remoteID)
+		}
+		previous = sealedUnder
 	}
 	// Reserve the slot so a concurrent duplicate offer bails.
 	m.exchanges[remoteID] = &exchangeCtl{id: o.ExchangeID, state: stateReserved, gen: m.nextGenLocked(remoteID)}
