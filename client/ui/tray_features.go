@@ -12,6 +12,9 @@ import (
 // menu. Must run on every config_changed event: the daemon re-applies its MDM
 // policy on each engine spawn.
 func (t *Tray) refreshRestrictions() {
+	t.refreshMu.Lock()
+	defer t.refreshMu.Unlock()
+
 	r, err := t.svc.Settings.GetRestrictions(context.Background())
 	if err != nil {
 		log.Debugf("get restrictions: %v", err)
