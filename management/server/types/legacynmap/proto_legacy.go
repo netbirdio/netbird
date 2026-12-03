@@ -130,6 +130,7 @@ func toPeerConfig(peer *nbpeer.Peer, network *Network, dnsName string, settings 
 			Version:      settings.AutoUpdateVersion,
 			AlwaysUpdate: settings.AutoUpdateAlways,
 		},
+		PqMlkemMode: types.ProtoPQMLKEMMode(types.TwinPeer(peer), settings.PQMLKEMMode),
 	}
 
 	if peer.SupportsIPv6() && peer.IPv6.IsValid() && network.NetV6.IP != nil {

@@ -38,6 +38,27 @@ func (e AccessRestrictionsCrowdsecMode) Valid() bool {
 	}
 }
 
+// Defines values for AccountSettingsPqMlkemMode.
+const (
+	AccountSettingsPqMlkemModeOff        AccountSettingsPqMlkemMode = "off"
+	AccountSettingsPqMlkemModePermissive AccountSettingsPqMlkemMode = "permissive"
+	AccountSettingsPqMlkemModeStrict     AccountSettingsPqMlkemMode = "strict"
+)
+
+// Valid indicates whether the value is a known member of the AccountSettingsPqMlkemMode enum.
+func (e AccountSettingsPqMlkemMode) Valid() bool {
+	switch e {
+	case AccountSettingsPqMlkemModeOff:
+		return true
+	case AccountSettingsPqMlkemModePermissive:
+		return true
+	case AccountSettingsPqMlkemModeStrict:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentNetworkAccessLogErrorSource.
 const (
 	AgentNetworkAccessLogErrorSourceAuth     AgentNetworkAccessLogErrorSource = "auth"
@@ -1735,12 +1756,18 @@ type AccountSettings struct {
 	// PeerLoginExpirationEnabled Enables or disables peer login expiration globally. After peer's login has expired the user has to log in (authenticate). Applies only to peers that were added by a user (interactive SSO login).
 	PeerLoginExpirationEnabled bool `json:"peer_login_expiration_enabled"`
 
+	// PqMlkemMode Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
+	PqMlkemMode *AccountSettingsPqMlkemMode `json:"pq_mlkem_mode,omitempty"`
+
 	// RegularUsersViewBlocked Allows blocking regular users from viewing parts of the system.
 	RegularUsersViewBlocked bool `json:"regular_users_view_blocked"`
 
 	// RoutingPeerDnsResolutionEnabled Enables or disables DNS resolution on the routing peers
 	RoutingPeerDnsResolutionEnabled *bool `json:"routing_peer_dns_resolution_enabled,omitempty"`
 }
+
+// AccountSettingsPqMlkemMode Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
+type AccountSettingsPqMlkemMode string
 
 // AgentNetworkAccessLog One per-request agent-network (LLM) access log entry with flattened, queryable LLM dimensions.
 type AgentNetworkAccessLog struct {
@@ -4391,6 +4418,12 @@ type PeerLocalFlags struct {
 
 	// LazyConnectionEnabled Indicates whether lazy connection is enabled on this peer
 	LazyConnectionEnabled *bool `json:"lazy_connection_enabled,omitempty"`
+
+	// PqMlkemEnabled Indicates whether ML-KEM post-quantum key exchange is enabled in this peer's local settings, before the account's minimum mode is applied
+	PqMlkemEnabled *bool `json:"pq_mlkem_enabled,omitempty"`
+
+	// PqMlkemStrict Indicates whether ML-KEM post-quantum key exchange is in strict mode in this peer's local settings, before the account's minimum mode is applied
+	PqMlkemStrict *bool `json:"pq_mlkem_strict,omitempty"`
 
 	// RemoteJobsAllowed Indicates whether the peer has opted into management-requested remote jobs (e.g. debug bundles)
 	RemoteJobsAllowed *bool `json:"remote_jobs_allowed,omitempty"`
