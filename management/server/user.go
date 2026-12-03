@@ -160,24 +160,8 @@ func (am *DefaultAccountManager) createNewIdpUser(ctx context.Context, accountID
 		return nil, fmt.Errorf("failed to get inviter user: %w", err)
 	}
 
-	// inviterUser is the one who is inviting the new user
-	inviterUser, err := am.lookupUserInCache(ctx, inviterID, inviter.AccountID)
-	if err != nil {
-		return nil, status.Errorf(status.NotFound, "inviter user with ID %s doesn't exist in IdP", inviterID)
-	}
-
-	if inviterUser == nil {
-		return nil, status.Errorf(status.NotFound, "inviter user with ID %s is empty", inviterID)
-	}
-
-	// check if the user is already registered with this email => reject
-	user, err := am.lookupUserInCacheByEmail(ctx, invite.Email, accountID)
-	if err != nil {
+	if err := am.rejectDuplicateEmail(ctx, accountID, invite.Email); err != nil {
 		return nil, err
-	}
-
-	if user != nil {
-		return nil, status.Errorf(status.UserAlreadyExists, "can't invite a user with an existing NetBird account")
 	}
 
 	users, err := am.idpManager.GetUserByEmail(ctx, invite.Email)
@@ -189,12 +173,26 @@ func (am *DefaultAccountManager) createNewIdpUser(ctx context.Context, accountID
 		return nil, status.Errorf(status.UserAlreadyExists, "can't invite a user with an existing NetBird account")
 	}
 
-	return am.idpManager.CreateUser(ctx, invite.Email, invite.Name, accountID, inviterUser.Email)
+	return am.idpManager.CreateUser(ctx, invite.Email, invite.Name, accountID, inviter.Email)
+}
+
+// rejectDuplicateEmail rejects an invite for an email a user of the account already has.
+func (am *DefaultAccountManager) rejectDuplicateEmail(ctx context.Context, accountID, email string) error {
+	existingUsers, err := am.Store.GetAccountUsers(ctx, store.LockingStrengthNone, accountID)
+	if err != nil {
+		return err
+	}
+
+	for _, user := range existingUsers {
+		if strings.EqualFold(user.Email, email) {
+			return status.Errorf(status.UserAlreadyExists, "can't invite a user with an existing NetBird account")
+		}
+	}
+
+	return nil
 }
 
 // createEmbeddedIdpUser validates the invite and creates a new user in the embedded IdP.
-// Unlike createNewIdpUser, this method fetches user data directly from the database
-// since the embedded IdP usage ensures the username and email are stored locally in the User table.
 func (am *DefaultAccountManager) createEmbeddedIdpUser(ctx context.Context, accountID string, inviterID string, invite *types.UserInfo) (*idp.UserData, error) {
 	if IsLocalAuthDisabled(ctx, am.idpManager) {
 		return nil, status.Errorf(status.PreconditionFailed, "local user creation is disabled - use an external identity provider")
@@ -209,16 +207,8 @@ func (am *DefaultAccountManager) createEmbeddedIdpUser(ctx context.Context, acco
 		return nil, status.Errorf(status.NotFound, "inviter user with ID %s doesn't exist", inviterID)
 	}
 
-	// check if the user is already registered with this email => reject
-	existingUsers, err := am.Store.GetAccountUsers(ctx, store.LockingStrengthNone, accountID)
-	if err != nil {
+	if err := am.rejectDuplicateEmail(ctx, accountID, invite.Email); err != nil {
 		return nil, err
-	}
-
-	for _, user := range existingUsers {
-		if strings.EqualFold(user.Email, invite.Email) {
-			return nil, status.Errorf(status.UserAlreadyExists, "can't invite a user with an existing NetBird account")
-		}
 	}
 
 	return am.idpManager.CreateUser(ctx, invite.Email, invite.Name, accountID, inviter.Email)

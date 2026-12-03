@@ -650,7 +650,8 @@ func TestUser_InviteNewUser(t *testing.T) {
 	}
 	t.Cleanup(cleanup)
 
-	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
+	// the inviter's email is read from the store, which differs from the IdP data below
+	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "admin@test.com", "", false)
 
 	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
@@ -679,8 +680,10 @@ func TestUser_InviteNewUser(t *testing.T) {
 		},
 	}
 
+	var invitedBy string
 	idpMock := idp.MockIDP{
 		CreateUserFunc: func(_ context.Context, email, name, accountID, invitedByEmail string) (*idp.UserData, error) {
+			invitedBy = invitedByEmail
 			pending := true
 			newData := &idp.UserData{
 				Email:       email,
@@ -715,6 +718,17 @@ func TestUser_InviteNewUser(t *testing.T) {
 	invited, err := am.GetUserByID(context.Background(), "id")
 	require.NoError(t, err)
 	assert.True(t, invited.InvitePending, "an invite the IdP reports as pending must be stored as pending")
+	assert.Equal(t, "admin@test.com", invitedBy, "the inviter's stored email must be passed to the IdP")
+
+	// an email a user of the account already has must be rejected, ignoring case
+	_, err = am.inviteNewUser(context.Background(), mockAccountID, mockUserID, &types.UserInfo{
+		Name:  mockServiceUserName,
+		Role:  mockRole,
+		Email: "TEST@teste.com",
+	})
+	sErr, ok := status.FromError(err)
+	require.True(t, ok, "inviting an existing email must return a status error")
+	assert.Equal(t, status.UserAlreadyExists, sErr.Type(), "inviting an existing email must be rejected")
 
 	// test if new invite with owner role fails
 	_, err = am.inviteNewUser(context.Background(), mockAccountID, mockUserID, &types.UserInfo{
@@ -745,6 +759,7 @@ func TestUser_InviteNewUser_ServiceUserAfterCreatorRemoved(t *testing.T) {
 		Id:        newOwnerID,
 		AccountID: mockAccountID,
 		Role:      types.UserRoleOwner,
+		Email:     newOwnerMail,
 	}
 	account.Users[mockServiceUserID] = &types.User{
 		Id:              mockServiceUserID,

@@ -1305,21 +1305,6 @@ func (am *DefaultAccountManager) loadAccount(ctx context.Context, accountID any)
 	return data, []cacheStore.Option{cacheStore.WithExpiration(cacheEntryExpiration())}, nil
 }
 
-func (am *DefaultAccountManager) lookupUserInCacheByEmail(ctx context.Context, email string, accountID string) (*idp.UserData, error) {
-	data, err := am.getAccountFromCache(ctx, accountID, false)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, datum := range data {
-		if datum.Email == email {
-			return datum, nil
-		}
-	}
-
-	return nil, nil //nolint:nilnil
-}
-
 // lookupUserInCache looks up user in the IdP cache and returns it. If the user wasn't found, the function returns nil
 func (am *DefaultAccountManager) lookupUserInCache(ctx context.Context, userID string, accountID string) (*idp.UserData, error) {
 	accountUsers, err := am.Store.GetAccountUsers(ctx, store.LockingStrengthNone, accountID)
