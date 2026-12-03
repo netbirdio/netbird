@@ -41,7 +41,8 @@ func Enabled() bool {
 const EnvStrict = "NB_PQ_MLKEM_STRICT"
 
 // Strict reports whether strict (fail-closed) mode is enabled via the environment.
-// An empty or unrecognized value is treated as disabled (opportunistic).
+// An empty value leaves it off (opportunistic). An unrecognized value turns it on: a
+// mistyped attempt to enable strict mode must not silently fall back to permissive.
 func Strict() bool {
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv(EnvStrict)))
 	switch raw {
@@ -52,8 +53,8 @@ func Strict() bool {
 	}
 	enabled, err := strconv.ParseBool(raw)
 	if err != nil {
-		log.Warnf("failed to parse %s value %q: %v", EnvStrict, raw, err)
-		return false
+		log.Warnf("failed to parse %s value %q, using strict mode: %v", EnvStrict, raw, err)
+		return true
 	}
 	return enabled
 }
