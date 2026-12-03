@@ -240,7 +240,7 @@ func testGetNetworkMapGeneral(t *testing.T) {
 		return
 	}
 
-	networkMap, err := manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap, err := peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -361,7 +361,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap1, err := manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap1, err := peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -384,7 +384,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		)
 	}
 
-	networkMap2, err := manager.GetNetworkMap(context.Background(), peer2.ID)
+	networkMap2, err := peerNetworkMap(context.Background(), manager, peer2.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -409,7 +409,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap1, err = manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap1, err = peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -424,7 +424,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap2, err = manager.GetNetworkMap(context.Background(), peer2.ID)
+	networkMap2, err = peerNetworkMap(context.Background(), manager, peer2.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -1351,6 +1351,7 @@ func Test_RegisterPeerByUser(t *testing.T) {
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
 
@@ -1462,6 +1463,7 @@ func Test_RegisterPeerBySetupKey(t *testing.T) {
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
 
@@ -1640,6 +1642,7 @@ func Test_RegisterPeerRollbackOnFailure(t *testing.T) {
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
 
@@ -1745,6 +1748,7 @@ func Test_LoginPeer(t *testing.T) {
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
 

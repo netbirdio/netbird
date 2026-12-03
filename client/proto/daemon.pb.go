@@ -353,8 +353,11 @@ type LoginRequest struct {
 	RemoteJobsAllowed  *bool `protobuf:"varint,43,opt,name=remoteJobsAllowed,proto3,oneof" json:"remoteJobsAllowed,omitempty"`
 	ServerVNCAllowed   *bool `protobuf:"varint,44,opt,name=serverVNCAllowed,proto3,oneof" json:"serverVNCAllowed,omitempty"`
 	DisableVNCApproval *bool `protobuf:"varint,45,opt,name=disableVNCApproval,proto3,oneof" json:"disableVNCApproval,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// force_relay skips direct connections and always uses a relay. Absent
+	// leaves the stored value unchanged.
+	ForceRelay    *bool `protobuf:"varint,46,opt,name=force_relay,json=forceRelay,proto3,oneof" json:"force_relay,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LoginRequest) Reset() {
@@ -703,6 +706,13 @@ func (x *LoginRequest) GetDisableVNCApproval() bool {
 	return false
 }
 
+func (x *LoginRequest) GetForceRelay() bool {
+	if x != nil && x.ForceRelay != nil {
+		return *x.ForceRelay
+	}
+	return false
+}
+
 type LoginResponse struct {
 	state                   protoimpl.MessageState `protogen:"open.v1"`
 	NeedsSSOLogin           bool                   `protobuf:"varint,1,opt,name=needsSSOLogin,proto3" json:"needsSSOLogin,omitempty"`
@@ -1039,9 +1049,10 @@ type StatusResponse struct {
 	// Absolute UTC instant at which the peer's SSO session expires.
 	// Unset when the peer is not SSO-registered or login expiration is disabled.
 	// The UI derives "warning active" from this value and its own clock.
-	SessionExpiresAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=sessionExpiresAt,proto3" json:"sessionExpiresAt,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	SessionExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=sessionExpiresAt,proto3" json:"sessionExpiresAt,omitempty"`
+	ClientRoutesDisabled *bool                  `protobuf:"varint,5,opt,name=clientRoutesDisabled,proto3,oneof" json:"clientRoutesDisabled,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
@@ -1100,6 +1111,13 @@ func (x *StatusResponse) GetSessionExpiresAt() *timestamppb.Timestamp {
 		return x.SessionExpiresAt
 	}
 	return nil
+}
+
+func (x *StatusResponse) GetClientRoutesDisabled() bool {
+	if x != nil && x.ClientRoutesDisabled != nil {
+		return *x.ClientRoutesDisabled
+	}
+	return false
 }
 
 type DownRequest struct {
@@ -1269,6 +1287,7 @@ type GetConfigResponse struct {
 	// render the corresponding inputs as read-only and display a "managed
 	// by MDM" indicator.
 	MDMManagedFields []string `protobuf:"bytes,28,rep,name=mDMManagedFields,proto3" json:"mDMManagedFields,omitempty"`
+	ForceRelay       bool     `protobuf:"varint,32,opt,name=force_relay,json=forceRelay,proto3" json:"force_relay,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1518,6 +1537,13 @@ func (x *GetConfigResponse) GetMDMManagedFields() []string {
 		return x.MDMManagedFields
 	}
 	return nil
+}
+
+func (x *GetConfigResponse) GetForceRelay() bool {
+	if x != nil {
+		return x.ForceRelay
+	}
+	return false
 }
 
 // PeerState contains the latest state of a peer
@@ -4460,8 +4486,11 @@ type SetConfigRequest struct {
 	RemoteJobsAllowed  *bool `protobuf:"varint,38,opt,name=remoteJobsAllowed,proto3,oneof" json:"remoteJobsAllowed,omitempty"`
 	ServerVNCAllowed   *bool `protobuf:"varint,39,opt,name=serverVNCAllowed,proto3,oneof" json:"serverVNCAllowed,omitempty"`
 	DisableVNCApproval *bool `protobuf:"varint,40,opt,name=disableVNCApproval,proto3,oneof" json:"disableVNCApproval,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// force_relay skips direct connections and always uses a relay. Absent
+	// leaves the stored value unchanged.
+	ForceRelay    *bool `protobuf:"varint,41,opt,name=force_relay,json=forceRelay,proto3,oneof" json:"force_relay,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SetConfigRequest) Reset() {
@@ -4770,6 +4799,13 @@ func (x *SetConfigRequest) GetServerVNCAllowed() bool {
 func (x *SetConfigRequest) GetDisableVNCApproval() bool {
 	if x != nil && x.DisableVNCApproval != nil {
 		return *x.DisableVNCApproval
+	}
+	return false
+}
+
+func (x *SetConfigRequest) GetForceRelay() bool {
+	if x != nil && x.ForceRelay != nil {
+		return *x.ForceRelay
 	}
 	return false
 }
@@ -7529,7 +7565,7 @@ var File_daemon_proto protoreflect.FileDescriptor
 const file_daemon_proto_rawDesc = "" +
 	"\n" +
 	"\fdaemon.proto\x12\x06daemon\x1a google/protobuf/descriptor.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/duration.proto\"\x0e\n" +
-	"\fEmptyRequest\"\xed\x15\n" +
+	"\fEmptyRequest\"\xa3\x16\n" +
 	"\fLoginRequest\x12\x1a\n" +
 	"\bsetupKey\x18\x01 \x01(\tR\bsetupKey\x12&\n" +
 	"\fpreSharedKey\x18\x02 \x01(\tB\x02\x18\x01R\fpreSharedKey\x12$\n" +
@@ -7579,7 +7615,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x15local_metrics_address\x18* \x01(\tH\x1dR\x13localMetricsAddress\x88\x01\x01\x121\n" +
 	"\x11remoteJobsAllowed\x18+ \x01(\bH\x1eR\x11remoteJobsAllowed\x88\x01\x01\x12/\n" +
 	"\x10serverVNCAllowed\x18, \x01(\bH\x1fR\x10serverVNCAllowed\x88\x01\x01\x123\n" +
-	"\x12disableVNCApproval\x18- \x01(\bH R\x12disableVNCApproval\x88\x01\x01B\x13\n" +
+	"\x12disableVNCApproval\x18- \x01(\bH R\x12disableVNCApproval\x88\x01\x01\x12$\n" +
+	"\vforce_relay\x18. \x01(\bH!R\n" +
+	"forceRelay\x88\x01\x01B\x13\n" +
 	"\x11_rosenpassEnabledB\x10\n" +
 	"\x0e_interfaceNameB\x10\n" +
 	"\x0e_wireguardPortB\x17\n" +
@@ -7612,7 +7650,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\x16_local_metrics_addressB\x14\n" +
 	"\x12_remoteJobsAllowedB\x13\n" +
 	"\x11_serverVNCAllowedB\x15\n" +
-	"\x13_disableVNCApproval\"\xb5\x01\n" +
+	"\x13_disableVNCApprovalB\x0e\n" +
+	"\f_force_relay\"\xb5\x01\n" +
 	"\rLoginResponse\x12$\n" +
 	"\rneedsSSOLogin\x18\x01 \x01(\bR\rneedsSSOLogin\x12\x1a\n" +
 	"\buserCode\x18\x02 \x01(\tR\buserCode\x12(\n" +
@@ -7635,19 +7674,21 @@ const file_daemon_proto_rawDesc = "" +
 	"\x11getFullPeerStatus\x18\x01 \x01(\bR\x11getFullPeerStatus\x12(\n" +
 	"\x0fshouldRunProbes\x18\x02 \x01(\bR\x0fshouldRunProbes\x12'\n" +
 	"\fwaitForReady\x18\x03 \x01(\bH\x00R\fwaitForReady\x88\x01\x01B\x0f\n" +
-	"\r_waitForReady\"\xca\x01\n" +
+	"\r_waitForReady\"\x9c\x02\n" +
 	"\x0eStatusResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x122\n" +
 	"\n" +
 	"fullStatus\x18\x02 \x01(\v2\x12.daemon.FullStatusR\n" +
 	"fullStatus\x12$\n" +
 	"\rdaemonVersion\x18\x03 \x01(\tR\rdaemonVersion\x12F\n" +
-	"\x10sessionExpiresAt\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x10sessionExpiresAt\"\r\n" +
+	"\x10sessionExpiresAt\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x10sessionExpiresAt\x127\n" +
+	"\x14clientRoutesDisabled\x18\x05 \x01(\bH\x00R\x14clientRoutesDisabled\x88\x01\x01B\x17\n" +
+	"\x15_clientRoutesDisabled\"\r\n" +
 	"\vDownRequest\"\x0e\n" +
 	"\fDownResponse\"P\n" +
 	"\x10GetConfigRequest\x12 \n" +
 	"\vprofileName\x18\x01 \x01(\tR\vprofileName\x12\x1a\n" +
-	"\busername\x18\x02 \x01(\tR\busername\"\xb4\n" +
+	"\busername\x18\x02 \x01(\tR\busername\"\xd5\n" +
 	"\n" +
 	"\x11GetConfigResponse\x12$\n" +
 	"\rmanagementUrl\x18\x01 \x01(\tR\rmanagementUrl\x12\x1e\n" +
@@ -7684,7 +7725,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x11remoteJobsAllowed\x18\x1d \x01(\bR\x11remoteJobsAllowed\x12*\n" +
 	"\x10serverVNCAllowed\x18\x1e \x01(\bR\x10serverVNCAllowed\x12.\n" +
 	"\x12disableVNCApproval\x18\x1f \x01(\bR\x12disableVNCApproval\x12*\n" +
-	"\x10mDMManagedFields\x18\x1c \x03(\tR\x10mDMManagedFields\"\x92\x06\n" +
+	"\x10mDMManagedFields\x18\x1c \x03(\tR\x10mDMManagedFields\x12\x1f\n" +
+	"\vforce_relay\x18  \x01(\bR\n" +
+	"forceRelay\"\x92\x06\n" +
 	"\tPeerState\x12\x0e\n" +
 	"\x02IP\x18\x01 \x01(\tR\x02IP\x12\x16\n" +
 	"\x06pubKey\x18\x02 \x01(\tR\x06pubKey\x12\x1e\n" +
@@ -7922,7 +7965,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\f_profileNameB\v\n" +
 	"\t_username\"'\n" +
 	"\x15SwitchProfileResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\x96\x14\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xcc\x14\n" +
 	"\x10SetConfigRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12 \n" +
 	"\vprofileName\x18\x02 \x01(\tR\vprofileName\x12$\n" +
@@ -7967,7 +8010,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x15local_metrics_address\x18% \x01(\tH\x1aR\x13localMetricsAddress\x88\x01\x01\x121\n" +
 	"\x11remoteJobsAllowed\x18& \x01(\bH\x1bR\x11remoteJobsAllowed\x88\x01\x01\x12/\n" +
 	"\x10serverVNCAllowed\x18' \x01(\bH\x1cR\x10serverVNCAllowed\x88\x01\x01\x123\n" +
-	"\x12disableVNCApproval\x18( \x01(\bH\x1dR\x12disableVNCApproval\x88\x01\x01B\x13\n" +
+	"\x12disableVNCApproval\x18( \x01(\bH\x1dR\x12disableVNCApproval\x88\x01\x01\x12$\n" +
+	"\vforce_relay\x18) \x01(\bH\x1eR\n" +
+	"forceRelay\x88\x01\x01B\x13\n" +
 	"\x11_rosenpassEnabledB\x10\n" +
 	"\x0e_interfaceNameB\x10\n" +
 	"\x0e_wireguardPortB\x17\n" +
@@ -7997,7 +8042,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\x16_local_metrics_addressB\x14\n" +
 	"\x12_remoteJobsAllowedB\x13\n" +
 	"\x11_serverVNCAllowedB\x15\n" +
-	"\x13_disableVNCApproval\"\x13\n" +
+	"\x13_disableVNCApprovalB\x0e\n" +
+	"\f_force_relay\"\x13\n" +
 	"\x11SetConfigResponse\"Q\n" +
 	"\x11AddProfileRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12 \n" +
@@ -8523,6 +8569,7 @@ func file_daemon_proto_init() {
 	file_daemon_proto_msgTypes[1].OneofWrappers = []any{}
 	file_daemon_proto_msgTypes[5].OneofWrappers = []any{}
 	file_daemon_proto_msgTypes[7].OneofWrappers = []any{}
+	file_daemon_proto_msgTypes[8].OneofWrappers = []any{}
 	file_daemon_proto_msgTypes[30].OneofWrappers = []any{
 		(*PortInfo_Port)(nil),
 		(*PortInfo_Range_)(nil),
