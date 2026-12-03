@@ -54,3 +54,21 @@ func TestPQModeChanged(t *testing.T) {
 		})
 	}
 }
+
+// Permissive, strict and any value this client does not know all mean the remote runs
+// ML-KEM; only unspecified leaves the Signal-driven logic in charge.
+func TestRemoteRunsMLKEM(t *testing.T) {
+	tests := []struct {
+		mode mgmProto.PQMLKEMMode
+		want bool
+	}{
+		{mode: mgmProto.PQMLKEMMode_PQMLKEMModeUnspecified, want: false},
+		{mode: mgmProto.PQMLKEMMode_PQMLKEMModePermissive, want: true},
+		{mode: mgmProto.PQMLKEMMode_PQMLKEMModeStrict, want: true},
+		{mode: mgmProto.PQMLKEMMode(42), want: true},
+	}
+	for _, tt := range tests {
+		got := remoteRunsMLKEM(&mgmProto.RemotePeerConfig{PqMlkemMode: tt.mode})
+		assert.Equal(t, tt.want, got, "remote mode %v", tt.mode)
+	}
+}

@@ -1018,6 +1018,11 @@ func (e *Engine) modifyPeers(peersUpdate []*mgmProto.RemotePeerConfig) error {
 			continue
 		}
 
+		if e.pqkemManager != nil && currentPeer.PQRemoteRunsMLKEM() != remoteRunsMLKEM(p) {
+			modified = append(modified, p)
+			continue
+		}
+
 		allowedIPs, ok := e.peerStore.AllowedIPs(peerPubKey)
 		if !ok {
 			continue
@@ -2145,7 +2150,7 @@ func (e *Engine) addNewPeer(peerConfig *mgmProto.RemotePeerConfig) error {
 		return fmt.Errorf("peer %s has no usable AllowedIPs", peerKey)
 	}
 
-	conn, err := e.createPeerConn(peerKey, peerIPs, peerConfig.AgentVersion)
+	conn, err := e.createPeerConn(peerKey, peerIPs, peerConfig.AgentVersion, remoteRunsMLKEM(peerConfig))
 	if err != nil {
 		return fmt.Errorf("create peer connection: %w", err)
 	}
@@ -2165,7 +2170,13 @@ func (e *Engine) addNewPeer(peerConfig *mgmProto.RemotePeerConfig) error {
 	return nil
 }
 
-func (e *Engine) createPeerConn(pubKey string, allowedIPs []netip.Prefix, agentVersion string) (*peer.Conn, error) {
+// remoteRunsMLKEM reports whether Management says the remote peer runs ML-KEM. Any
+// value other than unspecified counts, including one this client does not know.
+func remoteRunsMLKEM(peerConfig *mgmProto.RemotePeerConfig) bool {
+	return peerConfig.GetPqMlkemMode() != mgmProto.PQMLKEMMode_PQMLKEMModeUnspecified
+}
+
+func (e *Engine) createPeerConn(pubKey string, allowedIPs []netip.Prefix, agentVersion string, remoteRunsPQ bool) (*peer.Conn, error) {
 	log.Debugf("creating peer connection %s", pubKey)
 
 	wgConfig := peer.WgConfig{
@@ -2195,8 +2206,17 @@ func (e *Engine) createPeerConn(pubKey string, allowedIPs []netip.Prefix, agentV
 		ForceRelay: e.config.ForceRelay,
 	}
 	if e.pqkemManager != nil {
-		config.PQ = pqHandshaker{mgr: e.pqkemManager, reapplier: e.pqPSKReapplier, status: e.statusRecorder, applied: e.pqPSKReapplier.applied}
-		config.PQStrict = e.pqMode.Strict()
+		config.PQ = pqHandshaker{
+			mgr:             e.pqkemManager,
+			reapplier:       e.pqPSKReapplier,
+			status:          e.statusRecorder,
+			applied:         e.pqPSKReapplier.applied,
+			remoteRunsMLKEM: remoteRunsPQ,
+		}
+		// A remote Management says runs ML-KEM gets no classical key until the PQ PSK
+		// exists, as in strict mode, so a Signal relay cannot hold the pair classical.
+		config.PQStrict = e.pqMode.Strict() || remoteRunsPQ
+		config.PQRemoteRunsMLKEM = remoteRunsPQ
 	}
 
 	serviceDependencies := peer.ServiceDependencies{

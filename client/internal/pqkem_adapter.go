@@ -180,6 +180,9 @@ type pqHandshaker struct {
 	status pqStatusMarker
 	// applied tells when the peer's latest PQ PSK was programmed. Nil disables the mark.
 	applied *appliedGenerations
+	// remoteRunsMLKEM is set when Management reports the remote runs ML-KEM. A Signal
+	// message without KEM material then never marks it non-capable.
+	remoteRunsMLKEM bool
 }
 
 // announcedPort is the PQ data-path port to advertise to peers. It is sent even on
@@ -192,6 +195,12 @@ func (p pqHandshaker) announcedPort() uint16 {
 // markNonCapable records that the peer sent no KEM where one was due, and clears its
 // status flag when that drops the PSK we held with it.
 func (p pqHandshaker) markNonCapable(remoteKey string) {
+	if p.remoteRunsMLKEM {
+		// Signal can drop or replay the KEM material, Management cannot. Keep the PSK and
+		// the offers going: the exchange fails and retries instead of downgrading.
+		log.Debugf("pqkem: peer %s sent no KEM, but Management reports it runs ML-KEM; not downgrading", remoteKey)
+		return
+	}
 	if !p.mgr.MarkNonCapable(pqkem.RemoteID(remoteKey)) {
 		return
 	}

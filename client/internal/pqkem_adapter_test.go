@@ -442,3 +442,49 @@ func TestPQCallbackHandler_RekeyFailedLeavesSeverityToConn(t *testing.T) {
 		assert.Greater(t, e.Level, log.WarnLevel, "unexpected %s: %s", e.Level, e.Message)
 	}
 }
+
+// TestPQHandshaker_GateKeepsPSKOnKEMlessOffer: Management reports the initiator runs
+// ML-KEM, so a KEM-less offer with no PQ port (a Signal replay of an old message, NTB-01-002)
+// cannot prove a downgrade. The responder keeps its PSK and keeps the peer capable.
+func TestPQHandshaker_GateKeepsPSKOnKEMlessOffer(t *testing.T) {
+	hI, hR := newPQHandshakerPair(t)
+	pqSignalBootstrap(t, hI, hR)
+	hR.remoteRunsMLKEM = true
+
+	hR.AnswerPayload(pqInitiatorKey, nil, 0)
+
+	_, ok := hR.PSK(pqInitiatorKey)
+	assert.True(t, ok, "a remote Management says runs ML-KEM must not be downgraded by a KEM-less offer")
+}
+
+// TestPQHandshaker_GateKeepsPSKOnKEMlessAnswer: the initiator side of the same gate. The
+// KEM-less answer to our offer fails that exchange, but the PSK stays and the peer is still
+// offered the KEM.
+func TestPQHandshaker_GateKeepsPSKOnKEMlessAnswer(t *testing.T) {
+	hI, hR := newPQHandshakerPair(t)
+	pqSignalBootstrap(t, hI, hR)
+	hI.remoteRunsMLKEM = true
+
+	offer, _ := hI.OfferPayload(pqTestPeerKey)
+	require.NotEmpty(t, offer, "precondition: a KEM offer is in flight")
+	hI.OnAnswer(pqTestPeerKey, nil, 0)
+
+	_, ok := hI.PSK(pqTestPeerKey)
+	assert.True(t, ok, "a KEM-less answer must not drop the PSK of a remote that runs ML-KEM")
+	next, _ := hI.OfferPayload(pqTestPeerKey)
+	assert.NotEmpty(t, next, "the next signalling round must still offer the KEM")
+}
+
+// TestPQHandshaker_GateNeverMarksBeforeFirstPSK: without a PSK yet, a KEM-less answer would
+// normally mark the remote non-capable and stop offering. Under the gate the offers go on.
+func TestPQHandshaker_GateNeverMarksBeforeFirstPSK(t *testing.T) {
+	hI, _ := newPQHandshakerPair(t)
+	hI.remoteRunsMLKEM = true
+
+	offer, _ := hI.OfferPayload(pqTestPeerKey)
+	require.NotEmpty(t, offer, "precondition: a KEM offer is in flight")
+	hI.OnAnswer(pqTestPeerKey, nil, 0)
+
+	next, _ := hI.OfferPayload(pqTestPeerKey)
+	assert.NotEmpty(t, next, "a remote Management says runs ML-KEM is never marked non-capable, so the KEM is still offered")
+}

@@ -141,6 +141,10 @@ type ConnConfig struct {
 	// PQStrict fails closed: block peer traffic until the ML-KEM PSK is established,
 	// instead of letting the tunnel come up classically and upgrading to PQ later.
 	PQStrict bool
+	// PQRemoteRunsMLKEM is set when Management reports that the remote peer runs ML-KEM.
+	// A Signal message cannot then prove the peer stopped running it, and no classical
+	// key is installed until the PQ PSK exists.
+	PQRemoteRunsMLKEM bool
 
 	// ICEConfig ICE protocol configuration
 	ICEConfig icemaker.Config
@@ -1261,6 +1265,11 @@ func (conn *Conn) AllowedIP() netip.Addr {
 
 func (conn *Conn) AgentVersionString() string {
 	return conn.config.AgentVersion
+}
+
+// PQRemoteRunsMLKEM reports whether the conn was created knowing the remote runs ML-KEM.
+func (conn *Conn) PQRemoteRunsMLKEM() bool {
+	return conn.config.PQRemoteRunsMLKEM
 }
 
 // pqPSK returns the post-quantum PSK derived for this peer, if the ML-KEM exchange has
