@@ -114,7 +114,7 @@ type PQHandshaker interface {
 	// next chained PSK rotation pushed over the data path. sinceActivity is how long
 	// ago the peer last exchanged real user data, so the rotation can be skipped for
 	// idle tunnels.
-	OnDataPathRekeyed(remoteKey string, sinceActivity time.Duration)
+	OnDataPathRekeyed(remoteKey string, sinceActivity time.Duration, handshake time.Time)
 	// OnDataPathDown signals the peer's tunnel went down.
 	OnDataPathDown(remoteKey string)
 }
@@ -1193,7 +1193,7 @@ func (conn *Conn) onWGHandshakeSuccess(when time.Time) {
 // onWGCheckSuccess is called for every watcher check that observed a fresh
 // handshake, including handshakes of connections that were already up when
 // the watcher started.
-func (conn *Conn) onWGCheckSuccess() {
+func (conn *Conn) onWGCheckSuccess(handshake time.Time) {
 	conn.mu.Lock()
 	conn.wgTimeouts = 0
 	conn.mu.Unlock()
@@ -1203,7 +1203,7 @@ func (conn *Conn) onWGCheckSuccess() {
 	// manager can skip rotation on idle tunnels — rotating then would push data-path
 	// traffic that keeps the lazy connection artificially active.
 	if conn.config.PQ != nil {
-		conn.config.PQ.OnDataPathRekeyed(conn.config.Key, conn.dataActivityAge())
+		conn.config.PQ.OnDataPathRekeyed(conn.config.Key, conn.dataActivityAge(), handshake)
 	}
 }
 

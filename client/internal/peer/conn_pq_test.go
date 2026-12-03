@@ -31,7 +31,7 @@ func (f fakePQ) OnAnswer(string, []byte, uint16)                       {}
 func (f fakePQ) PSK(string) (wgtypes.Key, bool)                        { return f.psk, f.ok }
 func (f fakePQ) ReapplyPSK(string, *wgtypes.Key)                       {}
 func (f fakePQ) SetRemoteAddr(string, netip.AddrPort)                  {}
-func (f fakePQ) OnDataPathRekeyed(string, time.Duration)               {}
+func (f fakePQ) OnDataPathRekeyed(string, time.Duration, time.Time)    {}
 func (f fakePQ) OnDataPathDown(string)                                 {}
 
 // TestConn_presharedKey_PQ covers the post-quantum branch of presharedKey across the

@@ -294,7 +294,7 @@ func (p pqHandshaker) SetRemoteAddr(remoteKey string, addr netip.AddrPort) {
 // OnDataPathRekeyed clocks the next chained PSK rotation on a fresh WG handshake.
 // sinceActivity is how long ago the peer last exchanged real user data; the manager
 // skips rotation for idle tunnels.
-func (p pqHandshaker) OnDataPathRekeyed(remoteKey string, sinceActivity time.Duration) {
+func (p pqHandshaker) OnDataPathRekeyed(remoteKey string, sinceActivity time.Duration, _ time.Time) {
 	p.mgr.OnDataPathRekeyed(pqkem.RemoteID(remoteKey), sinceActivity)
 }
 
