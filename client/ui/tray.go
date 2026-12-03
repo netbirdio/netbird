@@ -163,6 +163,8 @@ type Tray struct {
 	// with itself.
 	exitNodesRebuildMu sync.Mutex
 
+	refreshMu sync.Mutex
+
 	// featureMu guards the daemon feature kill switches mirrored on the tray.
 	// Fetched at startup and refreshed on every config_changed event (the
 	// daemon re-applies MDM policy per engine spawn), so featuresDisabled can
