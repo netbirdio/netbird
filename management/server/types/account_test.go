@@ -19,6 +19,7 @@ import (
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
+	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
 func setupTestAccount() *Account {
@@ -1134,4 +1135,23 @@ func TestForcesRoutingPeerDNSResolution(t *testing.T) {
 		assert.False(t, forced(account, "router-peer"),
 			"a domain target pointing at a non-domain resource must not force resolution")
 	})
+}
+
+func TestToNetworkMapData_SetsRunningPQMLKEMModes(t *testing.T) {
+	capable := []int32{nbpeer.PeerCapabilityPQMLKEM}
+	account := &Account{
+		Network:  &Network{},
+		Settings: &Settings{PQMLKEMMode: PQMLKEMModePermissive},
+		Peers: map[string]*nbpeer.Peer{
+			"strict":  {ID: "strict", Meta: nbpeer.PeerSystemMeta{Capabilities: capable, Flags: nbpeer.Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true}}},
+			"raised":  {ID: "raised", Meta: nbpeer.PeerSystemMeta{Capabilities: capable}},
+			"classic": {ID: "classic"},
+		},
+	}
+
+	nmd := account.toNetworkMapData(nil, nil, nil, nil, nil)
+
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModeStrict), nmd.Peers["strict"].PQMLKEMMode, "local strict wins over the account mode")
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModePermissive), nmd.Peers["raised"].PQMLKEMMode, "the account mode raises a capable peer")
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModeUnspecified), nmd.Peers["classic"].PQMLKEMMode, "a peer without the capability runs none")
 }

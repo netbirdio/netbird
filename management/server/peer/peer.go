@@ -605,6 +605,23 @@ func (p *Peer) FromAPITemporaryAccessRequest(a *api.PeerTemporaryAccessRequest) 
 	}
 }
 
+// PQMLKEMSetting is what a peer reports about ML-KEM: whether its binary supports it and its local mode.
+type PQMLKEMSetting struct {
+	Capable bool
+	Enabled bool
+	Strict  bool
+}
+
+// PQMLKEMSetting returns the peer's reported ML-KEM capability and local mode, which decide the
+// ML-KEM mode other peers expect it to run.
+func (p *Peer) PQMLKEMSetting() PQMLKEMSetting {
+	return PQMLKEMSetting{
+		Capable: p.HasCapability(PeerCapabilityPQMLKEM),
+		Enabled: p.Meta.Flags.PQMLKEMEnabled,
+		Strict:  p.Meta.Flags.PQMLKEMStrict,
+	}
+}
+
 func (f Flags) isEqual(other Flags) bool {
 	return f.RosenpassEnabled == other.RosenpassEnabled &&
 		f.RosenpassPermissive == other.RosenpassPermissive &&

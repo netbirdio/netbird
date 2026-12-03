@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
@@ -259,5 +260,33 @@ func ProtoPQMLKEMMode(peer *nmdata.Peer, mode PQMLKEMMode) proto.PQMLKEMMode {
 		return proto.PQMLKEMMode_PQMLKEMModePermissive
 	default:
 		return proto.PQMLKEMMode_PQMLKEMModeUnspecified
+	}
+}
+
+// RunningPQMLKEMMode returns the ML-KEM mode peer runs: the stricter of its local setting and the
+// mode the account requires of it. A peer without PeerCapabilityPQMLKEM runs none.
+func RunningPQMLKEMMode(peer *nmdata.Peer, mode PQMLKEMMode) proto.PQMLKEMMode {
+	if !peer.HasCapability(nmdata.PeerCapabilityPQMLKEM) {
+		return proto.PQMLKEMMode_PQMLKEMModeUnspecified
+	}
+	local := proto.PQMLKEMMode_PQMLKEMModeUnspecified
+	switch {
+	case peer.Meta.Flags.PQMLKEMStrict:
+		local = proto.PQMLKEMMode_PQMLKEMModeStrict
+	case peer.Meta.Flags.PQMLKEMEnabled:
+		local = proto.PQMLKEMMode_PQMLKEMModePermissive
+	}
+	return max(local, ProtoPQMLKEMMode(peer, mode))
+}
+
+// SetRunningPQMLKEMModes sets PQMLKEMMode on every peer of data to the mode it runs under the
+// account's mode, so remote peer configs carry it.
+func SetRunningPQMLKEMModes(data *networkmap.NetworkMapData) {
+	var mode PQMLKEMMode
+	if data.AccountSettings != nil {
+		mode = PQMLKEMMode(data.AccountSettings.PQMLKEMMode)
+	}
+	for _, peer := range data.Peers {
+		peer.PQMLKEMMode = int32(RunningPQMLKEMMode(peer, mode))
 	}
 }

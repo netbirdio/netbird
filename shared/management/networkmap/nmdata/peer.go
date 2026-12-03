@@ -34,6 +34,7 @@ type Peer struct {
 	Meta                   PeerSystemMeta
 	ProxyMeta              ProxyMeta
 	Location               PeerLocation
+	PQMLKEMMode            int32
 }
 
 // ProxyMeta is the slim twin of peer.ProxyMeta.
@@ -68,6 +69,8 @@ type PeerSystemMeta struct {
 type Flags struct {
 	ServerSSHAllowed bool
 	DisableIPv6      bool
+	PQMLKEMEnabled   bool
+	PQMLKEMStrict    bool
 }
 
 // NetworkAddress is the slim twin of peer.NetworkAddress.
