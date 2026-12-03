@@ -181,6 +181,10 @@ type EngineConfig struct {
 	// the env var and management feature flag.
 	LazyConnection lazyconn.State
 
+	// PQMLKEMFloor is the minimum ML-KEM mode Management requires of this peer, from the
+	// login PeerConfig. The engine runs the stricter of it and the local mode.
+	PQMLKEMFloor pqkem.Mode
+
 	MTU uint16
 
 	CertStore certproof.Config
@@ -227,7 +231,15 @@ type Engine struct {
 	// rpManager is a Rosenpass manager
 	rpManager *rosenpass.Manager
 
-	// pqkemManager runs the ML-KEM post-quantum PSK exchange (gated by EngineConfig.MLKEMEnabled).
+	// pqMode is the ML-KEM mode the engine is configured to run: the stricter of the local
+	// mode and the Management floor. Set once in Start, before any conn exists.
+	pqMode pqkem.Mode
+	// pqRunning is the ML-KEM mode actually running, reported to Management in the peer
+	// Flags: pqMode, or ModeOff when the exchange could not start. Read by the meta
+	// senders, which can run before the exchange starts.
+	pqRunning atomic.Int32
+
+	// pqkemManager runs the ML-KEM post-quantum PSK exchange (gated by pqMode).
 	// It owns the data-path transport and peer endpoint routing.
 	pqkemManager *pqkem.Manager
 	// pqPSKReapplier restores the latest PQ PSK after a conn configures WireGuard with a
@@ -585,10 +597,10 @@ func waitWithContext(ctx context.Context, wg *sync.WaitGroup) error {
 // startRosenpassManager brings up Rosenpass when it is enabled and ML-KEM (which takes
 // precedence) is not, since the two post-quantum mechanisms are mutually exclusive.
 func (e *Engine) startRosenpassManager(publicKey wgtypes.Key) error {
-	if e.config.RosenpassEnabled && e.config.MLKEMEnabled {
+	if e.config.RosenpassEnabled && e.pqMode.Enabled() {
 		log.Warnf("rosenpass and ML-KEM post-quantum are mutually exclusive; ML-KEM is enabled, so rosenpass is disabled")
 	}
-	if !e.config.RosenpassEnabled || e.config.MLKEMEnabled {
+	if !e.config.RosenpassEnabled || e.pqMode.Enabled() {
 		return nil
 	}
 
@@ -610,17 +622,17 @@ func (e *Engine) startRosenpassManager(publicKey wgtypes.Key) error {
 	return nil
 }
 
-// startPQKEMManager brings up the ML-KEM post-quantum PSK exchange when it is enabled.
-// It binds the dedicated UDP transport on the WG overlay IP, so the interface must
+// startPQKEMManager brings up the ML-KEM post-quantum PSK exchange when pqMode enables
+// it. It binds the dedicated UDP transport on the WG overlay IP, so the interface must
 // already be up. In strict mode a bind failure is fatal (fail closed); in opportunistic
 // mode it is logged and the exchange stays disabled.
 func (e *Engine) startPQKEMManager(publicKey wgtypes.Key) error {
-	if !e.config.MLKEMEnabled {
+	if !e.pqMode.Enabled() {
 		return nil
 	}
 	tr, err := newPQTransport(e.config.WgAddr.IP, e.wgInterface.GetNet())
 	if err != nil {
-		if e.config.MLKEMStrict {
+		if e.pqMode.Strict() {
 			return fmt.Errorf("pqkem: strict mode enabled but transport bind failed: %w", err)
 		}
 		log.Errorf("pqkem: transport bind failed, exchange disabled: %v", err)
@@ -654,8 +666,34 @@ func (e *Engine) startPQKEMManager(publicKey wgtypes.Key) error {
 	if e.firewall != nil {
 		e.allowOverlayUDPPort("ML-KEM", uint16(e.pqkemManager.LocalPort()))
 	}
-	log.Infof("pqkem: enabled (udp port %d on overlay %s)", e.pqkemManager.LocalPort(), e.config.WgAddr.IP)
+	e.pqRunning.Store(int32(e.pqMode))
+	log.Infof("pqkem: enabled in %s mode (udp port %d on overlay %s)", e.pqMode, e.pqkemManager.LocalPort(), e.config.WgAddr.IP)
 	return nil
+}
+
+// pqFloorFromProto converts the Management ML-KEM floor. A value this client does not
+// know is treated as no floor, as the protocol prescribes.
+func pqFloorFromProto(mode mgmProto.PQMLKEMMode) pqkem.Mode {
+	switch mode {
+	case mgmProto.PQMLKEMMode_PQMLKEMModePermissive:
+		return pqkem.ModePermissive
+	case mgmProto.PQMLKEMMode_PQMLKEMModeStrict:
+		return pqkem.ModeStrict
+	default:
+		return pqkem.ModeOff
+	}
+}
+
+// pqModeChanged reports whether a PeerConfig's floor changes the mode the engine runs,
+// localPQMode is the ML-KEM mode the local settings ask for, before the Management floor.
+func (e *Engine) localPQMode() pqkem.Mode {
+	return pqkem.ModeOf(e.config.MLKEMEnabled, e.config.MLKEMStrict)
+}
+
+// which needs a restart: the exchange, its transport and every conn depend on it.
+func (e *Engine) pqModeChanged(conf *mgmProto.PeerConfig) bool {
+	mode := pqkem.EffectiveMode(e.localPQMode(), pqFloorFromProto(conf.GetPqMlkemMode()))
+	return mode != e.pqMode
 }
 
 // Start creates a new WireGuard tunnel interface and listens to events from Signal and Management services
@@ -706,6 +744,9 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 	// start flow manager right after interface creation
 	publicKey := e.config.WgPrivateKey.PublicKey()
 	e.flowManager = netflow.NewManager(e.wgInterface, publicKey[:], e.statusRecorder)
+
+	e.pqMode = pqkem.EffectiveMode(e.localPQMode(), e.config.PQMLKEMFloor)
+	e.statusRecorder.UpdateMLKEM(e.pqMode.Enabled(), e.pqMode.Strict())
 
 	if err := e.startRosenpassManager(publicKey); err != nil {
 		return err
@@ -1439,6 +1480,8 @@ func (e *Engine) applyInfoFlags(info *system.Info) {
 		e.config.DisableSSHAuth,
 		&e.config.RemoteJobsAllowed,
 	)
+	running := pqkem.Mode(e.pqRunning.Load())
+	info.SetPQMLKEM(running.Enabled(), running.Strict())
 }
 
 func (e *Engine) currentSystemInfo(ctx context.Context) *system.Info {
@@ -1493,6 +1536,13 @@ func (e *Engine) updateConfig(conf *mgmProto.PeerConfig) error {
 
 	if !e.config.DisableIPv6 && e.hasIPv6Changed(conf) {
 		log.Infof("peer IPv6 address changed, restarting client")
+		_ = CtxGetState(e.ctx).Wrap(ErrResetConnection)
+		e.clientCancel()
+		return ErrResetConnection
+	}
+
+	if e.pqModeChanged(conf) {
+		log.Infof("ML-KEM mode floor from Management changed the effective mode, restarting client")
 		_ = CtxGetState(e.ctx).Wrap(ErrResetConnection)
 		e.clientCancel()
 		return ErrResetConnection
@@ -2146,7 +2196,7 @@ func (e *Engine) createPeerConn(pubKey string, allowedIPs []netip.Prefix, agentV
 	}
 	if e.pqkemManager != nil {
 		config.PQ = pqHandshaker{mgr: e.pqkemManager, reapplier: e.pqPSKReapplier, status: e.statusRecorder, applied: e.pqPSKReapplier.applied}
-		config.PQStrict = e.config.MLKEMStrict
+		config.PQStrict = e.pqMode.Strict()
 	}
 
 	serviceDependencies := peer.ServiceDependencies{

@@ -1959,7 +1959,8 @@ func (s *Server) buildStatusResponse(ctx context.Context, msg *proto.StatusReque
 
 	s.statusRecorder.UpdateManagementAddress(s.config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(s.config.RosenpassEnabled, s.config.RosenpassPermissive)
-	s.statusRecorder.UpdateMLKEM(s.config.MLKEMInEffect())
+	// The ML-KEM mode is not refreshed here: the running engine sets it with the
+	// Management floor applied, which the local setting alone would hide.
 
 	if msg.GetFullPeerStatus {
 		s.runProbes(ctx, msg.ShouldRunProbes)

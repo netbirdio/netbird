@@ -18,6 +18,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
 	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	"github.com/netbirdio/netbird/client/internal/netflow"
+	"github.com/netbirdio/netbird/client/internal/pqkem"
 	"github.com/netbirdio/netbird/client/internal/routemanager"
 )
 
@@ -74,6 +75,7 @@ func TestEngine_PQKEMStartAllowsItsPort(t *testing.T) {
 		firewall:     fw,
 		routeManager: firewallOnlyRouteManager{&routemanager.MockManager{}},
 		wgInterface:  pqFirewallWGIface{},
+		pqMode:       pqkem.ModePermissive,
 	}
 	// Engine.Start order: firewall first, PQ transport after the interface is up.
 	require.NoError(t, e.initFirewall())
