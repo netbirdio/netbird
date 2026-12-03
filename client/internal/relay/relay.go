@@ -15,6 +15,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/client/internal/stdnet"
+	"github.com/netbirdio/netbird/client/internal/stunutil"
 	nbnet "github.com/netbirdio/netbird/client/net"
 )
 
@@ -217,23 +218,32 @@ func (p *StunTurnProbe) probeSTUN(ctx context.Context, uri *stun.URI) (addr stri
 		}
 	}()
 
-	done := make(chan struct{})
+	type stunResult struct {
+		addr string
+		err  error
+	}
+	done := make(chan stunResult, 1)
+	report := func(res stunResult) {
+		select {
+		case done <- res:
+		default:
+		}
+	}
+
 	if err = client.Start(stun.MustBuild(stun.TransactionID, stun.BindingRequest), func(res stun.Event) {
 		if res.Error != nil {
-			probeErr = fmt.Errorf("request: %w", err)
+			report(stunResult{err: fmt.Errorf("request: %w", res.Error)})
 			return
 		}
 
-		var xorAddr stun.XORMappedAddress
-		if getErr := xorAddr.GetFrom(res.Message); getErr != nil {
-			probeErr = fmt.Errorf("get xor addr: %w", err)
+		xorAddr, getErr := stunutil.ParseXORMappedAddress(res.Message)
+		if getErr != nil {
+			report(stunResult{err: fmt.Errorf("get xor addr: %w", getErr)})
 			return
 		}
 
 		log.Debugf("stun probe received address from %s: %s", uri, xorAddr)
-		addr = xorAddr.String()
-
-		done <- struct{}{}
+		report(stunResult{addr: xorAddr.String()})
 	}); err != nil {
 		probeErr = fmt.Errorf("client: %w", err)
 		return
@@ -243,10 +253,9 @@ func (p *StunTurnProbe) probeSTUN(ctx context.Context, uri *stun.URI) (addr stri
 	case <-ctx.Done():
 		probeErr = fmt.Errorf("stun request: %w", ctx.Err())
 		return
-	case <-done:
+	case res := <-done:
+		return res.addr, res.err
 	}
-
-	return addr, nil
 }
 
 // ProbeTURN tries allocating a session from the given TURN URI

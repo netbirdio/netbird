@@ -39,9 +39,11 @@ type Privilege struct {
 	// change through the platform's own prompt: see SetGuardedSettings.
 	CanElevate bool `json:"canElevate"`
 	// Commands equivalent to the settings the daemon guards, ready to copy.
-	AllowSSHServer string `json:"allowSshServer"`
-	EnableSSHRoot  string `json:"enableSshRoot"`
-	DisableSSHAuth string `json:"disableSshAuth"`
+	AllowSSHServer     string `json:"allowSshServer"`
+	EnableSSHRoot      string `json:"enableSshRoot"`
+	DisableSSHAuth     string `json:"disableSshAuth"`
+	AllowVNCServer     string `json:"allowVncServer"`
+	DisableVNCApproval string `json:"disableVncApproval"`
 }
 
 type ConfigParams struct {
@@ -59,6 +61,8 @@ type Config struct {
 	MTU                           int64  `json:"mtu"`
 	DisableAutoConnect            bool   `json:"disableAutoConnect"`
 	ServerSSHAllowed              bool   `json:"serverSshAllowed"`
+	ServerVNCAllowed              bool   `json:"serverVncAllowed"`
+	DisableVNCApproval            bool   `json:"disableVncApproval"`
 	RosenpassEnabled              bool   `json:"rosenpassEnabled"`
 	RosenpassPermissive           bool   `json:"rosenpassPermissive"`
 	DisableNotifications          bool   `json:"disableNotifications"`
@@ -89,6 +93,8 @@ type SetConfigParams struct {
 	PreSharedKey                  *string `json:"preSharedKey,omitempty"`
 	DisableAutoConnect            *bool   `json:"disableAutoConnect,omitempty"`
 	ServerSSHAllowed              *bool   `json:"serverSshAllowed,omitempty"`
+	ServerVNCAllowed              *bool   `json:"serverVncAllowed,omitempty"`
+	DisableVNCApproval            *bool   `json:"disableVncApproval,omitempty"`
 	RosenpassEnabled              *bool   `json:"rosenpassEnabled,omitempty"`
 	RosenpassPermissive           *bool   `json:"rosenpassPermissive,omitempty"`
 	DisableNotifications          *bool   `json:"disableNotifications,omitempty"`
@@ -117,14 +123,16 @@ type Settings struct {
 	// elevator raises the platform's privilege prompt when a change needs more
 	// rights than this process has.
 	elevator elevator
+	emitter  Emitter
 }
 
-func NewSettings(conn DaemonConn, translator ErrorTranslator, prefs LanguagePreference, daemonAddr string) *Settings {
+func NewSettings(conn DaemonConn, translator ErrorTranslator, prefs LanguagePreference, daemonAddr string, emitter Emitter) *Settings {
 	return &Settings{
 		conn:       conn,
 		classifier: errorClassifier{translator: translator, prefs: prefs},
 		daemonAddr: daemonAddr,
 		elevator:   osElevator{},
+		emitter:    emitter,
 	}
 }
 
@@ -152,6 +160,8 @@ func (s *Settings) GetConfig(ctx context.Context, p ConfigParams) (Config, error
 		MTU:                           resp.GetMtu(),
 		DisableAutoConnect:            resp.GetDisableAutoConnect(),
 		ServerSSHAllowed:              resp.GetServerSSHAllowed(),
+		ServerVNCAllowed:              resp.GetServerVNCAllowed(),
+		DisableVNCApproval:            resp.GetDisableVNCApproval(),
 		RosenpassEnabled:              resp.GetRosenpassEnabled(),
 		RosenpassPermissive:           resp.GetRosenpassPermissive(),
 		DisableNotifications:          resp.GetDisableNotifications(),
@@ -172,6 +182,17 @@ func (s *Settings) GetConfig(ctx context.Context, p ConfigParams) (Config, error
 }
 
 func (s *Settings) SetConfig(ctx context.Context, p SetConfigParams) (SaveOutcome, error) {
+	outcome, err := s.setConfig(ctx, p)
+	if err != nil {
+		return outcome, err
+	}
+	if !outcome.Declined && s.emitter != nil {
+		s.emitter.Emit(EventSettingsSaved)
+	}
+	return outcome, nil
+}
+
+func (s *Settings) setConfig(ctx context.Context, p SetConfigParams) (SaveOutcome, error) {
 	cli, err := s.conn.Client()
 	if err != nil {
 		return SaveOutcome{}, s.classifier.classify(err)
@@ -186,6 +207,8 @@ func (s *Settings) SetConfig(ctx context.Context, p SetConfigParams) (SaveOutcom
 		OptionalPreSharedKey:          p.PreSharedKey,
 		DisableAutoConnect:            p.DisableAutoConnect,
 		ServerSSHAllowed:              p.ServerSSHAllowed,
+		ServerVNCAllowed:              p.ServerVNCAllowed,
+		DisableVNCApproval:            p.DisableVNCApproval,
 		RosenpassEnabled:              p.RosenpassEnabled,
 		RosenpassPermissive:           p.RosenpassPermissive,
 		DisableNotifications:          p.DisableNotifications,
@@ -204,6 +227,11 @@ func (s *Settings) SetConfig(ctx context.Context, p SetConfigParams) (SaveOutcom
 		DisableSSHAuth:                p.DisableSSHAuth,
 		SshJWTCacheTTL:                p.SSHJWTCacheTTL,
 	}
+	stored, err := cli.GetConfig(ctx, &proto.GetConfigRequest{ProfileName: p.ProfileName, Username: p.Username})
+	if err != nil {
+		return SaveOutcome{}, s.classifier.classify(err)
+	}
+	dropMDMManagedFields(req, stored.GetMDMManagedFields())
 	if _, err := cli.SetConfig(ctx, req); err != nil {
 		if privilegeRefused(err) {
 			return s.setConfigElevated(ctx, p, req, err)
@@ -271,11 +299,13 @@ func (s *Settings) guardedChanges(ctx context.Context, p SetConfigParams) (Guard
 	}
 
 	guarded := GuardedSettings{
-		ProfileName:      p.ProfileName,
-		Username:         p.Username,
-		ServerSSHAllowed: changedFlag(p.ServerSSHAllowed, stored.ServerSSHAllowed),
-		EnableSSHRoot:    changedFlag(p.EnableSSHRoot, stored.EnableSSHRoot),
-		DisableSSHAuth:   changedFlag(p.DisableSSHAuth, stored.DisableSSHAuth),
+		ProfileName:        p.ProfileName,
+		Username:           p.Username,
+		ServerSSHAllowed:   changedFlag(p.ServerSSHAllowed, stored.ServerSSHAllowed),
+		EnableSSHRoot:      changedFlag(p.EnableSSHRoot, stored.EnableSSHRoot),
+		DisableSSHAuth:     changedFlag(p.DisableSSHAuth, stored.DisableSSHAuth),
+		ServerVNCAllowed:   changedFlag(p.ServerVNCAllowed, stored.ServerVNCAllowed),
+		DisableVNCApproval: changedFlag(p.DisableVNCApproval, stored.DisableVNCApproval),
 	}
 	// An empty URL leaves the setting alone, which is the daemon's rule too.
 	if p.ManagementURL != "" && p.ManagementURL != stored.ManagementURL {
@@ -287,10 +317,10 @@ func (s *Settings) guardedChanges(ctx context.Context, p SetConfigParams) (Guard
 // Privilege reports whether this UI process could carry out the changes the
 // daemon restricts to root/administrator, whether it can instead ask the
 // operating system for the privileges when the user wants one of them, and the
-// command that performs the ones users hit in the SSH settings. It applies the
-// daemon's own rule to what it can see locally, so the frontend can decide up
-// front how to present those controls instead of letting a save fail. No daemon
-// round-trip, so it also works while the daemon is down.
+// command that performs each of the ones users hit in the SSH and VNC settings.
+// It applies the daemon's own rule to what it can see locally, so the frontend
+// can decide up front how to present those controls instead of letting a save
+// fail. No daemon round-trip, so it also works while the daemon is down.
 //
 // Being root or an elevated administrator is one way. The other is running as the
 // daemon's own user while the daemon is unprivileged, which the daemon accepts
@@ -312,12 +342,14 @@ func (s *Settings) Privilege() Privilege {
 
 func (s *Settings) newPrivilege(privileged bool) Privilege {
 	return Privilege{
-		Privileged:     privileged,
-		ActorKey:       ipcauth.PrivilegedActorKey(),
-		CanElevate:     s.canElevate(),
-		AllowSSHServer: ipcauth.UpCommand("--allow-server-ssh"),
-		EnableSSHRoot:  ipcauth.UpCommand("--enable-ssh-root"),
-		DisableSSHAuth: ipcauth.UpCommand("--disable-ssh-auth"),
+		Privileged:         privileged,
+		ActorKey:           ipcauth.PrivilegedActorKey(),
+		CanElevate:         s.canElevate(),
+		AllowSSHServer:     ipcauth.UpCommand("--allow-server-ssh"),
+		EnableSSHRoot:      ipcauth.UpCommand("--enable-ssh-root"),
+		DisableSSHAuth:     ipcauth.UpCommand("--disable-ssh-auth"),
+		AllowVNCServer:     ipcauth.UpCommand("--allow-server-vnc"),
+		DisableVNCApproval: ipcauth.UpCommand("--disable-vnc-approval"),
 	}
 }
 
@@ -339,14 +371,7 @@ func (s *Settings) GetRestrictions(ctx context.Context) (Restrictions, error) {
 	if err != nil {
 		return Restrictions{}, err
 	}
-	active, err := cli.GetActiveProfile(ctx, &proto.GetActiveProfileRequest{})
-	if err != nil {
-		return Restrictions{}, fmt.Errorf("get active profile: %w", err)
-	}
-	cfgResp, err := cli.GetConfig(ctx, &proto.GetConfigRequest{
-		ProfileName: active.GetId(),
-		Username:    active.GetUsername(),
-	})
+	cfgResp, err := activeProfileConfig(ctx, cli)
 	if err != nil {
 		return Restrictions{}, err
 	}
@@ -366,6 +391,19 @@ func (s *Settings) GetRestrictions(ctx context.Context) (Restrictions, error) {
 	return r, nil
 }
 
+// ClientRoutesDisabled reports whether the active profile's stored config disables client routes.
+func (s *Settings) ClientRoutesDisabled(ctx context.Context) (bool, error) {
+	cli, err := s.conn.Client()
+	if err != nil {
+		return false, err
+	}
+	cfgResp, err := activeProfileConfig(ctx, cli)
+	if err != nil {
+		return false, err
+	}
+	return cfgResp.GetDisableClientRoutes(), nil
+}
+
 // changedFlag returns requested only when it differs from what is stored, so a
 // setting the request merely restates is left out of the elevated run.
 func changedFlag(requested *bool, stored bool) *bool {
@@ -373,6 +411,50 @@ func changedFlag(requested *bool, stored bool) *bool {
 		return nil
 	}
 	return requested
+}
+
+// mdmRequestFields clears, per MDM key, the SetConfigRequest field that key
+// enforces.
+var mdmRequestFields = map[string]func(*proto.SetConfigRequest){
+	mdm.KeyManagementURL:                 func(r *proto.SetConfigRequest) { r.ManagementUrl = "" },
+	mdm.KeyPreSharedKey:                  func(r *proto.SetConfigRequest) { r.OptionalPreSharedKey = nil },
+	mdm.KeyWireguardPort:                 func(r *proto.SetConfigRequest) { r.WireguardPort = nil },
+	mdm.KeyRosenpassEnabled:              func(r *proto.SetConfigRequest) { r.RosenpassEnabled = nil },
+	mdm.KeyRosenpassPermissive:           func(r *proto.SetConfigRequest) { r.RosenpassPermissive = nil },
+	mdm.KeyDisableClientRoutes:           func(r *proto.SetConfigRequest) { r.DisableClientRoutes = nil },
+	mdm.KeyDisableServerRoutes:           func(r *proto.SetConfigRequest) { r.DisableServerRoutes = nil },
+	mdm.KeyAllowServerSSH:                func(r *proto.SetConfigRequest) { r.ServerSSHAllowed = nil },
+	mdm.KeyDisableAutoConnect:            func(r *proto.SetConfigRequest) { r.DisableAutoConnect = nil },
+	mdm.KeyBlockInbound:                  func(r *proto.SetConfigRequest) { r.BlockInbound = nil },
+	mdm.KeyRemoteJobsAllowed:             func(r *proto.SetConfigRequest) { r.RemoteJobsAllowed = nil },
+	mdm.KeyAllowServerVNC:                func(r *proto.SetConfigRequest) { r.ServerVNCAllowed = nil },
+	mdm.KeyDisableVNCApproval:            func(r *proto.SetConfigRequest) { r.DisableVNCApproval = nil },
+	mdm.KeyInterfaceName:                 func(r *proto.SetConfigRequest) { r.InterfaceName = nil },
+	mdm.KeyMTU:                           func(r *proto.SetConfigRequest) { r.Mtu = nil },
+	mdm.KeyDisableDNS:                    func(r *proto.SetConfigRequest) { r.DisableDns = nil },
+	mdm.KeyDisableIPv6:                   func(r *proto.SetConfigRequest) { r.DisableIpv6 = nil },
+	mdm.KeyDisableFirewall:               func(r *proto.SetConfigRequest) { r.DisableFirewall = nil },
+	mdm.KeyBlockLANAccess:                func(r *proto.SetConfigRequest) { r.BlockLanAccess = nil },
+	mdm.KeyDisableNotifications:          func(r *proto.SetConfigRequest) { r.DisableNotifications = nil },
+	mdm.KeyNetworkMonitor:                func(r *proto.SetConfigRequest) { r.NetworkMonitor = nil },
+	mdm.KeyEnableSSHRoot:                 func(r *proto.SetConfigRequest) { r.EnableSSHRoot = nil },
+	mdm.KeyEnableSSHSFTP:                 func(r *proto.SetConfigRequest) { r.EnableSSHSFTP = nil },
+	mdm.KeyEnableSSHLocalPortForwarding:  func(r *proto.SetConfigRequest) { r.EnableSSHLocalPortForwarding = nil },
+	mdm.KeyEnableSSHRemotePortForwarding: func(r *proto.SetConfigRequest) { r.EnableSSHRemotePortForwarding = nil },
+	mdm.KeyDisableSSHAuth:                func(r *proto.SetConfigRequest) { r.DisableSSHAuth = nil },
+	mdm.KeySSHJWTCacheTTL:                func(r *proto.SetConfigRequest) { r.SshJWTCacheTTL = nil },
+	mdm.KeyForceRelay:                    func(r *proto.SetConfigRequest) { r.ForceRelay = nil },
+}
+
+// dropMDMManagedFields leaves the MDM-enforced fields out of a settings save.
+// The form hands them back with the enforced value although the user never
+// touched them, and the daemon would persist them as the user's own choice.
+func dropMDMManagedFields(req *proto.SetConfigRequest, managed []string) {
+	for _, key := range managed {
+		if drop, ok := mdmRequestFields[key]; ok {
+			drop(req)
+		}
+	}
 }
 
 func applyMDMRestrictions(mdm *MDMFields, cfgResp *proto.GetConfigResponse) {
@@ -401,4 +483,19 @@ func applyMDMRestrictions(mdm *MDMFields, cfgResp *proto.GetConfigResponse) {
 		allowed := cfgResp.GetServerSSHAllowed()
 		mdm.AllowServerSSH = &allowed
 	}
+	if _, ok := set["allowServerVNC"]; ok {
+		allowed := cfgResp.GetServerVNCAllowed()
+		mdm.AllowServerVNC = &allowed
+	}
+}
+
+func activeProfileConfig(ctx context.Context, cli proto.DaemonServiceClient) (*proto.GetConfigResponse, error) {
+	active, err := cli.GetActiveProfile(ctx, &proto.GetActiveProfileRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("get active profile: %w", err)
+	}
+	return cli.GetConfig(ctx, &proto.GetConfigRequest{
+		ProfileName: active.GetId(),
+		Username:    active.GetUsername(),
+	})
 }
