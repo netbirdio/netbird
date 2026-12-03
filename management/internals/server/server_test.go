@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"testing"
 
@@ -69,4 +70,45 @@ func TestNetworkMapStore_UsesEngineResolvedByConnection(t *testing.T) {
 
 	require.Empty(t, srv.Config.StoreConfig.Engine, "the engine must come from the environment, not the config")
 	require.NotNil(t, srv.NetworkMapStore(), "an unset configured engine must not disable the network map store")
+}
+
+func TestSetupTLS_RequirePostQuantumWithoutCertificateFails(t *testing.T) {
+	srv := NewServer(&Config{NbConfig: &nbconfig.Config{
+		HttpConfig: &nbconfig.HttpServerConfig{RequirePostQuantumTLS: true},
+	}})
+
+	tlsEnabled, err := srv.setupTLS(context.Background())
+	require.ErrorContains(t, err, "post-quantum TLS is required")
+	require.False(t, tlsEnabled)
+}
+
+func TestSetupTLS_InjectedConfig(t *testing.T) {
+	tests := []struct {
+		name       string
+		require    bool
+		wantCurves []tls.CurveID
+		wantMinVer uint16
+	}{
+		{name: "unchanged by default"},
+		{
+			name:       "restricted to post-quantum when required",
+			require:    true,
+			wantCurves: []tls.CurveID{tls.X25519MLKEM768},
+			wantMinVer: tls.VersionTLS13,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := NewServer(&Config{
+				NbConfig:  &nbconfig.Config{HttpConfig: &nbconfig.HttpServerConfig{RequirePostQuantumTLS: tt.require}},
+				TLSConfig: &tls.Config{},
+			})
+
+			tlsEnabled, err := srv.setupTLS(context.Background())
+			require.NoError(t, err)
+			require.True(t, tlsEnabled)
+			require.Equal(t, tt.wantCurves, srv.tlsConfig.CurvePreferences)
+			require.Equal(t, tt.wantMinVer, srv.tlsConfig.MinVersion)
+		})
+	}
 }

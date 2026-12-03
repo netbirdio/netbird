@@ -44,6 +44,9 @@ server:
       domains: []
       email: ""
       awsRoute53: false
+    # Accept only TLS 1.3 with post-quantum key exchange (X25519MLKEM768).
+    # Clients without it are rejected. Requires certFile/keyFile or letsencrypt. Env: NB_TLS_REQUIRE_POST_QUANTUM
+    requirePostQuantum: false
 
   # Shared secret for relay authentication (required when running local relay, until
   # peerAuth.required replaces it on the flag day).

@@ -144,3 +144,31 @@ func createConfig(config string) (string, error) {
 	}
 	return tmpfile.Name(), nil
 }
+
+func TestApplyPostQuantumTLSEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		wantHttp *nbconfig.HttpServerConfig
+		wantErr  bool
+	}{
+		{name: "unset leaves the config untouched"},
+		{name: "true requires post-quantum TLS", value: "true", wantHttp: &nbconfig.HttpServerConfig{RequirePostQuantumTLS: true}},
+		{name: "false does not create HttpConfig", value: "false"},
+		{name: "invalid value fails", value: "yes-please", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(envRequirePostQuantumTLS, tt.value)
+			cfg := &nbconfig.Config{}
+
+			err := applyPostQuantumTLSEnv(cfg)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantHttp, cfg.HttpConfig)
+		})
+	}
+}

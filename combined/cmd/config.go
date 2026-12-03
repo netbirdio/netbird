@@ -117,6 +117,9 @@ type TLSConfig struct {
 	CertFile    string            `yaml:"certFile"`
 	KeyFile     string            `yaml:"keyFile"`
 	LetsEncrypt LetsEncryptConfig `yaml:"letsencrypt"`
+	// RequirePostQuantum accepts only TLS 1.3 handshakes with the hybrid X25519MLKEM768 key exchange
+	// and refuses to start without a certificate or Let's Encrypt configured.
+	RequirePostQuantum bool `yaml:"requirePostQuantum" env:"NB_TLS_REQUIRE_POST_QUANTUM"`
 }
 
 // LetsEncryptConfig contains Let's Encrypt settings
@@ -757,6 +760,7 @@ func (c *CombinedConfig) ToManagementConfig() (*nbconfig.Config, error) {
 	httpConfig.IdpSignKeyRefreshEnabled = mgmt.Auth.SignKeyRefreshEnabled
 	callbackURL := strings.TrimSuffix(httpConfig.AuthIssuer, "/oauth2")
 	httpConfig.AuthCallbackURL = callbackURL + types.ProxyCallbackEndpointFull
+	httpConfig.RequirePostQuantumTLS = c.Server.TLS.RequirePostQuantum
 
 	return &nbconfig.Config{
 		Stuns:                              stuns,

@@ -374,3 +374,31 @@ func TestPeerAuthHostnamesConfig(t *testing.T) {
 	assert.Equal(t, []string{"netbird.example.com", "relay.example.com"}, cfg.Server.PeerAuth.Hostnames,
 		"server.peerAuth.hostnames must reach the local Relay and Signal")
 }
+
+func TestLoadConfigRequirePostQuantumTLSEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		envValue string
+		envSet   bool
+		want     bool
+	}{
+		{name: "default is off"},
+		{name: "env enables it", envValue: "true", envSet: true, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			unsetSecretEnvs(t)
+			t.Setenv("NB_TLS_REQUIRE_POST_QUANTUM", tt.envValue)
+			if !tt.envSet {
+				require.NoError(t, os.Unsetenv("NB_TLS_REQUIRE_POST_QUANTUM"))
+			}
+
+			cfg, err := LoadConfig(writeSecretEnvConfig(t, "relay-secret", ""))
+			require.NoError(t, err)
+			mgmt, err := cfg.ToManagementConfig()
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, mgmt.HttpConfig.RequirePostQuantumTLS, "server.tls.requirePostQuantum must reach the Management config")
+		})
+	}
+}

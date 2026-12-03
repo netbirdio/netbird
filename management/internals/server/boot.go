@@ -305,19 +305,23 @@ func (s *BaseServer) GRPCServer() *grpc.Server {
 		// run after the built-in chain (ChainUnaryInterceptor is additive).
 		gRPCOpts = appendExtensionInterceptors(gRPCOpts, s.grpcExtensions)
 
-		if s.Config.HttpConfig.LetsEncryptDomain != "" {
+		switch {
+		case s.tlsConfig != nil:
+			transportCredentials := credentials.NewTLS(s.serverTLSConfig(s.tlsConfig))
+			gRPCOpts = append(gRPCOpts, grpc.Creds(transportCredentials))
+		case s.Config.HttpConfig.LetsEncryptDomain != "":
 			certManager, err := encryption.CreateCertManager(s.Config.Datadir, s.Config.HttpConfig.LetsEncryptDomain)
 			if err != nil {
 				log.Fatalf("failed to create certificate service: %v", err)
 			}
-			transportCredentials := credentials.NewTLS(certManager.TLSConfig())
+			transportCredentials := credentials.NewTLS(s.serverTLSConfig(certManager.TLSConfig()))
 			gRPCOpts = append(gRPCOpts, grpc.Creds(transportCredentials))
-		} else if s.Config.HttpConfig.CertFile != "" && s.Config.HttpConfig.CertKey != "" {
+		case s.Config.HttpConfig.CertFile != "" && s.Config.HttpConfig.CertKey != "":
 			tlsConfig, err := loadTLSConfig(s.Config.HttpConfig.CertFile, s.Config.HttpConfig.CertKey)
 			if err != nil {
 				log.Fatalf("cannot load TLS credentials: %v", err)
 			}
-			transportCredentials := credentials.NewTLS(tlsConfig)
+			transportCredentials := credentials.NewTLS(s.serverTLSConfig(tlsConfig))
 			gRPCOpts = append(gRPCOpts, grpc.Creds(transportCredentials))
 		}
 

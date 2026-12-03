@@ -242,9 +242,16 @@ func (s *BaseServer) start(ctx context.Context) (err error) {
 		if s.mgmtPort == 443 {
 			// CertManager, HTTP and gRPC API all on the same port
 			rootHandler = s.certManager.HTTPHandler(rootHandler)
-			s.listener = s.certManager.Listener()
+			if s.requirePostQuantumTLS() {
+				s.listener, err = tls.Listen("tcp", ":443", s.serverTLSConfig(s.certManager.TLSConfig()))
+				if err != nil {
+					return fmt.Errorf("create TLS listener on port 443: %w", err)
+				}
+			} else {
+				s.listener = s.certManager.Listener()
+			}
 		} else {
-			s.listener, err = tls.Listen("tcp", fmt.Sprintf(":%d", s.mgmtPort), s.certManager.TLSConfig())
+			s.listener, err = tls.Listen("tcp", fmt.Sprintf(":%d", s.mgmtPort), s.serverTLSConfig(s.certManager.TLSConfig()))
 			if err != nil {
 				return fmt.Errorf("failed creating TLS listener on port %d: %v", s.mgmtPort, err)
 			}
@@ -298,6 +305,7 @@ func (s *BaseServer) startDomainCleanup(ctx context.Context) {
 func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 	switch {
 	case s.tlsConfig != nil:
+		s.tlsConfig = s.serverTLSConfig(s.tlsConfig)
 		return true, nil
 	case s.Config.HttpConfig.LetsEncryptDomain != "":
 		certManager, err := encryption.CreateCertManager(s.Config.Datadir, s.Config.HttpConfig.LetsEncryptDomain)
@@ -312,11 +320,25 @@ func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 			log.WithContext(ctx).Errorf("cannot load TLS credentials: %v", err)
 			return false, err
 		}
-		s.tlsConfig = tlsConfig
+		s.tlsConfig = s.serverTLSConfig(tlsConfig)
 		return true, nil
+	case s.requirePostQuantumTLS():
+		return false, errors.New("post-quantum TLS is required, but no certificate is configured: management must terminate TLS itself")
 	default:
 		return false, nil
 	}
+}
+
+func (s *BaseServer) requirePostQuantumTLS() bool {
+	return s.Config.HttpConfig != nil && s.Config.HttpConfig.RequirePostQuantumTLS
+}
+
+// serverTLSConfig returns cfg restricted to post-quantum key exchange when the configuration requires it.
+func (s *BaseServer) serverTLSConfig(cfg *tls.Config) *tls.Config {
+	if !s.requirePostQuantumTLS() {
+		return cfg
+	}
+	return encryption.RequirePostQuantum(cfg)
 }
 
 // releasePeerLiveness retires the liveness instance after a failed start, so its peers do

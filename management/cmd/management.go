@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -180,6 +181,10 @@ func LoadMgmtConfig(ctx context.Context, mgmtConfigPath string) (*nbconfig.Confi
 
 	ApplyCommandLineOverrides(loadedConfig)
 
+	if err := applyPostQuantumTLSEnv(loadedConfig); err != nil {
+		return nil, err
+	}
+
 	err := grpc.ValidateSyncMessageVersion(loadedConfig.HighestSupportedSyncMessageVersion)
 	if err != nil {
 		return nil, err
@@ -224,6 +229,26 @@ func ApplyCommandLineOverrides(cfg *nbconfig.Config) {
 		httpConfig.CertFile = certFile
 		httpConfig.CertKey = certKey
 	}
+}
+
+// envRequirePostQuantumTLS names the environment variable that overrides HttpConfig.RequirePostQuantumTLS.
+const envRequirePostQuantumTLS = "NB_TLS_REQUIRE_POST_QUANTUM"
+
+// applyPostQuantumTLSEnv overrides HttpConfig.RequirePostQuantumTLS when envRequirePostQuantumTLS is set.
+func applyPostQuantumTLSEnv(cfg *nbconfig.Config) error {
+	value := os.Getenv(envRequirePostQuantumTLS)
+	if value == "" {
+		return nil
+	}
+	required, err := strconv.ParseBool(value)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", envRequirePostQuantumTLS, err)
+	}
+	if !required && cfg.HttpConfig == nil {
+		return nil
+	}
+	ensureHttpConfig(cfg).RequirePostQuantumTLS = required
+	return nil
 }
 
 // ensureHttpConfig creates the HttpConfig section only when a flag writes to

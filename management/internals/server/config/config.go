@@ -138,6 +138,9 @@ type HttpServerConfig struct {
 	ExtraAuthAudience string
 	// AuthCallbackDomain contains the callback domain
 	AuthCallbackURL string
+	// RequirePostQuantumTLS restricts the management TLS listeners to TLS 1.3 with the hybrid
+	// X25519MLKEM768 key exchange and refuses to start when management does not terminate TLS itself.
+	RequirePostQuantumTLS bool
 }
 
 // Host represents a Netbird host (e.g. STUN, TURN, Signal)
