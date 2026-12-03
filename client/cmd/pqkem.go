@@ -14,8 +14,8 @@ var (
 
 func init() {
 	upCmd.PersistentFlags().BoolVar(&pqMLKEMEnabled, enablePQMLKEMFlag, false,
-		"[Experimental] Enable the ML-KEM post-quantum key exchange. Peers that support it derive the WireGuard preshared key from an X25519MLKEM768 exchange; "+
-			"others connect classically unless strict mode is on. Takes precedence over Rosenpass.\n"+
+		"[Experimental] Enable the ML-KEM post-quantum key exchange. Peers that support it derive the WireGuard preshared key from a hybrid X25519 + ML-KEM-1024 exchange; "+
+			"others connect classically unless strict mode is on. Turns Rosenpass off.\n"+
 			"NB_ENABLE_PQ_MLKEM in the daemon environment overrides the saved value.")
 	upCmd.PersistentFlags().BoolVar(&pqMLKEMStrict, pqMLKEMStrictFlag, false,
 		"[Experimental] Block traffic to a peer until the ML-KEM key is established, so no peer is reached without post-quantum protection. "+

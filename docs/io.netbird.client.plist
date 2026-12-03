@@ -92,11 +92,12 @@
     -->
 
     <!-- ===== ML-KEM post-quantum key exchange (experimental) =====
-         mlkemEnabled : true derives the WireGuard preshared key from an
-                        X25519MLKEM768 exchange with peers that support it
-                        and turns Rosenpass off, false turns ML-KEM off;
-                        wins over NB_ENABLE_PQ_MLKEM in the daemon
-                        environment.
+         mlkemEnabled : true derives the WireGuard preshared key from a
+                        hybrid X25519 + ML-KEM-1024 exchange with peers
+                        that support it and turns Rosenpass off, false
+                        turns ML-KEM off unless Management requires it
+                        for the account; wins over NB_ENABLE_PQ_MLKEM in
+                        the daemon environment.
          mlkemStrict  : true blocks traffic to a peer until the ML-KEM key
                         is established, false lets the tunnel come up
                         classically first; applies only while ML-KEM is

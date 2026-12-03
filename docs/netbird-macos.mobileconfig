@@ -141,7 +141,9 @@
                                 <!-- ===== ML-KEM post-quantum key exchange (experimental) =====
                                      mlkemEnabled : true runs the ML-KEM exchange with peers that
                                                     support it and turns Rosenpass off, false
-                                                    turns ML-KEM off; wins over NB_ENABLE_PQ_MLKEM.
+                                                    turns ML-KEM off unless Management requires
+                                                    it for the account; wins over
+                                                    NB_ENABLE_PQ_MLKEM.
                                      mlkemStrict  : true blocks traffic to a peer until the ML-KEM
                                                     key is established, false lets the tunnel come
                                                     up classically first; applies only while
