@@ -19,7 +19,7 @@ func (s *SqlStore) getGroupPeers(ctx context.Context, groupIDs []string) ([]type
 		return nil, nil
 	}
 	const query = `SELECT account_id, group_id, peer_id FROM group_peers WHERE group_id = ANY($1)`
-	rows, err := s.pool.Query(ctx, query, groupIDs)
+	rows, err := s.pgxPool().Query(ctx, query, groupIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +188,11 @@ func (s *SqlStore) GetPeersByGroupIDs(ctx context.Context, accountID string, gro
 	result := s.db.Where("account_id = ? AND id IN (?)", accountID, peerIDsSubquery).Find(&peers)
 	if result.Error != nil {
 		log.WithContext(ctx).Errorf("failed to get peers by group IDs: %s", result.Error)
+		return nil, status.Errorf(status.Internal, "failed to get peers by group IDs")
+	}
+
+	if err := s.attachPeerConnections(ctx, peers...); err != nil {
+		log.WithContext(ctx).Errorf("failed to get peers by group IDs: %s", err)
 		return nil, status.Errorf(status.Internal, "failed to get peers by group IDs")
 	}
 

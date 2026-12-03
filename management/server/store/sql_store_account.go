@@ -18,6 +18,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	nbdns "github.com/netbirdio/netbird/dns"
+	agentNetworkTypes "github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/route"
@@ -51,7 +52,7 @@ func (s *SqlStore) SaveAccount(ctx context.Context, account *types.Account) erro
 		group.StoreGroupPeers()
 	}
 
-	err := s.transaction(func(tx *gorm.DB) error {
+	err := s.transaction(ctx, func(tx *gorm.DB) error {
 		result := tx.Select(clause.Associations).Delete(account.Policies, "account_id = ?", account.Id)
 		if result.Error != nil {
 			return result.Error
@@ -74,7 +75,18 @@ func (s *SqlStore) SaveAccount(ctx context.Context, account *types.Account) erro
 		if result.Error != nil {
 			return result.Error
 		}
-		return nil
+
+		err := tx.Where("account_id = ? AND NOT EXISTS (SELECT 1 FROM peers WHERE peers.id = peer_connections.peer_id AND peers.account_id = peer_connections.account_id)", account.Id).
+			Delete(&nbpeer.Connection{}).Error
+		if err != nil {
+			return fmt.Errorf("delete orphaned peer connections: %w", err)
+		}
+
+		peers := make([]*nbpeer.Peer, 0, len(account.PeersG))
+		for i := range account.PeersG {
+			peers = append(peers, &account.PeersG[i])
+		}
+		return createPeerConnections(tx, peers...)
 	})
 
 	took := time.Since(start)
@@ -146,7 +158,7 @@ func (s *SqlStore) checkAccountDomainBeforeSave(ctx context.Context, accountID, 
 func (s *SqlStore) DeleteAccount(ctx context.Context, account *types.Account) error {
 	start := time.Now()
 
-	err := s.transaction(func(tx *gorm.DB) error {
+	err := s.transaction(ctx, func(tx *gorm.DB) error {
 		result := tx.Select(clause.Associations).Delete(account.Policies, "account_id = ?", account.Id)
 		if result.Error != nil {
 			return result.Error
@@ -158,6 +170,15 @@ func (s *SqlStore) DeleteAccount(ctx context.Context, account *types.Account) er
 		}
 
 		result = tx.Select(clause.Associations).Delete(account.Services, "account_id = ?", account.Id)
+		if result.Error != nil {
+			return result.Error
+		}
+
+		if err := deleteAgentNetworkAccountConfig(tx, account.Id); err != nil {
+			return err
+		}
+
+		result = tx.Delete(&nbpeer.Connection{}, "account_id = ?", account.Id)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -177,6 +198,29 @@ func (s *SqlStore) DeleteAccount(ctx context.Context, account *types.Account) er
 	log.WithContext(ctx).Tracef("took %d ms to delete an account to the store", took.Milliseconds())
 
 	return err
+}
+
+// deleteAgentNetworkAccountConfig removes the account's agent network configuration. These
+// tables are not account associations, so deleting the account does not reach them. The
+// settings row holds the account's globally unique gateway domain and the provider rows
+// hold its upstream API keys. Tables that grow with traffic are left out: consumption
+// counters and access logs are swept in the background, and usage records are kept.
+func deleteAgentNetworkAccountConfig(tx *gorm.DB, accountID string) error {
+	// Dependents first: policies point at providers and guardrails, and settings
+	// go last, as DeleteSettings refuses while providers exist.
+	models := []any{
+		&agentNetworkTypes.Policy{},
+		&agentNetworkTypes.Provider{},
+		&agentNetworkTypes.Guardrail{},
+		&agentNetworkTypes.AccountBudgetRule{},
+		&agentNetworkTypes.Settings{},
+	}
+	for _, model := range models {
+		if err := tx.Delete(model, "account_id = ?", accountID).Error; err != nil {
+			return fmt.Errorf("delete %T rows: %w", model, err)
+		}
+	}
+	return nil
 }
 
 func (s *SqlStore) UpdateAccountDomainAttributes(ctx context.Context, accountID string, domain string, category string, isPrimaryDomain bool) error {
@@ -281,7 +325,7 @@ func (s *SqlStore) GetAccountMeta(ctx context.Context, lockStrength LockingStren
 }
 
 func (s *SqlStore) GetAccount(ctx context.Context, accountID string) (*types.Account, error) {
-	if s.pool != nil {
+	if s.pgxPool() != nil {
 		return s.getAccountPgx(ctx, accountID)
 	}
 	return s.getAccountGorm(ctx, accountID)
@@ -296,6 +340,29 @@ func (s *SqlStore) getAccountGorm(ctx context.Context, accountID string) (*types
 		}
 	}()
 
+	account, err := s.preloadAccountGorm(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.attachAccountPeerConnections(ctx, accountID, account.PeersG); err != nil {
+		log.WithContext(ctx).Errorf("error when getting peer connections of account %s from the store: %s", accountID, err)
+		return nil, status.NewGetAccountFromStoreError(err)
+	}
+
+	indexSetupKeys(account)
+	indexPeers(account)
+	if err := s.indexUsers(account); err != nil {
+		return nil, err
+	}
+	indexGroups(account)
+	indexRoutes(account)
+	indexNameServerGroups(account)
+	return account, nil
+}
+
+// preloadAccountGorm loads the account with all its associations.
+func (s *SqlStore) preloadAccountGorm(ctx context.Context, accountID string) (*types.Account, error) {
 	var account types.Account
 	result := s.db.Model(&account).
 		Preload("UsersG.PATsG"). // have to be specified as this is nested reference
@@ -321,7 +388,10 @@ func (s *SqlStore) getAccountGorm(ctx context.Context, accountID string) (*types
 		}
 		return nil, status.NewGetAccountFromStoreError(result.Error)
 	}
+	return &account, nil
+}
 
+func indexSetupKeys(account *types.Account) {
 	account.SetupKeys = make(map[string]*types.SetupKey, len(account.SetupKeysG))
 	for _, key := range account.SetupKeysG {
 		if key.UpdatedAt.IsZero() {
@@ -333,12 +403,17 @@ func (s *SqlStore) getAccountGorm(ctx context.Context, accountID string) (*types
 		account.SetupKeys[key.Key] = &key
 	}
 	account.SetupKeysG = nil
+}
 
+func indexPeers(account *types.Account) {
 	account.Peers = make(map[string]*nbpeer.Peer, len(account.PeersG))
 	for _, peer := range account.PeersG {
 		account.Peers[peer.ID] = &peer
 	}
 	account.PeersG = nil
+}
+
+func (s *SqlStore) indexUsers(account *types.Account) error {
 	account.Users = make(map[string]*types.User, len(account.UsersG))
 	for _, user := range account.UsersG {
 		user.PATs = make(map[string]*types.PersonalAccessToken, len(user.PATs))
@@ -350,12 +425,16 @@ func (s *SqlStore) getAccountGorm(ctx context.Context, accountID string) (*types
 			user.AutoGroups = []string{}
 		}
 		if err := user.DecryptSensitiveData(s.fieldEncrypt); err != nil {
-			return nil, fmt.Errorf("decrypt user: %w", err)
+			return fmt.Errorf("decrypt user: %w", err)
 		}
 		account.Users[user.Id] = &user
 		user.PATsG = nil
 	}
 	account.UsersG = nil
+	return nil
+}
+
+func indexGroups(account *types.Account) {
 	account.Groups = make(map[string]*types.Group, len(account.GroupsG))
 	for _, group := range account.GroupsG {
 		group.Peers = make([]string, len(group.GroupPeers))
@@ -368,12 +447,17 @@ func (s *SqlStore) getAccountGorm(ctx context.Context, accountID string) (*types
 		account.Groups[group.ID] = group
 	}
 	account.GroupsG = nil
+}
 
+func indexRoutes(account *types.Account) {
 	account.Routes = make(map[route.ID]*route.Route, len(account.RoutesG))
 	for _, route := range account.RoutesG {
 		account.Routes[route.ID] = &route
 	}
 	account.RoutesG = nil
+}
+
+func indexNameServerGroups(account *types.Account) {
 	account.NameServerGroups = make(map[string]*nbdns.NameServerGroup, len(account.NameServerGroupsG))
 	for _, ns := range account.NameServerGroupsG {
 		ns.AccountID = ""
@@ -389,7 +473,6 @@ func (s *SqlStore) getAccountGorm(ctx context.Context, accountID string) (*types
 		account.NameServerGroups[ns.ID] = &ns
 	}
 	account.NameServerGroupsG = nil
-	return &account, nil
 }
 
 func (s *SqlStore) getAccountPgx(ctx context.Context, accountID string) (*types.Account, error) {
@@ -718,6 +801,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 			settings_routing_peer_dns_resolution_enabled, settings_dns_domain, settings_network_range,
 			settings_network_range_v6, settings_ipv6_enabled_groups, settings_lazy_connection_enabled,
 			settings_local_mfa_enabled, settings_metrics_push_enabled, settings_agent_network_only,
+			settings_peer_hostname_collision_rejected,
 			settings_dashboard_features, settings_auto_update_version, settings_auto_update_always,
 			settings_peer_expose_enabled, settings_peer_expose_groups,
 			-- Embedded ExtraSettings
@@ -743,6 +827,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		sLazyConnectionEnabled           sql.NullBool
 		sLocalMFAEnabled                 sql.NullBool
 		sMetricsPushEnabled              sql.NullBool
+		sPeerHostnameCollisionRejected   sql.NullBool
 		sAgentNetworkOnly                sql.NullBool
 		sDashboardFeatures               sql.NullString
 		autoUpdateVersion                sql.NullString
@@ -761,7 +846,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		networkSerial                    sql.NullInt64
 		createdAt                        sql.NullTime
 	)
-	err := s.pool.QueryRow(ctx, accountQuery, accountID).Scan(
+	err := s.pgxPool().QueryRow(ctx, accountQuery, accountID).Scan(
 		&account.Id, &account.CreatedBy, &createdAt, &account.Domain, &account.DomainCategory, &account.IsDomainPrimaryAccount,
 		&networkIdentifier, &networkNet, &networkNetV6, &networkDns, &networkSerial,
 		&dnsSettingsDisabledGroups,
@@ -772,6 +857,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		&sRoutingPeerDNSResolutionEnabled, &sDNSDomain, &sNetworkRange,
 		&sNetworkRangeV6, &sIPv6EnabledGroups, &sLazyConnectionEnabled,
 		&sLocalMFAEnabled, &sMetricsPushEnabled, &sAgentNetworkOnly,
+		&sPeerHostnameCollisionRejected,
 		&sDashboardFeatures, &autoUpdateVersion, &autoUpdateAlways,
 		&peerExposeEnabled, &peerExposeGroups,
 		&sExtraPeerApprovalEnabled, &sExtraUserApprovalRequired,
@@ -841,6 +927,9 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 	}
 	if sMetricsPushEnabled.Valid {
 		account.Settings.MetricsPushEnabled = sMetricsPushEnabled.Bool
+	}
+	if sPeerHostnameCollisionRejected.Valid {
+		account.Settings.PeerHostnameCollisionRejected = sPeerHostnameCollisionRejected.Bool
 	}
 	if sAgentNetworkOnly.Valid {
 		account.Settings.AgentNetworkOnly = sAgentNetworkOnly.Bool
@@ -1050,10 +1139,8 @@ func (s *SqlStore) SaveAccountSettings(ctx context.Context, accountID string, se
 		return status.Errorf(status.Internal, "failed to save account settings to store")
 	}
 
-	// MySQL reports RowsAffected=0 for no-op updates where values don't change,
-	// unlike SQLite/Postgres which report matched rows. Skip the check since the
-	// caller (UpdateAccountSettings) already verified the account exists via
-	// GetAccountSettings with LockingStrengthUpdate.
+	// No RowsAffected check: the caller (UpdateAccountSettings) already verified
+	// the account exists via GetAccountSettings with LockingStrengthUpdate.
 
 	return nil
 }

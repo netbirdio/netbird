@@ -13,10 +13,10 @@ import (
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.zx2c4.com/wireguard/tun/netstack"
 
 	"github.com/netbirdio/netbird/client/iface/device"
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
+	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	"github.com/netbirdio/netbird/client/internal/dns/test"
 )
 
@@ -128,7 +128,7 @@ func (m *mockNetstackProvider) ToInterface() *net.Interface       { return nil }
 func (m *mockNetstackProvider) IsUserspaceBind() bool             { return false }
 func (m *mockNetstackProvider) GetFilter() device.PacketFilter    { return nil }
 func (m *mockNetstackProvider) GetDevice() *device.FilteredDevice { return nil }
-func (m *mockNetstackProvider) GetNet() *netstack.Net             { return nil }
+func (m *mockNetstackProvider) GetNet() *wgbackend.NetstackNet    { return nil }
 func (m *mockNetstackProvider) GetInterfaceGUIDString() (string, error) {
 	return "", nil
 }
@@ -957,7 +957,15 @@ func TestNonRetryableEDE(t *testing.T) {
 		{name: "ede dnsbogus", msg: msgWithEDE(dns.RcodeServerFailure, dns.ExtendedErrorCodeDNSBogus), wantOK: true, wantCode: dns.ExtendedErrorCodeDNSBogus},
 		{name: "ede signature expired", msg: msgWithEDE(dns.RcodeServerFailure, dns.ExtendedErrorCodeSignatureExpired), wantOK: true, wantCode: dns.ExtendedErrorCodeSignatureExpired},
 		{name: "ede blocked", msg: msgWithEDE(dns.RcodeServerFailure, dns.ExtendedErrorCodeBlocked), wantOK: true, wantCode: dns.ExtendedErrorCodeBlocked},
-		{name: "ede prohibited", msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited), wantOK: true, wantCode: dns.ExtendedErrorCodeProhibited},
+		{name: "ede censored", msg: msgWithEDE(dns.RcodeServerFailure, dns.ExtendedErrorCodeCensored), wantOK: true, wantCode: dns.ExtendedErrorCodeCensored},
+		{name: "ede filtered", msg: msgWithEDE(dns.RcodeServerFailure, dns.ExtendedErrorCodeFiltered), wantOK: true, wantCode: dns.ExtendedErrorCodeFiltered},
+		{name: "ede prohibited retryable", msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited)},
+		{
+			name:     "prohibited with blocked stays final",
+			msg:      msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited, dns.ExtendedErrorCodeBlocked),
+			wantOK:   true,
+			wantCode: dns.ExtendedErrorCodeBlocked,
+		},
 		{name: "ede cached error retryable", msg: msgWithEDE(dns.RcodeServerFailure, dns.ExtendedErrorCodeCachedError)},
 		{name: "ede network error retryable", msg: msgWithEDE(dns.RcodeServerFailure, dns.ExtendedErrorCodeNetworkError)},
 		{name: "ede not ready retryable", msg: msgWithEDE(dns.RcodeServerFailure, dns.ExtendedErrorCodeNotReady)},
@@ -1034,4 +1042,284 @@ func TestUpstreamResolver_NonRetryableEDEShortCircuits(t *testing.T) {
 		_, isOPT := rr.(*dns.OPT)
 		assert.False(t, isOPT, "synthetic OPT must not leak to a non-EDNS0 client")
 	}
+}
+
+// TestUpstreamResolver_ProhibitedFailsOver covers one race of two upstreams
+// where the first answers with an EDE. Prohibited refuses the client, not the
+// name, so the next upstream is asked; a block on the name stays final.
+func TestUpstreamResolver_ProhibitedFailsOver(t *testing.T) {
+	upstreamA := netip.MustParseAddrPort("192.0.2.1:53")
+	upstreamB := netip.MustParseAddrPort("192.0.2.2:53")
+	answerB := "192.0.2.101"
+
+	tests := []struct {
+		name        string
+		responses   map[string]mockUpstreamResponse
+		wantRcode   int
+		wantAnswer  string
+		wantQueried []string
+	}{
+		{
+			name: "prohibited then answer",
+			responses: map[string]mockUpstreamResponse{
+				upstreamA.String(): {msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited)},
+				upstreamB.String(): {msg: buildMockResponse(dns.RcodeSuccess, answerB)},
+			},
+			wantRcode:   dns.RcodeSuccess,
+			wantAnswer:  answerB,
+			wantQueried: []string{upstreamA.String(), upstreamB.String()},
+		},
+		{
+			name: "all prohibited",
+			responses: map[string]mockUpstreamResponse{
+				upstreamA.String(): {msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited)},
+				upstreamB.String(): {msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited)},
+			},
+			wantRcode:   dns.RcodeServerFailure,
+			wantQueried: []string{upstreamA.String(), upstreamB.String()},
+		},
+		{
+			name: "censored stays final",
+			responses: map[string]mockUpstreamResponse{
+				upstreamA.String(): {msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeCensored)},
+				upstreamB.String(): {msg: buildMockResponse(dns.RcodeSuccess, answerB)},
+			},
+			wantRcode:   dns.RcodeRefused,
+			wantQueried: []string{upstreamA.String()},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queried []string
+			tracking := &trackingMockClient{
+				inner: &mockUpstreamResolverPerServer{
+					responses: tc.responses,
+					rtt:       time.Millisecond,
+				},
+				queriedUpstreams: &queried,
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			resolver := &upstreamResolverBase{
+				ctx:             ctx,
+				upstreamClient:  tracking,
+				upstreamTimeout: UpstreamTimeout,
+			}
+			resolver.addRace([]netip.AddrPort{upstreamA, upstreamB})
+
+			var written *dns.Msg
+			w := &test.MockResponseWriter{
+				WriteMsgFunc: func(m *dns.Msg) error {
+					written = m
+					return nil
+				},
+			}
+
+			resolver.ServeDNS(w, new(dns.Msg).SetQuestion("example.com.", dns.TypeA))
+
+			require.NotNil(t, written, "response must be written")
+			assert.Equal(t, dns.RcodeToString[tc.wantRcode], dns.RcodeToString[written.Rcode], "rcode")
+			assert.Equal(t, tc.wantQueried, queried, "queried upstreams")
+			if tc.wantAnswer != "" {
+				require.NotEmpty(t, written.Answer, "answer section")
+				assert.Contains(t, written.Answer[0].String(), tc.wantAnswer, "answer from the second upstream")
+			}
+		})
+	}
+}
+
+// TestUpstreamResolver_ProhibitedLosesRaceAcrossGroups covers two parallel
+// races: a fast Prohibited refusal from one must not win over a slower answer
+// from the other.
+func TestUpstreamResolver_ProhibitedLosesRaceAcrossGroups(t *testing.T) {
+	refusing := netip.MustParseAddrPort("192.0.2.1:53")
+	answering := netip.MustParseAddrPort("192.0.2.2:53")
+	answer := "192.0.2.100"
+
+	mockClient := &mockUpstreamResolverPerServer{
+		responses: map[string]mockUpstreamResponse{
+			refusing.String():  {msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited)},
+			answering.String(): {msg: buildMockResponse(dns.RcodeSuccess, answer), delay: 50 * time.Millisecond},
+		},
+		rtt: time.Millisecond,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	resolver := &upstreamResolverBase{
+		ctx:             ctx,
+		upstreamClient:  mockClient,
+		upstreamTimeout: UpstreamTimeout,
+	}
+	resolver.addRace([]netip.AddrPort{refusing})
+	resolver.addRace([]netip.AddrPort{answering})
+
+	var written *dns.Msg
+	w := &test.MockResponseWriter{
+		WriteMsgFunc: func(m *dns.Msg) error {
+			written = m
+			return nil
+		},
+	}
+
+	resolver.ServeDNS(w, new(dns.Msg).SetQuestion("example.com.", dns.TypeA))
+
+	require.NotNil(t, written, "response must be written")
+	assert.Equal(t, dns.RcodeToString[dns.RcodeSuccess], dns.RcodeToString[written.Rcode], "rcode")
+	require.NotEmpty(t, written.Answer, "answer section")
+	assert.Contains(t, written.Answer[0].String(), answer, "answer from the slower race")
+}
+
+// TestUpstreamResolver_StaggeredRace covers a group of two upstreams on a slow
+// link. The primary keeps waiting after the secondary starts, so a reply that
+// arrives later than the per-upstream share of the budget is still used.
+func TestUpstreamResolver_StaggeredRace(t *testing.T) {
+	primary := netip.MustParseAddrPort("192.0.2.20:53")
+	secondary := netip.MustParseAddrPort("192.0.2.21:53")
+	never := 30 * time.Second
+
+	testCases := []struct {
+		name           string
+		primary        mockUpstreamResponse
+		secondary      mockUpstreamResponse
+		expectedRcode  int
+		expectedAnswer string
+		minElapsed     time.Duration
+		maxElapsed     time.Duration
+		expectFailed   []netip.AddrPort
+		expectNotFail  []netip.AddrPort
+	}{
+		{
+			// RTT above the 2.5s share but inside the 5s budget, as seen on a
+			// cellular link with about 4s RTT through an exit node.
+			name:           "slow primary answers after secondary started",
+			primary:        mockUpstreamResponse{msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.100"), delay: 3500 * time.Millisecond},
+			secondary:      mockUpstreamResponse{msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101"), delay: never},
+			expectedRcode:  dns.RcodeSuccess,
+			expectedAnswer: "192.0.2.100",
+			minElapsed:     3400 * time.Millisecond,
+			maxElapsed:     4500 * time.Millisecond,
+			expectNotFail:  []netip.AddrPort{primary, secondary},
+		},
+		{
+			name:           "silent primary, secondary answers once started",
+			primary:        mockUpstreamResponse{msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.100"), delay: never},
+			secondary:      mockUpstreamResponse{msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101")},
+			expectedRcode:  dns.RcodeSuccess,
+			expectedAnswer: "192.0.2.101",
+			minElapsed:     2400 * time.Millisecond,
+			maxElapsed:     3500 * time.Millisecond,
+			expectNotFail:  []netip.AddrPort{primary, secondary},
+		},
+		{
+			name:           "SERVFAIL from primary starts secondary at once",
+			primary:        mockUpstreamResponse{msg: buildMockResponse(dns.RcodeServerFailure, "")},
+			secondary:      mockUpstreamResponse{msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101")},
+			expectedRcode:  dns.RcodeSuccess,
+			expectedAnswer: "192.0.2.101",
+			maxElapsed:     time.Second,
+		},
+		{
+			name:          "both silent fail within the race budget",
+			primary:       mockUpstreamResponse{delay: never},
+			secondary:     mockUpstreamResponse{delay: never},
+			expectedRcode: dns.RcodeServerFailure,
+			minElapsed:    4900 * time.Millisecond,
+			maxElapsed:    6 * time.Second,
+			expectFailed:  []netip.AddrPort{primary, secondary},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockClient := &mockUpstreamResolverPerServer{
+				responses: map[string]mockUpstreamResponse{
+					primary.String():   tc.primary,
+					secondary.String(): tc.secondary,
+				},
+				rtt: time.Millisecond,
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+
+			resolver := &upstreamResolverBase{
+				ctx:             ctx,
+				upstreamClient:  mockClient,
+				upstreamTimeout: UpstreamTimeout,
+			}
+			resolver.addRace([]netip.AddrPort{primary, secondary})
+
+			var responseMSG *dns.Msg
+			responseWriter := &test.MockResponseWriter{
+				WriteMsgFunc: func(m *dns.Msg) error {
+					responseMSG = m
+					return nil
+				},
+			}
+
+			start := time.Now()
+			resolver.ServeDNS(responseWriter, new(dns.Msg).SetQuestion("example.com.", dns.TypeA))
+			elapsed := time.Since(start)
+
+			require.NotNil(t, responseMSG, "should write a response")
+			assert.Equal(t, tc.expectedRcode, responseMSG.Rcode, "unexpected rcode")
+			if tc.expectedAnswer != "" {
+				require.NotEmpty(t, responseMSG.Answer, "expected answer records")
+				assert.Contains(t, responseMSG.Answer[0].String(), tc.expectedAnswer, "answer from wrong upstream")
+			}
+			assert.GreaterOrEqual(t, elapsed, tc.minElapsed, "answered too early")
+			assert.LessOrEqual(t, elapsed, tc.maxElapsed, "answered too late")
+
+			health := resolver.UpstreamHealth()
+			for _, addr := range tc.expectFailed {
+				assert.NotEmpty(t, health[addr].LastErr, "%s should be marked failed", addr)
+			}
+			for _, addr := range tc.expectNotFail {
+				assert.Empty(t, health[addr].LastErr, "%s should not be marked failed", addr)
+			}
+		})
+	}
+}
+
+// TestUpstreamResolver_StaggeredRaceReportsSilentPrimary checks that a primary
+// still waiting when the secondary wins is reported, so the log keeps the hint
+// that the primary is dead.
+func TestUpstreamResolver_StaggeredRaceReportsSilentPrimary(t *testing.T) {
+	t.Parallel()
+
+	primary := netip.MustParseAddrPort("192.0.2.20:53")
+	secondary := netip.MustParseAddrPort("192.0.2.21:53")
+
+	mockClient := &mockUpstreamResolverPerServer{
+		responses: map[string]mockUpstreamResponse{
+			primary.String():   {msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.100"), delay: 30 * time.Second},
+			secondary.String(): {msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101")},
+		},
+		rtt: time.Millisecond,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	resolver := &upstreamResolverBase{
+		ctx:             ctx,
+		upstreamClient:  mockClient,
+		upstreamTimeout: UpstreamTimeout,
+	}
+
+	req := new(dns.Msg).SetQuestion("example.com.", dns.TypeA)
+	res := resolver.tryRace(ctx, req, upstreamRace{primary, secondary})
+
+	require.NotNil(t, res.msg, "secondary should answer")
+	assert.Equal(t, secondary, res.upstream, "answer from wrong upstream")
+	require.Len(t, res.failures, 1, "only the silent primary should be reported")
+	assert.Equal(t, primary, res.failures[0].upstream, "reported upstream")
+	assert.Contains(t, res.failures[0].reason, "no reply after", "reported reason")
 }

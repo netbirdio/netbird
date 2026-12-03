@@ -28,6 +28,7 @@ type Peer struct {
 	IPv6                   netip.Addr
 	RequiresApproval       bool
 	Connected              bool
+	StatusLoginExpired     bool
 	ExtraDNSLabels         []string
 	Meta                   PeerSystemMeta
 	ProxyMeta              ProxyMeta
@@ -56,6 +57,7 @@ type PeerSystemMeta struct {
 	KernelVersion      string
 	NetworkAddresses   []NetworkAddress
 	Files              []File
+	Certificates       []string
 	Capabilities       []int32
 	Flags              Flags
 	SyncMessageVersion int
