@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,20 +25,31 @@ import (
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
-// stubRelay answers the auth message like a Relay predating v2: it closes the connection on
-// any version above v1. When refuseAll is set it closes on every version, like a Relay that
-// refuses the token itself.
+type stubMode int
+
+const (
+	// stubPreV2 closes the connection on any version above v1, like a Relay older than 0.82.
+	stubPreV2 stubMode = iota
+	// stubRefuseAll closes on every version, like a Relay that refuses the token itself.
+	stubRefuseAll
+	// stubSelectV1 answers any version with v1, like a 0.82 or 0.83 Relay that reads the
+	// envelope but supports only v1.
+	stubSelectV1
+)
+
+// stubRelay answers the auth message the way its mode describes and records the version each
+// handshake advertised.
 type stubRelay struct {
-	url       string
-	refuseAll bool
+	url  string
+	mode stubMode
 
 	mu       sync.Mutex
 	versions []messages.ProtocolVersion
 }
 
-func newStubRelay(t *testing.T, refuseAll bool) *stubRelay {
+func newStubRelay(t *testing.T, mode stubMode) *stubRelay {
 	t.Helper()
-	stub := &stubRelay{refuseAll: refuseAll}
+	stub := &stubRelay{mode: mode}
 	mux := http.NewServeMux()
 	mux.HandleFunc(relay.WebSocketURLPath, stub.serve)
 	srv := httptest.NewServer(mux)
@@ -61,7 +74,10 @@ func (s *stubRelay) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.versions = append(s.versions, version)
 	s.mu.Unlock()
-	if s.refuseAll || version != messages.ProtocolV1 {
+	switch {
+	case s.mode == stubRefuseAll:
+		return
+	case s.mode == stubPreV2 && version != messages.ProtocolV1:
 		return
 	}
 
@@ -104,7 +120,7 @@ func connect(t *testing.T, c *Client) error {
 
 func TestClient_FallsBackToV1AgainstPreV2Relay(t *testing.T) {
 	t.Setenv(EnvRelayTransport, string(TransportModeWS))
-	stub := newStubRelay(t, false)
+	stub := newStubRelay(t, stubPreV2)
 	c := NewClient(stub.url, legacyTokenStore(t), "alice", iface.DefaultMTU)
 
 	require.NoError(t, connect(t, c), "the client must reach a pre-v2 relay through the v1 fallback")
@@ -121,7 +137,7 @@ func TestClient_FallsBackToV1AgainstPreV2Relay(t *testing.T) {
 
 func TestClient_V1MemoryExpires(t *testing.T) {
 	t.Setenv(EnvRelayTransport, string(TransportModeWS))
-	stub := newStubRelay(t, false)
+	stub := newStubRelay(t, stubPreV2)
 	c := NewClient(stub.url, legacyTokenStore(t), "alice", iface.DefaultMTU)
 
 	require.NoError(t, connect(t, c), "the client must reach a pre-v2 relay through the v1 fallback")
@@ -141,7 +157,7 @@ func TestClient_V1MemoryExpires(t *testing.T) {
 
 func TestClient_DoesNotRememberV1WhenRelayRefusesToken(t *testing.T) {
 	t.Setenv(EnvRelayTransport, string(TransportModeWS))
-	stub := newStubRelay(t, true)
+	stub := newStubRelay(t, stubRefuseAll)
 	c := NewClient(stub.url, legacyTokenStore(t), "alice", iface.DefaultMTU)
 
 	assert.Error(t, connect(t, c), "a relay refusing the token must fail the connect")
@@ -155,7 +171,7 @@ func TestClient_DoesNotRememberV1WhenRelayRefusesToken(t *testing.T) {
 
 func TestClient_BoundTokenIsNotRetriedWithV1(t *testing.T) {
 	t.Setenv(EnvRelayTransport, string(TransportModeWS))
-	stub := newStubRelay(t, false)
+	stub := newStubRelay(t, stubPreV2)
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	store := &hmac.TokenStore{}
@@ -166,6 +182,43 @@ func TestClient_BoundTokenIsNotRetriedWithV1(t *testing.T) {
 	assert.Error(t, connect(t, c), "a pre-v2 relay cannot accept a bound token")
 	assert.Equal(t, []messages.ProtocolVersion{messages.ProtocolV2}, stub.takeVersions(),
 		"a bound token must not be retried with v1")
+}
+
+func TestClient_V2EnvelopeAnsweredWithV1IsNotRetried(t *testing.T) {
+	t.Setenv(EnvRelayTransport, string(TransportModeWS))
+	stub := newStubRelay(t, stubSelectV1)
+	c := NewClient(stub.url, legacyTokenStore(t), "alice", iface.DefaultMTU)
+
+	require.NoError(t, connect(t, c), "a relay selecting v1 for the envelope must accept the client")
+	t.Cleanup(func() { _ = c.Close() })
+	assert.Equal(t, []messages.ProtocolVersion{messages.ProtocolV2}, stub.takeVersions(),
+		"a relay answering the v2 envelope must not trigger the v1 retry")
+	assert.Equal(t, messages.ProtocolV1, c.CurrentSession().encoder.Version(), "the session must run on the selected v1")
+	assert.True(t, c.legacyRelayUntil.IsZero(), "a relay that answered must not be remembered as v1-only")
+}
+
+func TestCanRetryWithV1(t *testing.T) {
+	closed := errors.New("connection closed")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for name, tc := range map[string]struct {
+		ctx        context.Context
+		advertised messages.ProtocolVersion
+		bound      bool
+		err        error
+		want       bool
+	}{
+		"legacy token closed on v2": {context.Background(), messages.ProtocolV2, false, closed, true},
+		"read timeout":              {context.Background(), messages.ProtocolV2, false, fmt.Errorf("read: %w", errReadTimeout), false},
+		"context cancelled":         {cancelled, messages.ProtocolV2, false, closed, false},
+		"bound token":               {context.Background(), messages.ProtocolV2, true, closed, false},
+		"already on v1":             {context.Background(), messages.ProtocolV1, false, closed, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, canRetryWithV1(tc.ctx, tc.advertised, tc.bound, tc.err), "retry decision")
+		})
+	}
 }
 
 func TestClient_LegacyTokenSelectsV2OnCurrentRelay(t *testing.T) {
