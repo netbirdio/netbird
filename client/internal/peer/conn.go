@@ -491,7 +491,7 @@ func (conn *Conn) ConnID() id.ConnID {
 // configureConnection starts proxying traffic from/to local Wireguard and sets connection status to StatusConnected
 func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConnInfo ICEConnInfo) {
 	// Read the PQ PSK before conn.mu to keep the lock order conn.mu -> manager.
-	pqPSK, pqOK := conn.pqPSK()
+	pqPSK, _ := conn.pqPSK()
 
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
@@ -510,7 +510,7 @@ func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConn
 	if conn.currentConnPriority > priority {
 		conn.Log.Infof("current connection priority (%s) is higher than the new one (%s), do not upgrade connection", conn.currentConnPriority, priority)
 		conn.statusICE.SetConnected()
-		conn.updateIceState(iceConnInfo, pqOK, time.Now())
+		conn.updateIceState(iceConnInfo, time.Now())
 		return
 	}
 
@@ -571,7 +571,7 @@ func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConn
 	conn.currentConnPriority = priority
 	conn.iceActiveGen++
 	conn.statusICE.SetConnected()
-	conn.updateIceState(iceConnInfo, pqOK, updateTime)
+	conn.updateIceState(iceConnInfo, updateTime)
 	conn.doOnConnected(iceConnInfo.RosenpassPubKey, iceConnInfo.RosenpassAddr, updateTime)
 }
 
@@ -647,7 +647,7 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 
 func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 	// Read the PQ PSK before conn.mu to keep the lock order conn.mu -> manager.
-	pqPSK, pqOK := conn.pqPSK()
+	pqPSK, _ := conn.pqPSK()
 
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
@@ -679,7 +679,7 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 		conn.Log.Debugf("do not switch to relay because current priority is: %s", conn.currentConnPriority.String())
 		conn.setRelayedProxy(wgProxy, rci.relayedConn)
 		conn.statusRelay.SetConnected()
-		conn.updateRelayStatus(rci.relayedConn.RemoteAddr().String(), rci.rosenpassPubKey, pqOK, time.Now())
+		conn.updateRelayStatus(rci.relayedConn.RemoteAddr().String(), rci.rosenpassPubKey, time.Now())
 		conn.moveMarkedToRelayLocked(time.Now())
 		return
 	}
@@ -712,7 +712,7 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 	conn.currentConnPriority = conntype.Relay
 	conn.statusRelay.SetConnected()
 	conn.setRelayedProxy(wgProxy, rci.relayedConn)
-	conn.updateRelayStatus(rci.relayedConn.RemoteAddr().String(), rci.rosenpassPubKey, pqOK, updateTime)
+	conn.updateRelayStatus(rci.relayedConn.RemoteAddr().String(), rci.rosenpassPubKey, updateTime)
 	conn.Log.Infof("start to communicate with peer via relay")
 	conn.doOnConnected(rci.rosenpassPubKey, rci.rosenpassAddr, updateTime)
 }
@@ -958,14 +958,14 @@ func (conn *Conn) escalateWGTimeoutLocked() {
 	conn.onDisconnected(conn.config.WgConfig.RemoteKey)
 }
 
-func (conn *Conn) updateRelayStatus(relayServerAddr string, rosenpassPubKey []byte, pqEstablished bool, updateTime time.Time) {
+func (conn *Conn) updateRelayStatus(relayServerAddr string, rosenpassPubKey []byte, updateTime time.Time) {
 	peerState := State{
 		PubKey:             conn.config.Key,
 		ConnStatusUpdate:   updateTime,
 		ConnStatus:         conn.evalStatus(),
 		Relayed:            conn.isRelayed(),
 		RelayServerAddress: relayServerAddr,
-		RosenpassEnabled:   conn.quantumResistant(rosenpassPubKey, pqEstablished),
+		RosenpassEnabled:   conn.quantumResistant(rosenpassPubKey),
 	}
 
 	err := conn.statusRecorder.UpdatePeerRelayedState(peerState)
@@ -974,7 +974,7 @@ func (conn *Conn) updateRelayStatus(relayServerAddr string, rosenpassPubKey []by
 	}
 }
 
-func (conn *Conn) updateIceState(iceConnInfo ICEConnInfo, pqEstablished bool, updateTime time.Time) {
+func (conn *Conn) updateIceState(iceConnInfo ICEConnInfo, updateTime time.Time) {
 	peerState := State{
 		PubKey:                     conn.config.Key,
 		ConnStatusUpdate:           updateTime,
@@ -984,7 +984,7 @@ func (conn *Conn) updateIceState(iceConnInfo ICEConnInfo, pqEstablished bool, up
 		RemoteIceCandidateType:     iceConnInfo.RemoteIceCandidateType,
 		LocalIceCandidateEndpoint:  iceConnInfo.LocalIceCandidateEndpoint,
 		RemoteIceCandidateEndpoint: iceConnInfo.RemoteIceCandidateEndpoint,
-		RosenpassEnabled:           conn.quantumResistant(iceConnInfo.RosenpassPubKey, pqEstablished),
+		RosenpassEnabled:           conn.quantumResistant(iceConnInfo.RosenpassPubKey),
 	}
 
 	err := conn.statusRecorder.UpdatePeerICEState(peerState)
@@ -1369,17 +1369,16 @@ func isRosenpassEnabled(remoteRosenpassPubKey []byte) bool {
 	return remoteRosenpassPubKey != nil
 }
 
-// quantumResistant reports whether the peer's tunnel is post-quantum protected, for
-// the status "Quantum resistance" field: either Rosenpass (the remote advertised a
-// Rosenpass key) or the ML-KEM exchange (a PQ PSK has been derived for this peer).
-func (conn *Conn) quantumResistant(remoteRosenpassPubKey []byte, pqEstablished bool) bool {
+// quantumResistant reports whether Rosenpass protects the peer's tunnel, for the status
+// "Quantum resistance" field. The ML-KEM side is not decided here: the status records it
+// once a WireGuard handshake completes under the ML-KEM PSK (see pqHandshaker).
+func (conn *Conn) quantumResistant(remoteRosenpassPubKey []byte) bool {
 	// Rosenpass protects the tunnel only when both sides run it: the local peer has a
 	// Rosenpass key AND the remote advertised one. Checking only the remote key would
 	// report a plain (or blocked) tunnel as quantum-resistant when the local side does
 	// not run Rosenpass — e.g. against a peer that merely advertises it in a mixed
 	// deployment. A homogeneous Rosenpass deployment (both sides on) is unaffected.
-	rosenpassActive := conn.config.RosenpassConfig.PubKey != nil && isRosenpassEnabled(remoteRosenpassPubKey)
-	return rosenpassActive || pqEstablished
+	return conn.config.RosenpassConfig.PubKey != nil && isRosenpassEnabled(remoteRosenpassPubKey)
 }
 
 func evalConnStatus(in connStatusInputs) guard.ConnStatus {

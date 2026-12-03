@@ -192,33 +192,28 @@ func TestConn_RecoverPQKeyOverSignalOnlyWhenConnected(t *testing.T) {
 	assert.True(t, warned(hook), "a failed exchange with a connected peer must be warned about")
 }
 
-// TestConn_QuantumResistant covers the status flag: Rosenpass counts only when both sides
-// run it, and an established ML-KEM PSK counts on its own.
+// TestConn_QuantumResistant covers the Rosenpass part of the status flag: it counts only
+// when both sides run it. The ML-KEM part is set from the handshake, not from here.
 func TestConn_QuantumResistant(t *testing.T) {
 	localRP := []byte("local-rosenpass-key")
 	remoteRP := []byte("remote-rosenpass-key")
 
 	cases := []struct {
-		name          string
-		localRP       []byte
-		remoteRP      []byte
-		pqEstablished bool
-		want          bool
+		name     string
+		localRP  []byte
+		remoteRP []byte
+		want     bool
 	}{
-		{"nothing", nil, nil, false, false},
-		{"rosenpass on both sides", localRP, remoteRP, false, true},
-		{"rosenpass only locally", localRP, nil, false, false},
-		{"rosenpass only remotely", nil, remoteRP, false, false},
-		{"ml-kem established", nil, nil, true, true},
-		{"ml-kem established, rosenpass only remotely", nil, remoteRP, true, true},
-		{"ml-kem established, rosenpass on both sides", localRP, remoteRP, true, true},
+		{"nothing", nil, nil, false},
+		{"rosenpass on both sides", localRP, remoteRP, true},
+		{"rosenpass only locally", localRP, nil, false},
+		{"rosenpass only remotely", nil, remoteRP, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			conn := &Conn{config: ConnConfig{RosenpassConfig: RosenpassConfig{PubKey: c.localRP}}}
-			assert.Equal(t, c.want, conn.quantumResistant(c.remoteRP, c.pqEstablished),
-				"local rosenpass %t, remote rosenpass %t, ml-kem %t",
-				c.localRP != nil, c.remoteRP != nil, c.pqEstablished)
+			assert.Equal(t, c.want, conn.quantumResistant(c.remoteRP),
+				"local rosenpass %t, remote rosenpass %t", c.localRP != nil, c.remoteRP != nil)
 		})
 	}
 }

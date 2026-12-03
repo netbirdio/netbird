@@ -13,14 +13,16 @@ import (
 
 // appliedGenerations records the newest PSK generation applied per peer, so an
 // out-of-order OnNewPSKReady (two exchanges deriving concurrently) can't restore an
-// older PSK over a newer one.
+// older PSK over a newer one. It also records when the latest PSK was programmed, so a
+// later WireGuard handshake proves both sides run on it.
 type appliedGenerations struct {
 	mu   sync.Mutex
 	last map[string]uint64
+	at   map[string]time.Time
 }
 
 func newAppliedGenerations() *appliedGenerations {
-	return &appliedGenerations{last: make(map[string]uint64)}
+	return &appliedGenerations{last: make(map[string]uint64), at: make(map[string]time.Time)}
 }
 
 // apply runs set when gen is newer than the last generation applied for the peer, and
@@ -36,7 +38,26 @@ func (a *appliedGenerations) apply(peer string, gen uint64, set func() error) (b
 		return false, nil
 	}
 	a.last[peer] = gen
-	return true, set()
+	if err := set(); err != nil {
+		return true, err
+	}
+	a.at[peer] = time.Now()
+	return true, nil
+}
+
+// programmedBefore reports whether the peer's latest PSK was programmed before t.
+func (a *appliedGenerations) programmedBefore(peer string, t time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	at, ok := a.at[peer]
+	return ok && at.Before(t)
+}
+
+// forget drops the record of the peer's programmed PSK, once that PSK is gone.
+func (a *appliedGenerations) forget(peer string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.at, peer)
 }
 
 // locked runs fn under the apply lock, so it is ordered with every PSK push.
@@ -94,9 +115,6 @@ type pqStatusMarker interface {
 // engine-side implementation of pqkem.CallbackHandler.
 type pqCallbackHandler struct {
 	wg pqPresharedKeySetter
-	// status reflects a newly programmed PSK in the peer's "Quantum resistance" flag.
-	// Nil disables it.
-	status pqStatusMarker
 	// applied drops an out-of-order PSK apply so a stale callback can't overwrite a newer
 	// key. Nil disables the guard.
 	applied *appliedGenerations
@@ -131,13 +149,6 @@ func (h pqCallbackHandler) OnNewPSKReady(remoteID pqkem.RemoteID, gen uint64, ps
 			return nil
 		}
 	}
-	// The status flag is computed when the connection comes up; a PSK landing afterwards
-	// would otherwise leave the peer reported as not quantum resistant.
-	if h.status != nil {
-		if err := h.status.MarkPeerQuantumResistant(string(remoteID)); err != nil {
-			log.Debugf("pqkem: mark peer %s quantum resistant in status: %v", remoteID, err)
-		}
-	}
 	return nil
 }
 
@@ -160,8 +171,11 @@ type pqHandshaker struct {
 	mgr *pqkem.Manager
 	// reapplier restores the latest PSK after a stale WireGuard configure. Nil disables it.
 	reapplier *pqPSKReapplier
-	// status clears the peer's "Quantum resistance" flag when it downgrades. Nil disables it.
+	// status sets the peer's "Quantum resistance" flag once a handshake runs under the PQ
+	// PSK, and clears it when the peer downgrades. Nil disables it.
 	status pqStatusMarker
+	// applied tells when the peer's latest PQ PSK was programmed. Nil disables the mark.
+	applied *appliedGenerations
 }
 
 // announcedPort is the PQ data-path port to advertise to peers. It is sent even on
@@ -174,7 +188,13 @@ func (p pqHandshaker) announcedPort() uint16 {
 // markNonCapable records that the peer sent no KEM where one was due, and clears its
 // status flag when that drops the PSK we held with it.
 func (p pqHandshaker) markNonCapable(remoteKey string) {
-	if !p.mgr.MarkNonCapable(pqkem.RemoteID(remoteKey)) || p.status == nil {
+	if !p.mgr.MarkNonCapable(pqkem.RemoteID(remoteKey)) {
+		return
+	}
+	if p.applied != nil {
+		p.applied.forget(remoteKey)
+	}
+	if p.status == nil {
 		return
 	}
 	if err := p.status.UnmarkPeerQuantumResistant(remoteKey); err != nil {
@@ -294,8 +314,21 @@ func (p pqHandshaker) SetRemoteAddr(remoteKey string, addr netip.AddrPort) {
 // OnDataPathRekeyed clocks the next chained PSK rotation on a fresh WG handshake.
 // sinceActivity is how long ago the peer last exchanged real user data; the manager
 // skips rotation for idle tunnels.
-func (p pqHandshaker) OnDataPathRekeyed(remoteKey string, sinceActivity time.Duration, _ time.Time) {
+func (p pqHandshaker) OnDataPathRekeyed(remoteKey string, sinceActivity time.Duration, handshake time.Time) {
+	p.markIfHandshakeUnderPSK(remoteKey, handshake)
 	p.mgr.OnDataPathRekeyed(pqkem.RemoteID(remoteKey), sinceActivity)
+}
+
+// markIfHandshakeUnderPSK flags the peer quantum resistant when the handshake completed
+// after its PQ PSK was programmed: WireGuard only completes a handshake when both sides
+// hold the same PSK, so the tunnel now runs on the PQ key.
+func (p pqHandshaker) markIfHandshakeUnderPSK(remoteKey string, handshake time.Time) {
+	if p.status == nil || p.applied == nil || !p.applied.programmedBefore(remoteKey, handshake) {
+		return
+	}
+	if err := p.status.MarkPeerQuantumResistant(remoteKey); err != nil {
+		log.Debugf("pqkem: mark peer %s quantum resistant in status: %v", remoteKey, err)
+	}
 }
 
 // OnDataPathDown signals the peer's tunnel went down.

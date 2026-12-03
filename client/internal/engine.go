@@ -624,7 +624,6 @@ func (e *Engine) startPQKEMManager(publicKey wgtypes.Key) error {
 	applied := newAppliedGenerations()
 	cbHandler := pqCallbackHandler{
 		wg:      e.wgInterface,
-		status:  e.statusRecorder,
 		applied: applied,
 		// On a persistent rekey failure, re-bootstrap the KEM over Signal: a fresh
 		// signalling offer starts a new exchange that overwrites the stalled PSK on both
@@ -2141,7 +2140,7 @@ func (e *Engine) createPeerConn(pubKey string, allowedIPs []netip.Prefix, agentV
 		ForceRelay: e.config.ForceRelay,
 	}
 	if e.pqkemManager != nil {
-		config.PQ = pqHandshaker{mgr: e.pqkemManager, reapplier: e.pqPSKReapplier, status: e.statusRecorder}
+		config.PQ = pqHandshaker{mgr: e.pqkemManager, reapplier: e.pqPSKReapplier, status: e.statusRecorder, applied: e.pqPSKReapplier.applied}
 		config.PQStrict = pqkem.Strict()
 	}
 
