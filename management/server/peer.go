@@ -643,12 +643,7 @@ func (am *DefaultAccountManager) deletePeerInTransaction(ctx context.Context, ac
 	return settings, eventsToStore, snap, err
 }
 
-// GetNetworkMap returns Network map for a given peer (omits original peer from the Peers result)
-func (am *DefaultAccountManager) GetNetworkMap(ctx context.Context, peerID string) (*types.NetworkMap, error) {
-	return am.networkMapController.GetNetworkMap(ctx, peerID)
-}
-
-// GetPeerNetwork returns the Network for a given peer
+// GetPeerNetwork returns the Network for a given peer.
 func (am *DefaultAccountManager) GetPeerNetwork(ctx context.Context, peerID string) (*types.Network, error) {
 	account, err := am.Store.GetAccountByPeerID(ctx, peerID)
 	if err != nil {
