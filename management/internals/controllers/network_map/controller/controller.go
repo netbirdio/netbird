@@ -16,9 +16,11 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller/cache"
+	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	"github.com/netbirdio/netbird/management/internals/server/config"
+	"github.com/netbirdio/netbird/management/internals/shared/db"
 	"github.com/netbirdio/netbird/management/internals/shared/grpc"
 	"github.com/netbirdio/netbird/management/internals/shared/requestbuffer"
 	"github.com/netbirdio/netbird/management/server/account"
@@ -65,6 +67,19 @@ type Controller struct {
 
 	nmdataStore  *networkmapdb.NetworkMapDBStoreImpl
 	nmdataBuffer *requestbuffer.Buffer[*networkmap.NetworkMapData]
+
+	exitNodes ExitNodeLister
+}
+
+// ExitNodeLister lists the exit nodes of an account.
+type ExitNodeLister interface {
+	ListByAccount(ctx context.Context, lockStrength db.LockingStrength, accountID string) ([]*exitnodes.ExitNode, error)
+}
+
+// SetExitNodes makes the network maps route internet traffic through the account's exit
+// nodes. The field is read without a lock, so call it before the controller serves requests.
+func (c *Controller) SetExitNodes(lister ExitNodeLister) {
+	c.exitNodes = lister
 }
 
 type bufferUpdate struct {
@@ -154,6 +169,22 @@ func (c *Controller) injectAllProxyPolicies(ctx context.Context, account *types.
 	} else if len(synth) > 0 {
 		account.Services = append(synth, account.Services...)
 	}
+}
+
+// accountExitNodes returns nil when the exit nodes cannot be read, so the network map is
+// still sent, without them.
+func (c *Controller) accountExitNodes(ctx context.Context, accountID string) []*exitnodes.ExitNode {
+	if c.exitNodes == nil {
+		return nil
+	}
+	// The map is sent to every peer even when the request that triggered it was cancelled,
+	// so a cancellation must not drop the exit nodes from it.
+	nodes, err := c.exitNodes.ListByAccount(context.WithoutCancel(ctx), db.LockingStrengthNone, accountID)
+	if err != nil {
+		log.WithContext(ctx).Errorf("failed to get exit nodes for account %s: %v", accountID, err)
+		return nil
+	}
+	return nodes
 }
 
 // proxyServicesFromRepo is the store-path counterpart of
@@ -335,6 +366,7 @@ func (c *Controller) fetchNetworkMapData(ctx context.Context, accountID string) 
 	nmData.Services = c.proxyServicesFromRepo(ctx, accountID)
 	nmData.BuildPrivateServiceCandidates()
 	nmData.InjectProxyPolicies()
+	exitnodes.InjectIntoNetworkMapData(nmData, c.accountExitNodes(ctx, accountID))
 
 	return nmData, nil
 }
@@ -888,6 +920,7 @@ func (c *Controller) GetNetworkMap(ctx context.Context, peerID string) (*types.N
 	peersCustomZone := account.GetPeersCustomZone(ctx, dnsDomain)
 
 	c.injectAllProxyPolicies(ctx, account)
+
 	resourcePolicies := account.GetResourcePoliciesMap()
 	routers := account.GetResourceRoutersMap()
 	groupIDToUserIDs := account.GetActiveGroupUsers()
