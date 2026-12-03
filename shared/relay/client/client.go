@@ -488,10 +488,11 @@ func (c *Client) handShake(ctx context.Context, conn net.Conn, legacyV1 bool) (*
 	buf := make([]byte, messages.MaxHandshakeRespSize)
 	n, err := c.readWithTimeout(ctx, conn, buf)
 	if err != nil {
-		c.log.Errorf("failed to read auth response, protocol version: %d, bound token presented: %t: %s", advertised, bound, err)
 		if canRetryWithV1(ctx, advertised, bound, err) {
+			c.log.Debugf("failed to read auth response to protocol version %d: %s", advertised, err)
 			return nil, 0, fmt.Errorf("%w: %w", errClosedWithoutAuthResponse, err)
 		}
+		c.log.Errorf("failed to read auth response, protocol version: %d, bound token presented: %t: %s", advertised, bound, err)
 		return nil, 0, err
 	}
 
