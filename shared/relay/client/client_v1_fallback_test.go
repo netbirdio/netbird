@@ -119,6 +119,26 @@ func TestClient_FallsBackToV1AgainstPreV2Relay(t *testing.T) {
 		"the client must remember that this relay accepts only v1")
 }
 
+func TestClient_V1MemoryExpires(t *testing.T) {
+	t.Setenv(EnvRelayTransport, string(TransportModeWS))
+	stub := newStubRelay(t, false)
+	c := NewClient(stub.url, legacyTokenStore(t), "alice", iface.DefaultMTU)
+
+	require.NoError(t, connect(t, c), "the client must reach a pre-v2 relay through the v1 fallback")
+	require.Equal(t, []messages.ProtocolVersion{messages.ProtocolV2, messages.ProtocolV1}, stub.takeVersions())
+	require.NoError(t, c.Close())
+
+	// Age the memory past its TTL, as if the relay had been on v1 for longer than legacyRelayTTL.
+	c.connectMu.Lock()
+	c.legacyRelayUntil = time.Now().Add(-time.Second)
+	c.connectMu.Unlock()
+
+	require.NoError(t, connect(t, c), "the reconnect must succeed")
+	t.Cleanup(func() { _ = c.Close() })
+	assert.Equal(t, []messages.ProtocolVersion{messages.ProtocolV2, messages.ProtocolV1}, stub.takeVersions(),
+		"an expired v1 memory must make the client try v2 again")
+}
+
 func TestClient_DoesNotRememberV1WhenRelayRefusesToken(t *testing.T) {
 	t.Setenv(EnvRelayTransport, string(TransportModeWS))
 	stub := newStubRelay(t, true)
@@ -185,5 +205,5 @@ func TestClient_LegacyTokenSelectsV2OnCurrentRelay(t *testing.T) {
 
 	assert.Equal(t, messages.ProtocolV2, c.CurrentSession().encoder.Version(),
 		"a current relay must select v2 for a legacy token")
-	assert.False(t, c.legacyRelay, "a current relay must not be remembered as v1-only")
+	assert.True(t, c.legacyRelayUntil.IsZero(), "a current relay must not be remembered as v1-only")
 }

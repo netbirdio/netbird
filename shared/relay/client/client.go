@@ -25,6 +25,10 @@ const (
 	bufferSize            = 8820
 	serverResponseTimeout = 8 * time.Second
 	connChannelSize       = 100
+
+	// legacyRelayTTL bounds how long a Relay stays on v1 after a v2 handshake failed, so a Relay
+	// upgraded in place, or one that dropped the v2 handshake for another reason, gets v2 again.
+	legacyRelayTTL = time.Hour
 )
 
 var (
@@ -201,9 +205,9 @@ type Client struct {
 	// the manager.
 	netEvents NetEvents
 
-	// legacyRelay records that the Relay accepted the legacy token only with v1, so later
-	// connects skip the v2 attempt. Guarded by connectMu.
-	legacyRelay bool
+	// legacyRelayUntil is when connects stop skipping the v2 attempt after the Relay accepted the
+	// legacy token only with v1. Guarded by connectMu.
+	legacyRelayUntil time.Time
 }
 
 // SetTransportFallback wires the shared datagram-transport fallback tracker.
@@ -344,7 +348,7 @@ func (c *Client) CurrentSession() *session {
 // token, and remembers v1 only when that retry succeeds: a Relay that refuses the token itself
 // fails both, and must not lose v2 for later connects.
 func (c *Client) connectWithV1Fallback(ctx context.Context) (*session, error) {
-	s, err := c.connect(ctx, c.legacyRelay)
+	s, err := c.connect(ctx, time.Now().Before(c.legacyRelayUntil))
 	if !errors.Is(err, errClosedWithoutAuthResponse) {
 		return s, err
 	}
@@ -354,8 +358,8 @@ func (c *Client) connectWithV1Fallback(ctx context.Context) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.log.Infof("relay accepts the token only with protocol v1, using v1 for later connects")
-	c.legacyRelay = true
+	c.log.Infof("relay accepts the token only with protocol v1, using v1 for the next %s", legacyRelayTTL)
+	c.legacyRelayUntil = time.Now().Add(legacyRelayTTL)
 	return s, nil
 }
 
