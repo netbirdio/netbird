@@ -185,7 +185,7 @@ func TestGetNetworkMap_DNSConfigSync(t *testing.T) {
 		t.Fatalf("failed to init testing account: %s", err)
 	}
 
-	newAccountDNSConfig, err := am.GetNetworkMap(context.Background(), peer1.ID)
+	newAccountDNSConfig, err := peerNetworkMap(context.Background(), am, peer1.ID)
 	require.NoError(t, err)
 	require.Len(t, newAccountDNSConfig.DNSConfig.CustomZones, 1, "default DNS config should have one custom zone for peers")
 	require.True(t, newAccountDNSConfig.DNSConfig.ServiceEnable, "default DNS config should have local DNS service enabled")
@@ -197,11 +197,11 @@ func TestGetNetworkMap_DNSConfigSync(t *testing.T) {
 	err = am.Store.SaveAccount(context.Background(), account)
 	require.NoError(t, err)
 
-	updatedAccountDNSConfig, err := am.GetNetworkMap(context.Background(), peer1.ID)
+	updatedAccountDNSConfig, err := peerNetworkMap(context.Background(), am, peer1.ID)
 	require.NoError(t, err)
 	require.Len(t, updatedAccountDNSConfig.DNSConfig.CustomZones, 0, "updated DNS config should have no custom zone when peer belongs to a disabled group")
 	require.False(t, updatedAccountDNSConfig.DNSConfig.ServiceEnable, "updated DNS config should have local DNS service disabled when peer belongs to a disabled group")
-	peer2AccountDNSConfig, err := am.GetNetworkMap(context.Background(), peer2.ID)
+	peer2AccountDNSConfig, err := peerNetworkMap(context.Background(), am, peer2.ID)
 	require.NoError(t, err)
 	require.Len(t, peer2AccountDNSConfig.DNSConfig.CustomZones, 1, "DNS config should have one custom zone for peers not in the disabled group")
 	require.True(t, peer2AccountDNSConfig.DNSConfig.ServiceEnable, "DNS config should have DNS service enabled for peers not in the disabled group")
