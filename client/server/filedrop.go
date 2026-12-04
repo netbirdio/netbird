@@ -155,26 +155,20 @@ func (s *Server) FileDropSend(ctx context.Context, req *proto.FileDropSendReques
 }
 
 func (s *Server) buildFileDropPayloads(ctx context.Context, req *proto.FileDropSendRequest) ([]filedrop.Payload, error) {
-	var payloads []filedrop.Payload
-
-	if len(req.GetPaths()) > 0 {
-		caller, ok := ipcauth.CallerIdentity(ctx)
-		if !ok {
-			return nil, errors.New("caller identity required to send files")
-		}
-		for _, path := range req.GetPaths() {
-			payload, err := fileDropPayload(caller, path)
-			if err != nil {
-				return nil, err
-			}
-			payloads = append(payloads, payload)
-		}
+	text := req.GetText()
+	if len(text) > filedrop.MaxInlineTextSize {
+		return nil, fmt.Errorf("text exceeds %d bytes", filedrop.MaxInlineTextSize)
+	}
+	if req.GetHandoffSocket() != "" && len(req.GetPaths()) > 0 {
+		return nil, errors.New("paths and a handoff socket are mutually exclusive")
 	}
 
-	if text := req.GetText(); text != "" {
-		if len(text) > filedrop.MaxInlineTextSize {
-			return nil, fmt.Errorf("text exceeds %d bytes", filedrop.MaxInlineTextSize)
-		}
+	payloads, err := fileDropFilePayloads(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	if text != "" {
 		payloads = append(payloads, filedrop.TextPayload("text", text))
 	}
 
@@ -356,6 +350,31 @@ func transferLabel(t filedrop.Transfer) string {
 		return t.Files[0].Name
 	}
 	return fmt.Sprintf("%d files", len(t.Files))
+}
+
+func fileDropFilePayloads(ctx context.Context, req *proto.FileDropSendRequest) ([]filedrop.Payload, error) {
+	if req.GetHandoffSocket() == "" && len(req.GetPaths()) == 0 {
+		return nil, nil
+	}
+
+	caller, ok := ipcauth.CallerIdentity(ctx)
+	if !ok {
+		return nil, errors.New("caller identity required to send files")
+	}
+
+	if socket := req.GetHandoffSocket(); socket != "" {
+		return receiveFileDropHandoff(caller, socket)
+	}
+
+	payloads := make([]filedrop.Payload, 0, len(req.GetPaths()))
+	for _, path := range req.GetPaths() {
+		payload, err := fileDropPayload(caller, path)
+		if err != nil {
+			return nil, err
+		}
+		payloads = append(payloads, payload)
+	}
+	return payloads, nil
 }
 
 func fileDropPayload(caller ipcauth.Identity, path string) (filedrop.Payload, error) {

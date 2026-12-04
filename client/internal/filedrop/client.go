@@ -28,8 +28,9 @@ type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // Payload is one item to send; Open is called per attempt starting at an offset.
 type Payload struct {
-	Meta FileMeta
-	Open func(offset int64) (io.ReadCloser, error)
+	Meta    FileMeta
+	Open    func(offset int64) (io.ReadCloser, error)
+	Release func()
 }
 
 // ProgressFunc reports staged bytes for one item as the upload streams.

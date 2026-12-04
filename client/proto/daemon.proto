@@ -1294,6 +1294,7 @@ message FileDropSendRequest {
   repeated string paths = 2;
   // text is an inline snippet payload, sent instead of or alongside files.
   string text = 3;
+  string handoffSocket = 4;
 }
 
 message FileDropSendResponse {

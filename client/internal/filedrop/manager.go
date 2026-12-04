@@ -283,6 +283,13 @@ func (m *Manager) Send(peer PeerKey, peerName string, addr netip.Addr, payloads 
 		return "", fmt.Errorf("%w: no payloads", ErrInvalidOffer)
 	}
 
+	started := false
+	defer func() {
+		if !started {
+			ReleasePayloads(payloads)
+		}
+	}()
+
 	m.mu.Lock()
 	dial, senderName := m.dial, m.senderName
 	m.mu.Unlock()
@@ -315,10 +322,12 @@ func (m *Manager) Send(peer PeerKey, peerName string, addr netip.Addr, payloads 
 	}
 	m.history.Upsert(transfer)
 
+	started = true
 	m.sendWg.Add(1)
 	go func() {
 		defer m.sendWg.Done()
 		defer cancel()
+		defer ReleasePayloads(payloads)
 		m.runSend(ctx, client, handle, transfer, payloads)
 
 		m.mu.Lock()
@@ -671,6 +680,14 @@ func (m *Manager) transferOf(id OfferID) Transfer {
 func (m *Manager) emit(kind EventKind, transfer Transfer) {
 	if m.events != nil && transfer.ID != "" {
 		m.events(kind, transfer)
+	}
+}
+
+func ReleasePayloads(payloads []Payload) {
+	for _, p := range payloads {
+		if p.Release != nil {
+			p.Release()
+		}
 	}
 }
 

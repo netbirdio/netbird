@@ -82,7 +82,7 @@ func (s *FileDrop) Send(ctx context.Context, peerKey string, paths []string, tex
 	if err != nil {
 		return "", err
 	}
-	resp, err := cli.FileDropSend(ctx, &proto.FileDropSendRequest{
+	resp, err := sendFileDrop(ctx, cli, &proto.FileDropSendRequest{
 		PeerKey: peerKey,
 		Paths:   paths,
 		Text:    text,
