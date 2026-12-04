@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/netbirdio/netbird/client/iface/configurer"
 	"github.com/netbirdio/netbird/client/internal/peer"
 	"github.com/netbirdio/netbird/client/internal/pqkem"
 )
@@ -62,6 +63,50 @@ func TestPQHandshaker_MarksAfterHandshakeUnderPSK(t *testing.T) {
 	st, err = status.GetPeer(pqTestPeerKey)
 	require.NoError(t, err)
 	assert.True(t, st.RosenpassEnabled, "a handshake after the PSK was programmed must mark the peer")
+}
+
+// TestPQHandshaker_MarksWhenNewerPSKLandsBeforeTheCheck: every Signal offer re-bootstraps
+// the KEM, so a peer still retrying ICE gets a new PQ PSK every ~30s, while the handshake
+// check runs minutes apart. A handshake that ran under an earlier PQ PSK is still quantum
+// resistant, so a newer PSK programmed before the check must not hide it.
+func TestPQHandshaker_MarksWhenNewerPSKLandsBeforeTheCheck(t *testing.T) {
+	status := newPQTestStatus(t)
+	applied := newAppliedGenerations()
+	h := pqCallbackHandler{wg: &fakePSKSetter{}, applied: applied}
+	p := pqHandshaker{status: status, applied: applied}
+
+	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
+	handshake := time.Now()
+	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 2, pqkem.PSK{2}))
+
+	p.markIfHandshakeUnderPSK(pqTestPeerKey, handshake)
+	st, err := status.GetPeer(pqTestPeerKey)
+	require.NoError(t, err)
+	assert.True(t, st.RosenpassEnabled, "a handshake under the first PQ PSK must mark the peer")
+}
+
+// TestPQCallbackHandler_StatusQueryMarksFromHandshake: the handshake check behind
+// markIfHandshakeUnderPSK runs minutes apart, while a status query reads the handshake
+// fresh. Programming the first PQ PSK hands its time to the status, so the query marks the
+// peer as soon as WireGuard handshaked under it, and not before.
+func TestPQCallbackHandler_StatusQueryMarksFromHandshake(t *testing.T) {
+	status := newPQTestStatus(t)
+	applied := newAppliedGenerations()
+	applied.status = status
+	h := pqCallbackHandler{wg: &fakePSKSetter{}, applied: applied}
+
+	before := time.Now().Add(-time.Second)
+	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
+
+	require.NoError(t, status.UpdateWireGuardPeerState(pqTestPeerKey, configurer.WGStats{LastHandshake: before}))
+	st, err := status.GetPeer(pqTestPeerKey)
+	require.NoError(t, err)
+	assert.False(t, st.RosenpassEnabled, "a handshake older than the PSK ran on the previous key")
+
+	require.NoError(t, status.UpdateWireGuardPeerState(pqTestPeerKey, configurer.WGStats{LastHandshake: time.Now().Add(time.Second)}))
+	st, err = status.GetPeer(pqTestPeerKey)
+	require.NoError(t, err)
+	assert.True(t, st.RosenpassEnabled, "a status read of a handshake under the PQ PSK must mark the peer")
 }
 
 // TestPQHandshaker_FailedApplyDoesNotMark: a PSK that failed to program is not on the

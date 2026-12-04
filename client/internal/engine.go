@@ -639,6 +639,9 @@ func (e *Engine) startPQKEMManager(publicKey wgtypes.Key) error {
 		return nil
 	}
 	applied := newAppliedGenerations()
+	if e.statusRecorder != nil {
+		applied.status = e.statusRecorder
+	}
 	cbHandler := pqCallbackHandler{
 		wg:      e.wgInterface,
 		applied: applied,

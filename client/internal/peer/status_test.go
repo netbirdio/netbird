@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/client/iface/configurer"
 	"github.com/netbirdio/netbird/route"
 )
 
@@ -633,5 +634,90 @@ func TestStatus_PQMarkWakesSubscribers(t *testing.T) {
 	case <-changes:
 	default:
 		assert.Fail(t, "marking a peer quantum resistant must notify status subscribers")
+	}
+}
+
+// fakeWGStats serves a fixed handshake time for one peer.
+type fakeWGStats struct {
+	key       string
+	handshake time.Time
+}
+
+func (f fakeWGStats) FullStats() (*configurer.Stats, error) {
+	return &configurer.Stats{Peers: []configurer.Peer{{PublicKey: f.key, LastHandshake: f.handshake}}}, nil
+}
+
+// TestStatus_PQArmMarksOnRefreshedHandshake: a status query refreshes the WireGuard
+// handshake. When it ran after the first PQ PSK was programmed, the query must report the
+// peer protected and wake subscribers, without waiting for the engine's own check.
+func TestStatus_PQArmMarksOnRefreshedHandshake(t *testing.T) {
+	const key = "eDQmZp9jhQGX7XdYpHGaFSpAouldr3Sbf7MZRcGTGGQ="
+	status := NewRecorder("https://mgm")
+	require.NoError(t, status.AddPeer(key, "peer.netbird.cloud", "100.64.0.2", ""))
+	since := time.Now()
+	require.NoError(t, status.ArmPeerQuantumResistant(key, since))
+
+	status.SetWgIface(fakeWGStats{key: key, handshake: since.Add(-time.Second)})
+	require.NoError(t, status.RefreshWireGuardStats())
+	st, err := status.GetPeer(key)
+	require.NoError(t, err)
+	assert.False(t, st.RosenpassEnabled, "a handshake before the PQ PSK must not mark the peer")
+
+	id, changes := status.SubscribeToStateChanges()
+	defer status.UnsubscribeFromStateChanges(id)
+
+	status.SetWgIface(fakeWGStats{key: key, handshake: since.Add(time.Second)})
+	require.NoError(t, status.RefreshWireGuardStats())
+	st, err = status.GetPeer(key)
+	require.NoError(t, err)
+	assert.True(t, st.RosenpassEnabled, "a handshake after the PQ PSK must mark the peer")
+	select {
+	case <-changes:
+	default:
+		assert.Fail(t, "a mark from a refreshed handshake must notify status subscribers")
+	}
+}
+
+// TestStatus_PQArmMarksWhenHandshakeAlreadySeen: the status may already hold a handshake
+// newer than the PSK when the arm lands, since the PSK is programmed under a lock the
+// handshake read does not take. The arm itself must mark the peer then.
+func TestStatus_PQArmMarksWhenHandshakeAlreadySeen(t *testing.T) {
+	const key = "eDQmZp9jhQGX7XdYpHGaFSpAouldr3Sbf7MZRcGTGGQ="
+	status := NewRecorder("https://mgm")
+	require.NoError(t, status.AddPeer(key, "peer.netbird.cloud", "100.64.0.2", ""))
+	since := time.Now()
+	require.NoError(t, status.UpdateWireGuardPeerState(key, configurer.WGStats{LastHandshake: since.Add(time.Second)}))
+
+	require.NoError(t, status.ArmPeerQuantumResistant(key, since))
+
+	st, err := status.GetPeer(key)
+	require.NoError(t, err)
+	assert.True(t, st.RosenpassEnabled, "arming with a newer handshake already seen must mark the peer")
+}
+
+// TestStatus_PQArmClearedOnUnmarkAndRemove: a peer that downgraded, or was removed and
+// re-added, runs on a classical key, so its old PQ PSK time must not mark a later handshake.
+func TestStatus_PQArmClearedOnUnmarkAndRemove(t *testing.T) {
+	const key = "eDQmZp9jhQGX7XdYpHGaFSpAouldr3Sbf7MZRcGTGGQ="
+	clears := map[string]func(*testing.T, *Status){
+		"unmark": func(t *testing.T, s *Status) { require.NoError(t, s.UnmarkPeerQuantumResistant(key)) },
+		"remove": func(t *testing.T, s *Status) {
+			require.NoError(t, s.RemovePeer(key))
+			require.NoError(t, s.AddPeer(key, "peer.netbird.cloud", "100.64.0.2", ""))
+		},
+	}
+	for name, clearFn := range clears {
+		t.Run(name, func(t *testing.T) {
+			status := NewRecorder("https://mgm")
+			require.NoError(t, status.AddPeer(key, "peer.netbird.cloud", "100.64.0.2", ""))
+			since := time.Now()
+			require.NoError(t, status.ArmPeerQuantumResistant(key, since))
+			clearFn(t, status)
+
+			require.NoError(t, status.UpdateWireGuardPeerState(key, configurer.WGStats{LastHandshake: since.Add(time.Second)}))
+			st, err := status.GetPeer(key)
+			require.NoError(t, err)
+			assert.False(t, st.RosenpassEnabled, "a cleared arm must not mark a later handshake")
+		})
 	}
 }
