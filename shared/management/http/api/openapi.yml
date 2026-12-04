@@ -2336,6 +2336,7 @@ components:
         - A
         - AAAA
         - CNAME
+        - TXT
       example: A
     DNSRecordRequest:
       type: object
@@ -2347,7 +2348,7 @@ components:
         type:
           $ref: '#/components/schemas/DNSRecordType'
         content:
-          description: DNS record content (IP address for A/AAAA, domain for CNAME)
+          description: DNS record content (IP address for A/AAAA, domain for CNAME, text value for TXT)
           type: string
           maxLength: 255
           minLength: 1
