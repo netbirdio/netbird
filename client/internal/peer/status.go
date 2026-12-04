@@ -276,7 +276,10 @@ type Status struct {
 	peers     map[string]State
 	// pqMarked holds the peers with a programmed post-quantum PSK. It survives connection
 	// updates (see quantumResistantLocked) and is dropped with the peer.
-	pqMarked         map[string]struct{}
+	pqMarked map[string]struct{}
+	// pqArmed holds when each peer's first post-quantum PSK was programmed. A WireGuard
+	// handshake seen after that time marks the peer (see markIfHandshakeUnderPQLocked).
+	pqArmed          map[string]time.Time
 	ipToKey          map[string]string
 	activeRoutePeers map[route.HAUniqueID]string
 	changeNotify     map[string]map[string]*StatusChangeSubscription // map[peerID]map[subscriptionID]*StatusChangeSubscription
@@ -342,6 +345,7 @@ func NewRecorder(mgmAddress string) *Status {
 	return &Status{
 		peers:                 make(map[string]State),
 		pqMarked:              make(map[string]struct{}),
+		pqArmed:               make(map[string]time.Time),
 		ipToKey:               make(map[string]string),
 		activeRoutePeers:      make(map[route.HAUniqueID]string),
 		changeNotify:          make(map[string]map[string]*StatusChangeSubscription),
@@ -445,6 +449,7 @@ func (d *Status) RemovePeer(peerPubKey string) error {
 
 	delete(d.peers, peerPubKey)
 	delete(d.pqMarked, peerPubKey)
+	delete(d.pqArmed, peerPubKey)
 	if mappedKey, exists := d.ipToKey[p.IP]; exists && mappedKey == peerPubKey {
 		delete(d.ipToKey, p.IP)
 	}
@@ -736,19 +741,23 @@ func (d *Status) UpdatePeerICEStateToDisconnected(receivedState State) error {
 // UpdateWireGuardPeerState updates the WireGuard bits of the peer state
 func (d *Status) UpdateWireGuardPeerState(pubKey string, wgStats configurer.WGStats) error {
 	d.mux.Lock()
-	defer d.mux.Unlock()
-
 	peerState, ok := d.peers[pubKey]
 	if !ok {
+		d.mux.Unlock()
 		return errors.New("peer doesn't exist")
 	}
 
 	peerState.LastWireguardHandshake = wgStats.LastHandshake
 	peerState.BytesRx = wgStats.RxBytes
 	peerState.BytesTx = wgStats.TxBytes
+	marked := d.markIfHandshakeUnderPQLocked(pubKey, &peerState)
 
 	d.peers[pubKey] = peerState
+	d.mux.Unlock()
 
+	if marked {
+		d.notifyStateChange()
+	}
 	return nil
 }
 
@@ -808,12 +817,51 @@ func (d *Status) UnmarkPeerQuantumResistant(peerPubKey string) error {
 	}
 
 	delete(d.pqMarked, peerPubKey)
+	delete(d.pqArmed, peerPubKey)
 	peerState.RosenpassEnabled = false
 	d.peers[peerPubKey] = peerState
 	d.mux.Unlock()
 
 	d.notifyStateChange()
 	return nil
+}
+
+// ArmPeerQuantumResistant records when the peer's first post-quantum PSK was programmed.
+// The status marks the peer once it sees a WireGuard handshake after that time, so a
+// status query reports the protection as soon as the tunnel runs on the key.
+func (d *Status) ArmPeerQuantumResistant(peerPubKey string, since time.Time) error {
+	d.mux.Lock()
+	peerState, ok := d.peers[peerPubKey]
+	if !ok {
+		d.mux.Unlock()
+		return errors.New("peer doesn't exist")
+	}
+
+	d.pqArmed[peerPubKey] = since
+	marked := d.markIfHandshakeUnderPQLocked(peerPubKey, &peerState)
+	d.peers[peerPubKey] = peerState
+	d.mux.Unlock()
+
+	if marked {
+		d.notifyStateChange()
+	}
+	return nil
+}
+
+// markIfHandshakeUnderPQLocked marks the peer when its last WireGuard handshake ran after
+// its first post-quantum PSK was programmed: WireGuard only completes a handshake when
+// both sides hold the same PSK. It reports whether the mark is new.
+func (d *Status) markIfHandshakeUnderPQLocked(peerPubKey string, peerState *State) bool {
+	since, armed := d.pqArmed[peerPubKey]
+	if !armed || !peerState.LastWireguardHandshake.After(since) {
+		return false
+	}
+	if _, marked := d.pqMarked[peerPubKey]; marked {
+		return false
+	}
+	d.pqMarked[peerPubKey] = struct{}{}
+	peerState.RosenpassEnabled = true
+	return true
 }
 
 // quantumResistantLocked merges a connection update's verdict with the PQ mark. The
@@ -1643,19 +1691,29 @@ func (d *Status) PeersStatus() (*configurer.Stats, error) {
 // and updates the cached peer states. This ensures accurate handshake times and
 // transfer statistics in status reports without running full health probes.
 func (d *Status) RefreshWireGuardStats() error {
+	marked, err := d.refreshWireGuardStats()
+	if marked {
+		d.notifyStateChange()
+	}
+	return err
+}
+
+// refreshWireGuardStats updates the cached peer states under the lock and reports whether
+// a fresh handshake marked a peer quantum resistant.
+func (d *Status) refreshWireGuardStats() (bool, error) {
 	d.mux.Lock()
 	defer d.mux.Unlock()
 
 	if d.wgIface == nil {
-		return nil // silently skip if interface not set
+		return false, nil // silently skip if interface not set
 	}
 
 	stats, err := d.wgIface.FullStats()
 	if err != nil {
-		return fmt.Errorf("get wireguard stats: %w", err)
+		return false, fmt.Errorf("get wireguard stats: %w", err)
 	}
 
-	// Update each peer's WireGuard statistics
+	marked := false
 	for _, peerStats := range stats.Peers {
 		peerState, ok := d.peers[peerStats.PublicKey]
 		if !ok {
@@ -1665,10 +1723,13 @@ func (d *Status) RefreshWireGuardStats() error {
 		peerState.LastWireguardHandshake = peerStats.LastHandshake
 		peerState.BytesRx = peerStats.RxBytes
 		peerState.BytesTx = peerStats.TxBytes
+		if d.markIfHandshakeUnderPQLocked(peerStats.PublicKey, &peerState) {
+			marked = true
+		}
 		d.peers[peerStats.PublicKey] = peerState
 	}
 
-	return nil
+	return marked, nil
 }
 
 type EventQueue struct {
