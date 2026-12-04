@@ -27,6 +27,7 @@ import { useStatus } from "@/contexts/StatusContext";
 import { usePeerDetail } from "@/contexts/PeerDetailContext";
 import { Tooltip } from "@/components/Tooltip";
 import { TruncatedText } from "@/components/TruncatedText";
+import { useDirection } from "@/hooks/useDirection";
 import { PeerFilters, type StatusFilter } from "./PeerFilters";
 
 const isOnline = (connStatus: string) => connStatus === "Connected";
@@ -34,9 +35,9 @@ const isOnline = (connStatus: string) => connStatus === "Connected";
 export const dotClass = (connStatus: string): string => {
     switch (connStatus) {
         case "Connected":
-            return "bg-green-400";
+            return "bg-green-500 dark:bg-green-400";
         case "Connecting":
-            return "bg-yellow-300 animate-pulse-slow";
+            return "bg-yellow-500 animate-pulse-slow dark:bg-yellow-300";
         default:
             return "bg-nb-gray-500";
     }
@@ -56,6 +57,7 @@ export const peerStatusLabelKey = (connStatus: string): string => {
 const EVENT_FILES_DROPPED = "netbird:files:dropped";
 
 export const Peers = () => {
+    const dir = useDirection();
     const { t } = useTranslation();
     const { status } = useStatus();
     const { setSection } = useNavSection();
@@ -171,6 +173,7 @@ export const Peers = () => {
                 <NoResults />
             ) : (
                 <ScrollArea.Root
+                    dir={dir}
                     type={"auto"}
                     className={"min-h-0 flex-1 overflow-hidden"}
                     onDragLeave={(e: DragEvent) => {
@@ -194,7 +197,7 @@ export const Peers = () => {
                     <ScrollArea.Scrollbar
                         orientation={"vertical"}
                         className={cn(
-                            "flex touch-none select-none transition-colors",
+                            "flex touch-none transition-colors select-none",
                             "w-1.5 bg-transparent py-1",
                         )}
                     >
@@ -221,6 +224,7 @@ type PeersListProps = {
 
 const PeersList = ({ data, scrollParent, dropTarget, onDropTarget }: PeersListProps) => {
     const { setSelected } = usePeerDetail();
+    const dir = useDirection();
     const virtuosoRef = useRef<VirtuosoHandle>(null);
     const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
@@ -254,7 +258,7 @@ const PeersList = ({ data, scrollParent, dropTarget, onDropTarget }: PeersListPr
                 e.preventDefault();
                 focusRow(Math.max(index - 1, 0));
                 break;
-            case "ArrowRight":
+            case dir === "rtl" ? "ArrowLeft" : "ArrowRight":
                 e.preventDefault();
                 setSelected(data[index]);
                 break;
@@ -283,7 +287,7 @@ const PeersList = ({ data, scrollParent, dropTarget, onDropTarget }: PeersListPr
             onDropTarget,
         }),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [data, setSelected, dropTarget, onDropTarget],
+        [data, setSelected, dir, dropTarget, onDropTarget],
     );
 
     return (
@@ -352,7 +356,7 @@ const PeerRow = ({
                 onDropTarget(peer.pubKey);
             }}
             className={cn(
-                "group relative flex min-w-0 items-start gap-2.5 py-3 pl-6 pr-4",
+                "group relative flex min-w-0 items-start gap-2.5 py-3 ps-6 pe-4",
                 "transition-colors hover:bg-nb-gray-900/40",
                 "wails-no-draggable",
             )}
@@ -377,8 +381,8 @@ const PeerRow = ({
                 onClick={() => onSelect(peer)}
                 onKeyDown={handleKey}
                 className={cn(
-                    "absolute inset-0 cursor-default outline-none",
-                    "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60",
+                    "absolute inset-0 cursor-default outline-hidden",
+                    "focus-visible:ring-2 focus-visible:ring-nb-gray-50/60 focus-visible:ring-inset",
                 )}
             />
             <Tooltip content={statusLabel} side={"left"}>
@@ -435,7 +439,7 @@ const PeerRow = ({
                 size={16}
                 aria-hidden={"true"}
                 className={cn(
-                    "pointer-events-none relative shrink-0 self-center text-nb-gray-300",
+                    "pointer-events-none relative shrink-0 self-center text-nb-gray-300 rtl:-scale-x-100",
                     "opacity-0 transition-opacity group-hover:opacity-100",
                 )}
             />

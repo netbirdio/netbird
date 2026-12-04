@@ -105,6 +105,12 @@ enum PathRewriteMode {
   PATH_REWRITE_PRESERVE = 1;
 }
 
+enum TargetAccessAction {
+  TARGET_ACCESS_ACTION_INHERIT = 0;
+  TARGET_ACCESS_ACTION_BYPASS = 1;
+  TARGET_ACCESS_ACTION_BLOCK = 2;
+}
+
 message PathTargetOptions {
   bool skip_tls_verify = 1;
   google.protobuf.Duration request_timeout = 2;
@@ -178,6 +184,7 @@ message PathMapping {
   string path = 1;
   string target = 2;
   PathTargetOptions options = 3;
+  TargetAccessAction access_action = 4;
 }
 
 message HeaderAuth {
@@ -311,6 +318,10 @@ message SendStatusUpdateRequest {
   ProxyStatus status = 3;
   bool certificate_issued = 4;
   optional string error_message = 5;
+  // NotBefore of the certificate serving the service, set with
+  // certificate_issued. It changes only when a certificate is issued or
+  // renewed, so management can ignore repeated reports.
+  google.protobuf.Timestamp certificate_issued_at = 6;
   // Per-account inbound listener state for the account that owns
   // service_id. Populated only when --private is enabled and the
   // embedded client for the account is up. Field numbers >=50 reserved
@@ -363,7 +374,9 @@ message GetOIDCURLResponse {
 
 message ValidateSessionRequest {
   string domain = 1;
-  string session_token = 2;
+  string session_token = 2 [deprecated = true];
+  // session_code is a short-lived, single-use code exchanged for a session token.
+  string session_code = 3;
 }
 
 message ValidateSessionResponse {
@@ -380,6 +393,8 @@ message ValidateSessionResponse {
   // Stamped onto upstream requests as X-NetBird-Groups so downstream
   // services can read names rather than opaque ids.
   repeated string peer_group_names = 6;
+  // session_token contains the durable token issued when session_code is redeemed.
+  string session_token = 7;
 }
 
 // ValidateTunnelPeerRequest carries the inbound peer's tunnel IP and the
@@ -417,6 +432,12 @@ message ValidateTunnelPeerResponse {
   // Stamped onto upstream requests as X-NetBird-Groups so downstream
   // services can read names rather than opaque ids.
   repeated string peer_group_names = 7;
+  // has_private_access is set only on a not_in_group denial: true when the
+  // peer may reach at least one other private service in the account. For a
+  // private domain that is not an Agent Network gateway, the proxy answers
+  // 403 then, and 404 otherwise, so a peer with no private access cannot tell
+  // a private service exists. Agent Network gateways answer 401 regardless.
+  bool has_private_access = 8;
 }
 
 // SyncMappingsRequest is sent by the proxy on the bidirectional SyncMappings
@@ -506,4 +527,3 @@ message RecordLLMUsageRequest {
 
 message RecordLLMUsageResponse {
 }
-

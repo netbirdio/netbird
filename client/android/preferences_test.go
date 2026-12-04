@@ -43,13 +43,14 @@ func TestPreferences_ReadUncommitedValues(t *testing.T) {
 	cfgFile := filepath.Join(t.TempDir(), "netbird.json")
 	p := NewPreferences(cfgFile)
 
+	// The admin URL is deprecated: setting it is a no-op.
 	p.SetAdminURL(exampleString)
 	resp, err := p.GetAdminURL()
 	if err != nil {
 		t.Fatalf("failed to read admin url: %s", err)
 	}
 
-	if resp != exampleString {
+	if resp != profilemanager.DefaultAdminURL {
 		t.Errorf("unexpected admin url: %s", resp)
 	}
 
@@ -95,7 +96,7 @@ func TestPreferences_Commit(t *testing.T) {
 		t.Fatalf("failed to read admin url: %s", err)
 	}
 
-	if resp != exampleURL {
+	if resp != profilemanager.DefaultAdminURL {
 		t.Errorf("unexpected admin url: %s", resp)
 	}
 
@@ -115,5 +116,31 @@ func TestPreferences_Commit(t *testing.T) {
 
 	if !hasPSK {
 		t.Errorf("expected preshared key presence after commit")
+	}
+}
+
+type jsonFetcher string
+
+func (f jsonFetcher) FetchJSON() string { return string(f) }
+
+func TestPreferences_MDMNetworkKeysBeatLocalValues(t *testing.T) {
+	p := NewPreferences(filepath.Join(t.TempDir(), "netbird.json"))
+	p.SetDisableDNS(false)
+	p.SetDisableFirewall(false)
+	p.SetDisableIPv6(false)
+	p.SetMDMPolicyFetcher(jsonFetcher(`{"disableDNS": true, "disableFirewall": "true", "disableIPv6": true}`))
+
+	for name, get := range map[string]func() (bool, error){
+		"disableDNS":      p.GetDisableDNS,
+		"disableFirewall": p.GetDisableFirewall,
+		"disableIPv6":     p.GetDisableIPv6,
+	} {
+		got, err := get()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !got {
+			t.Errorf("%s: the MDM value must win over the staged local value", name)
+		}
 	}
 }
