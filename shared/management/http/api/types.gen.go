@@ -2903,7 +2903,7 @@ type DNSChallengeResponse struct {
 
 // DNSRecord defines model for DNSRecord.
 type DNSRecord struct {
-	// Content DNS record content (IP address for A/AAAA, domain for CNAME, text value for TXT)
+	// Content DNS record content (IP address for A/AAAA, domain for CNAME, text value for TXT). TXT content is limited to 255 bytes when UTF-8 encoded, so non-ASCII values allow fewer than 255 characters.
 	Content string `json:"content"`
 
 	// Id DNS record ID
@@ -2921,7 +2921,7 @@ type DNSRecord struct {
 
 // DNSRecordRequest defines model for DNSRecordRequest.
 type DNSRecordRequest struct {
-	// Content DNS record content (IP address for A/AAAA, domain for CNAME, text value for TXT)
+	// Content DNS record content (IP address for A/AAAA, domain for CNAME, text value for TXT). TXT content is limited to 255 bytes when UTF-8 encoded, so non-ASCII values allow fewer than 255 characters.
 	Content string `json:"content"`
 
 	// Name FQDN for the DNS record. Must be a subdomain within or match the zone's domain.
