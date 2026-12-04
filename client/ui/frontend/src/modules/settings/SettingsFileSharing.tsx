@@ -115,7 +115,7 @@ export function SettingsFileSharing() {
                                 }
                                 className={cn(
                                     "flex items-center gap-3 rounded-lg border px-4 py-3 text-left",
-                                    "cursor-default outline-none transition-colors",
+                                    "cursor-default transition-colors outline-none",
                                     "focus-visible:ring-2 focus-visible:ring-white/60",
                                     active
                                         ? "border-netbird/60 bg-netbird/5"
@@ -206,7 +206,7 @@ export function SettingsFileSharing() {
                                     className={cn(
                                         "flex h-6 w-6 shrink-0 items-center justify-center rounded-md",
                                         "text-nb-gray-400 hover:bg-nb-gray-900 hover:text-nb-gray-100",
-                                        "cursor-default outline-none transition-colors",
+                                        "cursor-default transition-colors outline-none",
                                         "focus-visible:ring-2 focus-visible:ring-white/60",
                                     )}
                                 >

@@ -174,7 +174,7 @@ export const Files = () => {
                     className={"nb-scroll-clamp min-h-0 flex-1 overflow-hidden"}
                 >
                     <ScrollArea.Viewport className={"h-full w-full"}>
-                        <div className={"flex flex-col pb-4 pt-2"}>
+                        <div className={"flex flex-col pt-2 pb-4"}>
                             {pending.map((tr) => (
                                 <PendingOfferRow key={tr.id} transfer={tr} onChanged={refresh} />
                             ))}
@@ -182,7 +182,7 @@ export const Files = () => {
                                 <div key={group.label} className={"flex flex-col"}>
                                     <div
                                         className={
-                                            "px-6 pb-1 pt-4 text-xs font-semibold uppercase tracking-wider text-nb-gray-500"
+                                            "px-6 pt-4 pb-1 text-xs font-semibold tracking-wider text-nb-gray-500 uppercase"
                                         }
                                     >
                                         {group.label}
@@ -200,7 +200,7 @@ export const Files = () => {
                     </ScrollArea.Viewport>
                     <ScrollArea.Scrollbar
                         orientation={"vertical"}
-                        className={"flex w-1.5 touch-none select-none bg-transparent py-1"}
+                        className={"flex w-1.5 touch-none bg-transparent py-1 select-none"}
                     >
                         <ScrollArea.Thumb
                             className={
@@ -262,7 +262,7 @@ const SendActions = ({ onSent }: { onSent: () => void }) => {
             {error && (
                 <div
                     className={
-                        "absolute right-0 top-full z-10 mt-1 max-w-xs truncate text-xs text-red-400"
+                        "absolute top-full right-0 z-10 mt-1 max-w-xs truncate text-xs text-red-400"
                     }
                 >
                     {error}
@@ -393,7 +393,7 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
     return (
         <div
             className={cn(
-                "group relative flex items-center gap-2.5 py-2.5 pl-6 pr-4",
+                "group relative flex items-center gap-2.5 py-2.5 pr-4 pl-6",
                 "transition-colors hover:bg-nb-gray-900/40",
                 "wails-no-draggable",
             )}
@@ -442,11 +442,11 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
                 reserving width that the file name would otherwise lose. */}
             <div
                 className={cn(
-                    "absolute right-4 top-1/2 flex -translate-y-1/2 items-center gap-1",
+                    "absolute top-1/2 right-4 flex -translate-y-1/2 items-center gap-1",
                     // Fades the covered status text out rather than sitting on
                     // a flat block, which would not match the row's hover tint.
                     "bg-gradient-to-l from-nb-gray-940 via-nb-gray-940 to-transparent pl-8",
-                    "opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100",
+                    "opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100",
                 )}
             >
                 {isText && (
@@ -500,7 +500,7 @@ const RowIconButton = ({
             className={cn(
                 "flex h-7 w-7 items-center justify-center rounded-md",
                 "text-nb-gray-300 hover:bg-nb-gray-900 hover:text-nb-gray-100",
-                "cursor-default outline-none transition-colors",
+                "cursor-default transition-colors outline-none",
                 "focus-visible:ring-2 focus-visible:ring-white/60",
             )}
         >
@@ -541,7 +541,7 @@ const TransferMenu = ({ transfer, delivered, onChanged }: RowProps & { delivered
                     className={cn(
                         "flex h-7 w-7 items-center justify-center rounded-md",
                         "text-nb-gray-300 hover:bg-nb-gray-900 hover:text-nb-gray-100",
-                        "cursor-default outline-none transition-colors",
+                        "cursor-default transition-colors outline-none",
                         "focus-visible:ring-2 focus-visible:ring-white/60",
                     )}
                 >

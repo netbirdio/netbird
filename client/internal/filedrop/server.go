@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/netbirdio/wireguard-go/tun/netstack"
 	log "github.com/sirupsen/logrus"
-	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
 const (

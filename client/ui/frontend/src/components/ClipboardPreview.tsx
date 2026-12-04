@@ -23,8 +23,8 @@ export const ClipboardPreview = ({ text, className }: { text: string; className?
         >
             <p
                 className={cn(
-                    "m-0 whitespace-pre-wrap break-words text-[0.7rem] leading-snug",
-                    "italic text-nb-gray-300",
+                    "m-0 text-[0.7rem] leading-snug break-words whitespace-pre-wrap",
+                    "text-nb-gray-300 italic",
                     // Three lines keeps the box from crowding out whatever it
                     // is embedded in.
                     "line-clamp-3",
@@ -32,7 +32,7 @@ export const ClipboardPreview = ({ text, className }: { text: string; className?
             >
                 {clipped ? `${text.slice(0, PREVIEW_CHARS)}…` : text}
             </p>
-            <span className={"self-end text-[0.65rem] tabular-nums text-nb-gray-500"}>
+            <span className={"self-end text-[0.65rem] text-nb-gray-500 tabular-nums"}>
                 {formatBytes(bytes)}
             </span>
         </div>

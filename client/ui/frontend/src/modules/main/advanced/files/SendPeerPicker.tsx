@@ -90,7 +90,7 @@ export const SendPeerPicker = ({ children, onPick }: Props) => {
                     align={"end"}
                     sideOffset={6}
                     className={cn(
-                        "wails-no-draggable z-50 w-64 select-none rounded-lg p-1 shadow-lg",
+                        "wails-no-draggable z-50 w-64 rounded-lg p-1 shadow-lg select-none",
                         "border border-nb-gray-850 bg-nb-gray-920",
                         "data-[side=bottom]:origin-top data-[side=top]:origin-bottom",
                         "data-[state=open]:animate-in data-[state=open]:fade-in-0",
@@ -201,7 +201,7 @@ const PeerStep = ({
                 aria-label={t("files.send.back")}
                 className={cn(
                     "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5",
-                    "cursor-default text-left outline-none transition-colors",
+                    "cursor-default text-left transition-colors outline-none",
                     "text-nb-gray-400 hover:text-nb-gray-100",
                     "focus-visible:ring-2 focus-visible:ring-white/60",
                 )}
@@ -258,7 +258,7 @@ const PeerStep = ({
                 </ScrollArea.Viewport>
                 <ScrollArea.Scrollbar
                     orientation={"vertical"}
-                    className={"flex w-1.5 touch-none select-none bg-transparent"}
+                    className={"flex w-1.5 touch-none bg-transparent select-none"}
                 >
                     <ScrollArea.Thumb
                         className={cn(
