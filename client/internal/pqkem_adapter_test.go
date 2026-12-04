@@ -64,6 +64,26 @@ func TestPQHandshaker_MarksAfterHandshakeUnderPSK(t *testing.T) {
 	assert.True(t, st.RosenpassEnabled, "a handshake after the PSK was programmed must mark the peer")
 }
 
+// TestPQHandshaker_MarksWhenNewerPSKLandsBeforeTheCheck: every Signal offer re-bootstraps
+// the KEM, so a peer still retrying ICE gets a new PQ PSK every ~30s, while the handshake
+// check runs minutes apart. A handshake that ran under an earlier PQ PSK is still quantum
+// resistant, so a newer PSK programmed before the check must not hide it.
+func TestPQHandshaker_MarksWhenNewerPSKLandsBeforeTheCheck(t *testing.T) {
+	status := newPQTestStatus(t)
+	applied := newAppliedGenerations()
+	h := pqCallbackHandler{wg: &fakePSKSetter{}, applied: applied}
+	p := pqHandshaker{status: status, applied: applied}
+
+	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
+	handshake := time.Now()
+	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 2, pqkem.PSK{2}))
+
+	p.markIfHandshakeUnderPSK(pqTestPeerKey, handshake)
+	st, err := status.GetPeer(pqTestPeerKey)
+	require.NoError(t, err)
+	assert.True(t, st.RosenpassEnabled, "a handshake under the first PQ PSK must mark the peer")
+}
+
 // TestPQHandshaker_FailedApplyDoesNotMark: a PSK that failed to program is not on the
 // tunnel, so a later handshake must not flag the peer.
 func TestPQHandshaker_FailedApplyDoesNotMark(t *testing.T) {
