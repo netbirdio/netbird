@@ -103,7 +103,17 @@ func (t *Tray) onSystemEvent(ev *application.CustomEvent) {
 	if id := se.Metadata["id"]; id != "" {
 		body += fmt.Sprintf(" ID: %s", id)
 	}
-	t.notify(eventTitle(se), body, notifyIDEvent+se.ID)
+	t.notify(eventTitle(se), body, systemEventNotifyID(se))
+}
+
+func systemEventNotifyID(se services.SystemEvent) string {
+	switch se.Metadata[proto.MetadataKindKey] {
+	case proto.MetadataKindFileDropCompleted, proto.MetadataKindFileDropFailed:
+		if transferID := se.Metadata[proto.MetadataFileDropTransferKey]; transferID != "" {
+			return notifyIDFileDropPrefix + transferID
+		}
+	}
+	return notifyIDEvent + se.ID
 }
 
 // openApproval opens the inbound-connection approval dialog from an APPROVAL

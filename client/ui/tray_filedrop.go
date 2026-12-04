@@ -90,8 +90,12 @@ func (t *Tray) handleFileDropResponse(resp notifications.NotificationResponse) {
 	case notifyActionFileDropAlways:
 		go t.fileDropAlwaysAccept(transferID, peerKey)
 	default:
-		t.ShowWindow()
+		t.openFiles()
 	}
+}
+
+func (t *Tray) openFiles() {
+	t.showMainAndEmit(services.EventFilesOpen)
 }
 
 // onFileDropEvent withdraws the consent notification when the sender cancelled the

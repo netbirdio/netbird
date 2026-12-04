@@ -16,6 +16,8 @@ import (
 // main window.
 const EventFilesDropped = "netbird:files:dropped"
 
+const EventFilesOpen = "netbird:files:open"
+
 // FileDropFile mirrors one payload item of a transfer.
 type FileDropFile struct {
 	Name        string `json:"name"`

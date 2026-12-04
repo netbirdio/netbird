@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
@@ -58,6 +59,10 @@ func (t *Tray) registerNotificationResponses() {
 			t.handleSessionWarningResponse(result.Response)
 		case notifyCategoryFileDropOffer:
 			t.handleFileDropResponse(result.Response)
+		default:
+			if strings.HasPrefix(result.Response.ID, notifyIDFileDropPrefix) {
+				t.openFiles()
+			}
 		}
 	})
 }
