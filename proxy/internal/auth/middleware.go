@@ -107,13 +107,39 @@ type Middleware struct {
 	geo              restrict.GeoResolver
 	tunnelCache      *tunnelValidationCache
 	credentials      *credentialLimiter
+	headers          *credentialLimiter
+}
+
+// MiddlewareOption customizes a Middleware built by NewMiddleware.
+type MiddlewareOption func(*middlewareOptions)
+
+type middlewareOptions struct {
+	credentialLimits CredentialLimits
+	headerLimits     CredentialLimits
+}
+
+// WithCredentialLimits replaces the limits applied to PIN and password checks.
+func WithCredentialLimits(limits CredentialLimits) MiddlewareOption {
+	return func(o *middlewareOptions) { o.credentialLimits = limits }
+}
+
+// WithHeaderLimits replaces the limits applied to header credential checks.
+func WithHeaderLimits(limits CredentialLimits) MiddlewareOption {
+	return func(o *middlewareOptions) { o.headerLimits = limits }
 }
 
 // NewMiddleware creates a new authentication middleware. The sessionValidator is
 // optional; if nil, OIDC session tokens are validated locally without group access checks.
-func NewMiddleware(logger *log.Logger, sessionValidator SessionValidator, geo restrict.GeoResolver) *Middleware {
+func NewMiddleware(logger *log.Logger, sessionValidator SessionValidator, geo restrict.GeoResolver, opts ...MiddlewareOption) *Middleware {
 	if logger == nil {
 		logger = log.StandardLogger()
+	}
+	options := middlewareOptions{
+		credentialLimits: DefaultCredentialLimits(),
+		headerLimits:     DefaultHeaderLimits(),
+	}
+	for _, opt := range opts {
+		opt(&options)
 	}
 	return &Middleware{
 		domains:          make(map[string]DomainConfig),
@@ -121,7 +147,8 @@ func NewMiddleware(logger *log.Logger, sessionValidator SessionValidator, geo re
 		sessionValidator: sessionValidator,
 		geo:              geo,
 		tunnelCache:      newTunnelValidationCache(),
-		credentials:      newCredentialLimiter(),
+		credentials:      newCredentialLimiter(options.credentialLimits),
+		headers:          newCredentialLimiter(options.headerLimits),
 	}
 }
 
@@ -650,47 +677,102 @@ func isTunnelSourceIP(ip netip.Addr) bool {
 	return cgnatPrefix.Contains(ip)
 }
 
-// forwardWithHeaderAuth checks for a Header auth scheme. If the header validates,
-// the request is forwarded directly (no redirect), which is important for API clients.
+// forwardWithHeaderAuth authenticates a request carrying one of the service's
+// configured credential headers. A value that already verified is accepted
+// without touching the limiter, so a client with a working credential is never
+// throttled; unseen values pass through the header limiter before the
+// argon2id work, which bounds both guessing and the CPU and memory it costs.
 func (mw *Middleware) forwardWithHeaderAuth(w http.ResponseWriter, r *http.Request, config DomainConfig, next http.Handler) bool {
-	var presented []string
+	var presented []presentedHeader
 	for _, scheme := range config.Schemes {
 		hdr, ok := scheme.(Header)
 		if !ok {
 			continue
 		}
-
-		present, matched, unusable := hdr.Verify(r)
-		if matched {
-			if cd := proxy.CapturedDataFromContext(r.Context()); cd != nil {
-				cd.SetUserID(auth.HeaderUserID)
-				cd.SetAuthMethod(auth.MethodHeader.String())
-			}
-			next.ServeHTTP(w, r)
+		value := hdr.value(r)
+		if value == "" {
+			continue
+		}
+		if hdr.verified.has(headerDigest(value)) {
+			mw.forwardHeaderAuthenticated(w, r, next)
 			return true
 		}
-		if unusable != nil {
-			mw.logger.WithFields(log.Fields{
-				"host":   r.Host,
-				"header": hdr.headerName,
-			}).WithError(unusable).Error("header auth: a configured hash cannot be decoded, so this header can never authenticate; re-save the service")
-		}
-		if present {
-			presented = append(presented, hdr.headerName)
-		}
+		presented = append(presented, presentedHeader{scheme: hdr, value: value})
 	}
 
 	if len(presented) == 0 {
 		return false
 	}
 
+	key, ok := mw.credentialKey(r, config)
+	if !ok {
+		mw.rejectHeaderAuth(w, r, presented, http.StatusBadRequest)
+		return true
+	}
+	source, retry := mw.headers.begin(key)
+	if retry > 0 {
+		setHeaderCapturedData(r.Context(), "", "", nil, nil)
+		writeTooManyAttempts(w, retry)
+		return true
+	}
+
+	matched := mw.verifyPresentedHeaders(r, presented)
+	outcome := credentialRejected
+	if matched {
+		outcome = credentialAccepted
+	}
+	mw.headers.finish(source, outcome)
+
+	if matched {
+		mw.forwardHeaderAuthenticated(w, r, next)
+		return true
+	}
+	mw.rejectHeaderAuth(w, r, presented, http.StatusUnauthorized)
+	return true
+}
+
+type presentedHeader struct {
+	scheme Header
+	value  string
+}
+
+// verifyPresentedHeaders reports whether any presented value matches its
+// scheme's hashes, logging hashes that can never match.
+func (mw *Middleware) verifyPresentedHeaders(r *http.Request, presented []presentedHeader) bool {
+	for _, p := range presented {
+		matched, unusable := p.scheme.verify(p.value)
+		if matched {
+			return true
+		}
+		if unusable != nil {
+			mw.logger.WithFields(log.Fields{
+				"host":   r.Host,
+				"header": p.scheme.headerName,
+			}).WithError(unusable).Error("header auth: a configured hash cannot be decoded, so this header can never authenticate; re-save the service")
+		}
+	}
+	return false
+}
+
+func (mw *Middleware) forwardHeaderAuthenticated(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	if cd := proxy.CapturedDataFromContext(r.Context()); cd != nil {
+		cd.SetUserID(auth.HeaderUserID)
+		cd.SetAuthMethod(auth.MethodHeader.String())
+	}
+	next.ServeHTTP(w, r)
+}
+
+func (mw *Middleware) rejectHeaderAuth(w http.ResponseWriter, r *http.Request, presented []presentedHeader, status int) {
+	names := make([]string, 0, len(presented))
+	for _, p := range presented {
+		names = append(names, p.scheme.headerName)
+	}
 	mw.logger.WithFields(log.Fields{
 		"host":    r.Host,
-		"headers": presented,
+		"headers": names,
 	}).Debug("header auth rejected: no presented header matched a configured hash")
 	setHeaderCapturedData(r.Context(), "", "", nil, nil)
-	http.Error(w, "Unauthorized", http.StatusUnauthorized)
-	return true
+	http.Error(w, http.StatusText(status), status)
 }
 
 func setHeaderCapturedData(ctx context.Context, userID, userEmail string, groups, groupNames []string) {
