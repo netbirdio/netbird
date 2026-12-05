@@ -432,6 +432,75 @@ func TestSqlStore_FillUserEmailAndName(t *testing.T) {
 	assert.NotEqual(t, "Alice", raw.Name, "name must be stored encrypted")
 }
 
+func TestSqlStore_SaveUserLoginInfo(t *testing.T) {
+	store, cleanup, err := NewTestStoreFromSQL(context.Background(), "../testdata/extended-store.sql", t.TempDir())
+	t.Cleanup(cleanup)
+	require.NoError(t, err)
+
+	key, err := crypt.GenerateKey()
+	require.NoError(t, err)
+	fieldEncrypt, err := crypt.NewFieldEncrypt(key)
+	require.NoError(t, err)
+	store.SetFieldEncrypt(fieldEncrypt)
+
+	ctx := context.Background()
+	accountID := "bf1c8084-ba50-4ce7-9439-34653001fc3b"
+	userID := "f4f6d672-63fb-11ec-90d6-0242ac120003"
+
+	getUser := func() *types.User {
+		user, err := store.GetUserByUserID(ctx, LockingStrengthNone, userID)
+		require.NoError(t, err)
+		return user
+	}
+
+	user := getUser()
+	user.InvitePending = true
+	require.NoError(t, store.SaveUser(ctx, user))
+	require.True(t, getUser().InvitePending, "the pending invite must be stored")
+
+	// GetAccount reads users with the pgx loader on Postgres
+	account, err := store.GetAccount(ctx, accountID)
+	require.NoError(t, err)
+	assert.True(t, account.Users[userID].InvitePending, "the account loader must read the pending invite")
+
+	require.NoError(t, store.SaveUserLoginInfo(ctx, accountID, userID, "alice@example.com", "Alice"))
+	user = getUser()
+	assert.Equal(t, "alice@example.com", user.Email, "an empty email must be filled")
+	assert.Equal(t, "Alice", user.Name, "the name must be stored")
+	assert.True(t, user.InvitePending, "saving the login info must leave the invite to RedeemUserInvite")
+
+	redeemed, err := store.RedeemUserInvite(ctx, "other-account", userID)
+	require.NoError(t, err)
+	assert.False(t, redeemed, "an invite must not be redeemed through another account")
+	redeemed, err = store.RedeemUserInvite(ctx, accountID, userID)
+	require.NoError(t, err)
+	assert.True(t, redeemed, "a pending invite must be redeemed")
+	assert.False(t, getUser().InvitePending, "a redeemed invite must no longer be pending")
+	redeemed, err = store.RedeemUserInvite(ctx, accountID, userID)
+	require.NoError(t, err)
+	assert.False(t, redeemed, "an invite must only be redeemed once")
+
+	require.NoError(t, store.SaveUserLoginInfo(ctx, accountID, userID, "bob@example.com", "Bob"))
+	user = getUser()
+	assert.Equal(t, "alice@example.com", user.Email, "a stored email must not be overwritten")
+	assert.Equal(t, "Bob", user.Name, "a changed name must replace the stored one")
+
+	require.NoError(t, store.SaveUserLoginInfo(ctx, accountID, userID, "", ""))
+	assert.Equal(t, "Bob", getUser().Name, "an empty name must keep the stored one")
+
+	err = store.SaveUserLoginInfo(ctx, "other-account", userID, "", "Carol")
+	require.Error(t, err, "a user of another account must not be updated")
+	sErr, ok := status.FromError(err)
+	require.True(t, ok, "a user of another account must return a status error")
+	assert.Equal(t, status.NotFound, sErr.Type())
+	assert.Equal(t, "Bob", getUser().Name, "a write scoped to another account must not touch the user")
+
+	var raw struct{ Email, Name string }
+	require.NoError(t, store.db.Table("users").Select("email, name").Where("id = ?", userID).First(&raw).Error)
+	assert.NotEqual(t, "alice@example.com", raw.Email, "email must be stored encrypted")
+	assert.NotEqual(t, "Bob", raw.Name, "name must be stored encrypted")
+}
+
 func TestSqlStore_GetUsersMissingEmailOrName(t *testing.T) {
 	store, cleanup, err := NewTestStoreFromSQL(context.Background(), "../testdata/extended-store.sql", t.TempDir())
 	t.Cleanup(cleanup)

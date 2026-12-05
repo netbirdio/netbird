@@ -16,10 +16,8 @@ import (
 	"time"
 
 	cacheStore "github.com/eko/gocache/lib/v4/store"
-	"github.com/eko/gocache/store/redis/v4"
 	"github.com/rs/xid"
 	log "github.com/sirupsen/logrus"
-	"github.com/vmihailenco/msgpack/v5"
 	"golang.org/x/exp/maps"
 
 	nbdns "github.com/netbirdio/netbird/dns"
@@ -32,7 +30,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/account"
 	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
-	nbcache "github.com/netbirdio/netbird/management/server/cache"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/management/server/geolocation"
 	"github.com/netbirdio/netbird/management/server/idp"
@@ -62,24 +59,11 @@ const (
 	envDisableIdPUserBackfill  = "NB_DISABLE_IDP_USER_BACKFILL"
 )
 
-type userLoggedInOnce bool
-
-func cacheEntryExpiration() time.Duration {
-	r := util.RandIntn(int(nbcache.DefaultIDPCacheExpirationMax.Milliseconds()-nbcache.DefaultIDPCacheExpirationMin.Milliseconds())) + int(nbcache.DefaultIDPCacheExpirationMin.Milliseconds())
-	return time.Duration(r) * time.Millisecond
-}
-
 type DefaultAccountManager struct {
-	Store store.Store
-	// cacheMux and cacheLoading helps to make sure that only a single cache reload runs at a time per accountID
-	cacheMux sync.Mutex
-	// cacheLoading keeps the accountIDs that are currently reloading. The accountID has to be removed once cache has been reloaded
-	cacheLoading         map[string]chan struct{}
+	Store                store.Store
 	networkMapController network_map.Controller
 	jobManager           *job.Manager
 	idpManager           idp.Manager
-	cacheManager         *nbcache.AccountUserDataCache
-	externalCacheManager nbcache.UserDataCache
 	ctx                  context.Context
 	eventStore           activity.Store
 	geo                  geolocation.Geolocation
@@ -231,7 +215,7 @@ func BuildManager(
 	settingsManager settings.Manager,
 	permissionsManager permissions.Manager,
 	disableDefaultPolicy bool,
-	sharedCacheStore cacheStore.StoreInterface,
+	_ cacheStore.StoreInterface,
 	peerLiveness peerliveness.Controller,
 ) (*DefaultAccountManager, error) {
 	start := time.Now()
@@ -247,8 +231,6 @@ func BuildManager(
 		jobManager:               jobManager,
 		idpManager:               idpManager,
 		ctx:                      context.Background(),
-		cacheMux:                 sync.Mutex{},
-		cacheLoading:             map[string]chan struct{}{},
 		eventStore:               eventStore,
 		peerLoginExpiry:          NewDefaultScheduler(),
 		peerInactivityExpiry:     NewDefaultScheduler(),
@@ -287,16 +269,10 @@ func BuildManager(
 		log.WithContext(ctx).Infof("single account mode disabled, accounts number %d", accountsCounter)
 	}
 
-	am.externalCacheManager = nbcache.NewUserDataCache(sharedCacheStore)
-	am.cacheManager = nbcache.NewAccountUserDataCache(am.loadAccount, sharedCacheStore)
-
 	if !isNil(am.idpManager) && !IsEmbeddedIdp(am.idpManager) {
 		go func() {
-			err := am.warmupIDPCache(ctx, sharedCacheStore)
-			if err != nil {
-				log.WithContext(ctx).Warnf("failed warming up cache due to error: %v", err)
-				// todo retry?
-				return
+			if err := am.fillMissingEmailAndName(ctx); err != nil {
+				log.WithContext(ctx).Warnf("failed to fill missing user email and name: %v", err)
 			}
 		}()
 	}
@@ -313,10 +289,6 @@ func BuildManager(
 	am.certChallenges.Start(ctx)
 
 	return am, nil
-}
-
-func (am *DefaultAccountManager) GetExternalCacheManager() account.ExternalCacheManager {
-	return am.externalCacheManager
 }
 
 func (am *DefaultAccountManager) GetIdpManager() idp.Manager {
@@ -931,70 +903,9 @@ func (am *DefaultAccountManager) newAccount(ctx context.Context, userID, domain,
 	return nil, status.Errorf(status.Internal, "error while creating new account")
 }
 
-func (am *DefaultAccountManager) warmupIDPCache(ctx context.Context, store cacheStore.StoreInterface) error {
-	cold, err := am.isCacheCold(ctx, store)
-	if err != nil {
-		return err
-	}
-
-	if !cold {
-		log.WithContext(ctx).Debug("cache already populated, skipping warm up")
-		return nil
-	}
-
-	if delayStr, ok := os.LookupEnv("NB_IDP_CACHE_WARMUP_DELAY"); ok {
-		delay, err := time.ParseDuration(delayStr)
-		if err != nil {
-			return fmt.Errorf("invalid IDP warmup delay: %w", err)
-		}
-		time.Sleep(delay)
-	}
-
-	userData, err := am.idpManager.GetAllAccounts(ctx)
-	if err != nil {
-		return err
-	}
-	log.WithContext(ctx).Infof("%d entries received from IdP management", len(userData))
-
-	// If the Identity Provider does not support writing AppMetadata,
-	// in cases like this, we expect it to return all users in an "unset" field.
-	// We iterate over the users in the "unset" field, look up their AccountID in our store, and
-	// update their AppMetadata with the AccountID.
-	if unsetData, ok := userData[idp.UnsetAccountID]; ok {
-		for _, user := range unsetData {
-			accountID, err := am.Store.GetAccountByUser(ctx, user.ID)
-			if err == nil {
-				data := userData[accountID.Id]
-				if data == nil {
-					data = make([]*idp.UserData, 0, 1)
-				}
-
-				user.AppMetadata.WTAccountID = accountID.Id
-
-				userData[accountID.Id] = append(data, user)
-			}
-		}
-	}
-	delete(userData, idp.UnsetAccountID)
-
-	rcvdUsers := 0
-	for accountID, users := range userData {
-		rcvdUsers += len(users)
-		err = am.cacheManager.Set(am.ctx, accountID, users, cacheEntryExpiration())
-		if err != nil {
-			return err
-		}
-	}
-	log.WithContext(ctx).Infof("warmed up IDP cache with %d entries for %d accounts", rcvdUsers, len(userData))
-
-	if err := am.fillMissingEmailAndName(ctx, userData); err != nil {
-		log.WithContext(ctx).Warnf("failed to fill missing user email and name: %v", err)
-	}
-	return nil
-}
-
-// fillMissingEmailAndName stores the IdP email and name of users that don't have them yet.
-func (am *DefaultAccountManager) fillMissingEmailAndName(ctx context.Context, idpUsers map[string][]*idp.UserData) error {
+// fillMissingEmailAndName stores the IdP email and name of users that don't have them yet. The
+// IdP is only asked when such users exist.
+func (am *DefaultAccountManager) fillMissingEmailAndName(ctx context.Context) error {
 	if val := os.Getenv(envDisableIdPUserBackfill); val != "" {
 		if disabled, err := strconv.ParseBool(val); err != nil {
 			log.WithContext(ctx).Warnf("ignoring invalid %s=%q: %v", envDisableIdPUserBackfill, val, err)
@@ -1007,6 +918,14 @@ func (am *DefaultAccountManager) fillMissingEmailAndName(ctx context.Context, id
 	users, err := am.Store.GetUsersMissingEmailOrName(ctx)
 	if err != nil {
 		return err
+	}
+	if len(users) == 0 {
+		return nil
+	}
+
+	idpUsers, err := am.idpManager.GetAllAccounts(ctx)
+	if err != nil {
+		return fmt.Errorf("get users from the IdP: %w", err)
 	}
 
 	usersByID := make(map[string]*types.User, len(users))
@@ -1061,32 +980,6 @@ func (am *DefaultAccountManager) fillEmailAndNameFromIdP(ctx context.Context, us
 		userAuth.Name = userData.Name
 	}
 	return userAuth
-}
-
-// isCacheCold checks if the cache needs warming up.
-func (am *DefaultAccountManager) isCacheCold(ctx context.Context, store cacheStore.StoreInterface) (bool, error) {
-	if store.GetType() != redis.RedisType {
-		return true, nil
-	}
-
-	accountID, err := am.Store.GetAnyAccountID(ctx)
-	if err != nil {
-		if sErr, ok := status.FromError(err); ok && sErr.Type() == status.NotFound {
-			return true, nil
-		}
-		return false, err
-	}
-
-	_, err = store.Get(ctx, accountID)
-	if err == nil {
-		return false, nil
-	}
-
-	if notFoundErr := new(cacheStore.NotFound); errors.As(err, &notFoundErr) {
-		return true, nil
-	}
-
-	return false, fmt.Errorf("failed to check cache: %w", err)
 }
 
 // DeleteAccount deletes an account and all its users from local store and from the remote IDP if the requester is an admin and account owner
@@ -1191,9 +1084,6 @@ func (am *DefaultAccountManager) GetAccountIDByUserID(ctx context.Context, userA
 				return "", status.Errorf(status.NotFound, "account not found or created for user id: %s", userAuth.UserId)
 			}
 
-			if err = am.addAccountIDToIDPAppMeta(ctx, userAuth.UserId, acc.Id); err != nil {
-				return "", err
-			}
 			return acc.Id, nil
 		}
 		return "", err
@@ -1228,270 +1118,27 @@ func IsLocalAuthDisabled(ctx context.Context, i idp.Manager) bool {
 	return embeddedIdp.IsLocalAuthDisabled()
 }
 
-// addAccountIDToIDPAppMeta update user's  app metadata in idp manager
+// addAccountIDOnFirstLogin writes the account ID to the IdP app metadata of a user logging in
+// for the first time whose token doesn't carry it yet, so their next tokens do.
+func (am *DefaultAccountManager) addAccountIDOnFirstLogin(ctx context.Context, user *types.User, accountID string, userAuth auth.UserAuth) {
+	if userAuth.AccountId != "" || user.LastLogin != nil || user.IsServiceUser {
+		return
+	}
+	if err := am.addAccountIDToIDPAppMeta(ctx, user.Id, accountID); err != nil {
+		log.WithContext(ctx).Debugf("failed to write the account ID of user %s to the IdP: %v", user.Id, err)
+	}
+}
+
+// addAccountIDToIDPAppMeta writes the user's account ID to their IdP app metadata.
 func (am *DefaultAccountManager) addAccountIDToIDPAppMeta(ctx context.Context, userID string, accountID string) error {
-	if !isNil(am.idpManager) && !IsEmbeddedIdp(am.idpManager) {
-		// user can be nil if it wasn't found (e.g., just created)
-		user, err := am.lookupUserInCache(ctx, userID, accountID)
-		if err != nil {
-			return err
-		}
-
-		if user != nil && user.AppMetadata.WTAccountID == accountID {
-			// it was already set, so we skip the unnecessary update
-			log.WithContext(ctx).Debugf("skipping IDP App Meta update because accountID %s has been already set for user %s",
-				accountID, userID)
-			return nil
-		}
-
-		err = am.idpManager.UpdateUserAppMetadata(ctx, userID, idp.AppMetadata{WTAccountID: accountID})
-		if err != nil {
-			return status.Errorf(status.Internal, "updating user's app metadata failed with: %v", err)
-		}
-		// refresh cache to reflect the update
-		_, err = am.refreshCache(ctx, accountID)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (am *DefaultAccountManager) loadAccount(ctx context.Context, accountID any) (any, []cacheStore.Option, error) {
-	log.WithContext(ctx).Debugf("account %s not found in cache, reloading", accountID)
-	accountIDString := fmt.Sprintf("%v", accountID)
-
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	//nolint:staticcheck
-	ctx = context.WithValue(ctx, nbcontext.AccountIDKey, accountID)
-
-	accountUsers, err := am.Store.GetAccountUsers(ctx, store.LockingStrengthNone, accountIDString)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	userData, err := am.idpManager.GetAccount(ctx, accountIDString)
-	if err != nil {
-		return nil, nil, err
-	}
-	log.WithContext(ctx).Debugf("%d entries received from IdP management for account %s", len(userData), accountIDString)
-
-	dataMap := make(map[string]*idp.UserData, len(userData))
-	for _, datum := range userData {
-		dataMap[datum.ID] = datum
-	}
-
-	matchedUserData := make([]*idp.UserData, 0)
-	for _, user := range accountUsers {
-		if user.IsServiceUser {
-			continue
-		}
-		datum, ok := dataMap[user.Id]
-		if !ok {
-			log.WithContext(ctx).Warnf("user %s not found in IDP", user.Id)
-			continue
-		}
-		matchedUserData = append(matchedUserData, datum)
-	}
-
-	data, err := msgpack.Marshal(matchedUserData)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return data, []cacheStore.Option{cacheStore.WithExpiration(cacheEntryExpiration())}, nil
-}
-
-func (am *DefaultAccountManager) lookupUserInCacheByEmail(ctx context.Context, email string, accountID string) (*idp.UserData, error) {
-	data, err := am.getAccountFromCache(ctx, accountID, false)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, datum := range data {
-		if datum.Email == email {
-			return datum, nil
-		}
-	}
-
-	return nil, nil //nolint:nilnil
-}
-
-// lookupUserInCache looks up user in the IdP cache and returns it. If the user wasn't found, the function returns nil
-func (am *DefaultAccountManager) lookupUserInCache(ctx context.Context, userID string, accountID string) (*idp.UserData, error) {
-	accountUsers, err := am.Store.GetAccountUsers(ctx, store.LockingStrengthNone, accountID)
-	if err != nil {
-		return nil, err
-	}
-
-	users := make(map[string]userLoggedInOnce, len(accountUsers))
-	// ignore service users and users provisioned by integrations than are never logged in
-	for _, user := range accountUsers {
-		if user.IsServiceUser {
-			continue
-		}
-		if user.Issued == types.UserIssuedIntegration {
-			continue
-		}
-		users[user.Id] = userLoggedInOnce(!user.GetLastLogin().IsZero())
-	}
-	log.WithContext(ctx).Debugf("looking up user %s of account %s in cache", userID, accountID)
-	userData, err := am.lookupCache(ctx, users, accountID)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, datum := range userData {
-		if datum.ID == userID {
-			return datum, nil
-		}
-	}
-
-	// add extra check on external cache manager. We may get to this point when the user is not yet findable in IDP,
-	// or it didn't have its metadata updated with am.addAccountIDToIDPAppMeta
-	user, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, userID)
-	if err != nil {
-		log.WithContext(ctx).Errorf("failed finding user %s in account %s", userID, accountID)
-		return nil, err
-	}
-
-	key := user.IntegrationReference.CacheKey(accountID, userID)
-	ud, err := am.externalCacheManager.Get(am.ctx, key)
-	if err != nil {
-		log.WithContext(ctx).Debugf("failed to get externalCache for key: %s, error: %s", key, err)
-	}
-
-	return ud, nil
-}
-
-func (am *DefaultAccountManager) refreshCache(ctx context.Context, accountID string) ([]*idp.UserData, error) {
-	return am.getAccountFromCache(ctx, accountID, true)
-}
-
-// getAccountFromCache returns user data for a given account ensuring that cache load happens only once
-func (am *DefaultAccountManager) getAccountFromCache(ctx context.Context, accountID string, forceReload bool) ([]*idp.UserData, error) {
-	am.cacheMux.Lock()
-	loadingChan := am.cacheLoading[accountID]
-	if loadingChan == nil {
-		loadingChan = make(chan struct{})
-		am.cacheLoading[accountID] = loadingChan
-		am.cacheMux.Unlock()
-
-		defer func() {
-			am.cacheMux.Lock()
-			delete(am.cacheLoading, accountID)
-			close(loadingChan)
-			am.cacheMux.Unlock()
-		}()
-
-		if forceReload {
-			err := am.cacheManager.Delete(am.ctx, accountID)
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		return am.cacheManager.Get(am.ctx, accountID)
-	}
-	am.cacheMux.Unlock()
-
-	log.WithContext(ctx).Debugf("one request to get account %s is already running", accountID)
-
-	select {
-	case <-loadingChan:
-		// channel has been closed meaning cache was loaded => simply return from cache
-		return am.cacheManager.Get(am.ctx, accountID)
-	case <-time.After(5 * time.Second):
-		return nil, fmt.Errorf("timeout while waiting for account %s cache to reload", accountID)
-	}
-}
-
-func (am *DefaultAccountManager) lookupCache(ctx context.Context, accountUsers map[string]userLoggedInOnce, accountID string) ([]*idp.UserData, error) {
-	var data []*idp.UserData
-	var err error
-
-	maxAttempts := 2
-
-	data, err = am.getAccountFromCache(ctx, accountID, false)
-	if err != nil {
-		return nil, err
-	}
-
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		if am.isCacheFresh(ctx, accountUsers, data) {
-			return data, nil
-		}
-
-		if attempt > 1 {
-			time.Sleep(200 * time.Millisecond)
-		}
-
-		log.WithContext(ctx).Infof("refreshing cache for account %s", accountID)
-		data, err = am.refreshCache(ctx, accountID)
-		if err != nil {
-			return nil, err
-		}
-
-		if attempt == maxAttempts {
-			log.WithContext(ctx).Warnf("cache for account %s reached maximum refresh attempts (%d)", accountID, maxAttempts)
-		}
-	}
-
-	return data, nil
-}
-
-// isCacheFresh checks if the cache is refreshed already by comparing the accountUsers with the cache data by user count and user invite status
-func (am *DefaultAccountManager) isCacheFresh(ctx context.Context, accountUsers map[string]userLoggedInOnce, data []*idp.UserData) bool {
-	userDataMap := make(map[string]*idp.UserData, len(data))
-	for _, datum := range data {
-		userDataMap[datum.ID] = datum
-	}
-
-	// the accountUsers ID list of non integration users from store, we check if cache has all of them
-	// as result of for loop knownUsersCount will have number of users are not presented in the cashed
-	knownUsersCount := len(accountUsers)
-	for user, loggedInOnce := range accountUsers {
-		if datum, ok := userDataMap[user]; ok {
-			// check if the matching user data has a pending invite and if the user has logged in once, forcing the cache to be refreshed
-			if datum.AppMetadata.WTPendingInvite != nil && *datum.AppMetadata.WTPendingInvite && loggedInOnce == true { //nolint
-				log.WithContext(ctx).Infof("user %s has a pending invite and has logged in once, cache invalid", user)
-				return false
-			}
-			knownUsersCount--
-			continue
-		}
-		log.WithContext(ctx).Debugf("cache doesn't know about %s user", user)
-	}
-
-	// if we know users that are not yet in cache more likely cache is outdated
-	if knownUsersCount > 0 {
-		log.WithContext(ctx).Infof("cache invalid. Users unknown to the cache: %d", knownUsersCount)
-		return false
-	}
-
-	return true
-}
-
-func (am *DefaultAccountManager) removeUserFromCache(ctx context.Context, accountID, userID string) error {
-	if IsEmbeddedIdp(am.idpManager) {
+	if isNil(am.idpManager) || IsEmbeddedIdp(am.idpManager) {
 		return nil
 	}
-	data, err := am.getAccountFromCache(ctx, accountID, false)
-	if err != nil {
-		return err
-	}
 
-	for i, datum := range data {
-		if datum.ID == userID {
-			data = append(data[:i], data[i+1:]...)
-			break
-		}
+	if err := am.idpManager.UpdateUserAppMetadata(ctx, userID, idp.AppMetadata{WTAccountID: accountID}); err != nil {
+		return status.Errorf(status.Internal, "updating user's app metadata failed with: %v", err)
 	}
-
-	return am.cacheManager.Set(am.ctx, accountID, data, cacheEntryExpiration())
+	return nil
 }
 
 // updateAccountDomainAttributesIfNotUpToDate updates the account domain attributes if they are not up to date and then, saves the account changes
@@ -1547,18 +1194,7 @@ func (am *DefaultAccountManager) handleExistingUserAccount(
 	userAuth auth.UserAuth,
 ) error {
 	primaryDomain := domainAccountID == "" || userAccountID == domainAccountID
-	err := am.updateAccountDomainAttributesIfNotUpToDate(ctx, userAccountID, userAuth, primaryDomain)
-	if err != nil {
-		return err
-	}
-
-	// we should register the account ID to this user's metadata in our IDP manager
-	err = am.addAccountIDToIDPAppMeta(ctx, userAuth.UserId, userAccountID)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return am.updateAccountDomainAttributesIfNotUpToDate(ctx, userAccountID, userAuth, primaryDomain)
 }
 
 // addNewPrivateAccount validates if there is an existing primary account for the domain, if so it adds the new user to that account,
@@ -1580,11 +1216,6 @@ func (am *DefaultAccountManager) addNewPrivateAccount(ctx context.Context, domai
 	newAccount.IsDomainPrimaryAccount = true
 
 	err = am.Store.SaveAccount(ctx, newAccount)
-	if err != nil {
-		return "", err
-	}
-
-	err = am.addAccountIDToIDPAppMeta(ctx, userAuth.UserId, newAccount.Id)
 	if err != nil {
 		return "", err
 	}
@@ -1613,11 +1244,6 @@ func (am *DefaultAccountManager) addNewUserToDomainAccount(ctx context.Context, 
 		return "", err
 	}
 
-	err = am.addAccountIDToIDPAppMeta(ctx, userAuth.UserId, domainAccountID)
-	if err != nil {
-		return "", err
-	}
-
 	if newUser.PendingApproval {
 		am.StoreEvent(ctx, userAuth.UserId, userAuth.UserId, domainAccountID, activity.UserJoined, map[string]any{"pending_approval": true})
 	} else {
@@ -1625,41 +1251,6 @@ func (am *DefaultAccountManager) addNewUserToDomainAccount(ctx context.Context, 
 	}
 
 	return domainAccountID, nil
-}
-
-// redeemInvite checks whether user has been invited and redeems the invite
-func (am *DefaultAccountManager) redeemInvite(ctx context.Context, accountID string, userID string) error {
-	// only possible with the enabled IdP manager
-	if am.idpManager == nil {
-		log.WithContext(ctx).Warnf("invites only work with enabled IdP manager")
-		return nil
-	}
-
-	user, err := am.lookupUserInCache(ctx, userID, accountID)
-	if err != nil {
-		return err
-	}
-
-	if user == nil {
-		return status.Errorf(status.NotFound, "user %s not found in the IdP", userID)
-	}
-
-	if user.AppMetadata.WTPendingInvite != nil && *user.AppMetadata.WTPendingInvite {
-		log.WithContext(ctx).Infof("redeeming invite for user %s account %s", userID, accountID)
-		// User has already logged in, meaning that IdP should have set wt_pending_invite to false.
-		// Our job is to just reload cache.
-		go func() {
-			_, err = am.refreshCache(ctx, accountID)
-			if err != nil {
-				log.WithContext(ctx).Warnf("failed reloading cache when redeeming user %s under account %s", userID, accountID)
-				return
-			}
-			log.WithContext(ctx).Debugf("user %s of account %s redeemed invite", user.ID, accountID)
-			am.StoreEvent(ctx, userID, userID, accountID, activity.UserJoined, nil)
-		}()
-	}
-
-	return nil
 }
 
 // GetAccount returns an account associated with this account ID.
@@ -1788,12 +1379,9 @@ func (am *DefaultAccountManager) GetAccountIDFromUserAuth(ctx context.Context, u
 		return "", "", err
 	}
 
-	if !user.IsServiceUser && userAuth.Invited {
-		err = am.redeemInvite(ctx, accountID, user.Id)
-		if err != nil {
-			return "", "", err
-		}
-	}
+	am.saveUserLoginInfo(ctx, user, userAuth)
+	am.redeemInvite(ctx, user)
+	am.addAccountIDOnFirstLogin(ctx, user, accountID, userAuth)
 
 	return accountID, user.Id, nil
 }

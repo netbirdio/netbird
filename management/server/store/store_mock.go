@@ -3535,6 +3535,21 @@ func (mr *MockStoreMockRecorder) ReRegisterPeers(ctx, instanceID, sessions any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReRegisterPeers", reflect.TypeOf((*MockStore)(nil).ReRegisterPeers), ctx, instanceID, sessions)
 }
 
+// RedeemUserInvite mocks base method.
+func (m *MockStore) RedeemUserInvite(ctx context.Context, accountID, userID string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RedeemUserInvite", ctx, accountID, userID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RedeemUserInvite indicates an expected call of RedeemUserInvite.
+func (mr *MockStoreMockRecorder) RedeemUserInvite(ctx, accountID, userID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RedeemUserInvite", reflect.TypeOf((*MockStore)(nil).RedeemUserInvite), ctx, accountID, userID)
+}
+
 // RefreshPeerLastSeen mocks base method.
 func (m *MockStore) RefreshPeerLastSeen(ctx context.Context, accountID, peerID string, staleBefore time.Time) (bool, error) {
 	m.ctrl.T.Helper()
@@ -4011,6 +4026,20 @@ func (m *MockStore) SaveUserLastLogin(ctx context.Context, accountID, userID str
 func (mr *MockStoreMockRecorder) SaveUserLastLogin(ctx, accountID, userID, lastLogin any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveUserLastLogin", reflect.TypeOf((*MockStore)(nil).SaveUserLastLogin), ctx, accountID, userID, lastLogin)
+}
+
+// SaveUserLoginInfo mocks base method.
+func (m *MockStore) SaveUserLoginInfo(ctx context.Context, accountID, userID, email, name string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SaveUserLoginInfo", ctx, accountID, userID, email, name)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SaveUserLoginInfo indicates an expected call of SaveUserLoginInfo.
+func (mr *MockStoreMockRecorder) SaveUserLoginInfo(ctx, accountID, userID, email, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveUserLoginInfo", reflect.TypeOf((*MockStore)(nil).SaveUserLoginInfo), ctx, accountID, userID, email, name)
 }
 
 // SaveUsers mocks base method.

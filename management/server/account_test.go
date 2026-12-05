@@ -64,7 +64,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
-	"github.com/netbirdio/netbird/management/server/testutil"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/management/server/util"
 	"github.com/netbirdio/netbird/route"
@@ -3959,9 +3958,6 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 	if err != nil {
 		return nil, nil, err
 	}
-	cacheManager := manager.cacheManager
-	t.Cleanup(func() { assert.NoError(t, cacheManager.Close()) })
-
 	proxyGrpcServer := nbgrpc.NewProxyServiceServer(nil, nil, nil, nbgrpc.ProxyOIDCConfig{}, peersManager, nil, nil, proxyManager, nil)
 	t.Cleanup(proxyGrpcServer.Close)
 	proxyController, err := proxymanager.NewGRPCController(proxyGrpcServer, noop.Meter{})
@@ -4430,56 +4426,7 @@ func Test_UpdateToPrimaryAccount(t *testing.T) {
 	assert.Equal(t, account.Id, account2.Id)
 }
 
-func TestDefaultAccountManager_IsCacheCold(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
-
-	t.Run("memory cache", func(t *testing.T) {
-		t.Run("should always return true", func(t *testing.T) {
-			cacheStore, err := cache.NewStore(context.Background(), 100*time.Millisecond, 300*time.Millisecond, 100)
-			require.NoError(t, err)
-
-			cold, err := manager.isCacheCold(context.Background(), cacheStore)
-			assert.NoError(t, err)
-			assert.True(t, cold)
-		})
-	})
-
-	t.Run("redis cache", func(t *testing.T) {
-		cleanup, redisURL, err := testutil.CreateRedisTestContainer()
-		require.NoError(t, err)
-		t.Cleanup(cleanup)
-		t.Setenv(cache.RedisStoreEnvVar, redisURL)
-
-		cacheStore, err := cache.NewStore(context.Background(), 100*time.Millisecond, 300*time.Millisecond, 100)
-		require.NoError(t, err)
-
-		t.Run("should return true when no account exists", func(t *testing.T) {
-			cold, err := manager.isCacheCold(context.Background(), cacheStore)
-			assert.NoError(t, err)
-			assert.True(t, cold)
-		})
-
-		account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})
-		require.NoError(t, err)
-
-		t.Run("should return true when account is not found in cache", func(t *testing.T) {
-			cold, err := manager.isCacheCold(context.Background(), cacheStore)
-			assert.NoError(t, err)
-			assert.True(t, cold)
-		})
-
-		t.Run("should return false when account is found in cache", func(t *testing.T) {
-			err = cacheStore.Set(context.Background(), account.Id, &idp.UserData{ID: "v", Name: "vv"})
-			require.NoError(t, err)
-
-			cold, err := manager.isCacheCold(context.Background(), cacheStore)
-			assert.NoError(t, err)
-			assert.False(t, cold)
-		})
-	})
-}
-
-func TestDefaultAccountManager_WarmupIDPCacheFillsMissingEmailAndName(t *testing.T) {
+func TestDefaultAccountManager_FillMissingEmailAndName(t *testing.T) {
 	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
@@ -4504,11 +4451,8 @@ func TestDefaultAccountManager_WarmupIDPCacheFillsMissingEmailAndName(t *testing
 		},
 	}
 
-	cacheStore, err := cache.NewStore(ctx, 100*time.Millisecond, 300*time.Millisecond, 100)
-	require.NoError(t, err)
-
 	t.Setenv(envDisableIdPUserBackfill, "true")
-	require.NoError(t, manager.warmupIDPCache(ctx, cacheStore))
+	require.NoError(t, manager.fillMissingEmailAndName(ctx))
 	owner, err := manager.Store.GetUserByUserID(ctx, store.LockingStrengthNone, "owner")
 	require.NoError(t, err)
 	assert.Empty(t, owner.Email, "the backfill must not run when disabled")
@@ -4518,7 +4462,7 @@ func TestDefaultAccountManager_WarmupIDPCacheFillsMissingEmailAndName(t *testing
 	hooks := log.StandardLogger().ReplaceHooks(log.LevelHooks{log.WarnLevel: {logs}})
 	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(hooks) })
 	t.Setenv(envDisableIdPUserBackfill, "not-a-bool")
-	require.NoError(t, manager.warmupIDPCache(ctx, cacheStore))
+	require.NoError(t, manager.fillMissingEmailAndName(ctx))
 	assert.True(t, slices.ContainsFunc(logs.AllEntries(), func(e *log.Entry) bool {
 		return strings.Contains(e.Message, envDisableIdPUserBackfill)
 	}), "an invalid %s value must be logged", envDisableIdPUserBackfill)
@@ -4549,18 +4493,87 @@ func TestDefaultAccountManager_FillMissingEmailAndNameContinuesAfterFailure(t *t
 	manager.Store = &failingFillStore{Store: manager.Store, userID: "failing"}
 
 	// The failing user comes first, so the owner is only filled if the loop carries on.
-	err = manager.fillMissingEmailAndName(ctx, map[string][]*idp.UserData{
-		account.Id: {
-			{ID: "failing", Email: "failing@example.com", Name: "Failing"},
-			{ID: "owner", Email: "owner@example.com", Name: "Owner"},
+	manager.idpManager = &idp.MockIDP{
+		GetAllAccountsFunc: func(context.Context) (map[string][]*idp.UserData, error) {
+			return map[string][]*idp.UserData{
+				account.Id: {
+					{ID: "failing", Email: "failing@example.com", Name: "Failing"},
+					{ID: "owner", Email: "owner@example.com", Name: "Owner"},
+				},
+			}, nil
 		},
-	})
+	}
+	err = manager.fillMissingEmailAndName(ctx)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "fill user failing", "the failed user must be reported")
 
 	owner, err := manager.Store.GetUserByUserID(ctx, store.LockingStrengthNone, "owner")
 	require.NoError(t, err)
 	assert.Equal(t, "owner@example.com", owner.Email, "users after a failed one must still be filled")
+}
+
+func TestDefaultAccountManager_AccountIDWrittenToIdPOnFirstLogin(t *testing.T) {
+	manager, _ := createManagerWithNetworkMapStore(t)
+
+	var writes []string
+	manager.idpManager = &idp.MockIDP{
+		UpdateUserAppMetadataFunc: func(_ context.Context, userID string, appMetadata idp.AppMetadata) error {
+			writes = append(writes, userID+"/"+appMetadata.WTAccountID)
+			return nil
+		},
+	}
+
+	ctx := context.Background()
+	// A token without the account ID claim, as issued before the IdP metadata has it.
+	login := func(userID string) auth.UserAuth {
+		return auth.UserAuth{UserId: userID, Domain: "company.com", DomainCategory: types.PrivateCategory}
+	}
+
+	accountID, _, err := manager.GetAccountIDFromUserAuth(ctx, login("owner"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"owner/" + accountID}, writes, "the first login of a new user must write the account ID")
+
+	// Once the dashboard login is recorded, tokens still without the claim don't write again.
+	_, err = manager.GetUserFromUserAuth(ctx, auth.UserAuth{UserId: "owner", AccountId: accountID, LastLogin: time.Now().UTC()})
+	require.NoError(t, err)
+	_, _, err = manager.GetAccountIDFromUserAuth(ctx, login("owner"))
+	require.NoError(t, err)
+	assert.Len(t, writes, 1, "a user who logged in before must not be written again")
+
+	// A user provisioned before their first login, as by an integration sync, is written on it.
+	require.NoError(t, manager.Store.SaveUsers(ctx, []*types.User{
+		{Id: "synced", AccountID: accountID, Role: types.UserRoleUser},
+		{Id: "invited", AccountID: accountID, Role: types.UserRoleUser},
+	}))
+	_, _, err = manager.GetAccountIDFromUserAuth(ctx, login("synced"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"owner/" + accountID, "synced/" + accountID}, writes, "a provisioned user must be written on their first login")
+
+	// A token that already carries the account ID needs no write.
+	invited := login("invited")
+	invited.AccountId = accountID
+	_, _, err = manager.GetAccountIDFromUserAuth(ctx, invited)
+	require.NoError(t, err)
+	assert.Len(t, writes, 2, "a token with the account ID must not cause a write")
+}
+
+func TestDefaultAccountManager_FillMissingEmailAndNameSkipsIdPWithoutGaps(t *testing.T) {
+	manager, _ := createManagerWithNetworkMapStore(t)
+
+	ctx := context.Background()
+	_, err := manager.GetOrCreateAccountByUser(ctx, auth.UserAuth{UserId: "owner", Email: "owner@example.com", Name: "Owner"})
+	require.NoError(t, err)
+
+	exports := 0
+	manager.idpManager = &idp.MockIDP{
+		GetAllAccountsFunc: func(context.Context) (map[string][]*idp.UserData, error) {
+			exports++
+			return map[string][]*idp.UserData{}, nil
+		},
+	}
+
+	require.NoError(t, manager.fillMissingEmailAndName(ctx))
+	assert.Zero(t, exports, "the IdP must not be asked when every user has an email and a name")
 }
 
 // failingFillStore fails FillUserEmailAndName for one user and passes everything else through.
