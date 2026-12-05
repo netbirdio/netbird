@@ -7,6 +7,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/catalog"
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/modeldiscovery"
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -27,6 +28,11 @@ type ModelLister interface {
 // exercises the path the model picker takes: a URL answering 200 with a login
 // page fails here instead of producing an empty picker later.
 func (m *managerImpl) checkProviderCredential(ctx context.Context, provider *types.Provider) error {
+	// Custom servers may support inference without a model listing. Discovery
+	// is optional for them and must not make a previously valid save fail.
+	if entry, ok := catalog.Lookup(provider.ProviderID); ok && entry.Kind == catalog.KindCustom {
+		return nil
+	}
 	// A record that asks the proxy to skip certificate verification is one this
 	// check cannot speak for. Discovery verifies certificates, so a self-hosted
 	// endpoint behind a self-signed one would be refused for a reason the

@@ -2283,10 +2283,11 @@ type AgentNetworkModelDiscoveryRequest struct {
 	// CatalogProviderId Catalog provider to query (AgentNetworkCatalogProvider.id). Determines the listing endpoint, the auth header and the response shape.
 	CatalogProviderId string `json:"catalog_provider_id"`
 
-	// ProviderId Existing Agent Network provider record to query with. Its stored credential is used, and its upstream unless upstream_url overrides it, so the form can refresh the list without the client holding the key.
+	// ProviderId Existing Agent Network provider record to query with. Its stored catalog, upstream and credential are used, so the form can refresh the list without the client holding the key.
 	ProviderId *string `json:"provider_id,omitempty"`
 
-	// UpstreamUrl The upstream being configured. Used to reach vendors that serve their listing from the same host as inference, and to read back the region for those whose host embeds one. Sent alongside provider_id, it overrides the stored upstream, so an edit can be listed against the URL on the form before it is saved.
+	// UpstreamUrl The upstream being configured. Used to reach vendors that serve their listing from the same host as inference, and to read back the region for those whose host embeds one. With provider_id, this must be omitted or match the saved upstream. To query a different upstream, supply api_key without provider_id.
+	// Enabled private NetBird reverse-proxy services in the caller's account can be queried over HTTPS on port 443. This also requires service read permission and management connectivity through an overlay peer allowed by the service's access groups. Arbitrary private destinations remain blocked.
 	UpstreamUrl *string `json:"upstream_url,omitempty"`
 }
 
