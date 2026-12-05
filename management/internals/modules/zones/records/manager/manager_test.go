@@ -364,6 +364,56 @@ func TestManagerImpl_CreateRecord(t *testing.T) {
 		assert.Nil(t, result)
 		assert.Contains(t, err.Error(), "already exists")
 	})
+
+	t.Run("success - TXT record alongside A record", func(t *testing.T) {
+		manager, testStore, zone, _, mockPermissionsManager, ctrl, cleanup := setupTest(t)
+		defer cleanup()
+		defer ctrl.Finish()
+
+		existingRecord := records.NewRecord(testAccountID, zone.ID, "api.example.com", records.RecordTypeA, "192.168.1.1", 300)
+		require.NoError(t, testStore.CreateDNSRecord(ctx, existingRecord))
+
+		inputRecord := &records.Record{
+			Name:    "api.example.com",
+			Type:    records.RecordTypeTXT,
+			Content: "heritage=external-dns,external-dns/owner=default",
+			TTL:     300,
+		}
+
+		mockPermissionsManager.EXPECT().
+			ValidateUserPermissions(ctx, testAccountID, testUserID, modules.Dns, operations.Create).
+			Return(true, ctx, nil)
+
+		result, err := manager.CreateRecord(ctx, testAccountID, testUserID, zone.ID, inputRecord)
+		require.NoError(t, err)
+		assert.Equal(t, records.RecordTypeTXT, result.Type, "stored record type")
+		assert.Equal(t, inputRecord.Content, result.Content, "stored TXT content")
+	})
+
+	t.Run("TXT conflict with existing CNAME record", func(t *testing.T) {
+		manager, testStore, zone, _, mockPermissionsManager, ctrl, cleanup := setupTest(t)
+		defer cleanup()
+		defer ctrl.Finish()
+
+		existingRecord := records.NewRecord(testAccountID, zone.ID, "www.example.com", records.RecordTypeCNAME, "example.com", 300)
+		require.NoError(t, testStore.CreateDNSRecord(ctx, existingRecord))
+
+		inputRecord := &records.Record{
+			Name:    "www.example.com",
+			Type:    records.RecordTypeTXT,
+			Content: "token",
+			TTL:     300,
+		}
+
+		mockPermissionsManager.EXPECT().
+			ValidateUserPermissions(ctx, testAccountID, testUserID, modules.Dns, operations.Create).
+			Return(true, ctx, nil)
+
+		result, err := manager.CreateRecord(ctx, testAccountID, testUserID, zone.ID, inputRecord)
+		require.Error(t, err)
+		assert.Nil(t, result)
+		assert.Contains(t, err.Error(), "already exists")
+	})
 }
 
 func TestManagerImpl_UpdateRecord(t *testing.T) {
