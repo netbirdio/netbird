@@ -380,15 +380,9 @@ func (m *DefaultManager) updateSystemRoutes(newRoutes route.HAMap) error {
 	if m.dnsServer != nil {
 		m.dnsServer.BeginBatch()
 		batchStarted = true
-		defer func() {
-			if merr != nil {
-				// On error, cancel batch to discard partial DNS state
-				m.dnsServer.CancelBatch()
-			} else {
-				// On success, apply accumulated DNS changes
-				m.dnsServer.EndBatch()
-			}
-		}()
+		// Always end the batch so DNS domains for routes that installed cleanly
+		// still reach the host resolver even if another route failed.
+		defer m.dnsServer.EndBatch()
 	}
 
 	// Each AddVPNRoute/RemoveVPNRoute below announces the whole prefix set to the
