@@ -749,7 +749,6 @@ server:
   stunPorts:
     - 3478
   metricsPort: 9090
-  healthcheckAddress: ":9000"
   logLevel: "info"
   logFile: "console"
 
@@ -1062,14 +1061,6 @@ wait_for_health() {
       echo " done"
       set -e
       log_success "Services are healthy"
-      return 0
-    fi
-
-    # Also try health check endpoint directly
-    if curl -sk -f -o /dev/null "http://127.0.0.1:9000/" 2>/dev/null; then
-      echo " done"
-      set -e
-      log_success "Services are healthy (via healthcheck)"
       return 0
     fi
 

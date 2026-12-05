@@ -1384,7 +1384,6 @@ server:
   exposedAddress: "https://${NETBIRD_DOMAIN}:443"
 
   metricsPort: 9090
-  healthcheckAddress: ":9000"
 
   logLevel: "info"
   logFile: "console"
