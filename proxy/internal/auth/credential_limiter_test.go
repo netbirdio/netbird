@@ -188,3 +188,42 @@ func TestCredentialLimiterCapacityAndCleanup(t *testing.T) {
 		})
 	}
 }
+
+// A service bucket that refills slower than the block duration must survive
+// idle cleanup until it is full again; evicting it earlier would hand the next
+// guesser a fresh burst.
+func TestCredentialLimiterKeepsServiceUntilRefilled(t *testing.T) {
+	limits := DefaultCredentialLimits()
+	limits.CheckInterval = time.Minute
+	limits.CheckBurst = 30
+	l := newCredentialLimiter(limits)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
+	nextSource := func() {
+		key.source = netip.PrefixFrom(key.source.Addr().Next(), 32)
+	}
+
+	for range limits.CheckBurst {
+		attempt, retry := l.begin(key)
+		require.Zero(t, retry, "checks within the burst must be admitted")
+		l.finish(attempt, credentialAccepted)
+		nextSource()
+	}
+
+	idle := limits.BlockDuration + time.Minute
+	now = now.Add(idle)
+	refilled := int(idle / limits.CheckInterval)
+	for i := range refilled {
+		attempt, retry := l.begin(key)
+		require.Zero(t, retry, "refilled check %d must be admitted", i+1)
+		l.finish(attempt, credentialAccepted)
+		nextSource()
+	}
+	_, retry := l.begin(key)
+	assert.Positive(t, retry, "the budget must only hold what refilled while idle, not a fresh burst")
+
+	now = now.Add(time.Duration(limits.CheckBurst) * limits.CheckInterval)
+	l.cleanup(now)
+	assert.Empty(t, l.services, "a bucket idle for its full refill time must be evicted")
+}

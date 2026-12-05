@@ -361,14 +361,6 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 // returns once the listener is bound; background errors are surfaced
 // through Stop's return value. Start is not safe to call twice.
 func (s *Server) Start(ctx context.Context) error {
-	s.startMu.Lock()
-	if s.started {
-		s.startMu.Unlock()
-		return errors.New("proxy already started")
-	}
-	s.started = true
-	s.startMu.Unlock()
-
 	authOpts, err := s.CredentialRateLimits.authOptions()
 	if err != nil {
 		return fmt.Errorf("credential rate limits: %w", err)
@@ -376,6 +368,14 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := s.SourceRateLimits.Validate(); err != nil {
 		return fmt.Errorf("source rate limits: %w", err)
 	}
+
+	s.startMu.Lock()
+	if s.started {
+		s.startMu.Unlock()
+		return errors.New("proxy already started")
+	}
+	s.started = true
+	s.startMu.Unlock()
 
 	s.initLifecycleState()
 	if err := s.initMetrics(ctx); err != nil {
