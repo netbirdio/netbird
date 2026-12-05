@@ -12,10 +12,11 @@ authentication clears that source's failure history. Infrastructure failures
 consume the service budget without counting as incorrect credentials.
 
 Header credentials are limited separately. A header value that already
-verified is cached and never reaches the limiter, so clients presenting a
-working credential are not throttled. Unseen values are checked against a
-per-service budget of ten checks, replenished one per second, before any
-argon2id work runs. The same per-source failure rule applies: five rejected
+verified is cached and never reaches the limiter, so a client whose credential
+is cached is not throttled. Uncached values, including a correct credential
+seen for the first time or after the service's mapping is reloaded, are checked
+against a per-service budget of ten requests, replenished one per second,
+before any argon2id work runs, and can be refused while that budget is empty. The same per-source failure rule applies: five rejected
 values in five minutes block the source for fifteen minutes.
 
 Throttled requests return HTTP 429 with a `Retry-After` delay in seconds. The
