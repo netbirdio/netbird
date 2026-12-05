@@ -32,3 +32,21 @@ State is held in memory per proxy process and resets on restart. Multiple
 replicas have independent budgets. State is bounded to 16,384 source entries and
 4,096 service entries; when capacity is exhausted, new checks are denied until
 idle entries expire. Active blocks are never evicted to admit a new source.
+
+## Configuration
+
+Each limit can be changed with a proxy flag or environment variable. Zero or
+unset keeps the default.
+
+| Flag                           | Environment variable                  | Default |
+| ------------------------------ | ------------------------------------- | ------- |
+| `--auth-failure-limit`         | `NB_PROXY_AUTH_FAILURE_LIMIT`         | 5       |
+| `--auth-failure-window`        | `NB_PROXY_AUTH_FAILURE_WINDOW`        | 5m      |
+| `--auth-block-duration`        | `NB_PROXY_AUTH_BLOCK_DURATION`        | 15m     |
+| `--auth-form-check-interval`   | `NB_PROXY_AUTH_FORM_CHECK_INTERVAL`   | 6s      |
+| `--auth-form-check-burst`      | `NB_PROXY_AUTH_FORM_CHECK_BURST`      | 5       |
+| `--auth-header-check-interval` | `NB_PROXY_AUTH_HEADER_CHECK_INTERVAL` | 1s      |
+| `--auth-header-check-burst`    | `NB_PROXY_AUTH_HEADER_CHECK_BURST`    | 10      |
+
+The failure limit, window and block duration apply to PIN, password and header
+checks alike. A negative value stops the proxy at startup.

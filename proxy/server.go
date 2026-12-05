@@ -250,6 +250,9 @@ type Server struct {
 	// in processMappings before the receive loop reconnects to resync.
 	// Zero uses defaultMappingBatchWatchdog.
 	MappingBatchWatchdog time.Duration
+	// CredentialRateLimits bounds PIN, password and header credential
+	// guessing per service. Zero fields keep the built-in defaults.
+	CredentialRateLimits CredentialRateLimits
 	// MiddlewareCaptureBudgetBytes overrides the proxy-wide in-flight capture
 	// budget passed to middleware.NewManager. Zero or negative values fall
 	// back to defaultMiddlewareCaptureBudgetBytes (256 MiB).
@@ -361,6 +364,11 @@ func (s *Server) Start(ctx context.Context) error {
 	s.started = true
 	s.startMu.Unlock()
 
+	authOpts, err := s.CredentialRateLimits.authOptions()
+	if err != nil {
+		return fmt.Errorf("credential rate limits: %w", err)
+	}
+
 	s.initLifecycleState()
 	if err := s.initMetrics(ctx); err != nil {
 		return err
@@ -412,7 +420,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 
-	s.auth = auth.NewMiddleware(s.Logger, s.mgmtClient, s.geo)
+	s.auth = auth.NewMiddleware(s.Logger, s.mgmtClient, s.geo, authOpts...)
 	s.accessLog = accesslog.NewLogger(s.mgmtClient, s.Logger, s.TrustedProxies)
 
 	s.startDebugEndpoint()

@@ -85,6 +85,7 @@ var (
 	geoDataDir            string
 	crowdsecAPIURL        string
 	crowdsecAPIKey        string
+	credentialLimits      proxy.CredentialRateLimits
 )
 
 var rootCmd = &cobra.Command{
@@ -132,6 +133,20 @@ func init() {
 	rootCmd.Flags().StringVar(&geoDataDir, "geo-data-dir", envStringOrDefault("NB_PROXY_GEO_DATA_DIR", "/var/lib/netbird/geolocation"), "Directory for the GeoLite2 MMDB file (auto-downloaded if missing)")
 	rootCmd.Flags().StringVar(&crowdsecAPIURL, "crowdsec-api-url", envStringOrDefault("NB_PROXY_CROWDSEC_API_URL", ""), "CrowdSec LAPI URL for IP reputation checks")
 	rootCmd.Flags().StringVar(&crowdsecAPIKey, "crowdsec-api-key", envStringOrDefault("NB_PROXY_CROWDSEC_API_KEY", ""), "CrowdSec bouncer API key")
+	addCredentialLimitFlags()
+}
+
+// addCredentialLimitFlags registers the per-service credential guessing limits.
+// Zero keeps the built-in default for that limit.
+func addCredentialLimitFlags() {
+	f := rootCmd.Flags()
+	f.IntVar(&credentialLimits.FailureLimit, "auth-failure-limit", envIntOrDefault("NB_PROXY_AUTH_FAILURE_LIMIT", 0), "Rejected PIN, password or header credentials one source may submit to a service within --auth-failure-window before it is blocked (0 = default 5)")
+	f.DurationVar(&credentialLimits.FailureWindow, "auth-failure-window", envDurationOrDefault("NB_PROXY_AUTH_FAILURE_WINDOW", 0), "Rolling window for counting rejected credentials per source (0 = default 5m)")
+	f.DurationVar(&credentialLimits.BlockDuration, "auth-block-duration", envDurationOrDefault("NB_PROXY_AUTH_BLOCK_DURATION", 0), "How long a source that reached --auth-failure-limit is blocked from a service (0 = default 15m)")
+	f.DurationVar(&credentialLimits.FormCheckInterval, "auth-form-check-interval", envDurationOrDefault("NB_PROXY_AUTH_FORM_CHECK_INTERVAL", 0), "Interval at which a service's PIN and password check budget gains one check (0 = default 6s)")
+	f.IntVar(&credentialLimits.FormCheckBurst, "auth-form-check-burst", envIntOrDefault("NB_PROXY_AUTH_FORM_CHECK_BURST", 0), "Size of a service's PIN and password check budget (0 = default 5)")
+	f.DurationVar(&credentialLimits.HeaderCheckInterval, "auth-header-check-interval", envDurationOrDefault("NB_PROXY_AUTH_HEADER_CHECK_INTERVAL", 0), "Interval at which a service's header credential check budget gains one check (0 = default 1s)")
+	f.IntVar(&credentialLimits.HeaderCheckBurst, "auth-header-check-burst", envIntOrDefault("NB_PROXY_AUTH_HEADER_CHECK_BURST", 0), "Size of a service's header credential check budget (0 = default 10)")
 }
 
 // Execute runs the root command.
@@ -272,6 +287,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 		GeoDataDir:               geoDataDir,
 		CrowdSecAPIURL:           crowdsecAPIURL,
 		CrowdSecAPIKey:           crowdsecAPIKey,
+		CredentialRateLimits:     credentialLimits,
 	})
 
 	return srv.ListenAndServe(ctx, addr)
@@ -317,6 +333,19 @@ func envUint16OrDefault(key string, def uint16) uint16 {
 		return def
 	}
 	return uint16(parsed)
+}
+
+func envIntOrDefault(key string, def int) int {
+	v, exists := os.LookupEnv(key)
+	if !exists {
+		return def
+	}
+	parsed, err := strconv.Atoi(v)
+	if err != nil {
+		log.Warnf("parse %s=%q: %v, using default %d", key, v, err, def)
+		return def
+	}
+	return parsed
 }
 
 func envDurationOrDefault(key string, def time.Duration) time.Duration {
