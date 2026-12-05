@@ -15,10 +15,10 @@ import (
 )
 
 func TestCredentialLimiterCooldown(t *testing.T) {
-	l := newCredentialLimiter()
+	l := newCredentialLimiter(DefaultCredentialLimits())
 	now := time.Now()
 	l.now = func() time.Time { return now }
-	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	for range credentialFailureLimit {
 		attempt, retry := l.begin(key)
 		require.Zero(t, retry, "initial guesses must reach verification")
@@ -38,10 +38,10 @@ func TestCredentialLimiterCooldown(t *testing.T) {
 func TestCredentialLimiterFailureWindowAndSuccess(t *testing.T) {
 	for _, outcome := range []credentialOutcome{credentialAccepted, credentialUnavailable} {
 		t.Run(map[credentialOutcome]string{credentialAccepted: "success", credentialUnavailable: "infrastructure error"}[outcome], func(t *testing.T) {
-			l := newCredentialLimiter()
+			l := newCredentialLimiter(DefaultCredentialLimits())
 			now := time.Now()
 			l.now = func() time.Time { return now }
-			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 			for range 4 {
 				attempt, retry := l.begin(key)
 				require.Zero(t, retry, "four failures must fit the budget")
@@ -73,10 +73,10 @@ func TestCredentialLimiterFailureWindowAndSuccess(t *testing.T) {
 }
 
 func TestCredentialLimiterRollingWindow(t *testing.T) {
-	l := newCredentialLimiter()
+	l := newCredentialLimiter(DefaultCredentialLimits())
 	now := time.Now()
 	l.now = func() time.Time { return now }
-	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	attempt, retry := l.begin(key)
 	require.Zero(t, retry, "the first failure starts the history")
 	l.finish(attempt, credentialRejected)
@@ -97,15 +97,15 @@ func TestCredentialLimiterRollingWindow(t *testing.T) {
 }
 
 func TestCredentialLimiterServiceBudget(t *testing.T) {
-	l := newCredentialLimiter()
+	l := newCredentialLimiter(DefaultCredentialLimits())
 	now := time.Now()
 	l.now = func() time.Time { return now }
-	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	for range credentialCheckBurst {
 		attempt, retry := l.begin(key)
 		require.Zero(t, retry, "initial checks must fit the service burst")
 		l.finish(attempt, credentialAccepted)
-		key.ip = key.ip.Next()
+		key.source = netip.PrefixFrom(key.source.Addr().Next(), 32)
 	}
 	_, retry := l.begin(key)
 	assert.Equal(t, credentialCheckInterval, retry, "changing IP must not bypass the service budget")
@@ -128,10 +128,10 @@ func TestCredentialLimiterServiceBudget(t *testing.T) {
 }
 
 func TestCredentialLimiterConcurrentReservations(t *testing.T) {
-	l := newCredentialLimiter()
+	l := newCredentialLimiter(DefaultCredentialLimits())
 	now := time.Now()
 	l.now = func() time.Time { return now }
-	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	var attempts []*credentialSource
 	for range credentialFailureLimit {
 		attempt, retry := l.begin(key)
@@ -164,14 +164,14 @@ func TestCredentialLimiterConcurrentReservations(t *testing.T) {
 func TestCredentialLimiterCapacityAndCleanup(t *testing.T) {
 	for _, fullSources := range []bool{true, false} {
 		t.Run(map[bool]string{true: "sources", false: "services"}[fullSources], func(t *testing.T) {
-			l := newCredentialLimiter()
+			l := newCredentialLimiter(DefaultCredentialLimits())
 			now := time.Now()
 			l.now = func() time.Time { return now }
-			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 			if fullSources {
 				ip := netip.MustParseAddr("198.18.0.1")
 				for range credentialMaxSources {
-					l.sources[credentialSourceKey{service: key.service, ip: ip}] = &credentialSource{expiresAt: now.Add(credentialBlockDuration), blockedUntil: now.Add(credentialBlockDuration)}
+					l.sources[credentialSourceKey{service: key.service, source: netip.PrefixFrom(ip, 32)}] = &credentialSource{expiresAt: now.Add(credentialBlockDuration), blockedUntil: now.Add(credentialBlockDuration)}
 					ip = ip.Next()
 				}
 			} else {

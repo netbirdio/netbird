@@ -13,6 +13,7 @@ import (
 
 	"github.com/netbirdio/netbird/proxy/auth"
 	"github.com/netbirdio/netbird/proxy/internal/proxy"
+	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
 )
 
 var errCredentialClientIP = errors.New("invalid client address")
@@ -37,14 +38,11 @@ func (mw *Middleware) authenticateScheme(r *http.Request, config DomainConfig, s
 	if (method != auth.MethodPIN && method != auth.MethodPassword) || !wasCredentialSubmitted(r, method) {
 		return scheme.Authenticate(r)
 	}
-	ip := mw.resolveClientIP(r).Unmap()
-	if !ip.IsValid() {
+	key, ok := mw.credentialKey(r, config)
+	if !ok {
 		return "", "", errCredentialClientIP
 	}
-	source, retry := mw.credentials.begin(credentialSourceKey{
-		service: credentialServiceKey{accountID: config.AccountID, serviceID: config.ServiceID},
-		ip:      ip,
-	})
+	source, retry := mw.credentials.begin(key)
 	if retry > 0 {
 		return "", "", &credentialLimitError{retryAfter: retry}
 	}
@@ -58,6 +56,19 @@ func (mw *Middleware) authenticateScheme(r *http.Request, config DomainConfig, s
 	}
 	mw.credentials.finish(source, outcome)
 	return token, prompt, err
+}
+
+// credentialKey identifies the requesting source for config's service. It
+// reports false when the client address cannot be resolved.
+func (mw *Middleware) credentialKey(r *http.Request, config DomainConfig) (credentialSourceKey, bool) {
+	source := ratelimit.SourcePrefix(mw.resolveClientIP(r))
+	if !source.IsValid() {
+		return credentialSourceKey{}, false
+	}
+	return credentialSourceKey{
+		service: credentialServiceKey{accountID: config.AccountID, serviceID: config.ServiceID},
+		source:  source,
+	}, true
 }
 
 func credentialRetryAfter(err error) time.Duration {
@@ -85,10 +96,7 @@ func (mw *Middleware) writeAuthenticationError(w http.ResponseWriter, r *http.Re
 		cd.SetAuthMethod(method.String())
 	}
 	if retry := credentialRetryAfter(err); retry > 0 {
-		// RFC 6585 section 4 forbids caching 429 responses.
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Retry-After", strconv.FormatInt(int64(math.Ceil(retry.Seconds())), 10))
-		http.Error(w, "too many authentication attempts; try again later", http.StatusTooManyRequests)
+		writeTooManyAttempts(w, retry)
 		return
 	}
 	if errors.Is(err, errCredentialClientIP) {
@@ -97,4 +105,11 @@ func (mw *Middleware) writeAuthenticationError(w http.ResponseWriter, r *http.Re
 	}
 	mw.logger.WithField("scheme", method.String()).Warnf("authentication infrastructure error: %v", err)
 	http.Error(w, "authentication service unavailable", http.StatusBadGateway)
+}
+
+func writeTooManyAttempts(w http.ResponseWriter, retry time.Duration) {
+	// RFC 6585 section 4 forbids caching 429 responses.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", strconv.FormatInt(int64(math.Ceil(retry.Seconds())), 10))
+	http.Error(w, "too many authentication attempts; try again later", http.StatusTooManyRequests)
 }

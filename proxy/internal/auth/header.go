@@ -51,27 +51,38 @@ func (Header) Authenticate(*http.Request) (string, string, error) {
 // unauthenticatable until the service is saved again. Folding that into an
 // ordinary mismatch would hide the misconfiguration behind a permanent 401.
 func (h Header) Verify(r *http.Request) (present, matched bool, unusable error) {
-	value := r.Header.Get(h.headerName)
+	value := h.value(r)
 	if value == "" {
 		return false, false, nil
 	}
-
-	digest := sha256.Sum256([]byte(value))
-	if h.verified.has(digest) {
+	if h.verified.has(headerDigest(value)) {
 		return true, true, nil
 	}
+	matched, unusable = h.verify(value)
+	return true, matched, unusable
+}
 
+func (h Header) value(r *http.Request) string {
+	return r.Header.Get(h.headerName)
+}
+
+// verify checks value against every configured hash and remembers a match.
+func (h Header) verify(value string) (matched bool, unusable error) {
 	for _, hash := range h.hashes {
 		err := argon2id.Verify(value, hash)
 		if err == nil {
-			h.verified.add(digest)
-			return true, true, nil
+			h.verified.add(headerDigest(value))
+			return true, nil
 		}
 		if !errors.Is(err, argon2id.ErrMismatchedHashAndPassword) {
 			unusable = err
 		}
 	}
-	return true, false, unusable
+	return false, unusable
+}
+
+func headerDigest(value string) [32]byte {
+	return sha256.Sum256([]byte(value))
 }
 
 // verifiedValues remembers which header values already passed argon2id

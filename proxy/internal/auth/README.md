@@ -1,4 +1,4 @@
-# PIN and password authentication limits
+# Credential authentication limits
 
 PIN and password credentials are accepted only in a POST form body. Query-string
 credentials and credentials on other HTTP methods are ignored.
@@ -11,6 +11,13 @@ reserve failure slots; blocked requests do not extend the cooldown. Successful
 authentication clears that source's failure history. Infrastructure failures
 consume the service budget without counting as incorrect credentials.
 
+Header credentials are limited separately. A header value that already
+verified is cached and never reaches the limiter, so clients presenting a
+working credential are not throttled. Unseen values are checked against a
+per-service budget of ten checks, replenished one per second, before any
+argon2id work runs. The same per-source failure rule applies: five rejected
+values in five minutes block the source for fifteen minutes.
+
 Throttled requests return HTTP 429 with a `Retry-After` delay in seconds. The
 login page displays that delay. Existing authenticated sessions and other
 authentication methods do not consume these credential budgets.
@@ -18,7 +25,8 @@ authentication methods do not consume these credential budgets.
 The client IP comes from the existing trusted-proxy resolution. Deployments
 behind a load balancer must configure trusted proxies correctly; otherwise
 visitors share the load balancer's source budget. Visitors behind the same NAT
-also share a source budget for a service.
+also share a source budget for a service. IPv6 sources are grouped by /64,
+since one client is routinely assigned a whole /64.
 
 State is held in memory per proxy process and resets on restart. Multiple
 replicas have independent budgets. State is bounded to 16,384 source entries and
