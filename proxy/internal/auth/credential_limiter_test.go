@@ -251,4 +251,10 @@ func TestCredentialLimiterKeepsServiceWhenRefillTimeOverflows(t *testing.T) {
 	now = now.Add(credentialCleanupInterval)
 	l.cleanup(now)
 	assert.Len(t, l.services, 1, "a bucket that has not refilled must not be evicted")
+
+	// One check was spent, so one interval refills it even though the full
+	// refill time does not fit in a time.Duration.
+	now = now.Add(limits.CheckInterval)
+	l.cleanup(now)
+	assert.Empty(t, l.services, "a bucket that is full again must be evicted")
 }
