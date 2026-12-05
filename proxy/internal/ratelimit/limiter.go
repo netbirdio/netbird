@@ -12,7 +12,8 @@ import (
 const (
 	cleanupInterval = 10 * time.Second
 	// minIdleTTL keeps a source around at least this long after its last
-	// activity, so a slow scanner is not forgotten between probes.
+	// activity, so a slow scanner is not forgotten between probes. A full
+	// table may still evict an unblocked source sooner; see makeRoom.
 	minIdleTTL = time.Minute
 	// fullBackoff is how long a table with nothing evictable refuses new
 	// sources before scanning again, so a full table cannot be turned into
@@ -371,7 +372,7 @@ func (l *Limiter) isExempt(addr netip.Addr) bool {
 // lookup returns the state for prefix, creating it when there is room. It
 // returns nil when the table is full of sources that cannot be evicted.
 func (l *Limiter) lookup(prefix netip.Prefix, now time.Time) *source {
-	l.cleanup(now, false)
+	l.cleanup(now)
 	if s := l.sources[prefix]; s != nil {
 		return s
 	}
@@ -389,16 +390,15 @@ func (l *Limiter) lookup(prefix netip.Prefix, now time.Time) *source {
 	return s
 }
 
-// makeRoom frees one slot, first by dropping idle sources and then by evicting
-// any source that is neither blocked nor holding connections. Blocked sources
-// are never evicted, so filling the table cannot lift a block.
+// makeRoom frees one slot by evicting any source that is neither blocked nor
+// holding connections, even one seen within its idle TTL: refusing every new
+// client would let a spray of addresses lock the instance. Blocked sources are
+// never evicted, so filling the table cannot lift a block. Idle sources are
+// left to the periodic cleanup, so a full table does not pay a full scan for
+// every new source.
 func (l *Limiter) makeRoom(now time.Time) bool {
 	if now.Before(l.fullUntil) {
 		return false
-	}
-	l.cleanup(now, true)
-	if len(l.sources) < l.cfg.MaxSources {
-		return true
 	}
 	for prefix, s := range l.sources {
 		if s.active == 0 && !s.blocked(now) {
@@ -410,8 +410,8 @@ func (l *Limiter) makeRoom(now time.Time) bool {
 	return false
 }
 
-func (l *Limiter) cleanup(now time.Time, force bool) {
-	if !force && now.Before(l.nextCleanup) {
+func (l *Limiter) cleanup(now time.Time) {
+	if now.Before(l.nextCleanup) {
 		return
 	}
 	l.nextCleanup = now.Add(cleanupInterval)

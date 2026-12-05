@@ -27,9 +27,11 @@ A source is a client address, with IPv6 addresses grouped by /64.
   Reaching the miss limit within the window blocks the source from every service
   and every listener for the block duration. Rendering a login page is not a miss.
 
-Traffic arriving over the NetBird overlay is exempt. So are connections and
-requests whose address is in `--trusted-proxies`, because a load balancer fronts
-many clients.
+Traffic arriving over the NetBird overlay is exempt. A connection whose peer
+address is in `--trusted-proxies` is exempt from the connection checks, because
+a load balancer fronts many clients. Requests through it are checked against
+the client address from `X-Forwarded-For`; only a request without that header
+is exempt, since it can be keyed to nothing but the load balancer.
 
 ## Modes
 
@@ -59,10 +61,14 @@ Zero disables an individual check.
 
 ## Deployment notes
 
-- Behind a layer 4 load balancer, enable `--proxy-protocol` so the connection
-  checks see client addresses. Otherwise add the load balancer to
-  `--trusted-proxies`, which exempts it from the connection checks; the request
-  checks still see clients through `X-Forwarded-For`.
+- Behind a layer 4 load balancer, enable `--proxy-protocol` so both layers see
+  client addresses. A layer 4 balancer cannot add `X-Forwarded-For`, so without
+  PROXY protocol every client shares the balancer's address. Adding it to
+  `--trusted-proxies` exempts that address, which turns the limiter off for
+  traffic through it.
+- Behind an HTTP proxy that sets `X-Forwarded-For`, add it to
+  `--trusted-proxies`. Its connections are exempt and requests are checked
+  against the forwarded client address.
 - Clients behind one NAT address share a source.
 - State is held in memory per process, resets on restart, and is not shared
   between replicas. The table is bounded by `--ratelimit-max-sources`. When it is

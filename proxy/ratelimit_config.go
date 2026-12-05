@@ -155,23 +155,21 @@ func (s *Server) applyConnLimiter(router *nbtcp.Router) {
 // the client address is already resolved and refusals are still logged.
 func (s *Server) rateLimitMiddleware(next http.Handler) http.Handler {
 	return s.limiter.Middleware(next, ratelimit.HTTPOptions{
-		ClientIP:   requestClientIP,
+		ClientIP:   s.requestClientIP,
 		Exempt:     isOverlayRequest,
 		OnDecision: annotateRateLimit,
 	})
 }
 
-func requestClientIP(r *http.Request) netip.Addr {
+// requestClientIP returns the address the access log resolved, or resolves it
+// the same way for requests the access log skips, such as proxy assets.
+func (s *Server) requestClientIP(r *http.Request) netip.Addr {
 	if cd := proxy.CapturedDataFromContext(r.Context()); cd != nil {
 		if ip := cd.GetClientIP(); ip.IsValid() {
 			return ip.Unmap()
 		}
 	}
-	addrPort, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return netip.Addr{}
-	}
-	return addrPort.Addr().Unmap()
+	return s.TrustedProxies.ResolveClientIP(r.RemoteAddr, r.Header.Get("X-Forwarded-For")).Unmap()
 }
 
 // isOverlayRequest reports traffic that arrived over the NetBird overlay. Its

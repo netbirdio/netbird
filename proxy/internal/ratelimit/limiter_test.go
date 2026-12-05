@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -223,6 +224,9 @@ func TestExemptSkipsChecks(t *testing.T) {
 	cfg.RequestRate = 1
 	cfg.RequestBurst = 1
 	cfg.MissLimit = 1
+	cfg.ConnRate = 1
+	cfg.ConnBurst = 1
+	cfg.MaxConnsPerSource = 1
 	lb := netip.MustParsePrefix("10.0.0.0/8")
 	l, _ := newTestLimiter(t, cfg, WithExempt(lb.Contains))
 
@@ -230,6 +234,10 @@ func TestExemptSkipsChecks(t *testing.T) {
 	l.RecordMiss(addr, MissUnknownHost)
 	for range 5 {
 		assert.True(t, l.AllowRequest(addr, "").Allowed, "an exempt address must never be limited")
+	}
+	for range 5 {
+		_, ok := l.AcquireConn(addr)
+		assert.True(t, ok, "an exempt address must pass the connection rate and concurrency caps")
 	}
 	assert.Empty(t, l.sources, "an exempt address must not be tracked")
 }
@@ -375,6 +383,9 @@ func TestConfigValidate(t *testing.T) {
 	mutations := map[string]func(*Config){
 		"unknown mode":       func(c *Config) { c.Mode = "loud" },
 		"negative rate":      func(c *Config) { c.RequestRate = -1 },
+		"NaN conn rate":      func(c *Config) { c.ConnRate = math.NaN() },
+		"NaN request rate":   func(c *Config) { c.RequestRate = math.NaN() },
+		"infinite rate":      func(c *Config) { c.ConnRate = math.Inf(1) },
 		"rate without burst": func(c *Config) { c.ConnBurst = 0 },
 		"negative conns":     func(c *Config) { c.MaxConnsPerSource = -1 },
 		"no miss window":     func(c *Config) { c.MissWindow = 0 },

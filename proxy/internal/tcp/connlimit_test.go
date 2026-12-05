@@ -3,7 +3,7 @@ package tcp
 import (
 	"context"
 	"crypto/tls"
-	"io"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -59,10 +59,17 @@ func TestRouterConnLimiter(t *testing.T) {
 	dialTLS(t, ln.Addr().String())
 	first := receiveHTTPConn(t, router)
 
-	refused := dialTLS(t, ln.Addr().String())
+	// The router refuses before reading anything, so a plain dial with this
+	// test as the only reader is enough. Closing with unread data may surface
+	// as a reset instead of EOF; either is a close, a timeout is not.
+	refused, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = refused.Close() })
 	require.NoError(t, refused.SetReadDeadline(time.Now().Add(5*time.Second)))
 	_, err = refused.Read(make([]byte, 1))
-	assert.ErrorIs(t, err, io.EOF, "a connection over the per-source cap must be closed by the router")
+	require.Error(t, err, "a connection over the per-source cap must be closed by the router")
+	var netErr net.Error
+	assert.False(t, errors.As(err, &netErr) && netErr.Timeout(), "the router must close the refused connection, got %v", err)
 	select {
 	case conn := <-router.httpCh:
 		conn.Close()

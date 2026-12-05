@@ -381,7 +381,7 @@ func envIntOrDefault(key string, def int) int {
 
 func envFloatOrDefault(key string, def float64) float64 {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := strconv.ParseFloat(v, 64)

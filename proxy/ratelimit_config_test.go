@@ -16,6 +16,7 @@ import (
 	nbproxy "github.com/netbirdio/netbird/proxy/internal/proxy"
 	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
 	"github.com/netbirdio/netbird/proxy/internal/types"
+	"github.com/netbirdio/netbird/trustedproxy"
 )
 
 func TestCredentialRateLimitsDefaults(t *testing.T) {
@@ -156,4 +157,18 @@ func serveCode(handler http.Handler, req *http.Request) int {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec.Code
+}
+
+func TestRequestClientIPResolvesSkippedRequests(t *testing.T) {
+	s := &Server{TrustedProxies: trustedproxy.FromPrefixes([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")})}
+
+	// Proxy asset requests skip the access log, so nothing has captured the
+	// client address yet.
+	r := httptest.NewRequest(http.MethodGet, "/__netbird__/style.css", nil)
+	r.RemoteAddr = "10.0.0.1:4000"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	assert.Equal(t, netip.MustParseAddr("203.0.113.7"), s.requestClientIP(r), "a request through a trusted proxy must be keyed by the forwarded client")
+
+	r.RemoteAddr = "198.51.100.9:4000"
+	assert.Equal(t, netip.MustParseAddr("198.51.100.9"), s.requestClientIP(r), "forwarding headers from an untrusted peer must be ignored")
 }

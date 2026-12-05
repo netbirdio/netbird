@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -118,6 +119,8 @@ func (c Config) Validate() error {
 
 func validateRate(name string, rate float64, burst int) error {
 	switch {
+	case math.IsNaN(rate) || math.IsInf(rate, 0):
+		return fmt.Errorf("%s rate must be a finite number, got %v", name, rate)
 	case rate < 0:
 		return fmt.Errorf("%s rate must not be negative, got %v", name, rate)
 	case rate > 0 && burst <= 0:
