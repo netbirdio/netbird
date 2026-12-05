@@ -227,3 +227,24 @@ func TestCredentialLimiterKeepsServiceUntilRefilled(t *testing.T) {
 	l.cleanup(now)
 	assert.Empty(t, l.services, "a bucket idle for its full refill time must be evicted")
 }
+
+func TestCredentialLimiterKeepsServiceWhenRefillTimeOverflows(t *testing.T) {
+	// 1024 checks refilled once a year is a valid configuration whose full
+	// refill time does not fit in a time.Duration.
+	limits := DefaultCredentialLimits()
+	limits.CheckInterval = 365 * 24 * time.Hour
+	limits.CheckBurst = 1024
+	require.NoError(t, limits.Validate())
+	l := newCredentialLimiter(limits)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
+
+	attempt, retry := l.begin(key)
+	require.Zero(t, retry, "the first check must be admitted")
+	l.finish(attempt, credentialAccepted)
+
+	now = now.Add(credentialCleanupInterval)
+	l.cleanup(now)
+	assert.Len(t, l.services, 1, "a bucket that has not refilled must not be evicted")
+}
