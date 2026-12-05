@@ -1,13 +1,22 @@
 package proxy
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/proxy/internal/auth"
+	nbproxy "github.com/netbirdio/netbird/proxy/internal/proxy"
+	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
+	"github.com/netbirdio/netbird/proxy/internal/types"
+	"github.com/netbirdio/netbird/trustedproxy"
 )
 
 func TestCredentialRateLimitsDefaults(t *testing.T) {
@@ -79,4 +88,87 @@ func TestCredentialRateLimitsRejectsNegative(t *testing.T) {
 			assert.Error(t, err, "a negative %s must be rejected", name)
 		})
 	}
+}
+
+func newRateLimitedHandler(t *testing.T, cfg SourceRateLimits) http.Handler {
+	t.Helper()
+	s := &Server{Logger: log.New(), SourceRateLimits: cfg}
+	require.NoError(t, s.initRateLimiter())
+	require.NotNil(t, s.limiter, "an enabled config must build a limiter")
+	return s.rateLimitMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+}
+
+func rateLimitedRequest(overlay bool) (*http.Request, *nbproxy.CapturedData) {
+	cd := nbproxy.NewCapturedData("")
+	cd.SetClientIP(netip.MustParseAddr("198.51.100.7"))
+	ctx := nbproxy.WithCapturedData(context.Background(), cd)
+	if overlay {
+		ctx = types.WithOverlayOrigin(ctx)
+	}
+	return httptest.NewRequest(http.MethodGet, "http://example.com/", nil).WithContext(ctx), cd
+}
+
+func TestSourceRateLimitEnforceAnnotatesAccessLog(t *testing.T) {
+	cfg := DefaultSourceRateLimits()
+	cfg.Mode = ratelimit.ModeEnforce
+	cfg.RequestRate = 1
+	cfg.RequestBurst = 1
+	handler := newRateLimitedHandler(t, cfg)
+
+	req, _ := rateLimitedRequest(false)
+	require.Equal(t, http.StatusOK, serveCode(handler, req))
+
+	req, cd := rateLimitedRequest(false)
+	assert.Equal(t, http.StatusTooManyRequests, serveCode(handler, req), "a request over the budget must be refused")
+	assert.Equal(t, string(ratelimit.ReasonRequestRate), cd.GetMetadata()["rate_limit"], "the refusal reason must reach the access log")
+	assert.Equal(t, nbproxy.OriginAuth, cd.GetOrigin(), "a refusal must be attributed to the proxy, not the backend")
+
+	for range 3 {
+		req, _ = rateLimitedRequest(true)
+		assert.Equal(t, http.StatusOK, serveCode(handler, req), "overlay requests must bypass the limiter")
+	}
+}
+
+func TestSourceRateLimitObserveOnlyAnnotates(t *testing.T) {
+	cfg := DefaultSourceRateLimits()
+	cfg.Mode = ratelimit.ModeObserve
+	cfg.RequestRate = 1
+	cfg.RequestBurst = 1
+	handler := newRateLimitedHandler(t, cfg)
+
+	req, _ := rateLimitedRequest(false)
+	require.Equal(t, http.StatusOK, serveCode(handler, req))
+
+	req, cd := rateLimitedRequest(false)
+	assert.Equal(t, http.StatusOK, serveCode(handler, req), "observe mode must not refuse")
+	assert.Equal(t, "observe", cd.GetMetadata()["rate_limit_mode"], "observe mode must mark the would-be refusal")
+	assert.Equal(t, nbproxy.OriginBackend, cd.GetOrigin(), "an observed request is still answered by the backend")
+}
+
+func TestSourceRateLimitOffBuildsNothing(t *testing.T) {
+	s := &Server{Logger: log.New()}
+	require.NoError(t, s.initRateLimiter())
+	assert.Nil(t, s.limiter, "the zero config must leave the limiter off")
+}
+
+func serveCode(handler http.Handler, req *http.Request) int {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestRequestClientIPResolvesSkippedRequests(t *testing.T) {
+	s := &Server{TrustedProxies: trustedproxy.FromPrefixes([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")})}
+
+	// Proxy asset requests skip the access log, so nothing has captured the
+	// client address yet.
+	r := httptest.NewRequest(http.MethodGet, "/__netbird__/style.css", nil)
+	r.RemoteAddr = "10.0.0.1:4000"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	assert.Equal(t, netip.MustParseAddr("203.0.113.7"), s.requestClientIP(r), "a request through a trusted proxy must be keyed by the forwarded client")
+
+	r.RemoteAddr = "198.51.100.9:4000"
+	assert.Equal(t, netip.MustParseAddr("198.51.100.9"), s.requestClientIP(r), "forwarding headers from an untrusted peer must be ignored")
 }
