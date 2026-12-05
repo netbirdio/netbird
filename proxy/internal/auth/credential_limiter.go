@@ -2,6 +2,7 @@ package auth
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"sync"
 	"time"
@@ -219,10 +220,21 @@ func (l *credentialLimiter) cleanup(now time.Time) {
 	}
 	// An idle bucket is full again after refillTime, so dropping it then is
 	// indistinguishable from keeping it.
-	refillTime := time.Duration(l.limits.CheckBurst) * l.limits.CheckInterval
+	refillTime := l.limits.refillTime()
 	for key, service := range l.services {
 		if now.Sub(service.lastUsed) >= refillTime {
 			delete(l.services, key)
 		}
 	}
+}
+
+// refillTime returns how long an empty bucket takes to fill, saturating at the
+// largest duration instead of overflowing.
+func (c CredentialLimits) refillTime() time.Duration {
+	burst := int64(max(c.CheckBurst, 1))
+	interval := int64(c.CheckInterval)
+	if interval > math.MaxInt64/burst {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(burst * interval)
 }
