@@ -67,13 +67,18 @@ func TestHeaderAuthVerifiedValueBypassesLimiter(t *testing.T) {
 	rec := headerRequest(t, handler, client, "secret-key")
 	require.Equal(t, http.StatusOK, rec.Code, "the first request verifies and caches the value")
 
-	// Exhaust the service budget from many sources, and block the client's own
-	// source, so any request that reached the limiter would be refused.
+	// Block the client's own source, then exhaust the service budget from many
+	// sources, so any request that reached the limiter would be refused. The
+	// client guesses first: once the budget is empty they would be throttled
+	// instead of counted as failures.
+	for i := range credentialFailureLimit {
+		rec = headerRequest(t, handler, client, "guess")
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "client guess %d must reach verification", i+1)
+	}
+	rec = headerRequest(t, handler, client, "guess")
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "the client's source must be blocked")
 	for i := range headerCheckBurst {
 		headerRequest(t, handler, "198.51.100."+strconv.Itoa(i+1)+":4000", "guess")
-	}
-	for range credentialFailureLimit {
-		headerRequest(t, handler, client, "guess")
 	}
 	rec = headerRequest(t, handler, "192.0.2.200:4000", "guess")
 	require.Equal(t, http.StatusTooManyRequests, rec.Code, "the service budget must be exhausted for unseen values")

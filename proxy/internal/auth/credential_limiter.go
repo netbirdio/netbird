@@ -217,8 +217,11 @@ func (l *credentialLimiter) cleanup(now time.Time) {
 			delete(l.sources, key)
 		}
 	}
+	// An idle bucket is full again after refillTime, so dropping it then is
+	// indistinguishable from keeping it.
+	refillTime := time.Duration(l.limits.CheckBurst) * l.limits.CheckInterval
 	for key, service := range l.services {
-		if now.Sub(service.lastUsed) >= l.limits.BlockDuration {
+		if now.Sub(service.lastUsed) >= refillTime {
 			delete(l.services, key)
 		}
 	}

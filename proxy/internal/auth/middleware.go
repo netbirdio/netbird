@@ -677,8 +677,6 @@ func isTunnelSourceIP(ip netip.Addr) bool {
 	return cgnatPrefix.Contains(ip)
 }
 
-// forwardWithHeaderAuth checks for a Header auth scheme. If the header validates,
-// the request is forwarded directly (no redirect), which is important for API clients.
 // forwardWithHeaderAuth authenticates a request carrying one of the service's
 // configured credential headers. A value that already verified is accepted
 // without touching the limiter, so a client with a working credential is never

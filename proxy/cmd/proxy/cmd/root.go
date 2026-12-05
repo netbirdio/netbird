@@ -21,6 +21,7 @@ import (
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/proxy"
 	nbacme "github.com/netbirdio/netbird/proxy/internal/acme"
+	"github.com/netbirdio/netbird/proxy/internal/auth"
 	"github.com/netbirdio/netbird/trustedproxy"
 	"github.com/netbirdio/netbird/util"
 )
@@ -140,13 +141,14 @@ func init() {
 // Zero keeps the built-in default for that limit.
 func addCredentialLimitFlags() {
 	f := rootCmd.Flags()
-	f.IntVar(&credentialLimits.FailureLimit, "auth-failure-limit", envIntOrDefault("NB_PROXY_AUTH_FAILURE_LIMIT", 0), "Rejected PIN, password or header credentials one source may submit to a service within --auth-failure-window before it is blocked (0 = default 5)")
-	f.DurationVar(&credentialLimits.FailureWindow, "auth-failure-window", envDurationOrDefault("NB_PROXY_AUTH_FAILURE_WINDOW", 0), "Rolling window for counting rejected credentials per source (0 = default 5m)")
-	f.DurationVar(&credentialLimits.BlockDuration, "auth-block-duration", envDurationOrDefault("NB_PROXY_AUTH_BLOCK_DURATION", 0), "How long a source that reached --auth-failure-limit is blocked from a service (0 = default 15m)")
-	f.DurationVar(&credentialLimits.FormCheckInterval, "auth-form-check-interval", envDurationOrDefault("NB_PROXY_AUTH_FORM_CHECK_INTERVAL", 0), "Interval at which a service's PIN and password check budget gains one check (0 = default 6s)")
-	f.IntVar(&credentialLimits.FormCheckBurst, "auth-form-check-burst", envIntOrDefault("NB_PROXY_AUTH_FORM_CHECK_BURST", 0), "Size of a service's PIN and password check budget (0 = default 5)")
-	f.DurationVar(&credentialLimits.HeaderCheckInterval, "auth-header-check-interval", envDurationOrDefault("NB_PROXY_AUTH_HEADER_CHECK_INTERVAL", 0), "Interval at which a service's header credential check budget gains one check (0 = default 1s)")
-	f.IntVar(&credentialLimits.HeaderCheckBurst, "auth-header-check-burst", envIntOrDefault("NB_PROXY_AUTH_HEADER_CHECK_BURST", 0), "Size of a service's header credential check budget (0 = default 10)")
+	form, header := auth.DefaultCredentialLimits(), auth.DefaultHeaderLimits()
+	f.IntVar(&credentialLimits.FailureLimit, "auth-failure-limit", envIntOrDefault("NB_PROXY_AUTH_FAILURE_LIMIT", 0), fmt.Sprintf("Rejected PIN, password or header credentials one source may submit to a service within --auth-failure-window before it is blocked (0 = default %d)", form.FailureLimit))
+	f.DurationVar(&credentialLimits.FailureWindow, "auth-failure-window", envDurationOrDefault("NB_PROXY_AUTH_FAILURE_WINDOW", 0), fmt.Sprintf("Rolling window for counting rejected credentials per source (0 = default %s)", form.FailureWindow))
+	f.DurationVar(&credentialLimits.BlockDuration, "auth-block-duration", envDurationOrDefault("NB_PROXY_AUTH_BLOCK_DURATION", 0), fmt.Sprintf("How long a source that reached --auth-failure-limit is blocked from a service (0 = default %s)", form.BlockDuration))
+	f.DurationVar(&credentialLimits.FormCheckInterval, "auth-form-check-interval", envDurationOrDefault("NB_PROXY_AUTH_FORM_CHECK_INTERVAL", 0), fmt.Sprintf("Interval at which a service's PIN and password check budget gains one check (0 = default %s)", form.CheckInterval))
+	f.IntVar(&credentialLimits.FormCheckBurst, "auth-form-check-burst", envIntOrDefault("NB_PROXY_AUTH_FORM_CHECK_BURST", 0), fmt.Sprintf("Size of a service's PIN and password check budget (0 = default %d)", form.CheckBurst))
+	f.DurationVar(&credentialLimits.HeaderCheckInterval, "auth-header-check-interval", envDurationOrDefault("NB_PROXY_AUTH_HEADER_CHECK_INTERVAL", 0), fmt.Sprintf("Interval at which a service's header credential check budget gains one check (0 = default %s)", header.CheckInterval))
+	f.IntVar(&credentialLimits.HeaderCheckBurst, "auth-header-check-burst", envIntOrDefault("NB_PROXY_AUTH_HEADER_CHECK_BURST", 0), fmt.Sprintf("Size of a service's header credential check budget (0 = default %d)", header.CheckBurst))
 }
 
 // Execute runs the root command.
@@ -337,7 +339,7 @@ func envUint16OrDefault(key string, def uint16) uint16 {
 
 func envIntOrDefault(key string, def int) int {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := strconv.Atoi(v)
