@@ -1188,36 +1188,3 @@ func (a *Account) GetProxyPeers() map[string][]*nbpeer.Peer {
 	}
 	return proxyPeers
 }
-
-// filterZoneRecordsForPeers filters DNS records to only include peers to connect.
-// AAAA records are excluded when the requesting peer lacks IPv6 capability.
-func filterZoneRecordsForPeers(peer *nbpeer.Peer, customZone nbdns.CustomZone, peersToConnect, expiredPeers []*nbpeer.Peer) []nbdns.SimpleRecord {
-	filteredRecords := make([]nbdns.SimpleRecord, 0, len(customZone.Records))
-	peerIPs := make(map[netip.Addr]struct{}, len(peersToConnect)+len(expiredPeers)+2)
-	includeIPv6 := peer.SupportsIPv6() && peer.IPv6.IsValid()
-
-	addPeerIPs := func(p *nbpeer.Peer) {
-		peerIPs[p.IP] = struct{}{}
-		if includeIPv6 && p.IPv6.IsValid() {
-			peerIPs[p.IPv6] = struct{}{}
-		}
-	}
-
-	addPeerIPs(peer)
-	for _, p := range peersToConnect {
-		addPeerIPs(p)
-	}
-	for _, p := range expiredPeers {
-		addPeerIPs(p)
-	}
-
-	for _, record := range customZone.Records {
-		if addr, err := netip.ParseAddr(record.RData); err == nil {
-			if _, exists := peerIPs[addr.Unmap()]; exists {
-				filteredRecords = append(filteredRecords, record)
-			}
-		}
-	}
-
-	return filteredRecords
-}

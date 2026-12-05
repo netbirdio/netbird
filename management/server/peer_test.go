@@ -240,7 +240,7 @@ func testGetNetworkMapGeneral(t *testing.T) {
 		return
 	}
 
-	networkMap, err := manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap, err := peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -361,7 +361,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap1, err := manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap1, err := peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -384,7 +384,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		)
 	}
 
-	networkMap2, err := manager.GetNetworkMap(context.Background(), peer2.ID)
+	networkMap2, err := peerNetworkMap(context.Background(), manager, peer2.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -409,7 +409,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap1, err = manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap1, err = peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -424,7 +424,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap2, err = manager.GetNetworkMap(context.Background(), peer2.ID)
+	networkMap2, err = peerNetworkMap(context.Background(), manager, peer2.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
