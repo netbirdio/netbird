@@ -596,6 +596,24 @@ func (e GroupMinimumIssued) Valid() bool {
 	}
 }
 
+// Defines values for GroupRequestIssued.
+const (
+	GroupRequestIssuedApi GroupRequestIssued = "api"
+	GroupRequestIssuedJwt GroupRequestIssued = "jwt"
+)
+
+// Valid indicates whether the value is a known member of the GroupRequestIssued enum.
+func (e GroupRequestIssued) Valid() bool {
+	switch e {
+	case GroupRequestIssuedApi:
+		return true
+	case GroupRequestIssuedJwt:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IdentityProviderType.
 const (
 	IdentityProviderTypeAdfs      IdentityProviderType = "adfs"
@@ -3468,6 +3486,9 @@ type GroupMinimumIssued string
 
 // GroupRequest defines model for GroupRequest.
 type GroupRequest struct {
+	// Issued How the group is issued, only on create. A jwt group is filled by JWT group sync from matching claims, before any user with that claim has logged in. Defaults to api; ignored on update.
+	Issued *GroupRequestIssued `json:"issued,omitempty"`
+
 	// Name Group name identifier
 	Name string `json:"name"`
 
@@ -3475,6 +3496,9 @@ type GroupRequest struct {
 	Peers     *[]string   `json:"peers,omitempty"`
 	Resources *[]Resource `json:"resources,omitempty"`
 }
+
+// GroupRequestIssued How the group is issued, only on create. A jwt group is filled by JWT group sync from matching claims, before any user with that claim has logged in. Defaults to api; ignored on update.
+type GroupRequestIssued string
 
 // HeaderAuthConfig Static header-value authentication. The proxy checks that the named header matches the configured value.
 type HeaderAuthConfig struct {

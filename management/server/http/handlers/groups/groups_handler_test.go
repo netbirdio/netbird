@@ -200,6 +200,52 @@ func TestWriteGroup(t *testing.T) {
 			},
 		},
 		{
+			name:        "Write Group POST Issued JWT",
+			requestType: http.MethodPost,
+			requestPath: "/api/groups",
+			requestBody: bytes.NewBuffer(
+				[]byte(`{"name":"/PG","issued":"jwt"}`)),
+			expectedStatus: http.StatusOK,
+			expectedBody:   true,
+			expectedGroup: &api.Group{
+				Id:     "id-was-set",
+				Name:   "/PG",
+				Issued: (*api.GroupIssued)(&groupIssuedJWT),
+			},
+		},
+		{
+			name:        "Write Group POST Issued API",
+			requestType: http.MethodPost,
+			requestPath: "/api/groups",
+			requestBody: bytes.NewBuffer(
+				[]byte(`{"name":"admins","issued":"api"}`)),
+			expectedStatus: http.StatusOK,
+			expectedBody:   true,
+			expectedGroup: &api.Group{
+				Id:     "id-was-set",
+				Name:   "admins",
+				Issued: (*api.GroupIssued)(&groupIssuedAPI),
+			},
+		},
+		{
+			name:        "Write Group POST Issued Integration",
+			requestType: http.MethodPost,
+			requestPath: "/api/groups",
+			requestBody: bytes.NewBuffer(
+				[]byte(`{"name":"/PG","issued":"integration"}`)),
+			expectedStatus: http.StatusUnprocessableEntity,
+			expectedBody:   false,
+		},
+		{
+			name:        "Write Group POST Issued Unknown",
+			requestType: http.MethodPost,
+			requestPath: "/api/groups",
+			requestBody: bytes.NewBuffer(
+				[]byte(`{"name":"/PG","issued":"banana"}`)),
+			expectedStatus: http.StatusUnprocessableEntity,
+			expectedBody:   false,
+		},
+		{
 			name:        "Write Group POST Invalid Name",
 			requestType: http.MethodPost,
 			requestPath: "/api/groups",
