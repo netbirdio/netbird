@@ -200,6 +200,7 @@ type EngineServices struct {
 	UpdateManager  *updater.Manager
 	ClientMetrics  *metrics.ClientMetrics
 	MetricsCtx     context.Context
+	FileDrop       fileDropManager
 	// NetMgr gates the reconnection loops on OS-reported network
 	// availability; nil disables gating.
 	NetMgr *netevents.Manager
@@ -272,6 +273,11 @@ type Engine struct {
 	sshServer      sshServer
 	vncSrv         vncServer
 	approvalBroker *approval.Broker
+
+	fileDrop        fileDropManager
+	fileDropRunning bool
+	fileDropPort    uint16
+	overlayWait     overlayWaiter //nolint:unused // only read by the iOS overlay wait
 
 	statusRecorder *peer.Status
 
@@ -414,6 +420,7 @@ func NewEngine(
 		metricsCtx:         services.MetricsCtx,
 		updateManager:      services.UpdateManager,
 		syncStoreDir:       config.StateDir,
+		fileDrop:           services.FileDrop,
 	}
 	// sessionWatcher keeps the SubscribeStatus consumers in sync with the
 	// session expiry deadline. Deadline-change ticks come for free via
@@ -478,6 +485,8 @@ func (e *Engine) stopLocked() {
 	if err := e.stopSSHServer(); err != nil {
 		log.Warnf("failed to stop SSH server: %v", err)
 	}
+
+	e.stopFileDrop()
 
 	if err := e.stopVNCServer(); err != nil {
 		log.Warnf("failed to stop VNC server: %v", err)
@@ -1414,6 +1423,8 @@ func (e *Engine) updateConfig(conf *mgmProto.PeerConfig) error {
 			log.Warnf("failed handling SSH server setup: %v", err)
 		}
 	}
+
+	e.startFileDrop()
 
 	if err := e.updateVNC(); err != nil {
 		log.Warnf("failed handling VNC server setup: %v", err)
@@ -2622,6 +2633,8 @@ func (e *Engine) GetWgV6Addr() netip.Addr {
 	return e.wgInterface.Address().IPv6
 }
 
+// RenewTun swaps the tunnel device for the one behind fd, which the platform
+// hands over whenever it re-establishes the interface.
 func (e *Engine) RenewTun(fd int) error {
 	e.syncMsgMux.Lock()
 	wgInterface := e.wgInterface
@@ -2677,6 +2690,7 @@ func (e *Engine) overlayRebinds() []overlayRebind {
 		e.restartSSHListeners,
 		e.restartVNCListeners,
 		e.restartDNSForwarder,
+		e.restartFileDrop,
 	}
 }
 
