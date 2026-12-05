@@ -13,13 +13,29 @@
 
 set -euo pipefail
 
+# >>> versions.env
+# Default container images for self-hosted NetBird deployments.
+# Canonical copy: infrastructure_files/versions.env. Each installer script
+# embeds this block verbatim so published scripts stay single-file; edit
+# versions.env and run sync-versions.sh to refresh the embedded copies.
+# Every value can be overridden from the environment.
+DASHBOARD_IMAGE=${DASHBOARD_IMAGE:-netbirdio/dashboard:latest}
+NETBIRD_SERVER_IMAGE=${NETBIRD_SERVER_IMAGE:-netbirdio/netbird-server:latest}
+NETBIRD_PROXY_IMAGE=${NETBIRD_PROXY_IMAGE:-netbirdio/reverse-proxy:latest}
+TRAEFIK_IMAGE=${TRAEFIK_IMAGE:-traefik:v3.7.18}
+CROWDSEC_IMAGE=${CROWDSEC_IMAGE:-crowdsecurity/crowdsec:v1.8.1}
+
+# Enterprise images
+NETBIRD_SERVER_CLOUD_IMAGE=${NETBIRD_SERVER_CLOUD_IMAGE:-ghcr.io/netbirdio/netbird-server-cloud:latest}
+NETBIRD_FLOW_ENRICHER_IMAGE=${NETBIRD_FLOW_ENRICHER_IMAGE:-ghcr.io/netbirdio/flow-enricher-cloud:latest}
+NETBIRD_FLOW_RECEIVER_IMAGE=${NETBIRD_FLOW_RECEIVER_IMAGE:-ghcr.io/netbirdio/flow-receiver-cloud:latest}
+# <<< versions.env
+
 ############################################
 # Constants
 ############################################
 
 readonly SCRIPT_VERSION="1.0.0"
-readonly DASHBOARD_IMAGE="netbirdio/dashboard:latest"
-readonly NETBIRD_SERVER_IMAGE="netbirdio/netbird-server:latest"
 readonly SED_STRIP_PADDING='s/=//g'
 readonly MSG_SEPARATOR="=========================================="
 readonly PROXY_TYPE_CADDY="caddy_embedded"
@@ -826,7 +842,7 @@ generate_docker_compose_traefik() {
 services:
   # Traefik reverse proxy (automatic TLS via Let's Encrypt)
   traefik:
-    image: traefik:v3.7.18
+    image: ${TRAEFIK_IMAGE}
     container_name: netbird-traefik
     restart: unless-stopped
     networks:

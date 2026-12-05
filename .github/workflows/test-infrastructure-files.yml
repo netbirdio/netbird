@@ -228,6 +228,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify embedded versions.env blocks are in sync
+        run: bash infrastructure_files/sync-versions.sh --check
+
       - name: Verify enterprise Traefik tag validation
         run: bash infrastructure_files/tests/test-getting-started-enterprise.sh
 
