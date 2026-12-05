@@ -138,6 +138,25 @@
                                 <false/>
                                 -->
 
+                                <!-- ===== ML-KEM post-quantum key exchange (experimental) =====
+                                     mlkemEnabled : true runs the ML-KEM exchange with peers that
+                                                    support it and turns Rosenpass off, false
+                                                    turns ML-KEM off unless Management requires
+                                                    it for the account; wins over
+                                                    NB_ENABLE_PQ_MLKEM.
+                                     mlkemStrict  : true blocks traffic to a peer until the ML-KEM
+                                                    key is established, false lets the tunnel come
+                                                    up classically first; applies only while
+                                                    ML-KEM is enabled; wins over NB_PQ_MLKEM_STRICT.
+                                     An unreadable mlkemStrict is enforced as true; an
+                                     unreadable mlkemEnabled is ignored. -->
+                                <!--
+                                <key>mlkemEnabled</key>
+                                <true/>
+                                <key>mlkemStrict</key>
+                                <false/>
+                                -->
+
                                 <!-- ===== Remote jobs (debug bundles) =====
                                      allowRemoteJobs      : opt into management-requested
                                                             remote jobs. Off by default.

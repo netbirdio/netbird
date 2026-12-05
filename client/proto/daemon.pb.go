@@ -355,9 +355,15 @@ type LoginRequest struct {
 	DisableVNCApproval *bool `protobuf:"varint,45,opt,name=disableVNCApproval,proto3,oneof" json:"disableVNCApproval,omitempty"`
 	// force_relay skips direct connections and always uses a relay. Absent
 	// leaves the stored value unchanged.
-	ForceRelay    *bool `protobuf:"varint,46,opt,name=force_relay,json=forceRelay,proto3,oneof" json:"force_relay,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ForceRelay *bool `protobuf:"varint,46,opt,name=force_relay,json=forceRelay,proto3,oneof" json:"force_relay,omitempty"`
+	// pqMlkemEnabled turns on the ML-KEM post-quantum PSK exchange and
+	// pqMlkemStrict blocks peer traffic until its key is established. Strict
+	// applies only while ML-KEM is enabled. Absent leaves the stored value
+	// unchanged.
+	PqMlkemEnabled *bool `protobuf:"varint,47,opt,name=pqMlkemEnabled,proto3,oneof" json:"pqMlkemEnabled,omitempty"`
+	PqMlkemStrict  *bool `protobuf:"varint,48,opt,name=pqMlkemStrict,proto3,oneof" json:"pqMlkemStrict,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *LoginRequest) Reset() {
@@ -709,6 +715,20 @@ func (x *LoginRequest) GetDisableVNCApproval() bool {
 func (x *LoginRequest) GetForceRelay() bool {
 	if x != nil && x.ForceRelay != nil {
 		return *x.ForceRelay
+	}
+	return false
+}
+
+func (x *LoginRequest) GetPqMlkemEnabled() bool {
+	if x != nil && x.PqMlkemEnabled != nil {
+		return *x.PqMlkemEnabled
+	}
+	return false
+}
+
+func (x *LoginRequest) GetPqMlkemStrict() bool {
+	if x != nil && x.PqMlkemStrict != nil {
+		return *x.PqMlkemStrict
 	}
 	return false
 }
@@ -1492,8 +1512,13 @@ type GetConfigResponse struct {
 	// by MDM" indicator.
 	MDMManagedFields []string `protobuf:"bytes,28,rep,name=mDMManagedFields,proto3" json:"mDMManagedFields,omitempty"`
 	ForceRelay       bool     `protobuf:"varint,32,opt,name=force_relay,json=forceRelay,proto3" json:"force_relay,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// pqMlkemEnabled and pqMlkemStrict are the stored profile values, after any
+	// MDM override. The NB_ENABLE_PQ_MLKEM and NB_PQ_MLKEM_STRICT environment
+	// variables of the daemon are not reflected here.
+	PqMlkemEnabled bool `protobuf:"varint,33,opt,name=pqMlkemEnabled,proto3" json:"pqMlkemEnabled,omitempty"`
+	PqMlkemStrict  bool `protobuf:"varint,34,opt,name=pqMlkemStrict,proto3" json:"pqMlkemStrict,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetConfigResponse) Reset() {
@@ -1750,6 +1775,20 @@ func (x *GetConfigResponse) GetForceRelay() bool {
 	return false
 }
 
+func (x *GetConfigResponse) GetPqMlkemEnabled() bool {
+	if x != nil {
+		return x.PqMlkemEnabled
+	}
+	return false
+}
+
+func (x *GetConfigResponse) GetPqMlkemStrict() bool {
+	if x != nil {
+		return x.PqMlkemStrict
+	}
+	return false
+}
+
 // PeerState contains the latest state of a peer
 type PeerState struct {
 	state                      protoimpl.MessageState `protogen:"open.v1"`
@@ -1951,6 +1990,8 @@ type LocalPeerState struct {
 	Networks            []string               `protobuf:"bytes,7,rep,name=networks,proto3" json:"networks,omitempty"`
 	Ipv6                string                 `protobuf:"bytes,8,opt,name=ipv6,proto3" json:"ipv6,omitempty"`
 	WgPort              int32                  `protobuf:"varint,9,opt,name=wgPort,proto3" json:"wgPort,omitempty"`
+	MlkemEnabled        bool                   `protobuf:"varint,10,opt,name=mlkemEnabled,proto3" json:"mlkemEnabled,omitempty"`
+	MlkemStrict         bool                   `protobuf:"varint,11,opt,name=mlkemStrict,proto3" json:"mlkemStrict,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -2046,6 +2087,20 @@ func (x *LocalPeerState) GetWgPort() int32 {
 		return x.WgPort
 	}
 	return 0
+}
+
+func (x *LocalPeerState) GetMlkemEnabled() bool {
+	if x != nil {
+		return x.MlkemEnabled
+	}
+	return false
+}
+
+func (x *LocalPeerState) GetMlkemStrict() bool {
+	if x != nil {
+		return x.MlkemStrict
+	}
+	return false
 }
 
 // SignalState contains the latest state of a signal connection
@@ -4692,9 +4747,15 @@ type SetConfigRequest struct {
 	DisableVNCApproval *bool `protobuf:"varint,40,opt,name=disableVNCApproval,proto3,oneof" json:"disableVNCApproval,omitempty"`
 	// force_relay skips direct connections and always uses a relay. Absent
 	// leaves the stored value unchanged.
-	ForceRelay    *bool `protobuf:"varint,41,opt,name=force_relay,json=forceRelay,proto3,oneof" json:"force_relay,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ForceRelay *bool `protobuf:"varint,41,opt,name=force_relay,json=forceRelay,proto3,oneof" json:"force_relay,omitempty"`
+	// pqMlkemEnabled turns on the ML-KEM post-quantum PSK exchange and
+	// pqMlkemStrict blocks peer traffic until its key is established. Strict
+	// applies only while ML-KEM is enabled. Absent leaves the stored value
+	// unchanged.
+	PqMlkemEnabled *bool `protobuf:"varint,42,opt,name=pqMlkemEnabled,proto3,oneof" json:"pqMlkemEnabled,omitempty"`
+	PqMlkemStrict  *bool `protobuf:"varint,43,opt,name=pqMlkemStrict,proto3,oneof" json:"pqMlkemStrict,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SetConfigRequest) Reset() {
@@ -5010,6 +5071,20 @@ func (x *SetConfigRequest) GetDisableVNCApproval() bool {
 func (x *SetConfigRequest) GetForceRelay() bool {
 	if x != nil && x.ForceRelay != nil {
 		return *x.ForceRelay
+	}
+	return false
+}
+
+func (x *SetConfigRequest) GetPqMlkemEnabled() bool {
+	if x != nil && x.PqMlkemEnabled != nil {
+		return *x.PqMlkemEnabled
+	}
+	return false
+}
+
+func (x *SetConfigRequest) GetPqMlkemStrict() bool {
+	if x != nil && x.PqMlkemStrict != nil {
+		return *x.PqMlkemStrict
 	}
 	return false
 }
@@ -7769,7 +7844,7 @@ var File_daemon_proto protoreflect.FileDescriptor
 const file_daemon_proto_rawDesc = "" +
 	"\n" +
 	"\fdaemon.proto\x12\x06daemon\x1a google/protobuf/descriptor.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/duration.proto\"\x0e\n" +
-	"\fEmptyRequest\"\xa3\x16\n" +
+	"\fEmptyRequest\"\xa0\x17\n" +
 	"\fLoginRequest\x12\x1a\n" +
 	"\bsetupKey\x18\x01 \x01(\tR\bsetupKey\x12&\n" +
 	"\fpreSharedKey\x18\x02 \x01(\tB\x02\x18\x01R\fpreSharedKey\x12$\n" +
@@ -7821,7 +7896,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x10serverVNCAllowed\x18, \x01(\bH\x1fR\x10serverVNCAllowed\x88\x01\x01\x123\n" +
 	"\x12disableVNCApproval\x18- \x01(\bH R\x12disableVNCApproval\x88\x01\x01\x12$\n" +
 	"\vforce_relay\x18. \x01(\bH!R\n" +
-	"forceRelay\x88\x01\x01B\x13\n" +
+	"forceRelay\x88\x01\x01\x12+\n" +
+	"\x0epqMlkemEnabled\x18/ \x01(\bH\"R\x0epqMlkemEnabled\x88\x01\x01\x12)\n" +
+	"\rpqMlkemStrict\x180 \x01(\bH#R\rpqMlkemStrict\x88\x01\x01B\x13\n" +
 	"\x11_rosenpassEnabledB\x10\n" +
 	"\x0e_interfaceNameB\x10\n" +
 	"\x0e_wireguardPortB\x17\n" +
@@ -7855,7 +7932,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x12_remoteJobsAllowedB\x13\n" +
 	"\x11_serverVNCAllowedB\x15\n" +
 	"\x13_disableVNCApprovalB\x0e\n" +
-	"\f_force_relay\"\xb5\x01\n" +
+	"\f_force_relayB\x11\n" +
+	"\x0f_pqMlkemEnabledB\x10\n" +
+	"\x0e_pqMlkemStrict\"\xb5\x01\n" +
 	"\rLoginResponse\x12$\n" +
 	"\rneedsSSOLogin\x18\x01 \x01(\bR\rneedsSSOLogin\x12\x1a\n" +
 	"\buserCode\x18\x02 \x01(\tR\buserCode\x12(\n" +
@@ -7917,8 +7996,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\fDownResponse\"P\n" +
 	"\x10GetConfigRequest\x12 \n" +
 	"\vprofileName\x18\x01 \x01(\tR\vprofileName\x12\x1a\n" +
-	"\busername\x18\x02 \x01(\tR\busername\"\xd5\n" +
-	"\n" +
+	"\busername\x18\x02 \x01(\tR\busername\"\xa3\v\n" +
 	"\x11GetConfigResponse\x12$\n" +
 	"\rmanagementUrl\x18\x01 \x01(\tR\rmanagementUrl\x12\x1e\n" +
 	"\n" +
@@ -7956,7 +8034,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x12disableVNCApproval\x18\x1f \x01(\bR\x12disableVNCApproval\x12*\n" +
 	"\x10mDMManagedFields\x18\x1c \x03(\tR\x10mDMManagedFields\x12\x1f\n" +
 	"\vforce_relay\x18  \x01(\bR\n" +
-	"forceRelay\"\x92\x06\n" +
+	"forceRelay\x12&\n" +
+	"\x0epqMlkemEnabled\x18! \x01(\bR\x0epqMlkemEnabled\x12$\n" +
+	"\rpqMlkemStrict\x18\" \x01(\bR\rpqMlkemStrict\"\x92\x06\n" +
 	"\tPeerState\x12\x0e\n" +
 	"\x02IP\x18\x01 \x01(\tR\x02IP\x12\x16\n" +
 	"\x06pubKey\x18\x02 \x01(\tR\x06pubKey\x12\x1e\n" +
@@ -7981,7 +8061,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\n" +
 	"sshHostKey\x18\x13 \x01(\fR\n" +
 	"sshHostKey\x12\x12\n" +
-	"\x04ipv6\x18\x14 \x01(\tR\x04ipv6\"\x9c\x02\n" +
+	"\x04ipv6\x18\x14 \x01(\tR\x04ipv6\"\xe2\x02\n" +
 	"\x0eLocalPeerState\x12\x0e\n" +
 	"\x02IP\x18\x01 \x01(\tR\x02IP\x12\x16\n" +
 	"\x06pubKey\x18\x02 \x01(\tR\x06pubKey\x12(\n" +
@@ -7991,7 +8071,10 @@ const file_daemon_proto_rawDesc = "" +
 	"\x13rosenpassPermissive\x18\x06 \x01(\bR\x13rosenpassPermissive\x12\x1a\n" +
 	"\bnetworks\x18\a \x03(\tR\bnetworks\x12\x12\n" +
 	"\x04ipv6\x18\b \x01(\tR\x04ipv6\x12\x16\n" +
-	"\x06wgPort\x18\t \x01(\x05R\x06wgPort\"S\n" +
+	"\x06wgPort\x18\t \x01(\x05R\x06wgPort\x12\"\n" +
+	"\fmlkemEnabled\x18\n" +
+	" \x01(\bR\fmlkemEnabled\x12 \n" +
+	"\vmlkemStrict\x18\v \x01(\bR\vmlkemStrict\"S\n" +
 	"\vSignalState\x12\x10\n" +
 	"\x03URL\x18\x01 \x01(\tR\x03URL\x12\x1c\n" +
 	"\tconnected\x18\x02 \x01(\bR\tconnected\x12\x14\n" +
@@ -8194,7 +8277,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\f_profileNameB\v\n" +
 	"\t_username\"'\n" +
 	"\x15SwitchProfileResponse\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xcc\x14\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xc9\x15\n" +
 	"\x10SetConfigRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12 \n" +
 	"\vprofileName\x18\x02 \x01(\tR\vprofileName\x12$\n" +
@@ -8241,7 +8324,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x10serverVNCAllowed\x18' \x01(\bH\x1cR\x10serverVNCAllowed\x88\x01\x01\x123\n" +
 	"\x12disableVNCApproval\x18( \x01(\bH\x1dR\x12disableVNCApproval\x88\x01\x01\x12$\n" +
 	"\vforce_relay\x18) \x01(\bH\x1eR\n" +
-	"forceRelay\x88\x01\x01B\x13\n" +
+	"forceRelay\x88\x01\x01\x12+\n" +
+	"\x0epqMlkemEnabled\x18* \x01(\bH\x1fR\x0epqMlkemEnabled\x88\x01\x01\x12)\n" +
+	"\rpqMlkemStrict\x18+ \x01(\bH R\rpqMlkemStrict\x88\x01\x01B\x13\n" +
 	"\x11_rosenpassEnabledB\x10\n" +
 	"\x0e_interfaceNameB\x10\n" +
 	"\x0e_wireguardPortB\x17\n" +
@@ -8272,7 +8357,9 @@ const file_daemon_proto_rawDesc = "" +
 	"\x12_remoteJobsAllowedB\x13\n" +
 	"\x11_serverVNCAllowedB\x15\n" +
 	"\x13_disableVNCApprovalB\x0e\n" +
-	"\f_force_relay\"\x13\n" +
+	"\f_force_relayB\x11\n" +
+	"\x0f_pqMlkemEnabledB\x10\n" +
+	"\x0e_pqMlkemStrict\"\x13\n" +
 	"\x11SetConfigResponse\"Q\n" +
 	"\x11AddProfileRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12 \n" +

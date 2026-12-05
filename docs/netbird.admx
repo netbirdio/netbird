@@ -197,6 +197,30 @@
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
 
+    <policy name="MLKEMEnabled"
+            class="Machine"
+            displayName="$(string.MLKEMEnabled_Name)"
+            explainText="$(string.MLKEMEnabled_Help)"
+            key="Software\Policies\NetBird"
+            valueName="MLKEMEnabled">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+
+    <policy name="MLKEMStrict"
+            class="Machine"
+            displayName="$(string.MLKEMStrict_Name)"
+            explainText="$(string.MLKEMStrict_Help)"
+            key="Software\Policies\NetBird"
+            valueName="MLKEMStrict">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+
     <policy name="WireguardPort"
             class="Machine"
             displayName="$(string.WireguardPort_Name)"
