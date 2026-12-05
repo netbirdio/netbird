@@ -17,7 +17,7 @@ const (
 	handshakeTimeout = 10 * time.Second
 
 	// supportedProtocolVersion is the highest protocol version this relay accepts. It is above
-	// messages.CurrentProtocolVersion, which clients advertise when they hold no bound token.
+	// messages.CurrentProtocolVersion, which clients fall back to against an older Relay.
 	supportedProtocolVersion = messages.ProtocolV2
 )
 

@@ -833,9 +833,10 @@ func TestClient_AuthMsgWithAuthTokenCarriesProof(t *testing.T) {
 	c := NewClient("rels://Relay.Example.com:443", store, "alice", iface.DefaultMTU)
 	c.authKey = priv
 
-	msg, advertised, err := c.authMsg()
+	msg, advertised, bound, err := c.authMsg(false)
 	require.NoError(t, err)
 	assert.Equal(t, messages.ProtocolV2, advertised, "the auth token must be presented with protocol v2")
+	assert.True(t, bound, "the auth token must be reported as bound")
 
 	peerID, gotToken, err := messages.UnmarshalAuthMsg(msg)
 	require.NoError(t, err)
@@ -851,7 +852,7 @@ func TestClient_AuthMsgWithAuthTokenCarriesProof(t *testing.T) {
 		"a relay proof must not verify as a Signal proof")
 }
 
-func TestClient_AuthMsgWithLegacyTokenIsUnchanged(t *testing.T) {
+func TestClient_AuthMsgWithLegacyTokenUsesV2WithoutProof(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	store := &hmac.TokenStore{}
@@ -860,12 +861,44 @@ func TestClient_AuthMsgWithLegacyTokenIsUnchanged(t *testing.T) {
 	c := NewClient("rels://relay.example.com:443", store, "alice", iface.DefaultMTU)
 	c.authKey = priv
 
-	msg, advertised, err := c.authMsg()
+	msg, advertised, bound, err := c.authMsg(false)
+	require.NoError(t, err)
+	assert.Equal(t, messages.ProtocolV2, advertised, "a legacy token must be presented with protocol v2")
+	assert.False(t, bound, "a legacy token must not be reported as bound")
+
+	peerID, gotToken, err := messages.UnmarshalAuthMsg(msg)
+	require.NoError(t, err)
+	assert.Equal(t, messages.HashID("alice"), *peerID, "the envelope must carry the peer ID")
+	assert.Equal(t, store.TokenBinary(), gotToken, "the envelope must carry the legacy token unchanged")
+	ext, err := messages.UnmarshalAuthExtension(msg)
+	require.NoError(t, err)
+	_, err = peerauth.UnmarshalRelayExtension(ext)
+	assert.ErrorIs(t, err, peerauth.ErrNoProof, "a legacy token must carry no proof entry")
+}
+
+func TestClient_AuthMsgWithLegacyTokenOnV1RelayIsUnchanged(t *testing.T) {
+	store := &hmac.TokenStore{}
+	require.NoError(t, store.UpdateToken(&hmac.Token{Payload: "payload", Signature: "c2ln"}))
+	c := NewClient("rels://relay.example.com:443", store, "alice", iface.DefaultMTU)
+
+	msg, advertised, bound, err := c.authMsg(true)
 	require.NoError(t, err)
 	want, err := messages.MarshalAuthMsg(messages.HashID("alice"), store.TokenBinary())
 	require.NoError(t, err)
-	assert.Equal(t, messages.CurrentProtocolVersion, advertised, "a legacy token must keep the legacy protocol version")
-	assert.Equal(t, want, msg, "a legacy token must produce the auth message of today")
+	assert.Equal(t, messages.CurrentProtocolVersion, advertised, "the v1 fallback must advertise the legacy version")
+	assert.False(t, bound, "a legacy token must not be reported as bound")
+	assert.Equal(t, want, msg, "the v1 fallback must produce the legacy auth message")
+}
+
+func TestClient_AuthMsgWithEmptyTokenKeepsV1(t *testing.T) {
+	c := NewClient("rels://relay.example.com:443", &hmac.TokenStore{}, "alice", iface.DefaultMTU)
+
+	msg, advertised, _, err := c.authMsg(false)
+	require.NoError(t, err)
+	want, err := messages.MarshalAuthMsg(messages.HashID("alice"), nil)
+	require.NoError(t, err)
+	assert.Equal(t, messages.CurrentProtocolVersion, advertised, "an empty token has no envelope form and must keep v1")
+	assert.Equal(t, want, msg, "an empty token must produce the legacy auth message")
 }
 
 func TestClient_AuthTokenWithoutAuthKeyFails(t *testing.T) {
@@ -873,7 +906,7 @@ func TestClient_AuthTokenWithoutAuthKeyFails(t *testing.T) {
 	require.NoError(t, store.UpdateAuthToken([]byte("opaque auth token")))
 	c := NewClient("rels://relay.example.com:443", store, "alice", iface.DefaultMTU)
 
-	_, _, err := c.authMsg()
+	_, _, _, err := c.authMsg(false)
 	assert.Error(t, err, "an auth token cannot be presented without the key that signs its proof")
 }
 
