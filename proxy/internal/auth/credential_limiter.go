@@ -2,7 +2,6 @@ package auth
 
 import (
 	"fmt"
-	"math"
 	"net/netip"
 	"sync"
 	"time"
@@ -94,8 +93,7 @@ type credentialSource struct {
 }
 
 type credentialService struct {
-	limiter  *rate.Limiter
-	lastUsed time.Time
+	limiter *rate.Limiter
 }
 
 type credentialOutcome string
@@ -171,7 +169,6 @@ func (l *credentialLimiter) allowService(key credentialServiceKey, now time.Time
 		service = &credentialService{limiter: rate.NewLimiter(rate.Every(l.limits.CheckInterval), l.limits.CheckBurst)}
 		l.services[key] = service
 	}
-	service.lastUsed = now
 	if service.limiter.AllowN(now, 1) {
 		return 0
 	}
@@ -218,23 +215,12 @@ func (l *credentialLimiter) cleanup(now time.Time) {
 			delete(l.sources, key)
 		}
 	}
-	// An idle bucket is full again after refillTime, so dropping it then is
-	// indistinguishable from keeping it.
-	refillTime := l.limits.refillTime()
+	// A full bucket admits exactly what a fresh one would, so dropping it
+	// cannot grant extra checks.
+	burst := float64(l.limits.CheckBurst)
 	for key, service := range l.services {
-		if now.Sub(service.lastUsed) >= refillTime {
+		if service.limiter.TokensAt(now) >= burst {
 			delete(l.services, key)
 		}
 	}
-}
-
-// refillTime returns how long an empty bucket takes to fill, saturating at the
-// largest duration instead of overflowing.
-func (c CredentialLimits) refillTime() time.Duration {
-	burst := int64(max(c.CheckBurst, 1))
-	interval := int64(c.CheckInterval)
-	if interval > math.MaxInt64/burst {
-		return time.Duration(math.MaxInt64)
-	}
-	return time.Duration(burst * interval)
 }

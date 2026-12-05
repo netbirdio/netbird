@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 
 	"github.com/netbirdio/netbird/proxy/internal/types"
 )
@@ -175,8 +176,11 @@ func TestCredentialLimiterCapacityAndCleanup(t *testing.T) {
 					ip = ip.Next()
 				}
 			} else {
+				limits := l.limits
 				for i := range credentialMaxServices {
-					l.services[credentialServiceKey{serviceID: key.service.serviceID, accountID: types.AccountID(strconv.Itoa(i))}] = &credentialService{lastUsed: now}
+					limiter := rate.NewLimiter(rate.Every(limits.CheckInterval), limits.CheckBurst)
+					limiter.AllowN(now, limits.CheckBurst)
+					l.services[credentialServiceKey{serviceID: key.service.serviceID, accountID: types.AccountID(strconv.Itoa(i))}] = &credentialService{limiter: limiter}
 				}
 			}
 			_, retry := l.begin(key)
