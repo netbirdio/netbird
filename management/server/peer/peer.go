@@ -303,8 +303,8 @@ func (p *Peer) Copy() *Peer {
 // UpdateMetaIfNew updates peer's system metadata and connection geo location if
 // new information is provided. newLocation is the geo location resolved from the
 // peer's current connection IP, or nil when there is nothing to apply (geo
-// disabled, no real IP, or the IP is unchanged); the caller owns the expensive
-// lookup and the same-IP guard. It returns a MetaDiff describing what changed;
+// disabled, no real IP, or the location is unchanged); the caller owns the
+// lookup and the unchanged-location guard. It returns a MetaDiff describing what changed;
 // diff.Updated() reports whether the peer needs to be persisted.
 func (p *Peer) UpdateMetaIfNew(ctx context.Context, meta PeerSystemMeta, newLocation *Location) MetaDiff {
 	if meta.isEmpty() {
@@ -452,7 +452,7 @@ func diffMeta(oldMeta, newMeta PeerSystemMeta, oldLocation, newLocation Location
 	}
 
 	if !oldLocation.Equal(newLocation) {
-		add("connection_ip", oldLocation.ConnectionIP, newLocation.ConnectionIP)
+		add("location", fmt.Sprintf("%+v", oldLocation), fmt.Sprintf("%+v", newLocation))
 	}
 
 	return d
