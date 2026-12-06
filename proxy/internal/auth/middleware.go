@@ -683,57 +683,112 @@ func isTunnelSourceIP(ip netip.Addr) bool {
 // throttled; unseen values pass through the header limiter before the
 // argon2id work, which bounds both guessing and the CPU and memory it costs.
 func (mw *Middleware) forwardWithHeaderAuth(w http.ResponseWriter, r *http.Request, config DomainConfig, next http.Handler) bool {
-	var presented []presentedHeader
-	for _, scheme := range config.Schemes {
-		hdr, ok := scheme.(Header)
-		if !ok {
-			continue
-		}
-		value := hdr.value(r)
-		if value == "" {
-			continue
-		}
-		if hdr.verified.has(headerDigest(value)) {
-			mw.forwardHeaderAuthenticated(w, r, next)
-			return true
-		}
-		presented = append(presented, presentedHeader{scheme: hdr, value: value})
-	}
-
+	presented := presentedHeaders(r, config)
 	if len(presented) == 0 {
 		return false
 	}
-
-	key, ok := mw.credentialKey(r, config)
-	if !ok {
-		mw.rejectHeaderAuth(w, r, presented, http.StatusBadRequest)
-		return true
+	for {
+		if headerAlreadyVerified(presented) {
+			mw.forwardHeaderAuthenticated(w, r, next)
+			return true
+		}
+		wait := claimHeaders(presented)
+		if wait == nil {
+			break
+		}
+		select {
+		case <-wait:
+		case <-r.Context().Done():
+			setHeaderCapturedData(r.Context(), "", "", nil, nil)
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			return true
+		}
 	}
-	source, retry := mw.headers.begin(key)
-	if retry > 0 {
+
+	status, retry := mw.verifyClaimedHeaders(r, config, presented)
+	switch {
+	case retry > 0:
 		setHeaderCapturedData(r.Context(), "", "", nil, nil)
 		writeTooManyAttempts(w, retry)
-		return true
-	}
-
-	matched := mw.verifyPresentedHeaders(r, presented)
-	outcome := credentialRejected
-	if matched {
-		outcome = credentialAccepted
-	}
-	mw.headers.finish(source, outcome)
-
-	if matched {
+	case status == http.StatusOK:
 		mw.forwardHeaderAuthenticated(w, r, next)
-		return true
+	default:
+		mw.rejectHeaderAuth(w, r, presented, status)
 	}
-	mw.rejectHeaderAuth(w, r, presented, http.StatusUnauthorized)
 	return true
 }
 
 type presentedHeader struct {
 	scheme Header
 	value  string
+	digest [32]byte
+}
+
+func presentedHeaders(r *http.Request, config DomainConfig) []presentedHeader {
+	var presented []presentedHeader
+	for _, scheme := range config.Schemes {
+		hdr, ok := scheme.(Header)
+		if !ok {
+			continue
+		}
+		if value := hdr.value(r); value != "" {
+			presented = append(presented, presentedHeader{scheme: hdr, value: value, digest: headerDigest(value)})
+		}
+	}
+	return presented
+}
+
+func headerAlreadyVerified(presented []presentedHeader) bool {
+	for _, p := range presented {
+		if p.scheme.verified.has(p.digest) {
+			return true
+		}
+	}
+	return false
+}
+
+// claimHeaders claims every presented value for verification. When another
+// request is already verifying one of them, it drops its own claims and
+// returns that request's channel, so claims never wait on each other.
+func claimHeaders(presented []presentedHeader) <-chan struct{} {
+	for i, p := range presented {
+		if wait, claimed := p.scheme.verified.claim(p.digest); !claimed {
+			settleHeaders(presented[:i])
+			return wait
+		}
+	}
+	return nil
+}
+
+func settleHeaders(presented []presentedHeader) {
+	for _, p := range presented {
+		p.scheme.verified.settle(p.digest)
+	}
+}
+
+// verifyClaimedHeaders runs the limited verification for claimed values and
+// settles the claims before the request is forwarded, so waiters are not held
+// for the upstream round trip.
+func (mw *Middleware) verifyClaimedHeaders(r *http.Request, config DomainConfig, presented []presentedHeader) (int, time.Duration) {
+	defer settleHeaders(presented)
+	key, ok := mw.credentialKey(r, config)
+	if !ok {
+		return http.StatusBadRequest, 0
+	}
+	source, retry := mw.headers.begin(key)
+	if retry > 0 {
+		return 0, retry
+	}
+	matched := mw.verifyPresentedHeaders(r, presented)
+	outcome := credentialRejected
+	if matched {
+		outcome = credentialAccepted
+	}
+	mw.headers.finish(source, outcome)
+	if matched {
+		return http.StatusOK, 0
+	}
+	return http.StatusUnauthorized, 0
 }
 
 // verifyPresentedHeaders reports whether any presented value matches its

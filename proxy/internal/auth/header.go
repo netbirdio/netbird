@@ -27,7 +27,10 @@ func NewHeader(headerName string, hashes []string) Header {
 	return Header{
 		headerName: http.CanonicalHeaderKey(headerName),
 		hashes:     hashes,
-		verified:   &verifiedValues{seen: make(map[[32]byte]struct{}, len(hashes))},
+		verified: &verifiedValues{
+			seen:     make(map[[32]byte]struct{}, len(hashes)),
+			inflight: make(map[[32]byte]chan struct{}),
+		},
 	}
 }
 
@@ -92,8 +95,9 @@ func headerDigest(value string) [32]byte {
 // hashes, and a mapping update builds a fresh scheme with an empty set.
 // Values are keyed by digest so the plaintext credential is not retained.
 type verifiedValues struct {
-	mu   sync.Mutex
-	seen map[[32]byte]struct{}
+	mu       sync.Mutex
+	seen     map[[32]byte]struct{}
+	inflight map[[32]byte]chan struct{}
 }
 
 func (v *verifiedValues) has(digest [32]byte) bool {
@@ -107,4 +111,27 @@ func (v *verifiedValues) add(digest [32]byte) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.seen[digest] = struct{}{}
+}
+
+// claim makes the caller the only verifier of digest, or returns the channel
+// that closes when the current verifier settles. Requests repeating a value
+// that is being verified wait instead of each spending a check on it.
+func (v *verifiedValues) claim(digest [32]byte) (wait <-chan struct{}, claimed bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if done, ok := v.inflight[digest]; ok {
+		return done, false
+	}
+	v.inflight[digest] = make(chan struct{})
+	return nil, true
+}
+
+// settle releases a claim, waking every request that waited on it.
+func (v *verifiedValues) settle(digest [32]byte) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if done, ok := v.inflight[digest]; ok {
+		close(done)
+		delete(v.inflight, digest)
+	}
 }
