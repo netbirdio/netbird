@@ -16,6 +16,16 @@ const (
 	idleTimeout = 30 * time.Second
 )
 
+// DropReason tells why the relay dropped a transport message instead of forwarding it.
+type DropReason string
+
+const (
+	// DropReasonQueueFull means the destination send queue was full and the oldest message made room.
+	DropReasonQueueFull DropReason = "queue_full"
+	// DropReasonStale means the message waited in the send queue longer than the max delay.
+	DropReasonStale DropReason = "stale"
+)
+
 type Metrics struct {
 	metric.Meter
 
@@ -25,6 +35,7 @@ type Metrics struct {
 	PeerStoreTime        metric.Float64Histogram
 	peerReconnections    metric.Int64Counter
 	peerProtocolVersions metric.Int64Counter
+	transportDropped     metric.Int64Counter
 	peers                metric.Int64UpDownCounter
 	peerActivityChan     chan string
 	peerLastActive       map[string]time.Time
@@ -98,6 +109,13 @@ func NewMetrics(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 		return nil, err
 	}
 
+	transportDropped, err := meter.Int64Counter("relay_transport_dropped_total",
+		metric.WithDescription("Total number of transport messages dropped for destination peers that could not keep up"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	m := &Metrics{
 		Meter:                meter,
 		TransferBytesSent:    bytesSent,
@@ -107,6 +125,7 @@ func NewMetrics(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 		peers:                peers,
 		peerReconnections:    peerReconnections,
 		peerProtocolVersions: peerProtocolVersions,
+		transportDropped:     transportDropped,
 
 		ctx:              ctx,
 		peerActivityChan: make(chan string, 10),
@@ -169,6 +188,11 @@ func (m *Metrics) RecordProtocolVersion(advertised, selected messages.ProtocolVe
 		attribute.Int("advertised", int(advertised)),
 		attribute.Int("selected", int(selected)),
 	))
+}
+
+// RecordTransportDrop counts a transport message dropped instead of forwarded to its destination.
+func (m *Metrics) RecordTransportDrop(reason DropReason) {
+	m.transportDropped.Add(m.ctx, 1, metric.WithAttributes(attribute.String("reason", string(reason))))
 }
 
 // PeerActivity increases the active connections

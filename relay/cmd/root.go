@@ -59,6 +59,9 @@ type Config struct {
 	PeerAuthHostnames  []string
 	PeerAuthRequired   bool
 	PeerAuthCheckTime  bool
+	// Per destination peer send queue: messages beyond the size or older than the max delay are dropped
+	PeerSendQueueSize     int
+	PeerSendQueueMaxDelay time.Duration
 }
 
 func (c Config) Validate() error {
@@ -71,6 +74,13 @@ func (c Config) Validate() error {
 	}
 	if c.AuthSecret != "" && c.PeerAuthRequired {
 		return fmt.Errorf("--auth-secret and --peer-auth-required are mutually exclusive: drop the secret on the flag day")
+	}
+
+	if c.PeerSendQueueSize < 1 {
+		return fmt.Errorf("--peer-send-queue-size must be at least 1")
+	}
+	if c.PeerSendQueueMaxDelay < 0 {
+		return fmt.Errorf("--peer-send-queue-max-delay must not be negative")
 	}
 
 	// Validate STUN configuration
@@ -138,6 +148,8 @@ func init() {
 	rootCmd.PersistentFlags().StringSliceVar(&cobraConfig.PeerAuthHostnames, "peer-auth-hostnames", nil, "if set, the only hostnames accepted in peer auth proofs: list the exposed address hostname and any global name behind a load balancer")
 	rootCmd.PersistentFlags().BoolVar(&cobraConfig.PeerAuthRequired, "peer-auth-required", false, "refuse peers that present no token bound to their keys; replaces --auth-secret on the flag day")
 	rootCmd.PersistentFlags().BoolVar(&cobraConfig.PeerAuthCheckTime, "peer-auth-check-time", false, "refuse peer auth proofs signed more than 10 minutes away from this Relay's clock; enable only when every peer clock is in sync. Off, a proof is valid as long as its token")
+	rootCmd.PersistentFlags().IntVar(&cobraConfig.PeerSendQueueSize, "peer-send-queue-size", server.DefaultSendQueueSize, "transport messages buffered for each destination peer; when the queue is full, the oldest message is dropped")
+	rootCmd.PersistentFlags().DurationVar(&cobraConfig.PeerSendQueueMaxDelay, "peer-send-queue-max-delay", 0, "drop a transport message that waited longer than this in a destination peer's send queue, e.g. 200ms. 0 disables the limit")
 
 	setFlagsFromEnvVars(rootCmd)
 }
@@ -216,6 +228,10 @@ func execute(cmd *cobra.Command, args []string) error {
 			Hostnames: cobraConfig.PeerAuthHostnames,
 			Required:  cobraConfig.PeerAuthRequired,
 			CheckTime: cobraConfig.PeerAuthCheckTime,
+		},
+		SendQueue: server.SendQueueConfig{
+			Size:     cobraConfig.PeerSendQueueSize,
+			MaxDelay: cobraConfig.PeerSendQueueMaxDelay,
 		},
 	}
 
