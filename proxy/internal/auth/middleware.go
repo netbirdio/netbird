@@ -691,11 +691,11 @@ func (mw *Middleware) forwardWithHeaderAuth(w http.ResponseWriter, r *http.Reque
 		return false
 	}
 	for {
-		if headerAlreadyVerified(presented) {
+		wait, verified := claimHeaders(presented)
+		if verified {
 			mw.forwardHeaderAuthenticated(w, r, next)
 			return true
 		}
-		wait := claimHeaders(presented)
 		if wait == nil {
 			break
 		}
@@ -738,33 +738,40 @@ func presentedHeaders(r *http.Request, config DomainConfig) []presentedHeader {
 		if !ok {
 			continue
 		}
-		if value := hdr.value(r); value != "" {
-			presented = append(presented, presentedHeader{scheme: hdr, value: value, digest: headerDigest(value)})
+		value := hdr.value(r)
+		if value == "" || hasHeaderScheme(presented, hdr) {
+			continue
 		}
+		presented = append(presented, presentedHeader{scheme: hdr, value: value, digest: headerDigest(value)})
 	}
 	return presented
 }
 
-func headerAlreadyVerified(presented []presentedHeader) bool {
+// hasHeaderScheme reports whether hdr's cache is already among presented, so
+// a scheme listed twice is claimed once instead of waiting on its own claim.
+func hasHeaderScheme(presented []presentedHeader, hdr Header) bool {
 	for _, p := range presented {
-		if p.scheme.verified.has(p.digest) {
+		if p.scheme.verified == hdr.verified {
 			return true
 		}
 	}
 	return false
 }
 
-// claimHeaders claims every presented value for verification. When another
-// request is already verifying one of them, it drops its own claims and
-// returns that request's channel, so claims never wait on each other.
-func claimHeaders(presented []presentedHeader) <-chan struct{} {
+// claimHeaders claims every presented value for verification, or reports that
+// one is already verified. When another request is verifying one of them, it
+// drops its own claims and returns that request's channel, so claims never
+// wait on each other.
+func claimHeaders(presented []presentedHeader) (wait <-chan struct{}, verified bool) {
 	for i, p := range presented {
-		if wait, claimed := p.scheme.verified.claim(p.digest); !claimed {
-			settleHeaders(presented[:i])
-			return wait
+		wait, claimed, verified := p.scheme.verified.claim(p.digest)
+		if claimed {
+			continue
 		}
+		settleHeaders(presented[:i])
+		return wait, verified
 	}
-	return nil
+	return nil, false
 }
 
 func settleHeaders(presented []presentedHeader) {

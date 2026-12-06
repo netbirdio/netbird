@@ -220,3 +220,49 @@ func TestHeaderAuthConcurrentGuessesStillCount(t *testing.T) {
 	assert.Equal(t, credentialFailureLimit, counts[http.StatusUnauthorized], "only the failure limit may reach verification")
 	assert.Equal(t, guesses-credentialFailureLimit, counts[http.StatusTooManyRequests], "the rest must be refused once the source is blocked")
 }
+
+func TestHeaderAuthSchemeListedTwice(t *testing.T) {
+	// A scheme listed twice must be claimed once; otherwise the request waits
+	// on its own claim and never finishes.
+	mw := NewMiddleware(log.StandardLogger(), nil, nil)
+	kp := generateTestKeyPair(t)
+	hdr := newHeaderScheme(t, "X-API-Key", "secret-key")
+	require.NoError(t, mw.AddDomain("example.com", []Scheme{hdr, hdr}, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for value, want := range map[string]int{"guess": http.StatusUnauthorized, "secret-key": http.StatusOK} {
+		done := make(chan int, 1)
+		go func() { done <- headerRequest(t, handler, "192.0.2.10:4000", value).Code }()
+		select {
+		case code := <-done:
+			assert.Equal(t, want, code, "value %q", value)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("request with value %q did not finish", value)
+		}
+	}
+}
+
+func TestVerifiedValuesClaimSeesCache(t *testing.T) {
+	// A value cached between a request's lookup and its claim must be reported
+	// as verified rather than claimed and verified again.
+	v := &verifiedValues{seen: map[[32]byte]struct{}{}, inflight: map[[32]byte]chan struct{}{}}
+	digest := headerDigest("secret-key")
+
+	_, claimed, verified := v.claim(digest)
+	require.True(t, claimed, "the first caller must claim an unseen value")
+	require.False(t, verified)
+	wait, claimed, _ := v.claim(digest)
+	require.False(t, claimed, "a second caller must not claim a value being verified")
+	require.NotNil(t, wait)
+
+	v.add(digest)
+	v.settle(digest)
+	_, closed := <-wait
+	assert.False(t, closed, "settling must wake waiters")
+
+	_, claimed, verified = v.claim(digest)
+	assert.False(t, claimed, "a cached value must not be claimed again")
+	assert.True(t, verified, "a cached value must be reported as verified")
+}

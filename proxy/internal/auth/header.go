@@ -115,15 +115,20 @@ func (v *verifiedValues) add(digest [32]byte) {
 
 // claim makes the caller the only verifier of digest, or returns the channel
 // that closes when the current verifier settles. Requests repeating a value
-// that is being verified wait instead of each spending a check on it.
-func (v *verifiedValues) claim(digest [32]byte) (wait <-chan struct{}, claimed bool) {
+// that is being verified wait instead of each spending a check on it. The
+// cache is checked under the same lock, so a value verified since the
+// caller's own lookup is reported instead of claimed again.
+func (v *verifiedValues) claim(digest [32]byte) (wait <-chan struct{}, claimed, verified bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if _, ok := v.seen[digest]; ok {
+		return nil, false, true
+	}
 	if done, ok := v.inflight[digest]; ok {
-		return done, false
+		return done, false, false
 	}
 	v.inflight[digest] = make(chan struct{})
-	return nil, true
+	return nil, true, false
 }
 
 // settle releases a claim, waking every request that waited on it.
