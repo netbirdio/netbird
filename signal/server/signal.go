@@ -137,6 +137,9 @@ func (s *Server) Stop() {
 
 // Send forwards a message to the signal peer
 func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.EncryptedMessage, error) {
+	if msg.GetRemoteKey() == legacyHealthCheckKey {
+		return &proto.EncryptedMessage{}, nil
+	}
 	if err := validatePeerKey(msg.GetRemoteKey()); err != nil {
 		return nil, err
 	}

@@ -91,7 +91,23 @@ func invalidPeerKeyCases(t *testing.T) []peerKeyCase {
 		{"missing padding", strings.Repeat("A", 44)},
 		{"decodes to 31 bytes", strings.Repeat("A", 42) + "=="},
 		{"plain identifier", strings.Repeat("peer-", 8) + "1234"},
+		{"non-canonical trailing bits", nonCanonicalPeerKey(t, valid)},
 	}
+}
+
+// nonCanonicalPeerKey sets a discarded bit in the last data character. The
+// decoder still yields the same 32 bytes, so only the round-trip check refuses it.
+func nonCanonicalPeerKey(t *testing.T, valid string) string {
+	t.Helper()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	idx := strings.IndexByte(alphabet, valid[42])
+	require.GreaterOrEqual(t, idx, 0)
+	key := valid[:42] + string(alphabet[idx^1]) + "="
+
+	parsed, err := wgtypes.ParseKey(key)
+	require.NoError(t, err, "precondition: the decoder accepts non-canonical trailing bits")
+	require.Equal(t, valid, parsed.String(), "precondition: both spellings decode to the same key")
+	return key
 }
 
 func TestSend_RejectsInvalidRemoteKey(t *testing.T) {
@@ -110,6 +126,20 @@ func TestSend_RejectsInvalidRemoteKey(t *testing.T) {
 			assert.Empty(t, subscribed, "Send must never subscribe")
 		})
 	}
+}
+
+// TestSend_LegacyHealthCheckSucceeds covers clients before v0.73.0, whose
+// IsHealthy sends RemoteKey "dummy" and marks Signal disconnected on any error.
+func TestSend_LegacyHealthCheckSucceeds(t *testing.T) {
+	s, d := newFakeDispatcherServer(t)
+
+	resp, err := s.Send(context.Background(), &proto.EncryptedMessage{Key: testPeerKey(t), RemoteKey: legacyHealthCheckKey})
+	require.NoError(t, err, "legacy health check must succeed")
+	assert.NotNil(t, resp, "legacy health check must get a response")
+
+	published, subscribed := d.calls()
+	assert.Empty(t, published, "legacy health check must never be published")
+	assert.Empty(t, subscribed, "Send must never subscribe")
 }
 
 func TestSend_ValidRemoteKeyIsPublished(t *testing.T) {
@@ -143,7 +173,8 @@ func TestSend_ValidRemoteKeyOnThisNodeIsNotPublished(t *testing.T) {
 }
 
 func TestRegisterPeer_RejectsInvalidID(t *testing.T) {
-	for _, tc := range invalidPeerKeyCases(t) {
+	cases := append(invalidPeerKeyCases(t), peerKeyCase{"legacy health check key", legacyHealthCheckKey})
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s, d := newFakeDispatcherServer(t)
 			stream := &authTestStream{ctx: metadata.NewIncomingContext(context.Background(), metadata.Pairs(proto.HeaderId, tc.key))}
@@ -178,9 +209,9 @@ func TestRegisterPeer_ValidIDIsSubscribed(t *testing.T) {
 	assert.Equal(t, []string{key}, subscribed, "valid peer must be subscribed once under its key")
 }
 
-// TestValidatePeerKey_RefusesWhatTheDecoderIgnores pins the reason for the explicit
-// length and whitespace checks: base64.StdEncoding skips CR and LF, so ParseKey
-// alone accepts a key with a trailing line break.
+// TestValidatePeerKey_RefusesWhatTheDecoderIgnores pins why the length and
+// round-trip checks exist: base64.StdEncoding skips CR and LF, so ParseKey alone
+// accepts a key with a line break around it.
 func TestValidatePeerKey_RefusesWhatTheDecoderIgnores(t *testing.T) {
 	valid := testPeerKey(t)
 	for _, key := range []string{valid + "\n", valid + "\r\n", "\n" + valid} {
