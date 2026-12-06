@@ -842,7 +842,7 @@ generate_docker_compose_traefik() {
 services:
   # Traefik reverse proxy (automatic TLS via Let's Encrypt)
   traefik:
-    image: ${TRAEFIK_IMAGE}
+    image: \${TRAEFIK_IMAGE:-${TRAEFIK_IMAGE}}
     container_name: netbird-traefik
     restart: unless-stopped
     networks:
@@ -890,7 +890,7 @@ services:
 
   # UI dashboard
   dashboard:
-    image: ${DASHBOARD_IMAGE}
+    image: \${DASHBOARD_IMAGE:-${DASHBOARD_IMAGE}}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: [netbird]
@@ -913,7 +913,7 @@ services:
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: ${NETBIRD_SERVER_IMAGE}
+    image: \${NETBIRD_SERVER_IMAGE:-${NETBIRD_SERVER_IMAGE}}
     container_name: netbird-server
     restart: unless-stopped
     networks: [netbird]
@@ -983,7 +983,7 @@ generate_docker_compose_exposed_ports() {
 services:
   # UI dashboard
   dashboard:
-    image: ${DASHBOARD_IMAGE}
+    image: \${DASHBOARD_IMAGE:-${DASHBOARD_IMAGE}}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: [netbird]
@@ -999,7 +999,7 @@ services:
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: ${NETBIRD_SERVER_IMAGE}
+    image: \${NETBIRD_SERVER_IMAGE:-${NETBIRD_SERVER_IMAGE}}
     container_name: netbird-server
     restart: unless-stopped
     networks: [netbird]

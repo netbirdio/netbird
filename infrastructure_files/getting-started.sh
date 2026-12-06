@@ -935,7 +935,7 @@ EOF
 render_crowdsec_appsec_service() {
   cat <<EOF
   crowdsec:
-    image: $CROWDSEC_IMAGE
+    image: \${CROWDSEC_IMAGE:-$CROWDSEC_IMAGE}
     container_name: netbird-crowdsec
     restart: unless-stopped
     networks: [netbird]
@@ -997,7 +997,7 @@ render_docker_compose_traefik_builtin() {
     proxy_service="
   # NetBird Proxy - exposes internal resources to the internet
   proxy:
-    image: $NETBIRD_PROXY_IMAGE
+    image: \${NETBIRD_PROXY_IMAGE:-$NETBIRD_PROXY_IMAGE}
     container_name: netbird-proxy
     ports:
     - 51820:51820/udp
@@ -1034,7 +1034,7 @@ render_docker_compose_traefik_builtin() {
       else
         crowdsec_service="
   crowdsec:
-    image: $CROWDSEC_IMAGE
+    image: \${CROWDSEC_IMAGE:-$CROWDSEC_IMAGE}
     container_name: netbird-crowdsec
     restart: unless-stopped
     networks: [netbird]
@@ -1116,7 +1116,7 @@ EOF
 services:
   # Traefik reverse proxy (automatic TLS via Let's Encrypt)
   traefik:
-    image: $TRAEFIK_IMAGE
+    image: \${TRAEFIK_IMAGE:-$TRAEFIK_IMAGE}
     container_name: netbird-traefik
     restart: unless-stopped
     networks:
@@ -1166,7 +1166,7 @@ $traefik_dynamic_volume
 ${traefik_appsec_labels}
   # UI dashboard
   dashboard:
-    image: $DASHBOARD_IMAGE
+    image: \${DASHBOARD_IMAGE:-$DASHBOARD_IMAGE}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: [netbird]
@@ -1189,7 +1189,7 @@ ${dashboard_appsec_middleware}      - traefik.http.routers.netbird-dashboard.pri
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: $NETBIRD_SERVER_IMAGE
+    image: \${NETBIRD_SERVER_IMAGE:-$NETBIRD_SERVER_IMAGE}
     container_name: netbird-server
     restart: unless-stopped
     networks: [netbird]
@@ -1388,7 +1388,7 @@ render_docker_compose_traefik() {
 services:
   # UI dashboard
   dashboard:
-    image: $DASHBOARD_IMAGE
+    image: \${DASHBOARD_IMAGE:-$DASHBOARD_IMAGE}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: [$network_name]
@@ -1410,7 +1410,7 @@ $(if [[ -n "$tls_labels" ]]; then echo "      - traefik.http.routers.netbird-das
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: $NETBIRD_SERVER_IMAGE
+    image: \${NETBIRD_SERVER_IMAGE:-$NETBIRD_SERVER_IMAGE}
     container_name: netbird-server
     restart: unless-stopped
     networks: [$network_name]
@@ -1473,7 +1473,7 @@ render_docker_compose_exposed_ports() {
 services:
   # UI dashboard
   dashboard:
-    image: $DASHBOARD_IMAGE
+    image: \${DASHBOARD_IMAGE:-$DASHBOARD_IMAGE}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: ${networks}
@@ -1489,7 +1489,7 @@ services:
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: $NETBIRD_SERVER_IMAGE
+    image: \${NETBIRD_SERVER_IMAGE:-$NETBIRD_SERVER_IMAGE}
     container_name: netbird-server
     restart: unless-stopped
     networks: ${networks}
