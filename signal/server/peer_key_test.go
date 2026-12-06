@@ -84,8 +84,8 @@ func invalidPeerKeyCases(t *testing.T) []peerKeyCase {
 		{"tab inside", body[:20] + "\t" + body[21:] + "="},
 		{"trailing line feed", valid + "\n"},
 		{"trailing carriage return line feed", valid + "\r\n"},
-		{"line feed inside", body[:20] + "\n" + body[20:]},
-		{"carriage return inside", body[:20] + "\r" + body[20:]},
+		{"line feed inside", valid[:20] + "\n" + valid[20:]},
+		{"carriage return inside", valid[:20] + "\r" + valid[20:]},
 		{"character outside the alphabet", "*" + valid[1:]},
 		{"url-safe alphabet", strings.Repeat("-", 20) + strings.Repeat("_", 23) + "="},
 		{"missing padding", strings.Repeat("A", 44)},
@@ -214,7 +214,13 @@ func TestRegisterPeer_ValidIDIsSubscribed(t *testing.T) {
 // accepts a key with a line break around it.
 func TestValidatePeerKey_RefusesWhatTheDecoderIgnores(t *testing.T) {
 	valid := testPeerKey(t)
-	for _, key := range []string{valid + "\n", valid + "\r\n", "\n" + valid} {
+	for _, key := range []string{
+		valid + "\n",
+		valid + "\r\n",
+		"\n" + valid,
+		valid[:20] + "\n" + valid[20:],
+		valid[:20] + "\r" + valid[20:],
+	} {
 		_, err := wgtypes.ParseKey(key)
 		require.NoError(t, err, "precondition: the decoder ignores line breaks in %q", key)
 		assert.Error(t, validatePeerKey(key), "validatePeerKey must refuse %q", key)
