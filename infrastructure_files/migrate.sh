@@ -823,7 +823,31 @@ EOF
   return 0
 }
 
+# Only parseable versions can guarantee that aliasHeadersStrategy and its
+# CVE-2026-88004 fix (v3.7.13) are available in the generated compose.
+check_traefik_image() {
+  local image="${TRAEFIK_IMAGE##*/}" major minor patch
+
+  # A version tag cannot establish which release a digest points to.
+  if [[ "$TRAEFIK_IMAGE" == *@* ||
+    ! "$image" =~ ^[^:@]+:v?([0-9]+)(\.([0-9]+)(\.([0-9]+))?)?$ ]]; then
+    log_error "Cannot verify TRAEFIK_IMAGE=$TRAEFIK_IMAGE."
+    log_error "Use a numeric Traefik version tag (v3.7.13 or newer) without a digest."
+    return 1
+  fi
+  major=$((10#${BASH_REMATCH[1]}))
+  minor=$((10#${BASH_REMATCH[3]:-0}))
+  patch=$((10#${BASH_REMATCH[5]:-0}))
+  if (( major < 3 || (major == 3 && minor < 7) || (major == 3 && minor == 7 && patch < 13) )); then
+    log_error "TRAEFIK_IMAGE=$TRAEFIK_IMAGE is incompatible with this configuration."
+    log_error "Use Traefik v3.7.13 or newer for aliasHeadersStrategy and its header-sanitization fix."
+    return 1
+  fi
+  return 0
+}
+
 generate_docker_compose_traefik() {
+  check_traefik_image || exit 1
   log_info "Generating docker-compose.yml (Traefik)..."
 
   local acme_email="${LETSENCRYPT_EMAIL:-admin@${DOMAIN}}"

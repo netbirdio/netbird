@@ -157,6 +157,21 @@ EOF
 )
 pass
 
+# --- check_traefik_image --------------------------------------------------
+
+(TRAEFIK_IMAGE=traefik:v3.7.18 && check_traefik_image) 2>/dev/null \
+  || fail "traefik floor: the default pin must pass"
+if (TRAEFIK_IMAGE=traefik:v3.0.0 && check_traefik_image) 2>/dev/null; then
+  fail "traefik floor: a TRAEFIK_IMAGE below the CVE floor must be rejected"
+fi
+if (TRAEFIK_IMAGE=traefik:latest && check_traefik_image) 2>/dev/null; then
+  fail "traefik floor: an unverifiable tag must be rejected"
+fi
+if (TRAEFIK_IMAGE="traefik:v3.7.18@sha256:$(printf '%064d' 0)" && check_traefik_image) 2>/dev/null; then
+  fail "traefik floor: a digest reference must be rejected"
+fi
+pass
+
 # --- env_get -------------------------------------------------------------
 
 (

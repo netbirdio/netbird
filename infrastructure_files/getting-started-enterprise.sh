@@ -83,20 +83,29 @@ check_openssl() {
 
 # Only parseable versions can guarantee that aliasHeadersStrategy and its
 # CVE-2026-88004 fix (v3.7.13) are available in the fresh-install compose.
+# Both knobs that can select the Traefik version are checked: the derived
+# default (from a TRAEFIK_IMAGE override) and an explicit NETBIRD_TRAEFIK_TAG.
 check_traefik_tag() {
-  local tag="${NETBIRD_TRAEFIK_TAG:-}" ver major minor patch
+  validate_traefik_floor "$TRAEFIK_DEFAULT_TAG" "TRAEFIK_IMAGE=$TRAEFIK_IMAGE" "unset TRAEFIK_IMAGE for the default"
+  local tag="${NETBIRD_TRAEFIK_TAG:-}"
   [[ -n "$tag" ]] || return 0
+  validate_traefik_floor "$tag" "NETBIRD_TRAEFIK_TAG=$tag" "unset NETBIRD_TRAEFIK_TAG for the default ($TRAEFIK_DEFAULT_TAG)"
+  return
+}
+
+validate_traefik_floor() {
+  local tag="$1" source="$2" remedy="$3" ver major minor patch
   ver="${tag#v}"
   if [[ ! "$ver" =~ ^([0-9]+)\.([0-9]+)(\.([0-9]+))?$ ]]; then
-    die "Cannot verify NETBIRD_TRAEFIK_TAG=$tag. Use a numeric version tag such as v3.7.13 or newer, or unset NETBIRD_TRAEFIK_TAG for the default ($TRAEFIK_DEFAULT_TAG)."
+    die "Cannot verify $source. Use a numeric version tag such as v3.7.13 or newer, or $remedy."
   fi
   major=$((10#${BASH_REMATCH[1]}))
   minor=$((10#${BASH_REMATCH[2]}))
   patch=$((10#${BASH_REMATCH[4]:-0}))
   if (( major < 3 || (major == 3 && minor < 7) || (major == 3 && minor == 7 && patch < 13) )); then
-    die "NETBIRD_TRAEFIK_TAG=$tag predates aliasHeadersStrategy and its CVE-2026-88004 fix (added in v3.7.12, fixed in v3.7.13), which this installer always enables. Use v3.7.13 or newer, or unset NETBIRD_TRAEFIK_TAG for the default ($TRAEFIK_DEFAULT_TAG)."
+    die "$source predates aliasHeadersStrategy and its CVE-2026-88004 fix (added in v3.7.12, fixed in v3.7.13), which this installer always enables. Use v3.7.13 or newer, or $remedy."
   fi
-  return
+  return 0
 }
 
 die() {

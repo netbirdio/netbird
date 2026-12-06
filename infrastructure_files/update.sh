@@ -134,6 +134,30 @@ version_lt() {
   [[ "$1" != "$2" ]] && [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" == "$1" ]]
 }
 
+# Only parseable versions can guarantee that aliasHeadersStrategy and its
+# CVE-2026-88004 fix (v3.7.13) are available in the Traefik pin this updater
+# may offer. A TRAEFIK_IMAGE override below that floor is rejected outright.
+check_traefik_image() {
+  local image="${TRAEFIK_IMAGE##*/}" major minor patch
+
+  # A version tag cannot establish which release a digest points to.
+  if [[ "$TRAEFIK_IMAGE" == *@* ||
+    ! "$image" =~ ^[^:@]+:v?([0-9]+)(\.([0-9]+)(\.([0-9]+))?)?$ ]]; then
+    echo "Cannot verify TRAEFIK_IMAGE=$TRAEFIK_IMAGE." >&2
+    echo "Use a numeric Traefik version tag (v3.7.13 or newer) without a digest." >&2
+    return 1
+  fi
+  major=$((10#${BASH_REMATCH[1]}))
+  minor=$((10#${BASH_REMATCH[3]:-0}))
+  patch=$((10#${BASH_REMATCH[5]:-0}))
+  if (( major < 3 || (major == 3 && minor < 7) || (major == 3 && minor == 7 && patch < 13) )); then
+    echo "TRAEFIK_IMAGE=$TRAEFIK_IMAGE is incompatible with this configuration." >&2
+    echo "Use Traefik v3.7.13 or newer for aliasHeadersStrategy and its header-sanitization fix." >&2
+    return 1
+  fi
+  return 0
+}
+
 # Replace an image reference's tag, keeping the repository part (including
 # registries with ports) intact. An untagged reference gets the tag appended.
 retag() {
@@ -368,6 +392,7 @@ main() {
   [[ -f docker-compose.yml ]] || die "docker-compose.yml not found. Run this from your NetBird installation directory."
   command -v curl &> /dev/null || die "curl is not installed or not in PATH."
   command -v jq &> /dev/null || die "jq is not installed or not in PATH."
+  check_traefik_image || exit 1
   DOCKER_COMPOSE_COMMAND=$(check_docker_compose)
 
   local installed target
