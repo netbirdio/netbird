@@ -23,6 +23,7 @@ MARKER_END='# <<< versions.env'
 
 # The block keeps the indentation of its markers, so it can sit inside a function.
 splice() {
+  local script="$1"
   awk -v begin="$MARKER_BEGIN" -v end="$MARKER_END" '
     {
       stripped = $0
@@ -40,7 +41,7 @@ splice() {
     }
     stripped == end { skip = 0 }
     !skip { print }
-  ' "$1"
+  ' "$script"
 }
 
 check=0
