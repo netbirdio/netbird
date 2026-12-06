@@ -96,6 +96,7 @@ func (mw *Middleware) writeAuthenticationError(w http.ResponseWriter, r *http.Re
 		cd.SetAuthMethod(method.String())
 	}
 	if retry := credentialRetryAfter(err); retry > 0 {
+		ratelimit.MarkMiss(r.Context(), ratelimit.MissAuthThrottled)
 		writeTooManyAttempts(w, retry)
 		return
 	}

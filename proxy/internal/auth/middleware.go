@@ -19,6 +19,7 @@ import (
 
 	"github.com/netbirdio/netbird/proxy/auth"
 	"github.com/netbirdio/netbird/proxy/internal/proxy"
+	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
 	"github.com/netbirdio/netbird/proxy/internal/restrict"
 	"github.com/netbirdio/netbird/proxy/internal/types"
 	"github.com/netbirdio/netbird/proxy/web"
@@ -270,6 +271,7 @@ func (mw *Middleware) rejectUnsafePath(w http.ResponseWriter, r *http.Request, e
 		"host": r.Host,
 		"path": r.URL.EscapedPath(),
 	}).Debugf("rejecting request path: %v", err)
+	ratelimit.MarkMiss(r.Context(), ratelimit.MissInvalidPath)
 	if cd := proxy.CapturedDataFromContext(r.Context()); cd != nil {
 		cd.SetOrigin(proxy.OriginAuth)
 		cd.SetMetadata("access_action", "invalid_path")
@@ -466,6 +468,7 @@ func privateDenyStatus(r *http.Request, resp *proto.ValidateTunnelPeerResponse) 
 // reverse-proxy log instead of an agent-network row with no user or provider,
 // and the account's agent-network log collection setting does not apply.
 func markAuthRejected(r *http.Request) {
+	ratelimit.MarkMiss(r.Context(), ratelimit.MissForbidden)
 	cd := proxy.CapturedDataFromContext(r.Context())
 	if cd == nil {
 		return
@@ -709,9 +712,13 @@ func (mw *Middleware) forwardWithHeaderAuth(w http.ResponseWriter, r *http.Reque
 	switch {
 	case retry > 0:
 		setHeaderCapturedData(r.Context(), "", "", nil, nil)
+		ratelimit.MarkMiss(r.Context(), ratelimit.MissAuthThrottled)
 		writeTooManyAttempts(w, retry)
 	case status == http.StatusOK:
 		mw.forwardHeaderAuthenticated(w, r, next)
+	case status == http.StatusUnauthorized:
+		ratelimit.MarkMiss(r.Context(), ratelimit.MissAuthFailed)
+		mw.rejectHeaderAuth(w, r, presented, status)
 	default:
 		mw.rejectHeaderAuth(w, r, presented, status)
 	}
@@ -892,6 +899,9 @@ func (mw *Middleware) authenticateWithSchemes(w http.ResponseWriter, r *http.Req
 		if attemptedMethod != "" {
 			cd.SetAuthMethod(attemptedMethod)
 		}
+	}
+	if attemptedMethod != "" {
+		ratelimit.MarkMiss(r.Context(), ratelimit.MissAuthFailed)
 	}
 
 	if oidcURL, ok := methods[auth.MethodOIDC.String()]; ok && len(methods) == 1 && oidcURL != "" {
