@@ -121,9 +121,9 @@ env_get() {
 resolve_latest_release_tag() {
   local repo="$1" url="https://api.github.com/repos/$1/releases/latest" tag
   if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-    tag=$(curl -fsSL --max-time 10 -H "Authorization: Bearer $GITHUB_TOKEN" "$url" 2> /dev/null | jq -r '.tag_name // empty') || return 0
+    tag=$(curl -fsSL --proto '=https' --max-time 10 -H "Authorization: Bearer $GITHUB_TOKEN" "$url" 2> /dev/null | jq -r '.tag_name // empty') || return 0
   else
-    tag=$(curl -fsSL --max-time 10 "$url" 2> /dev/null | jq -r '.tag_name // empty') || return 0
+    tag=$(curl -fsSL --proto '=https' --max-time 10 "$url" 2> /dev/null | jq -r '.tag_name // empty') || return 0
   fi
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
   echo "$tag"

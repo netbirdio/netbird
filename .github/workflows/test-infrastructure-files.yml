@@ -310,7 +310,7 @@ jobs:
         run: |
           mkdir -p /tmp/netbird-install
           cd /tmp/netbird-install
-          curl -fsSL https://github.com/netbirdio/netbird/releases/latest/download/getting-started.sh -o getting-started.sh
+          curl -fsSL --proto '=https' https://github.com/netbirdio/netbird/releases/latest/download/getting-started.sh -o getting-started.sh
           bash getting-started.sh
 
       - name: Update to the branch build

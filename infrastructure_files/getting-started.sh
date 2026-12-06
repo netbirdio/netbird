@@ -921,7 +921,7 @@ for arg in "$@"; do
 done
 
 if [[ -z "$version" ]]; then
-  version=$(curl -fsSL --max-time 10 https://api.github.com/repos/netbirdio/netbird/releases/latest \
+  version=$(curl -fsSL --proto '=https' --max-time 10 https://api.github.com/repos/netbirdio/netbird/releases/latest \
     | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
   if [[ -z "$version" ]]; then
     echo "Could not resolve the latest NetBird release. Pass --version vX.Y.Z." >&2
@@ -932,8 +932,8 @@ fi
 base="https://github.com/netbirdio/netbird/releases/download/$version"
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
-curl -fsSL "$base/update.sh" -o "$tmpdir/update.sh"
-curl -fsSL "$base/netbird_${version#v}_checksums.txt" -o "$tmpdir/checksums.txt"
+curl -fsSL --proto '=https' "$base/update.sh" -o "$tmpdir/update.sh"
+curl -fsSL --proto '=https' "$base/netbird_${version#v}_checksums.txt" -o "$tmpdir/checksums.txt"
 expected=$(awk '$2 == "update.sh" {print $1}' "$tmpdir/checksums.txt")
 if [[ -z "$expected" ]]; then
   echo "Release $version ships no update.sh; it predates the updater." >&2
