@@ -3,6 +3,7 @@ package internal
 import (
 	"errors"
 	"net/netip"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -65,6 +66,22 @@ func TestPQHandshaker_MarksAfterHandshakeUnderPSK(t *testing.T) {
 	assert.True(t, st.RosenpassEnabled, "a handshake after the PSK was programmed must mark the peer")
 }
 
+// afterNow returns a time strictly after the current one. On Windows two time.Now calls
+// in a row can return the same value, which would make "programmed before" ambiguous.
+func afterNow(t *testing.T) time.Time {
+	t.Helper()
+	start := time.Now()
+	deadline := start.Add(time.Second)
+	for {
+		now := time.Now()
+		if now.After(start) {
+			return now
+		}
+		require.True(t, now.Before(deadline), "the clock did not advance")
+		runtime.Gosched()
+	}
+}
+
 // TestPQHandshaker_MarksWhenNewerPSKLandsBeforeTheCheck: every Signal offer re-bootstraps
 // the KEM, so a peer still retrying ICE gets a new PQ PSK every ~30s, while the handshake
 // check runs minutes apart. A handshake that ran under an earlier PQ PSK is still quantum
@@ -76,7 +93,7 @@ func TestPQHandshaker_MarksWhenNewerPSKLandsBeforeTheCheck(t *testing.T) {
 	p := pqHandshaker{status: status, applied: applied}
 
 	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 1, pqkem.PSK{1}))
-	handshake := time.Now()
+	handshake := afterNow(t)
 	require.NoError(t, h.OnNewPSKReady(pqkem.RemoteID(pqTestPeerKey), 2, pqkem.PSK{2}))
 
 	p.markIfHandshakeUnderPSK(pqTestPeerKey, handshake)
