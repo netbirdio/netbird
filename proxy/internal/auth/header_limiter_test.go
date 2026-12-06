@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,4 +155,68 @@ func TestCredentialLimitsValidate(t *testing.T) {
 			assert.Error(t, limits.Validate(), "a non-positive %s must be rejected", name)
 		})
 	}
+}
+
+func TestHeaderAuthColdCacheBurst(t *testing.T) {
+	// After a restart or a mapping update the verified-value cache is empty.
+	// A client fleet presenting the same valid value at once must not drain
+	// the service budget: one verification serves the whole burst.
+	_, handler, _ := headerLimiterHandler(t)
+	const clients = 5 * headerCheckBurst
+
+	start := make(chan struct{})
+	codes := make([]int, clients)
+	var wg sync.WaitGroup
+	for i := range clients {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			codes[i] = headerRequest(t, handler, "203.0.113."+strconv.Itoa(i+1)+":4000", "secret-key").Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i, code := range codes {
+		assert.Equal(t, http.StatusOK, code, "client %d presented a valid value during a cold-cache burst", i+1)
+	}
+
+	// The whole burst spent exactly one check of the service budget.
+	for i := range headerCheckBurst - 1 {
+		rec := headerRequest(t, handler, "198.51.100."+strconv.Itoa(i+1)+":4000", "guess")
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "unseen value %d must still reach verification", i+1)
+	}
+	rec := headerRequest(t, handler, "192.0.2.200:4000", "guess")
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code, "the burst must have spent one check, no more and no less")
+}
+
+func TestHeaderAuthConcurrentGuessesStillCount(t *testing.T) {
+	// Waiting on another request's verification must not let a repeated wrong
+	// value skip the limiter: each copy is still verified and counted.
+	_, handler, _ := headerLimiterHandler(t)
+	const attacker = "198.51.100.7:4000"
+	const guesses = 2 * credentialFailureLimit
+
+	start := make(chan struct{})
+	codes := make(chan int, guesses)
+	var wg sync.WaitGroup
+	for range guesses {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			codes <- headerRequest(t, handler, attacker, "guess").Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+
+	counts := map[int]int{}
+	for code := range codes {
+		counts[code]++
+	}
+	assert.Equal(t, credentialFailureLimit, counts[http.StatusUnauthorized], "only the failure limit may reach verification")
+	assert.Equal(t, guesses-credentialFailureLimit, counts[http.StatusTooManyRequests], "the rest must be refused once the source is blocked")
 }
