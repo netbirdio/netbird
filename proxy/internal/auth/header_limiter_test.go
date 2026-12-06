@@ -259,10 +259,56 @@ func TestVerifiedValuesClaimSeesCache(t *testing.T) {
 
 	v.add(digest)
 	v.settle(digest)
-	_, closed := <-wait
-	assert.False(t, closed, "settling must wake waiters")
+	select {
+	case _, ok := <-wait:
+		assert.False(t, ok, "settling must wake waiters")
+	case <-time.After(10 * time.Second):
+		t.Fatal("settling did not wake waiters")
+	}
 
 	_, claimed, verified = v.claim(digest)
 	assert.False(t, claimed, "a cached value must not be claimed again")
 	assert.True(t, verified, "a cached value must be reported as verified")
+}
+
+func TestHeaderAuthVerifiedValueSkipsPendingScheme(t *testing.T) {
+	// A request carrying a cached valid value for one scheme must be forwarded
+	// even while another request is verifying the value it sent for another
+	// scheme, rather than waiting on that unrelated verification.
+	mw := NewMiddleware(log.StandardLogger(), nil, nil)
+	kp := generateTestKeyPair(t)
+	first := newHeaderScheme(t, "X-First-Key", "first-secret")
+	second := newHeaderScheme(t, "X-Second-Key", "second-secret")
+	require.NoError(t, mw.AddDomain("example.com", []Scheme{first, second}, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	serve := func(headers map[string]string) int {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		req.RemoteAddr = "192.0.2.10:4000"
+		for name, value := range headers {
+			req.Header.Set(name, value)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	require.Equal(t, http.StatusOK, serve(map[string]string{"X-Second-Key": "second-secret"}), "the second value must verify and be cached")
+
+	pending := headerDigest("in-flight")
+	_, claimed, _ := first.verified.claim(pending)
+	require.True(t, claimed, "the first scheme's value must be claimable")
+	t.Cleanup(func() { first.verified.settle(pending) })
+
+	done := make(chan int, 1)
+	go func() {
+		done <- serve(map[string]string{"X-First-Key": "in-flight", "X-Second-Key": "second-secret"})
+	}()
+	select {
+	case code := <-done:
+		assert.Equal(t, http.StatusOK, code, "a cached value must be accepted despite another pending value")
+	case <-time.After(10 * time.Second):
+		t.Fatal("request waited on another scheme's verification")
+	}
 }

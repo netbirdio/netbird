@@ -761,7 +761,7 @@ func hasHeaderScheme(presented []presentedHeader, hdr Header) bool {
 // claimHeaders claims every presented value for verification, or reports that
 // one is already verified. When another request is verifying one of them, it
 // drops its own claims and returns that request's channel, so claims never
-// wait on each other.
+// wait on each other. A cached value later in the list still wins over a wait.
 func claimHeaders(presented []presentedHeader) (wait <-chan struct{}, verified bool) {
 	for i, p := range presented {
 		wait, claimed, verified := p.scheme.verified.claim(p.digest)
@@ -769,9 +769,21 @@ func claimHeaders(presented []presentedHeader) (wait <-chan struct{}, verified b
 			continue
 		}
 		settleHeaders(presented[:i])
-		return wait, verified
+		if verified || anyHeaderVerified(presented[i+1:]) {
+			return nil, true
+		}
+		return wait, false
 	}
 	return nil, false
+}
+
+func anyHeaderVerified(presented []presentedHeader) bool {
+	for _, p := range presented {
+		if p.scheme.verified.has(p.digest) {
+			return true
+		}
+	}
+	return false
 }
 
 func settleHeaders(presented []presentedHeader) {
