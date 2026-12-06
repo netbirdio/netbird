@@ -305,7 +305,7 @@ jobs:
       - name: Install the latest published release
         env:
           NETBIRD_NON_INTERACTIVE: "true"
-          NETBIRD_DOMAIN: localhost
+          NETBIRD_DOMAIN: netbird.test
           NETBIRD_REVERSE_PROXY_TYPE: "5"
         run: |
           mkdir -p /tmp/netbird-install

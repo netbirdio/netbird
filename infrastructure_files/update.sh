@@ -119,7 +119,8 @@ env_get() {
 # nothing when the API is unreachable or the tag is unexpected. GITHUB_TOKEN is
 # honored to avoid unauthenticated rate limits in automation.
 resolve_latest_release_tag() {
-  local repo="$1" url="https://api.github.com/repos/$1/releases/latest" tag
+  local repo="$1" tag
+  local url="https://api.github.com/repos/$repo/releases/latest"
   if [[ -n "${GITHUB_TOKEN:-}" ]]; then
     tag=$(curl -fsSL --proto '=https' --max-time 10 -H "Authorization: Bearer $GITHUB_TOKEN" "$url" 2> /dev/null | jq -r '.tag_name // empty') || return 0
   else
@@ -131,7 +132,8 @@ resolve_latest_release_tag() {
 
 # version_lt A B: true when version A sorts strictly before B (no v prefixes).
 version_lt() {
-  [[ "$1" != "$2" ]] && [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" == "$1" ]]
+  local a="$1" b="$2"
+  [[ "$a" != "$b" ]] && [[ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -n 1)" == "$a" ]]
 }
 
 # Only parseable versions can guarantee that aliasHeadersStrategy and its
@@ -176,10 +178,8 @@ applicable_migrations() {
   local installed="$1" target="$2" m
   [[ ${#MIGRATIONS[@]} -eq 0 ]] && return 0
   for m in "${MIGRATIONS[@]}"; do
-    if [[ -n "$installed" ]]; then
-      if [[ "$m" == "$installed" ]] || version_lt "$m" "$installed"; then
-        continue
-      fi
+    if [[ -n "$installed" ]] && ! version_lt "$installed" "$m"; then
+      continue
     fi
     if version_lt "$target" "$m"; then
       continue
@@ -230,7 +230,8 @@ render_adopted_compose() {
 # True when the generated compose file resolves the given pattern (either the
 # interpolation variable or a literal image reference).
 compose_references() {
-  grep -qE "^    image: .*($1)" docker-compose.yml
+  local pattern="$1"
+  grep -qE "^    image: .*($pattern)" docker-compose.yml
 }
 
 # The image a component currently runs: the .env pin when set, else the
@@ -252,11 +253,12 @@ current_component_image() {
 
 # Rewrite one key in .env, preserving every other line.
 upsert_env() {
+  local key="$1" value="$2"
   install -m 600 /dev/null .env.update-tmp
   if [[ -f .env ]]; then
-    grep -v "^$1=" .env >> .env.update-tmp || true
+    grep -v "^$key=" .env >> .env.update-tmp || true
   fi
-  echo "$1=$2" >> .env.update-tmp
+  echo "$key=$value" >> .env.update-tmp
   mv .env.update-tmp .env
 }
 
@@ -370,9 +372,10 @@ EOF
 ############################################
 
 main() {
-  local target_arg=""
+  local target_arg="" arg=""
   while [[ $# -gt 0 ]]; do
-    case "$1" in
+    arg="$1"
+    case "$arg" in
       --version)
         [[ $# -ge 2 ]] || die "--version needs a value, e.g. --version v0.90.0"
         target_arg="$2"
@@ -384,7 +387,7 @@ main() {
         ;;
       *)
         usage > /dev/stderr
-        die "Unknown argument: $1"
+        die "Unknown argument: $arg"
         ;;
     esac
   done
