@@ -17,6 +17,7 @@ SCRIPTS=(
   getting-started-enterprise.sh
   migrate.sh
   migrate-to-enterprise.sh
+  update.sh
 )
 MARKER_BEGIN='# >>> versions.env'
 MARKER_END='# <<< versions.env'

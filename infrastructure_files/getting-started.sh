@@ -685,7 +685,7 @@ check_existing_installation() {
     echo "You can use the following commands:"
     echo "  $DOCKER_COMPOSE_COMMAND down --volumes # to remove all containers and volumes"
     echo "  if [ -f .env ]; then sed -i '/^CROWDSEC_DASHBOARD_BOUNCER_KEY=/d' .env; fi"
-    echo "  rm -f docker-compose.yml dashboard.env config.yaml proxy.env traefik-dynamic.yaml nginx-netbird.conf caddyfile-netbird.txt npm-advanced-config.txt && rm -rf crowdsec/"
+    echo "  rm -f docker-compose.yml dashboard.env config.yaml proxy.env traefik-dynamic.yaml nginx-netbird.conf caddyfile-netbird.txt npm-advanced-config.txt update.sh && rm -rf crowdsec/"
     echo "Be aware that this will remove all data from the database, and you will have to reconfigure the dashboard."
     exit 1
   fi
@@ -743,6 +743,8 @@ generate_configuration_files() {
   render_dashboard_env > dashboard.env
   install -m 600 /dev/null config.yaml
   render_combined_yaml >> config.yaml
+  render_update_wrapper > update.sh
+  chmod +x update.sh
   return 0
 }
 
@@ -897,6 +899,58 @@ init_environment() {
 ############################################
 # Configuration File Renderers
 ############################################
+
+# The update logic ships as the update.sh release artifact, so the wrapper
+# dropped into the install dir never goes stale: it fetches the updater of the
+# target release, verifies its checksum, and runs it in place.
+render_update_wrapper() {
+  cat <<'EOF'
+#!/bin/bash
+# Updates this NetBird deployment. The update logic ships as the update.sh
+# release artifact; this wrapper fetches the target release's updater,
+# verifies its checksum, and runs it here, so it never goes stale itself.
+set -euo pipefail
+
+version=""
+prev=""
+for arg in "$@"; do
+  if [[ "$prev" == "--version" ]]; then
+    version="v${arg#v}"
+  fi
+  prev="$arg"
+done
+
+if [[ -z "$version" ]]; then
+  version=$(curl -fsSL --max-time 10 https://api.github.com/repos/netbirdio/netbird/releases/latest \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+  if [[ -z "$version" ]]; then
+    echo "Could not resolve the latest NetBird release. Pass --version vX.Y.Z." >&2
+    exit 1
+  fi
+fi
+
+base="https://github.com/netbirdio/netbird/releases/download/$version"
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+curl -fsSL "$base/update.sh" -o "$tmpdir/update.sh"
+curl -fsSL "$base/netbird_${version#v}_checksums.txt" -o "$tmpdir/checksums.txt"
+expected=$(awk '$2 == "update.sh" {print $1}' "$tmpdir/checksums.txt")
+if [[ -z "$expected" ]]; then
+  echo "Release $version ships no update.sh; it predates the updater." >&2
+  exit 1
+fi
+if command -v sha256sum > /dev/null 2>&1; then
+  actual=$(sha256sum "$tmpdir/update.sh" | awk '{print $1}')
+else
+  actual=$(shasum -a 256 "$tmpdir/update.sh" | awk '{print $1}')
+fi
+if [[ "$actual" != "$expected" ]]; then
+  echo "Checksum mismatch for update.sh from $version; refusing to run it." >&2
+  exit 1
+fi
+exec bash "$tmpdir/update.sh" "$@" --version "$version"
+EOF
+}
 
 # Port 7422 stays closed unless this file exists before the container is
 # created. Traefik waits on a health check that opens that port.

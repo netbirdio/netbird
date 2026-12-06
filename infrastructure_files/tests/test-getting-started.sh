@@ -43,6 +43,10 @@ assert_image() {
       echo "Image '$image': unexpected rendered image" >&2
       exit 1
     fi
+    if [[ ! -x "$case_dir/update.sh" ]]; then
+      echo "Image '$image': update.sh wrapper missing or not executable" >&2
+      exit 1
+    fi
   else
     if ! grep -Fq "$expected_message" "$case_dir/stderr"; then
       echo "Image '$image': expected diagnostic '$expected_message'" >&2

@@ -857,6 +857,7 @@ checksum:
     - glob: ./infrastructure_files/getting-started.sh
     - glob: ./infrastructure_files/getting-started-enterprise.sh
     - glob: ./infrastructure_files/migrate-to-enterprise.sh
+    - glob: ./infrastructure_files/update.sh
 
 release:
   # The signing pipeline (netbirdio/sign-pipelines, dispatched by
@@ -872,3 +873,4 @@ release:
     - glob: ./infrastructure_files/getting-started.sh
     - glob: ./infrastructure_files/getting-started-enterprise.sh
     - glob: ./infrastructure_files/migrate-to-enterprise.sh
+    - glob: ./infrastructure_files/update.sh
