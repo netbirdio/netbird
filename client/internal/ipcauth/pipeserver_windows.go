@@ -21,9 +21,9 @@ import (
 // The decision is made from the pipe object's owner, not from the serving process,
 // because a client cannot open a process running as another user at all, and the
 // legitimate case is precisely an unprivileged client talking to a privileged
-// daemon. Trusted owners are the service accounts, BUILTIN\Administrators, and
-// this client's own user, the last of which is the daemon a user runs themselves
-// as in netstack mode. A pipe owned by anyone else gets no setup key, pre-shared
+// daemon. Trusted owners are LocalSystem, BUILTIN\Administrators, and this client's
+// own user, the last of which is the daemon a user runs themselves as in netstack
+// mode. A pipe owned by anyone else gets no setup key, pre-shared
 // key or SSO prompt out of this client.
 func PipeServerTrusted(conn net.Conn) error {
 	// go-winio's pipe connection embeds *win32File, which exposes Fd().
