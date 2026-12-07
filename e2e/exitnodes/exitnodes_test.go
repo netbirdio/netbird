@@ -5,6 +5,7 @@ package exitnodes
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/e2e/harness"
+	"github.com/netbirdio/netbird/shared/management/client/rest"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
 
@@ -158,6 +160,35 @@ func TestExitNode_ExitPeerChange(t *testing.T) {
 		return peerSeesAddress(env.alice, newIP)
 	}, propagationTimeout, pollInterval, "alice should learn the exit peer's new address")
 	requireAccess(t, env.alice, "group A should keep access once the exit peer's address changes")
+}
+
+// TestExitNode_PolicyWithOtherRules checks that a rule targeting an exit node must be its
+// policy's only rule, both when the policy is created and when a rule is added later.
+func TestExitNode_PolicyWithOtherRules(t *testing.T) {
+	ctx := context.Background()
+	node := createExitNode(t, "en-mixed", true)
+
+	mixed := policyRequest("en-mixed-new", node.Id, true, env.groupB)
+	mixed.Rules = append(mixed.Rules, peerRule("en-mixed-peers", env.groupB))
+	created, err := srv.API().Policies.Create(ctx, mixed)
+	if err == nil && created.Id != nil {
+		t.Cleanup(func() { _ = srv.API().Policies.Delete(context.Background(), *created.Id) })
+	}
+	requireUnprocessable(t, err, "a new policy mixing an exit node rule with another rule should be rejected")
+	assertStaysWithoutAccess(t, env.bob, "a rejected policy should grant no access")
+
+	policy := createPolicy(t, "en-mixed", node.Id, env.groupA)
+	requireAccess(t, env.alice, "group A should have access through the exit node only policy")
+
+	extended := policyRequest("en-mixed", node.Id, true, env.groupA)
+	extended.Rules = append(extended.Rules, peerRule("en-mixed-peers", env.groupA))
+	_, err = srv.API().Policies.Update(ctx, *policy.Id, api.PolicyCreate(extended))
+	requireUnprocessable(t, err, "adding a rule to an exit node policy should be rejected")
+
+	stored, err := srv.API().Policies.Get(ctx, *policy.Id)
+	require.NoError(t, err, "get policy %s", *policy.Id)
+	assert.Len(t, stored.Rules, 1, "a rejected update should leave the policy with its exit node rule only")
+	requireAccess(t, env.alice, "a rejected update should leave the exit node access in place")
 }
 
 // TestExitNode_PolicyPortRestriction allows only TCP 443 through the exit node, so plain
@@ -484,4 +515,27 @@ func peerSeesAddress(cl *harness.Client, addr netip.Addr) bool {
 		}
 	}
 	return false
+}
+
+// peerRule is a peer to peer rule between the groups, the kind of rule a policy with an
+// exit node rule may not also hold.
+func peerRule(name string, groups ...string) api.PolicyRuleUpdate {
+	return api.PolicyRuleUpdate{
+		Name:          name,
+		Enabled:       true,
+		Action:        api.PolicyRuleUpdateActionAccept,
+		Protocol:      api.PolicyRuleUpdateProtocolAll,
+		Bidirectional: true,
+		Sources:       &groups,
+		Destinations:  &groups,
+	}
+}
+
+// requireUnprocessable requires the management API to have rejected the request as
+// invalid.
+func requireUnprocessable(t *testing.T, err error, msg string) {
+	t.Helper()
+	var apiErr *rest.APIError
+	require.ErrorAs(t, err, &apiErr, msg)
+	require.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode, "%s: %s", msg, apiErr.Message)
 }

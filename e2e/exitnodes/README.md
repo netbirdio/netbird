@@ -23,5 +23,6 @@ To test existing images, set `NB_E2E_COMBINED_IMAGE` and `NB_E2E_CLIENT_IMAGE`.
 The suite covers policy source changes, multiple source groups, source group
 membership, disabled and deleted policies, disabled exit nodes and exit peers,
 port-restricted policies, deleted exit nodes, exit nodes that are not auto
-applied, and an exit peer whose address changes. It runs in the nightly
+applied, an exit peer whose address changes, and policies that try to mix an
+exit node rule with other rules. It runs in the nightly
 `./e2e/...` job.
