@@ -21,7 +21,8 @@ const (
 	settings_auto_update_version as auto_update_version,
 	settings_auto_update_always as auto_update_always,
 	settings_metrics_push_enabled as metrics_push_enabled,
-	settings_pq_mlkem_mode as pq_mlkem_mode
+	settings_pq_mlkem_mode as pq_mlkem_mode,
+	settings_pq_mlkem_groups as pq_mlkem_groups
 	from accounts
 	where id=?
 	`

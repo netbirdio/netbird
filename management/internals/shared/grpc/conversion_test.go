@@ -330,7 +330,7 @@ func TestToPeerConfig_RoutingPeerDNSResolution(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			settings := &types.Settings{RoutingPeerDNSResolutionEnabled: tt.globalFlag}
-			cfg := toPeerConfig(types.TwinPeer(newPeer(tt.embedded)), types.TwinNetwork(network), "netbird.selfhosted", types.TwinAccountSettings(settings), nil, nil, false, tt.forceParam)
+			cfg := toPeerConfig(types.TwinPeer(newPeer(tt.embedded)), nil, types.TwinNetwork(network), "netbird.selfhosted", types.TwinAccountSettings(settings), nil, nil, false, tt.forceParam)
 			assert.Equal(t, tt.wantEnabled, cfg.RoutingPeerDnsResolutionEnabled,
 				"RoutingPeerDnsResolutionEnabled should reflect global || embedded || forced")
 		})
@@ -365,8 +365,21 @@ func TestToPeerConfig_PQMLKEMMode(t *testing.T) {
 			}
 			settings := &types.Settings{PQMLKEMMode: tt.mode}
 
-			cfg := toPeerConfig(types.TwinPeer(peer), types.TwinNetwork(network), "netbird.selfhosted", types.TwinAccountSettings(settings), nil, nil, false, false)
+			cfg := toPeerConfig(types.TwinPeer(peer), nil, types.TwinNetwork(network), "netbird.selfhosted", types.TwinAccountSettings(settings), nil, nil, false, false)
 			assert.Equal(t, tt.want, cfg.PqMlkemMode)
 		})
 	}
+}
+
+func TestToPeerConfig_PQMLKEMGroups(t *testing.T) {
+	network := &types.Network{Net: net.IPNet{IP: net.IPv4(100, 0, 0, 0), Mask: net.CIDRMask(8, 32)}}
+	peer := &nbpeer.Peer{IP: netip.MustParseAddr("100.0.0.1")}
+	peer.Meta.Capabilities = []int32{nbpeer.PeerCapabilityPQMLKEM}
+	settings := &types.Settings{PQMLKEMMode: types.PQMLKEMModeStrict, PQMLKEMGroups: []string{"pq"}}
+
+	inScope := toPeerConfig(types.TwinPeer(peer), []string{"all", "pq"}, types.TwinNetwork(network), "netbird.selfhosted", types.TwinAccountSettings(settings), nil, nil, false, false)
+	assert.Equal(t, proto.PQMLKEMMode_PQMLKEMModeStrict, inScope.PqMlkemMode, "peer in a scoped group gets the account mode")
+
+	outOfScope := toPeerConfig(types.TwinPeer(peer), []string{"all"}, types.TwinNetwork(network), "netbird.selfhosted", types.TwinAccountSettings(settings), nil, nil, false, false)
+	assert.Equal(t, proto.PQMLKEMMode_PQMLKEMModeUnspecified, outOfScope.PqMlkemMode, "peer outside the scoped groups gets no mode")
 }

@@ -1756,6 +1756,9 @@ type AccountSettings struct {
 	// PeerLoginExpirationEnabled Enables or disables peer login expiration globally. After peer's login has expired the user has to log in (authenticate). Applies only to peers that were added by a user (interactive SSO login).
 	PeerLoginExpirationEnabled bool `json:"peer_login_expiration_enabled"`
 
+	// PqMlkemGroups Group IDs whose peers pq_mlkem_mode applies to. Peers outside these groups are treated as "off" and follow their local setting. An empty list applies the mode to every peer. Omitted on update, the current groups are kept.
+	PqMlkemGroups *[]string `json:"pq_mlkem_groups,omitempty"`
+
 	// PqMlkemMode Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
 	PqMlkemMode *AccountSettingsPqMlkemMode `json:"pq_mlkem_mode,omitempty"`
 

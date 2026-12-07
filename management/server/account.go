@@ -390,6 +390,9 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 		if newSettings.PQMLKEMMode == "" {
 			newSettings.PQMLKEMMode = oldSettings.PQMLKEMMode
 		}
+		if newSettings.PQMLKEMGroups == nil {
+			newSettings.PQMLKEMGroups = oldSettings.PQMLKEMGroups
+		}
 
 		if err = am.validateSettingsUpdate(ctx, transaction, newSettings, oldSettings, userID, accountID); err != nil {
 			return err
@@ -441,7 +444,8 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 			oldSettings.PeerLoginExpirationEnabled != newSettings.PeerLoginExpirationEnabled ||
 			oldSettings.PeerLoginExpiration != newSettings.PeerLoginExpiration ||
 			oldSettings.MetricsPushEnabled != newSettings.MetricsPushEnabled ||
-			oldSettings.PQMLKEMMode != newSettings.PQMLKEMMode {
+			oldSettings.PQMLKEMMode != newSettings.PQMLKEMMode ||
+			!slices.Equal(oldSettings.PQMLKEMGroups, newSettings.PQMLKEMGroups) {
 			// Session deadline is derived from LastLogin + PeerLoginExpiration
 			// on every Login/Sync response. Without a fan-out push, connected
 			// peers keep the deadline they received at login time and only see
@@ -639,18 +643,28 @@ func (am *DefaultAccountManager) validateSettingsUpdate(ctx context.Context, tra
 		return status.Errorf(status.InvalidArgument, "invalid ML-KEM mode %q", newSettings.PQMLKEMMode)
 	}
 
+	if err := validateSettingsGroups(ctx, transaction, accountID, newSettings.PQMLKEMGroups, "ML-KEM"); err != nil {
+		return err
+	}
+
 	return am.integratedPeerValidator.ValidateExtraSettings(ctx, newSettings.Extra, oldSettings.Extra, userID, accountID)
 }
 
 // validateIPv6EnabledGroups checks that all referenced IPv6-enabled group IDs exist in the account.
 func validateIPv6EnabledGroups(ctx context.Context, transaction store.Store, accountID string, groupIDs []string) error {
+	return validateSettingsGroups(ctx, transaction, accountID, groupIDs, "IPv6 enabled")
+}
+
+// validateSettingsGroups checks that all group IDs a setting references exist in the account.
+// setting names the setting in the error.
+func validateSettingsGroups(ctx context.Context, transaction store.Store, accountID string, groupIDs []string, setting string) error {
 	if len(groupIDs) == 0 {
 		return nil
 	}
 
 	groups, err := transaction.GetAccountGroups(ctx, store.LockingStrengthNone, accountID)
 	if err != nil {
-		return fmt.Errorf("get groups for IPv6 validation: %w", err)
+		return fmt.Errorf("get groups for %s validation: %w", setting, err)
 	}
 
 	existing := make(map[string]struct{}, len(groups))
@@ -660,7 +674,7 @@ func validateIPv6EnabledGroups(ctx context.Context, transaction store.Store, acc
 
 	for _, gid := range groupIDs {
 		if _, ok := existing[gid]; !ok {
-			return status.Errorf(status.InvalidArgument, "IPv6 enabled group %s does not exist", gid)
+			return status.Errorf(status.InvalidArgument, "%s group %s does not exist", setting, gid)
 		}
 	}
 
@@ -701,6 +715,10 @@ func (am *DefaultAccountManager) handlePQMLKEMModeSettings(ctx context.Context, 
 	if oldSettings.PQMLKEMMode != newSettings.PQMLKEMMode {
 		meta := map[string]any{"old_mode": oldSettings.PQMLKEMMode, "new_mode": newSettings.PQMLKEMMode}
 		am.StoreEvent(ctx, userID, accountID, accountID, activity.AccountPQMLKEMModeUpdated, meta)
+	}
+	if !slices.Equal(oldSettings.PQMLKEMGroups, newSettings.PQMLKEMGroups) {
+		meta := map[string]any{"old_groups": oldSettings.PQMLKEMGroups, "new_groups": newSettings.PQMLKEMGroups}
+		am.StoreEvent(ctx, userID, accountID, accountID, activity.AccountPQMLKEMGroupsUpdated, meta)
 	}
 }
 

@@ -390,6 +390,13 @@ components:
           type: string
           enum: ["off", "permissive", "strict"]
           example: "permissive"
+        pq_mlkem_groups:
+          x-experimental: true
+          description: Group IDs whose peers pq_mlkem_mode applies to. Peers outside these groups are treated as "off" and follow their local setting. An empty list applies the mode to every peer. Omitted on update, the current groups are kept.
+          type: array
+          items:
+            type: string
+          example: ["ch8i4ug6lnn4g9hqv7m0"]
         agent_network_only:
           description: Limits the dashboard to the Agent Network surface for this account. Set for accounts created via netbird.ai signups and can be disabled later. Enabling this requires dashboard_features.agent_network to be true in the same request.
           type: boolean

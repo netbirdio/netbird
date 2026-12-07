@@ -295,6 +295,9 @@ func (h *handler) updateAccountRequestSettings(req api.PutApiAccountsAccountIdJS
 		}
 		returnSettings.PQMLKEMMode = types.PQMLKEMMode(*req.Settings.PqMlkemMode)
 	}
+	if req.Settings.PqMlkemGroups != nil {
+		returnSettings.PQMLKEMGroups = *req.Settings.PqMlkemGroups
+	}
 	if req.Settings.PeerHostnameCollisionRejected != nil {
 		returnSettings.PeerHostnameCollisionRejected = *req.Settings.PeerHostnameCollisionRejected
 	}
@@ -450,6 +453,7 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 		LocalAuthDisabled:               &settings.LocalAuthDisabled,
 		LocalMfaEnabled:                 &settings.LocalMfaEnabled,
 		PqMlkemMode:                     toAPIPQMLKEMMode(settings.PQMLKEMMode),
+		PqMlkemGroups:                   toAPIPQMLKEMGroups(settings.PQMLKEMGroups),
 	}
 
 	if settings.NetworkRange.IsValid() {
@@ -499,4 +503,11 @@ func toAPIPQMLKEMMode(mode types.PQMLKEMMode) *api.AccountSettingsPqMlkemMode {
 	}
 	apiMode := api.AccountSettingsPqMlkemMode(mode)
 	return &apiMode
+}
+
+func toAPIPQMLKEMGroups(groups []string) *[]string {
+	if groups == nil {
+		groups = []string{}
+	}
+	return &groups
 }

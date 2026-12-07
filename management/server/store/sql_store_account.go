@@ -804,6 +804,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 			settings_peer_hostname_collision_rejected,
 			settings_dashboard_features, settings_auto_update_version, settings_auto_update_always,
 			settings_peer_expose_enabled, settings_peer_expose_groups, settings_pq_mlkem_mode,
+			settings_pq_mlkem_groups,
 			-- Embedded ExtraSettings
 			settings_extra_peer_approval_enabled, settings_extra_user_approval_required,
 			settings_extra_integrated_validator, settings_extra_integrated_validator_groups
@@ -835,6 +836,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		peerExposeEnabled                sql.NullBool
 		peerExposeGroups                 sql.NullString
 		sPQMLKEMMode                     sql.NullString
+		sPQMLKEMGroups                   sql.NullString
 		sExtraPeerApprovalEnabled        sql.NullBool
 		sExtraUserApprovalRequired       sql.NullBool
 		sExtraIntegratedValidator        sql.NullString
@@ -861,6 +863,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		&sPeerHostnameCollisionRejected,
 		&sDashboardFeatures, &autoUpdateVersion, &autoUpdateAlways,
 		&peerExposeEnabled, &peerExposeGroups, &sPQMLKEMMode,
+		&sPQMLKEMGroups,
 		&sExtraPeerApprovalEnabled, &sExtraUserApprovalRequired,
 		&sExtraIntegratedValidator, &sExtraIntegratedValidatorGroups,
 	)
@@ -925,6 +928,9 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 	}
 	if sPQMLKEMMode.Valid {
 		account.Settings.PQMLKEMMode = types.PQMLKEMMode(sPQMLKEMMode.String)
+	}
+	if sPQMLKEMGroups.Valid {
+		_ = json.Unmarshal([]byte(sPQMLKEMGroups.String), &account.Settings.PQMLKEMGroups)
 	}
 	if sLocalMFAEnabled.Valid {
 		account.Settings.LocalMfaEnabled = sLocalMFAEnabled.Bool

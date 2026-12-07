@@ -23,7 +23,8 @@ const (
 	settings_auto_update_version as auto_update_version,
 	settings_auto_update_always as auto_update_always,
 	settings_metrics_push_enabled as metrics_push_enabled,
-	settings_pq_mlkem_mode as pq_mlkem_mode
+	settings_pq_mlkem_mode as pq_mlkem_mode,
+	settings_pq_mlkem_groups as pq_mlkem_groups
 	from accounts
 	where id=$1
 	`
@@ -55,6 +56,11 @@ func (pgc *PgStoreConn) GetAccountSettings(ctx context.Context, accountId string
 	}
 	if settings.IPv6EnabledGroups != nil {
 		if err := json.Unmarshal(settings.IPv6EnabledGroups, &settingsInfo.IPv6EnabledGroups); err != nil {
+			return nmdata.AccountSettingsInfo{}, err
+		}
+	}
+	if settings.PQMLKEMGroups != nil {
+		if err := json.Unmarshal(settings.PQMLKEMGroups, &settingsInfo.PQMLKEMGroups); err != nil {
 			return nmdata.AccountSettingsInfo{}, err
 		}
 	}

@@ -185,6 +185,7 @@ type Account struct {
 	AutoUpdateAlways                sql.NullBool
 	MetricsPushEnabled              sql.NullBool
 	PQMLKEMMode                     sql.NullString
+	PQMLKEMGroups                   []byte `nmap:"json"`
 }
 
 type Domain struct {

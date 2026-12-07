@@ -5636,3 +5636,62 @@ func TestDefaultAccountManager_SyncUserJWTGroups_BumpsNetworkSerialWithoutPropag
 	require.NoError(t, err)
 	assert.Greater(t, networkSerial(t, manager, accountID), before)
 }
+
+func TestDefaultAccountManager_UpdateAccountSettings_PQMLKEMGroups(t *testing.T) {
+	manager, _ := createManagerWithNetworkMapStore(t)
+	ctx := context.Background()
+
+	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
+	require.NoError(t, err)
+	require.NoError(t, manager.CreateGroup(ctx, accountID, userID, &types.Group{ID: "pq-grp", Name: "pq", Peers: []string{}}))
+
+	update := func(groups []string) error {
+		_, err := manager.UpdateAccountSettings(ctx, accountID, userID, &types.Settings{
+			PeerLoginExpiration: time.Hour,
+			Extra:               &types.ExtraSettings{},
+			PQMLKEMMode:         types.PQMLKEMModeStrict,
+			PQMLKEMGroups:       groups,
+		})
+		return err
+	}
+	storedGroups := func() []string {
+		account, err := manager.Store.GetAccount(ctx, accountID)
+		require.NoError(t, err)
+		return account.Settings.PQMLKEMGroups
+	}
+
+	require.NoError(t, update([]string{"pq-grp"}))
+	assert.Equal(t, []string{"pq-grp"}, storedGroups(), "the scoped groups must be stored")
+
+	require.NoError(t, update(nil))
+	assert.Equal(t, []string{"pq-grp"}, storedGroups(), "omitted groups must keep the current ones")
+
+	err = update([]string{"missing-grp"})
+	require.Error(t, err)
+	sErr, ok := status.FromError(err)
+	require.True(t, ok)
+	assert.Equal(t, status.InvalidArgument, sErr.Type())
+	assert.Equal(t, []string{"pq-grp"}, storedGroups(), "rejected groups must not be stored")
+
+	// A group the ML-KEM scope references cannot be deleted, or the peers in it
+	// would silently drop out of the account mode.
+	err = manager.DeleteGroup(ctx, accountID, userID, "pq-grp")
+	var gErr *GroupLinkError
+	require.ErrorAs(t, err, &gErr)
+	assert.Equal(t, "post-quantum ML-KEM settings", gErr.Resource, "delete must report the ML-KEM settings link")
+
+	require.NoError(t, update([]string{}))
+	assert.Empty(t, storedGroups(), "an empty list must clear the scope")
+
+	require.Eventually(t, func() bool {
+		events, err := manager.GetEvents(ctx, accountID, userID)
+		require.NoError(t, err)
+		count := 0
+		for _, event := range events {
+			if event.Activity == activity.AccountPQMLKEMGroupsUpdated {
+				count++
+			}
+		}
+		return count == 2
+	}, time.Second, 10*time.Millisecond, "setting and clearing the groups must each store one event")
+}

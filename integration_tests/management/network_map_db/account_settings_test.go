@@ -20,6 +20,7 @@ func TestGetAccountSettings(t *testing.T) {
                       settings_lazy_connection_enabled, settings_auto_update_version, settings_auto_update_always, settings_metrics_push_enabled, settings_pq_mlkem_mode)
 		 values('account-3',null,null,null,null,null,null,null,null,null,null,null,null)`)
 	execQuery(t, ctx, `insert into accounts (id, settings_pq_mlkem_mode) values('account-4','strict')`)
+	execQuery(t, ctx, `insert into accounts (id, settings_pq_mlkem_mode, settings_pq_mlkem_groups) values('account-5','strict','["pq-group-1","pq-group-2"]')`)
 
 	accountSettings, err := conn(t, ctx).GetAccountSettings(ctx, "account-1")
 	assert.NoError(t, err)
@@ -62,4 +63,8 @@ func TestGetAccountSettings(t *testing.T) {
 	accountSettings, err = conn(t, ctx).GetAccountSettings(ctx, "account-4")
 	assert.NoError(t, err)
 	assert.Equal(t, "strict", accountSettings.PQMLKEMMode)
+
+	accountSettings, err = conn(t, ctx).GetAccountSettings(ctx, "account-5")
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"pq-group-1", "pq-group-2"}, accountSettings.PQMLKEMGroups, "ML-KEM groups must be read")
 }

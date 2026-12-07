@@ -16,4 +16,5 @@ type AccountSettingsInfo struct {
 	AutoUpdateAlways                bool
 	MetricsPushEnabled              bool
 	PQMLKEMMode                     string
+	PQMLKEMGroups                   []string
 }

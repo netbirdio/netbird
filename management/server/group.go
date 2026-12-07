@@ -937,6 +937,10 @@ func checkGroupLinkedToSettings(ctx context.Context, transaction store.Store, gr
 		return &GroupLinkError{"integrated validator", group.Name}
 	}
 
+	if slices.Contains(settings.PQMLKEMGroups, group.ID) {
+		return &GroupLinkError{"post-quantum ML-KEM settings", group.Name}
+	}
+
 	return nil
 }
 
@@ -1132,8 +1136,24 @@ func areGroupChangesAffectPeers(ctx context.Context, transaction store.Store, ac
 	if affected, err := networkRoutersReferenceGroups(ctx, transaction, accountID, groupSet); affected || err != nil {
 		return affected, err
 	}
+	if affected, err := pqMLKEMSettingsReferenceGroups(ctx, transaction, accountID, groupSet); affected || err != nil {
+		return affected, err
+	}
 
 	return false, nil
+}
+
+// pqMLKEMSettingsReferenceGroups reports whether the account's ML-KEM mode is limited to any
+// group in groupSet. A mode of off sets no requirement, so its groups affect no peer.
+func pqMLKEMSettingsReferenceGroups(ctx context.Context, transaction store.Store, accountID string, groupSet map[string]struct{}) (bool, error) {
+	settings, err := transaction.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
+	if err != nil {
+		return false, err
+	}
+	if settings.PQMLKEMMode == "" || settings.PQMLKEMMode == types.PQMLKEMModeOff {
+		return false, nil
+	}
+	return anyInSet(settings.PQMLKEMGroups, groupSet), nil
 }
 
 func dnsSettingsReferenceGroups(ctx context.Context, transaction store.Store, accountID string, groupSet map[string]struct{}) (bool, error) {

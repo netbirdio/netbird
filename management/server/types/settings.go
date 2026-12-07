@@ -92,6 +92,10 @@ type Settings struct {
 	// that support it. An empty value means PQMLKEMModeOff.
 	PQMLKEMMode PQMLKEMMode `gorm:"column:pq_mlkem_mode;default:'off'"`
 
+	// PQMLKEMGroups limits PQMLKEMMode to peers in these group IDs. Empty applies it to
+	// every peer.
+	PQMLKEMGroups []string `gorm:"column:pq_mlkem_groups;serializer:json"`
+
 	// DashboardFeatures holds per-account dashboard section visibility overrides.
 	// It serializes to a single JSON column so new sections can be added without
 	// a schema change.
@@ -138,6 +142,7 @@ func (s *Settings) Copy() *Settings {
 		PeerHostnameCollisionRejected:   s.PeerHostnameCollisionRejected,
 		AgentNetworkOnly:                s.AgentNetworkOnly,
 		PQMLKEMMode:                     s.PQMLKEMMode,
+		PQMLKEMGroups:                   slices.Clone(s.PQMLKEMGroups),
 		EmbeddedIdpEnabled:              s.EmbeddedIdpEnabled,
 		LocalAuthDisabled:               s.LocalAuthDisabled,
 		LocalMfaEnabled:                 s.LocalMfaEnabled,
@@ -279,17 +284,56 @@ func RunningPQMLKEMMode(peer *nmdata.Peer, mode PQMLKEMMode) proto.PQMLKEMMode {
 	return max(local, ProtoPQMLKEMMode(peer, mode))
 }
 
+// PQMLKEMModeForPeer returns the account mode that applies to a peer in peerGroups: mode when
+// groups is empty or shares a group with peerGroups, PQMLKEMModeOff otherwise.
+func PQMLKEMModeForPeer(mode PQMLKEMMode, groups, peerGroups []string) PQMLKEMMode {
+	if len(groups) == 0 {
+		return mode
+	}
+	for _, groupID := range peerGroups {
+		if slices.Contains(groups, groupID) {
+			return mode
+		}
+	}
+	return PQMLKEMModeOff
+}
+
 // SetRunningPQMLKEMModes sets PQMLKEMMode on every peer of data to the mode it runs under the
 // account's mode, so remote peer configs carry it.
 func SetRunningPQMLKEMModes(data *networkmap.NetworkMapData) {
 	var mode PQMLKEMMode
+	var scoped map[string]struct{}
 	if data.AccountSettings != nil {
 		mode = PQMLKEMMode(data.AccountSettings.PQMLKEMMode)
+		scoped = pqMLKEMScopedPeers(data.AccountSettings.PQMLKEMGroups, data.Groups)
 	}
-	for _, peer := range data.Peers {
+	for peerID, peer := range data.Peers {
 		if peer == nil {
 			continue
 		}
-		peer.PQMLKEMMode = int32(RunningPQMLKEMMode(peer, mode))
+		peerMode := mode
+		if _, ok := scoped[peerID]; scoped != nil && !ok {
+			peerMode = PQMLKEMModeOff
+		}
+		peer.PQMLKEMMode = int32(RunningPQMLKEMMode(peer, peerMode))
 	}
+}
+
+// pqMLKEMScopedPeers returns the IDs of the peers in groups, or nil when groups is empty and the
+// account mode applies to every peer.
+func pqMLKEMScopedPeers(groups []string, accountGroups map[string]*nmdata.Group) map[string]struct{} {
+	if len(groups) == 0 {
+		return nil
+	}
+	scoped := make(map[string]struct{})
+	for _, groupID := range groups {
+		group := accountGroups[groupID]
+		if group == nil {
+			continue
+		}
+		for _, peerID := range group.Peers {
+			scoped[peerID] = struct{}{}
+		}
+	}
+	return scoped
 }

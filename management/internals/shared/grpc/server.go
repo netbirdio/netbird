@@ -886,6 +886,20 @@ func (s *Server) ExtendAuthSession(ctx context.Context, req *proto.EncryptedMess
 	}, nil
 }
 
+// pqMLKEMPeerGroups returns the peer's group IDs when the account's ML-KEM mode is limited to
+// groups, and nil otherwise, so the common case needs no store lookup.
+func (s *Server) pqMLKEMPeerGroups(ctx context.Context, peer *nbpeer.Peer, settings *types.Settings) ([]string, error) {
+	if len(settings.PQMLKEMGroups) == 0 {
+		return nil, nil
+	}
+	peerGroups, err := s.accountManager.GetStore().GetPeerGroupIDs(ctx, store.LockingStrengthNone, peer.AccountID, peer.ID)
+	if err != nil {
+		log.WithContext(ctx).Warnf("failed getting groups for peer %s: %s", peer.Key, err)
+		return nil, status.Errorf(codes.Internal, "failed getting peer groups")
+	}
+	return peerGroups, nil
+}
+
 func (s *Server) prepareLoginResponse(ctx context.Context, peer *nbpeer.Peer, network *types.Network, postureChecks []*nmdata.PostureChecks, enableSSH bool, settings *types.Settings) (*proto.LoginResponse, error) {
 	var err error
 	relayToken, authToken := s.relayCredentials(ctx, peer)
@@ -898,10 +912,15 @@ func (s *Server) prepareLoginResponse(ctx context.Context, peer *nbpeer.Peer, ne
 		}
 	}
 
+	peerGroups, err := s.pqMLKEMPeerGroups(ctx, peer, settings)
+	if err != nil {
+		return nil, err
+	}
+
 	// if peer has reached this point then it has logged in
 	loginResp := &proto.LoginResponse{
 		NetbirdConfig: toNetbirdConfig(s.config, nil, relayToken, nil, types.TwinAccountSettings(settings)),
-		PeerConfig:    toPeerConfig(types.TwinPeer(peer), types.TwinNetwork(network), s.networkMapController.GetDNSDomain(settings), types.TwinAccountSettings(settings), s.config.HttpConfig, s.config.DeviceAuthorizationFlow, enableSSH, false),
+		PeerConfig:    toPeerConfig(types.TwinPeer(peer), peerGroups, types.TwinNetwork(network), s.networkMapController.GetDNSDomain(settings), types.TwinAccountSettings(settings), s.config.HttpConfig, s.config.DeviceAuthorizationFlow, enableSSH, false),
 		Checks:        toProtocolChecks(ctx, postureChecks),
 	}
 	setAuthToken(loginResp.NetbirdConfig, authToken)

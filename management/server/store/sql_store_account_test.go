@@ -288,7 +288,7 @@ func Test_AccountSettings_SaveAndRetrieve(t *testing.T) {
 		settings := types.Settings{}
 		numOfExportedFields, err := populateFields.PopulateAll(reflect.ValueOf(&settings).Elem())
 		assert.NoError(t, err)
-		assert.Equal(t, 29, numOfExportedFields)
+		assert.Equal(t, 30, numOfExportedFields)
 		account.Settings = &settings
 
 		err = store.SaveAccount(context.Background(), account)
@@ -1007,5 +1007,23 @@ func TestSqlStore_GetAnyAccountID(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, sErr.Type(), status.NotFound)
 		assert.Empty(t, accountID)
+	})
+}
+
+func TestSqlStore_GetAccount_PQMLKEMSettings(t *testing.T) {
+	const accountID = "bf1c8084-ba50-4ce7-9439-34653001fc3b"
+	runTestForAllEngines(t, "../testdata/store.sql", func(t *testing.T, store Store) {
+		ctx := context.Background()
+		settings, err := store.GetAccountSettings(ctx, LockingStrengthNone, accountID)
+		require.NoError(t, err)
+		settings.PQMLKEMMode = types.PQMLKEMModeStrict
+		settings.PQMLKEMGroups = []string{"pq-group-1", "pq-group-2"}
+		require.NoError(t, store.SaveAccountSettings(ctx, accountID, settings))
+
+		// GetAccount takes the raw pgx path on Postgres and GORM on SQLite.
+		account, err := store.GetAccount(ctx, accountID)
+		require.NoError(t, err)
+		assert.Equal(t, types.PQMLKEMModeStrict, account.Settings.PQMLKEMMode, "ML-KEM mode must be loaded")
+		assert.Equal(t, []string{"pq-group-1", "pq-group-2"}, account.Settings.PQMLKEMGroups, "ML-KEM groups must be loaded")
 	})
 }

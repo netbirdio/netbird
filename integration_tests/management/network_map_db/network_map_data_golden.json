@@ -420,7 +420,8 @@
     "AutoUpdateVersion": "disabled",
     "AutoUpdateAlways": false,
     "MetricsPushEnabled": false,
-    "PQMLKEMMode": "off"
+    "PQMLKEMMode": "off",
+    "PQMLKEMGroups": null
   },
   "PostureChecks": {
     "posturecheck-331": {

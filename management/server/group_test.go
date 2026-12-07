@@ -1664,3 +1664,35 @@ func TestUpdateGroup_RemovingLastReferencedResource_RefreshesRoutingPeer(t *test
 		})
 	}
 }
+
+func TestAreGroupChangesAffectPeers_PQMLKEMGroups(t *testing.T) {
+	const accountID = "bf1c8084-ba50-4ce7-9439-34653001fc3b"
+	ctx := context.Background()
+	s, cleanup, err := store.NewTestStoreFromSQL(ctx, "testdata/store.sql", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	setPQ := func(mode types.PQMLKEMMode, groups []string) {
+		settings, err := s.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
+		require.NoError(t, err)
+		settings.PQMLKEMMode = mode
+		settings.PQMLKEMGroups = groups
+		require.NoError(t, s.SaveAccountSettings(ctx, accountID, settings))
+	}
+
+	// A peer joining or leaving a scoped group changes the mode Management
+	// requires of it, so connected peers need a fresh network map.
+	setPQ(types.PQMLKEMModeStrict, []string{"pq-grp"})
+	affected, err := areGroupChangesAffectPeers(ctx, s, accountID, []string{"pq-grp"})
+	require.NoError(t, err)
+	assert.True(t, affected, "a scoped group must affect peers while the mode is on")
+
+	affected, err = areGroupChangesAffectPeers(ctx, s, accountID, []string{"other-grp"})
+	require.NoError(t, err)
+	assert.False(t, affected, "a group outside the scope must not affect peers")
+
+	setPQ(types.PQMLKEMModeOff, []string{"pq-grp"})
+	affected, err = areGroupChangesAffectPeers(ctx, s, accountID, []string{"pq-grp"})
+	require.NoError(t, err)
+	assert.False(t, affected, "a scoped group must not affect peers while the mode is off")
+}

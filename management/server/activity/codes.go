@@ -304,6 +304,8 @@ const (
 
 	// AccountPQMLKEMModeUpdated indicates that a user changed the minimum ML-KEM post-quantum mode of the account
 	AccountPQMLKEMModeUpdated Activity = 149
+	// AccountPQMLKEMGroupsUpdated indicates that a user changed the groups the account's ML-KEM post-quantum mode applies to
+	AccountPQMLKEMGroupsUpdated Activity = 150
 
 	AccountDeleted Activity = 99999
 )
@@ -493,7 +495,8 @@ var activityMap = map[Activity]Code{
 	MCPClientSignedOut:            {"MCP client signed out", "mcp.session.revoke"},
 	MCPSessionRevokedOnTokenReuse: {"MCP session revoked after token reuse", "mcp.session.replay"},
 
-	AccountPQMLKEMModeUpdated: {"Account post-quantum ML-KEM mode updated", "account.setting.pq.mlkem.mode.update"},
+	AccountPQMLKEMModeUpdated:   {"Account post-quantum ML-KEM mode updated", "account.setting.pq.mlkem.mode.update"},
+	AccountPQMLKEMGroupsUpdated: {"Account post-quantum ML-KEM groups updated", "account.setting.pq.mlkem.groups.update"},
 }
 
 // StringCode returns a string code of the activity

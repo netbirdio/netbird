@@ -12,7 +12,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/types"
 )
 
-func TestGetAccountSettings_ReadsPQMLKEMMode(t *testing.T) {
+func TestGetAccountSettings_ReadsPQMLKEMSettings(t *testing.T) {
 	const accountID = "bf1c8084-ba50-4ce7-9439-34653001fc3b"
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -25,6 +25,7 @@ func TestGetAccountSettings_ReadsPQMLKEMMode(t *testing.T) {
 	settings, err := s.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
 	require.NoError(t, err)
 	settings.PQMLKEMMode = types.PQMLKEMModeStrict
+	settings.PQMLKEMGroups = []string{"pq-group-1", "pq-group-2"}
 	require.NoError(t, s.SaveAccountSettings(ctx, accountID, settings))
 
 	conn, err := networkmap_sqlite.NewSqliteStore("store.db", dir)
@@ -33,4 +34,5 @@ func TestGetAccountSettings_ReadsPQMLKEMMode(t *testing.T) {
 	info, err := conn.UsingConn().GetAccountSettings(ctx, accountID)
 	require.NoError(t, err)
 	assert.Equal(t, string(types.PQMLKEMModeStrict), info.PQMLKEMMode)
+	assert.Equal(t, []string{"pq-group-1", "pq-group-2"}, info.PQMLKEMGroups, "ML-KEM groups must be read")
 }

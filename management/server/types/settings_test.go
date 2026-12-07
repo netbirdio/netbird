@@ -112,3 +112,51 @@ func TestSetRunningPQMLKEMModes(t *testing.T) {
 	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModePermissive), capable.PQMLKEMMode)
 	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModeUnspecified), legacy.PQMLKEMMode)
 }
+
+func TestPQMLKEMModeForPeer(t *testing.T) {
+	tests := []struct {
+		name       string
+		groups     []string
+		peerGroups []string
+		want       PQMLKEMMode
+	}{
+		{name: "no groups applies the mode to every peer", peerGroups: []string{"g1"}, want: PQMLKEMModeStrict},
+		{name: "no groups applies the mode to a peer without groups", want: PQMLKEMModeStrict},
+		{name: "peer in a scoped group", groups: []string{"g1", "g2"}, peerGroups: []string{"g0", "g2"}, want: PQMLKEMModeStrict},
+		{name: "peer outside the scoped groups", groups: []string{"g1"}, peerGroups: []string{"g2"}, want: PQMLKEMModeOff},
+		{name: "peer without groups under a scope", groups: []string{"g1"}, want: PQMLKEMModeOff},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, PQMLKEMModeForPeer(PQMLKEMModeStrict, tt.groups, tt.peerGroups), "mode applied to the peer")
+		})
+	}
+}
+
+func TestSetRunningPQMLKEMModes_Groups(t *testing.T) {
+	newCapable := func(flags nmdata.Flags) *nmdata.Peer {
+		return &nmdata.Peer{Meta: nmdata.PeerSystemMeta{Capabilities: []int32{nmdata.PeerCapabilityPQMLKEM}, Flags: flags}}
+	}
+	inScope := newCapable(nmdata.Flags{})
+	outOfScope := newCapable(nmdata.Flags{})
+	// A peer outside the scope still runs what it enables locally.
+	outOfScopeLocal := newCapable(nmdata.Flags{PQMLKEMEnabled: true})
+	data := &networkmap.NetworkMapData{
+		Peers: map[string]*nmdata.Peer{"in": inScope, "out": outOfScope, "out-local": outOfScopeLocal},
+		Groups: map[string]*nmdata.Group{
+			"pq":    {ID: "pq", Peers: []string{"in"}},
+			"other": {ID: "other", Peers: []string{"out", "out-local"}},
+		},
+		AccountSettings: &nmdata.AccountSettingsInfo{
+			PQMLKEMMode:   string(PQMLKEMModeStrict),
+			PQMLKEMGroups: []string{"pq", "deleted"},
+		},
+	}
+
+	SetRunningPQMLKEMModes(data)
+
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModeStrict), inScope.PQMLKEMMode, "peer in a scoped group runs the account mode")
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModeUnspecified), outOfScope.PQMLKEMMode, "peer outside the scope runs no account mode")
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModePermissive), outOfScopeLocal.PQMLKEMMode, "peer outside the scope keeps its local mode")
+}
