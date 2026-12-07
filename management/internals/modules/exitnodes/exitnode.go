@@ -44,11 +44,12 @@ func (Peer) TableName() string {
 
 // ExitNode is a named set of peers that route internet traffic for the peers its policies allow.
 type ExitNode struct {
-	ID        ID     `gorm:"primaryKey"`
-	AccountID string `gorm:"index"`
+	ID ID `gorm:"primaryKey"`
+	// AccountID and Name back the unique index that keeps exit node names unique per account.
+	AccountID string `gorm:"uniqueIndex:idx_exit_nodes_account_name,priority:1"`
 	// PublicID identifies the exit node in the network map sent to clients.
 	PublicID    string `gorm:"index"`
-	Name        string
+	Name        string `gorm:"uniqueIndex:idx_exit_nodes_account_name,priority:2"`
 	Description string
 	Enabled     bool
 	AutoApply   bool

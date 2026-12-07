@@ -200,6 +200,31 @@ func TestSqlRepository_PeerInOneExitNodePerAccount(t *testing.T) {
 	assertStatus(t, err, status.NotFound)
 }
 
+func TestSqlRepository_NameUniquePerAccount(t *testing.T) {
+	repo, conn := newTestRepository(t)
+	ctx := context.Background()
+
+	require.NoError(t, createInTx(t, conn, repo, newStoredExitNode("en-1", "acc-a", "EU Egress", exitnodes.Peer{PeerID: "peer-1", Metric: 100})))
+
+	err := createInTx(t, conn, repo, newStoredExitNode("en-2", "acc-a", "EU Egress", exitnodes.Peer{PeerID: "peer-2", Metric: 100}))
+	assert.Error(t, err, "the unique index should reject a second exit node with the same name in the account")
+	_, err = repo.Get(ctx, db.LockingStrengthNone, "acc-a", "en-2")
+	assertStatus(t, err, status.NotFound)
+
+	require.NoError(t, createInTx(t, conn, repo, newStoredExitNode("en-3", "acc-b", "EU Egress", exitnodes.Peer{PeerID: "peer-1", Metric: 100})),
+		"another account may use the same name")
+
+	require.NoError(t, createInTx(t, conn, repo, newStoredExitNode("en-4", "acc-a", "US Egress", exitnodes.Peer{PeerID: "peer-3", Metric: 100})))
+	renamed := newStoredExitNode("en-4", "acc-a", "EU Egress", exitnodes.Peer{PeerID: "peer-3", Metric: 100})
+	err = conn.RunInTx(ctx, func(tx *db.Tx) error {
+		return repo.WithTx(tx).Update(ctx, renamed)
+	})
+	assert.Error(t, err, "the unique index should reject renaming an exit node to a name the account uses")
+	stored, err := repo.Get(ctx, db.LockingStrengthNone, "acc-a", "en-4")
+	require.NoError(t, err)
+	assert.Equal(t, "US Egress", stored.Name, "a rejected rename should keep the old name")
+}
+
 func TestSqlRepository_WithTxRollsBack(t *testing.T) {
 	repo, conn := newTestRepository(t)
 	ctx := context.Background()
