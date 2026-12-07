@@ -72,7 +72,7 @@ func TestMLKEMMDMWinsOverEnv(t *testing.T) {
 	})
 	t.Run("policy strict beats env permissive", func(t *testing.T) {
 		setMLKEMEnv(t, strPtr("on"), strPtr("off"))
-		cfg := (&Config{MLKEMStrict: true}).WithMDMPolicy(mdm.NewPolicy(map[string]any{mdm.KeyMLKEMStrict: true}))
+		cfg := (&Config{}).WithMDMPolicy(mdm.NewPolicy(map[string]any{mdm.KeyMLKEMStrict: true}))
 		on, strict := cfg.MLKEMInEffect()
 		assert.True(t, on, "the unmanaged enable key follows the environment")
 		assert.True(t, strict, "the policy enforces strict mode")
