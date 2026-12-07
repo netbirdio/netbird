@@ -569,3 +569,57 @@ func TestEngine_ForgetPQPeerDropsProgrammedPSK(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, st.RosenpassEnabled, "a handshake after the peer was removed must not mark it")
 }
+
+// TestPQHandshaker_ReflectedOfferDowngrade replays the NTB-01-002 proof of concept end to
+// end: after an honest bootstrap, R's KEM-less offer reaches I, I's KEM offer in reply is
+// dropped, the attacker reflects R's offer back to R as if I sent it, and forwards R's
+// answer to I. The reflected offer carries R's own PQ port, so neither side may downgrade.
+func TestPQHandshaker_ReflectedOfferDowngrade(t *testing.T) {
+	hI, hR := newPQHandshakerPair(t)
+	pqSignalBootstrap(t, hI, hR)
+	initKey, respKey := pqInitiatorKey, pqTestPeerKey
+
+	rOffer, rPort := hR.OfferPayload(initKey)
+	require.Empty(t, rOffer, "precondition: the KEM responder offers no KEM material")
+	require.True(t, hI.ShouldSendBootstrapOffer(respKey), "precondition: I answers with a KEM offer")
+	iOffer, _ := hI.OfferPayload(respKey)
+	require.NotEmpty(t, iOffer, "precondition: I's KEM offer is in flight, then dropped")
+
+	// Reflected to R, labelled as coming from I. The host registers the announced port first.
+	hR.SetRemoteAddr(initKey, netip.AddrPortFrom(pqTestOverlay, rPort))
+	rAns, ansPort := hR.AnswerPayload(initKey, rOffer, rPort)
+	_, okR := hR.PSK(initKey)
+	assert.True(t, okR, "the responder must keep its PQ PSK on its own reflected offer")
+
+	// R's answer forwarded to I while I's offer is still pending.
+	hI.SetRemoteAddr(respKey, netip.AddrPortFrom(pqTestOverlay, ansPort))
+	hI.OnAnswer(respKey, rAns, ansPort)
+	_, okI := hI.PSK(respKey)
+	assert.True(t, okI, "the initiator must keep its PQ PSK")
+	next, _ := hI.OfferPayload(respKey)
+	assert.NotEmpty(t, next, "the initiator must not mark R non-capable, so it still offers the KEM")
+}
+
+// TestPQHandshaker_ReplayedPreMLKEMOfferDowngrade is the replay variant from the same
+// finding: an offer R sent before it enabled ML-KEM announces no PQ port, so only the
+// Management view of R can tell it apart from a real downgrade.
+func TestPQHandshaker_ReplayedPreMLKEMOfferDowngrade(t *testing.T) {
+	hI, hR := newPQHandshakerPair(t)
+	pqSignalBootstrap(t, hI, hR)
+	hI.remoteRunsMLKEM = true
+	hR.remoteRunsMLKEM = true
+
+	// The old KEM-less offer, with no PQ port, replayed to I and then to R as from I.
+	require.True(t, hI.ShouldSendBootstrapOffer(pqTestPeerKey), "precondition: I answers with a KEM offer")
+	iOffer, _ := hI.OfferPayload(pqTestPeerKey)
+	require.NotEmpty(t, iOffer, "precondition: I's KEM offer is in flight, then dropped")
+	rAns, _ := hR.AnswerPayload(pqInitiatorKey, nil, 0)
+	_, okR := hR.PSK(pqInitiatorKey)
+	assert.True(t, okR, "the responder must keep its PQ PSK when Management reports I runs ML-KEM")
+
+	hI.OnAnswer(pqTestPeerKey, rAns, 0)
+	_, okI := hI.PSK(pqTestPeerKey)
+	assert.True(t, okI, "the initiator must keep its PQ PSK when Management reports R runs ML-KEM")
+	next, _ := hI.OfferPayload(pqTestPeerKey)
+	assert.NotEmpty(t, next, "the initiator must not mark R non-capable, so it still offers the KEM")
+}
