@@ -248,7 +248,7 @@ func exitNodeRequest(name string, autoApply, enabled, peerEnabled bool) api.Exit
 	return api.ExitNodeRequest{
 		Name:      name,
 		Enabled:   enabled,
-		AutoApply: autoApply,
+		AutoApply: &autoApply,
 		Peers:     []api.ExitNodePeer{{PeerId: env.exitPeerID, Metric: 100, Enabled: peerEnabled}},
 	}
 }
