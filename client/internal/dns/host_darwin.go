@@ -226,8 +226,14 @@ func (s *systemConfigurator) addLocalDNS() error {
 			return fmt.Errorf("recordSystemDNSSettings(): %w", err)
 		}
 	}
+	return s.applyLocalDNS(s.systemDNSSettings)
+}
+
+// applyLocalDNS writes the local resolver key for the host's domains, or removes a previous
+// one when the host has no usable resolver or domains.
+func (s *systemConfigurator) applyLocalDNS(settings SystemDNSSettings) error {
 	localKey := getKeyWithInput(netbirdDNSStateKeyFormat, localSuffix)
-	if !s.systemDNSSettings.ServerIP.IsValid() || len(s.systemDNSSettings.Domains) == 0 {
+	if !settings.ServerIP.IsValid() || len(settings.Domains) == 0 {
 		log.Info("Not enabling local DNS server")
 		if err := s.removeKeysContaining(localSuffix); err != nil {
 			return fmt.Errorf("remove stale local DNS state: %w", err)
@@ -235,8 +241,8 @@ func (s *systemConfigurator) addLocalDNS() error {
 		return nil
 	}
 
-	domainsStr := strings.Join(s.systemDNSSettings.Domains, " ")
-	if err := s.addDNSState(localKey, domainsStr, s.systemDNSSettings.ServerIP, s.systemDNSSettings.ServerPort, true); err != nil {
+	domainsStr := strings.Join(settings.Domains, " ")
+	if err := s.addDNSState(localKey, domainsStr, settings.ServerIP, settings.ServerPort, true); err != nil {
 		return fmt.Errorf("add local dns state: %w", err)
 	}
 	s.createdKeys[localKey] = struct{}{}
