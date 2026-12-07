@@ -4,6 +4,8 @@ package exitnodes
 
 import (
 	"context"
+	"encoding/json"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +136,28 @@ func TestExitNode_Disabled(t *testing.T) {
 
 	updateExitNode(t, node.Id, exitNodeRequest("en-disabled", true, true, false))
 	requireNoAccess(t, env.alice, "an exit node whose only peer is disabled should route nothing")
+}
+
+// TestExitNode_ExitPeerChange changes the exit peer's overlay address. The peers routing
+// through it must get the new address, though no policy, group or exit node changed.
+// The default policy is turned off first: it connects every peer, so it would deliver
+// the new address to alice whether or not the exit node does.
+func TestExitNode_ExitPeerChange(t *testing.T) {
+	disableAllToAllPolicies(t)
+	node := createExitNode(t, "en-peer-change", true)
+	createPolicy(t, "en-peer-change", node.Id, env.groupA)
+	requireAccess(t, env.alice, "group A should have access before the exit peer changes")
+	oldIP := exitPeerIP(t)
+	require.Eventually(t, func() bool {
+		return peerSeesAddress(env.alice, oldIP)
+	}, propagationTimeout, pollInterval, "alice should list the exit peer before its address changes")
+
+	newIP := setExitPeerIP(t, oldIP)
+
+	require.Eventually(t, func() bool {
+		return peerSeesAddress(env.alice, newIP)
+	}, propagationTimeout, pollInterval, "alice should learn the exit peer's new address")
+	requireAccess(t, env.alice, "group A should keep access once the exit peer's address changes")
 }
 
 // TestExitNode_PolicyPortRestriction allows only TCP 443 through the exit node, so plain
@@ -304,4 +328,160 @@ func assertStaysWithoutAccessTo(t *testing.T, cl *harness.Client, url, msg strin
 		_, ok := fetch(cl, url)
 		return ok
 	}, denyWindow, pollInterval, "%s: %s", cl.Hostname(), msg)
+}
+
+// disableAllToAllPolicies turns off the enabled policies that connect the All group to
+// itself, and turns them back on when the test ends.
+func disableAllToAllPolicies(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	policies, err := srv.API().Policies.List(ctx)
+	require.NoError(t, err, "list policies")
+	for _, policy := range policies {
+		if !policy.Enabled || policy.Id == nil || !connectsAllToAll(policy) {
+			continue
+		}
+		updatePolicy(t, policy.Id, policyUpdateFrom(policy, false))
+		t.Cleanup(func() {
+			_, err := srv.API().Policies.Update(ctx, *policy.Id, api.PolicyCreate(policyUpdateFrom(policy, true)))
+			assert.NoError(t, err, "re-enable policy %s", policy.Name)
+		})
+	}
+}
+
+func connectsAllToAll(policy api.Policy) bool {
+	for _, rule := range policy.Rules {
+		if rule.Sources == nil || rule.Destinations == nil {
+			continue
+		}
+		for _, src := range *rule.Sources {
+			for _, dst := range *rule.Destinations {
+				if src.Name == "All" && dst.Name == "All" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// policyUpdateFrom rebuilds the policy as an update request, with the policy and every
+// rule set to enabled.
+func policyUpdateFrom(policy api.Policy, enabled bool) api.PolicyUpdate {
+	rules := make([]api.PolicyRuleUpdate, 0, len(policy.Rules))
+	for _, rule := range policy.Rules {
+		rules = append(rules, api.PolicyRuleUpdate{
+			Id:                  rule.Id,
+			Name:                rule.Name,
+			Description:         rule.Description,
+			Enabled:             enabled,
+			Action:              api.PolicyRuleUpdateAction(rule.Action),
+			Bidirectional:       rule.Bidirectional,
+			Protocol:            api.PolicyRuleUpdateProtocol(rule.Protocol),
+			Ports:               rule.Ports,
+			PortRanges:          rule.PortRanges,
+			Sources:             groupIDs(rule.Sources),
+			Destinations:        groupIDs(rule.Destinations),
+			SourceResource:      rule.SourceResource,
+			DestinationResource: rule.DestinationResource,
+			AuthorizedGroups:    rule.AuthorizedGroups,
+		})
+	}
+	return api.PolicyUpdate{
+		Name:                policy.Name,
+		Description:         policy.Description,
+		Enabled:             enabled,
+		Rules:               rules,
+		SourcePostureChecks: &policy.SourcePostureChecks,
+	}
+}
+
+func groupIDs(groups *[]api.GroupMinimum) *[]string {
+	if groups == nil {
+		return nil
+	}
+	ids := make([]string, 0, len(*groups))
+	for _, g := range *groups {
+		ids = append(ids, g.Id)
+	}
+	return &ids
+}
+
+// exitPeerIP returns the exit peer's overlay address.
+func exitPeerIP(t *testing.T) netip.Addr {
+	t.Helper()
+	peer, err := srv.API().Peers.Get(context.Background(), env.exitPeerID)
+	require.NoError(t, err, "get the exit peer")
+	ip, err := netip.ParseAddr(peer.Ip)
+	require.NoError(t, err, "parse the exit peer's address")
+	return ip
+}
+
+// setExitPeerIP moves the exit peer from oldIP to an address no peer uses, restores
+// oldIP when the test ends, and returns the new address.
+func setExitPeerIP(t *testing.T, oldIP netip.Addr) netip.Addr {
+	t.Helper()
+	ctx := context.Background()
+	peers, err := srv.API().Peers.List(ctx)
+	require.NoError(t, err, "list peers")
+	used := make(map[netip.Addr]struct{}, len(peers))
+	for _, p := range peers {
+		if ip, err := netip.ParseAddr(p.Ip); err == nil {
+			used[ip] = struct{}{}
+		}
+	}
+	var newIP netip.Addr
+	for octets := oldIP.As4(); ; {
+		octets[3]++
+		if octets[3] == 0 || octets[3] == 255 {
+			octets[3] = 1
+		}
+		newIP = netip.AddrFrom4(octets)
+		if _, ok := used[newIP]; !ok {
+			break
+		}
+	}
+
+	peer, err := srv.API().Peers.Get(ctx, env.exitPeerID)
+	require.NoError(t, err, "get the exit peer")
+	update := func(ip netip.Addr) error {
+		addr := ip.String()
+		_, err := srv.API().Peers.Update(ctx, env.exitPeerID, api.PeerRequest{
+			Name:                        peer.Name,
+			Ip:                          &addr,
+			SshEnabled:                  peer.SshEnabled,
+			LoginExpirationEnabled:      peer.LoginExpirationEnabled,
+			InactivityExpirationEnabled: peer.InactivityExpirationEnabled,
+		})
+		return err
+	}
+	require.NoError(t, update(newIP), "move the exit peer to %s", newIP)
+	t.Cleanup(func() {
+		assert.NoError(t, update(oldIP), "restore the exit peer's address")
+	})
+	return newIP
+}
+
+// peerSeesAddress reports whether the client's status lists a peer at the address.
+func peerSeesAddress(cl *harness.Client, addr netip.Addr) bool {
+	_, out, err := cl.Exec(context.Background(), "netbird", "status", "--json")
+	if err != nil {
+		return false
+	}
+	var status struct {
+		Peers struct {
+			Details []struct {
+				IP string `json:"netbirdIp"`
+			} `json:"details"`
+		} `json:"peers"`
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		return false
+	}
+	for _, peer := range status.Peers.Details {
+		if ip, err := netip.ParseAddr(strings.Split(peer.IP, "/")[0]); err == nil && ip == addr {
+			return true
+		}
+	}
+	return false
 }
