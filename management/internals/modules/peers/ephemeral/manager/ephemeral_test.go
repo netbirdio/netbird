@@ -284,6 +284,46 @@ func TestCleanupSchedulingBehaviorIsBatched(t *testing.T) {
 	assert.Equal(t, ephemeralPeers, mockAM.GetDeletePeerCalls(), "should have deleted all peers")
 }
 
+func TestCleanupRetriesFailedDelete(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	p := &nbpeer.Peer{ID: "peer", AccountID: "account", Ephemeral: true}
+	deleted := make(chan struct{}, 1)
+
+	gomock.InOrder(
+		peersManager.EXPECT().
+			DeletePeers(gomock.Any(), p.AccountID, []string{p.ID}, gomock.Any(), true).
+			Return(fmt.Errorf("boom!")),
+		peersManager.EXPECT().
+			DeletePeers(gomock.Any(), p.AccountID, []string{p.ID}, gomock.Any(), true).
+			DoAndReturn(func(ctx context.Context, accountID string, peerIDs []string, userID string, checkConnected bool) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				deleted <- struct{}{}
+				return nil
+			}).
+			MinTimes(1),
+	)
+
+	mgr := NewEphemeralManager(&MockStore{}, peersManager)
+	mgr.lifeTime = 10 * time.Millisecond
+	mgr.cleanupWindow = 10 * time.Millisecond
+	t.Cleanup(mgr.Stop)
+
+	// the request that registered the peer is over before the cleanup runs
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr.OnPeerDisconnected(ctx, p)
+	cancel()
+
+	select {
+	case <-deleted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer was not deleted after a failed cleanup")
+	}
+}
+
 func seedPeers(store *MockStore, numberOfPeers int, numberOfEphemeralPeers int) {
 	store.account = newAccountWithId(context.Background(), "my account", "", "", false)
 

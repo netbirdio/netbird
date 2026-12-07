@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/activity"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/telemetry"
+	"github.com/netbirdio/netbird/shared/management/status"
 
 	"github.com/netbirdio/netbird/management/server/store"
 )
@@ -135,21 +137,27 @@ func (e *EphemeralManager) OnPeerDisconnected(ctx context.Context, peer *nbpeer.
 	e.peersLock.Lock()
 	defer e.peersLock.Unlock()
 
-	if e.isPeerOnList(peer.ID) {
+	// a retried peer may have reconnected while on the list, so its deadline restarts
+	if !e.removePeer(peer.ID) {
+		e.metrics.IncPending()
+	}
+	e.addPeer(peer.AccountID, peer.ID, e.newDeadLine())
+	// the timer outlives the request that started it
+	e.startTimer(context.WithoutCancel(ctx))
+}
+
+func (e *EphemeralManager) startTimer(ctx context.Context) {
+	if e.timer != nil || e.headPeer == nil {
 		return
 	}
 
-	e.addPeer(peer.AccountID, peer.ID, e.newDeadLine())
-	e.metrics.IncPending()
-	if e.timer == nil {
-		delay := e.headPeer.deadline.Sub(timeNow()) + e.cleanupWindow
-		if delay < 0 {
-			delay = 0
-		}
-		e.timer = time.AfterFunc(delay, func() {
-			e.cleanup(ctx)
-		})
+	delay := e.headPeer.deadline.Sub(timeNow()) + e.cleanupWindow
+	if delay < 0 {
+		delay = 0
 	}
+	e.timer = time.AfterFunc(delay, func() {
+		e.cleanup(ctx)
+	})
 }
 
 func (e *EphemeralManager) loadEphemeralPeers(ctx context.Context) {
@@ -202,8 +210,8 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 
 	// Drop the gauge by the number of entries we just took off the list,
 	// regardless of whether the subsequent DeletePeers call succeeds. The
-	// list invariant is what the gauge tracks; failed delete batches are
-	// counted separately via CountCleanupError so we can still see them.
+	// list invariant is what the gauge tracks; failed deletes are added back
+	// by requeuePeers and counted separately via CountCleanupError.
 	if len(deletePeers) > 0 {
 		e.metrics.CountCleanupRun()
 		e.metrics.DecPending(int64(len(deletePeers)))
@@ -220,10 +228,36 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 		if err != nil {
 			log.WithContext(ctx).Errorf("failed to delete ephemeral peers: %s", err)
 			e.metrics.CountCleanupError()
+			// the account is gone, there is nothing left to retry
+			if s, ok := status.FromError(err); ok && s.Type() == status.NotFound {
+				continue
+			}
+			failedIDs := peerIDs
+			var deleteErr *peers.DeletePeersError
+			if errors.As(err, &deleteErr) {
+				failedIDs = deleteErr.PeerIDs
+			}
+			e.requeuePeers(ctx, accountID, failedIDs)
+			e.metrics.CountPeersCleaned(int64(len(peerIDs) - len(failedIDs)))
 			continue
 		}
 		e.metrics.CountPeersCleaned(int64(len(peerIDs)))
 	}
+}
+
+// requeuePeers puts peers that could not be deleted back on the list to be retried later.
+func (e *EphemeralManager) requeuePeers(ctx context.Context, accountID string, peerIDs []string) {
+	e.peersLock.Lock()
+	defer e.peersLock.Unlock()
+
+	for _, id := range peerIDs {
+		if e.isPeerOnList(id) {
+			continue
+		}
+		e.addPeer(accountID, id, e.newDeadLine())
+		e.metrics.IncPending()
+	}
+	e.startTimer(ctx)
 }
 
 func (e *EphemeralManager) addPeer(accountID string, peerID string, deadline time.Time) {
