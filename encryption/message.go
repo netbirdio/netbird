@@ -35,7 +35,7 @@ func EncryptMessage(remotePubKey wgtypes.Key, ourPrivateKey wgtypes.Key, message
 
 	encryptedBytes, err := Encrypt(byteResp, remotePubKey, ourPrivateKey)
 	if err != nil {
-		log.Errorf("failed encrypting SyncResponse %v", err)
+		log.Errorf("failed encrypting message %s: %v", pb.MessageName(message), err)
 		return nil, err
 	}
 
@@ -46,13 +46,13 @@ func EncryptMessage(remotePubKey wgtypes.Key, ourPrivateKey wgtypes.Key, message
 func DecryptMessage(remotePubKey wgtypes.Key, ourPrivateKey wgtypes.Key, encryptedMessage []byte, message pb.Message) error {
 	decrypted, err := Decrypt(encryptedMessage, remotePubKey, ourPrivateKey)
 	if err != nil {
-		log.Warnf("error while decrypting Sync request message from peer %s", remotePubKey.String())
+		log.Warnf("failed decrypting message %s from peer %s", pb.MessageName(message), remotePubKey.String())
 		return err
 	}
 
 	err = pb.Unmarshal(decrypted, message)
 	if err != nil {
-		log.Warnf("error while umarshalling Sync request message from peer %s", remotePubKey.String())
+		log.Warnf("failed unmarshalling message %s from peer %s", pb.MessageName(message), remotePubKey.String())
 		return err
 	}
 	return nil
