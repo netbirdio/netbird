@@ -13,12 +13,22 @@ import (
 
 // appliedGenerations records the newest PSK generation applied per peer, so an
 // out-of-order OnNewPSKReady (two exchanges deriving concurrently) can't restore an
-// older PSK over a newer one. It also records when the latest PSK was programmed, so a
-// later WireGuard handshake proves both sides run on it.
+// older PSK over a newer one. It also records when the first PQ PSK was programmed, so a
+// later WireGuard handshake proves the tunnel runs on one: a newer PSK replaces a PQ key
+// with another PQ key, so it does not reset that time.
 type appliedGenerations struct {
 	mu   sync.Mutex
 	last map[string]uint64
 	at   map[string]time.Time
+	// status learns when the first PQ PSK was programmed, so a status query can mark the
+	// peer from the handshake it reads. Nil disables it.
+	status pqStatusArmer
+}
+
+// pqStatusArmer is the subset of the status recorder that marks a peer from the handshake
+// a status query reads. *peer.Status satisfies it.
+type pqStatusArmer interface {
+	ArmPeerQuantumResistant(peerPubKey string, since time.Time) error
 }
 
 func newAppliedGenerations() *appliedGenerations {
@@ -41,11 +51,25 @@ func (a *appliedGenerations) apply(peer string, gen uint64, set func() error) (b
 	if err := set(); err != nil {
 		return true, err
 	}
-	a.at[peer] = time.Now()
+	if _, ok := a.at[peer]; !ok {
+		a.at[peer] = time.Now()
+		a.armStatus(peer, a.at[peer])
+	}
 	return true, nil
 }
 
-// ifProgrammedBefore runs fn when the peer's latest PSK was programmed before t. fn runs
+// armStatus hands the first PQ PSK time to the status. It runs under the apply lock, so a
+// concurrent forget cannot land between it and the record of that time.
+func (a *appliedGenerations) armStatus(peer string, since time.Time) {
+	if a.status == nil {
+		return
+	}
+	if err := a.status.ArmPeerQuantumResistant(peer, since); err != nil {
+		log.Debugf("pqkem: arm peer %s quantum resistant in status: %v", peer, err)
+	}
+}
+
+// ifProgrammedBefore runs fn when the peer's first PQ PSK was programmed before t. fn runs
 // under the apply lock, so a concurrent forget cannot land between the check and fn.
 func (a *appliedGenerations) ifProgrammedBefore(peer string, t time.Time, fn func()) {
 	a.mu.Lock()
@@ -178,7 +202,7 @@ type pqHandshaker struct {
 	// status sets the peer's "Quantum resistance" flag once a handshake runs under the PQ
 	// PSK, and clears it when the peer downgrades. Nil disables it.
 	status pqStatusMarker
-	// applied tells when the peer's latest PQ PSK was programmed. Nil disables the mark.
+	// applied tells when the peer's first PQ PSK was programmed. Nil disables the mark.
 	applied *appliedGenerations
 	// remoteRunsMLKEM is set when Management reports the remote runs ML-KEM. A Signal
 	// message without KEM material then never marks it non-capable.
