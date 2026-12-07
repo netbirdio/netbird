@@ -18,6 +18,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
 	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	"github.com/netbirdio/netbird/client/internal/netflow"
+	"github.com/netbirdio/netbird/client/internal/peer"
 	"github.com/netbirdio/netbird/client/internal/pqkem"
 	"github.com/netbirdio/netbird/client/internal/routemanager"
 )
@@ -90,4 +91,24 @@ func TestEngine_PQKEMStartAllowsItsPort(t *testing.T) {
 
 	other := pqInboundUDP(t, remote, local, uint16(e.pqkemManager.LocalPort())+1)
 	assert.True(t, fw.FilterInbound(other, len(other)), "only the PQ port may be opened")
+}
+
+// TestEngine_PQKEMBindFailureReportsOff: in permissive mode a transport bind failure leaves
+// the exchange off, so the local status must not keep reporting ML-KEM as enabled.
+func TestEngine_PQKEMBindFailureReportsOff(t *testing.T) {
+	status := peer.NewRecorder("https://mgm")
+	status.UpdateMLKEM(true, false)
+	e := &Engine{
+		// No overlay IP, so the transport cannot bind.
+		config:         &EngineConfig{MLKEMEnabled: true},
+		wgInterface:    pqFirewallWGIface{},
+		statusRecorder: status,
+		pqMode:         pqkem.ModePermissive,
+	}
+	key, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+
+	require.NoError(t, e.startPQKEMManager(key.PublicKey()), "permissive mode does not fail on a bind error")
+	require.Nil(t, e.pqkemManager, "precondition: the exchange did not start")
+	assert.False(t, status.GetMLKEMState().Enabled, "a failed start must not be reported as ML-KEM enabled")
 }

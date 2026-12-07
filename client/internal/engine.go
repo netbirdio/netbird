@@ -636,6 +636,9 @@ func (e *Engine) startPQKEMManager(publicKey wgtypes.Key) error {
 			return fmt.Errorf("pqkem: strict mode enabled but transport bind failed: %w", err)
 		}
 		log.Errorf("pqkem: transport bind failed, exchange disabled: %v", err)
+		if e.statusRecorder != nil {
+			e.statusRecorder.UpdateMLKEM(false, false)
+		}
 		return nil
 	}
 	applied := newAppliedGenerations()
