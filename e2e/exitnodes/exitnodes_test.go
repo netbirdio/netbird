@@ -29,6 +29,8 @@ const (
 	// peer that has access reaches it, to count as denied rather than not yet
 	// updated.
 	denyWindow = 15 * time.Second
+	// revokedAfter is how many requests in a row must fail before access counts as gone.
+	revokedAfter = 3
 )
 
 // TestExitNode_RoutesPolicySourcesThroughExitPeer checks the basic path: the policy's
@@ -121,7 +123,7 @@ func TestExitNode_Deleted(t *testing.T) {
 
 	requireNoAccess(t, env.alice, "deleting the exit node should remove access")
 	_, err := srv.API().Policies.Get(context.Background(), *policy.Id)
-	assert.Error(t, err, "deleting the exit node should delete the policies that target it")
+	assert.True(t, rest.IsNotFound(err), "deleting the exit node should delete the policies that target it, got: %v", err)
 }
 
 // TestExitNode_Disabled turns off the exit node, then only its peer.
@@ -310,11 +312,11 @@ func setGroupPeers(t *testing.T, groupID string, peerIDs ...string) {
 	require.NoError(t, err, "update group %s", groupID)
 }
 
-// fetch requests the URL from inside the peer, returning the body and whether the
-// request succeeded.
-func fetch(cl *harness.Client, url string) (string, bool) {
+// fetch requests the URL from inside the peer. It returns the body, whether the request
+// reached the URL, and an error when the request could not be run in the peer at all.
+func fetch(cl *harness.Client, url string) (string, bool, error) {
 	code, out, err := cl.Exec(context.Background(), "wget", "-q", "-O", "-", "-T", "3", url)
-	return strings.TrimSpace(out), err == nil && code == 0
+	return strings.TrimSpace(out), err == nil && code == 0, err
 }
 
 // requireAccess waits until the peer reaches the target and returns the response body.
@@ -329,18 +331,26 @@ func requireAccessTo(t *testing.T, cl *harness.Client, url, msg string) string {
 	var body string
 	require.Eventually(t, func() bool {
 		var ok bool
-		body, ok = fetch(cl, url)
+		body, ok, _ = fetch(cl, url)
 		return ok
 	}, propagationTimeout, pollInterval, "%s: %s", cl.Hostname(), msg)
 	return body
 }
 
-// requireNoAccess waits until the peer can no longer reach the target.
+// requireNoAccess waits until the peer can no longer reach the target. One failed request
+// can be a dropped packet, and a request that could not run proves nothing, so it takes
+// revokedAfter failed requests in a row.
 func requireNoAccess(t *testing.T, cl *harness.Client, msg string) {
 	t.Helper()
+	var failed int
 	require.Eventually(t, func() bool {
-		_, ok := fetch(cl, env.target.URL())
-		return !ok
+		_, ok, err := fetch(cl, env.target.URL())
+		if ok || err != nil {
+			failed = 0
+			return false
+		}
+		failed++
+		return failed >= revokedAfter
 	}, propagationTimeout, pollInterval, "%s: %s", cl.Hostname(), msg)
 }
 
@@ -356,7 +366,7 @@ func assertStaysWithoutAccess(t *testing.T, cl *harness.Client, msg string) {
 func assertStaysWithoutAccessTo(t *testing.T, cl *harness.Client, url, msg string) {
 	t.Helper()
 	assert.Never(t, func() bool {
-		_, ok := fetch(cl, url)
+		_, ok, _ := fetch(cl, url)
 		return ok
 	}, denyWindow, pollInterval, "%s: %s", cl.Hostname(), msg)
 }
