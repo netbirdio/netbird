@@ -2435,6 +2435,21 @@ func (mr *MockStoreMockRecorder) GetPeerByPeerPubKey(ctx, lockStrength, peerKey 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPeerByPeerPubKey", reflect.TypeOf((*MockStore)(nil).GetPeerByPeerPubKey), ctx, lockStrength, peerKey)
 }
 
+// GetPeerExitNodeID mocks base method.
+func (m *MockStore) GetPeerExitNodeID(ctx context.Context, lockStrength LockingStrength, accountID, peerID string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetPeerExitNodeID", ctx, lockStrength, accountID, peerID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetPeerExitNodeID indicates an expected call of GetPeerExitNodeID.
+func (mr *MockStoreMockRecorder) GetPeerExitNodeID(ctx, lockStrength, accountID, peerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPeerExitNodeID", reflect.TypeOf((*MockStore)(nil).GetPeerExitNodeID), ctx, lockStrength, accountID, peerID)
+}
+
 // GetPeerGroupIDs mocks base method.
 func (m *MockStore) GetPeerGroupIDs(ctx context.Context, lockStrength LockingStrength, accountId, peerId string) ([]string, error) {
 	m.ctrl.T.Helper()
