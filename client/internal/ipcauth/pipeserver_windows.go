@@ -5,6 +5,7 @@ package ipcauth
 import (
 	"fmt"
 	"net"
+	"slices"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
@@ -59,6 +60,23 @@ func PipeOwnedBySelf(conn net.Conn) bool {
 	return selfIdentity.Known() && selfIdentity.SID != "" && owner == selfIdentity.SID
 }
 
+// SelfMayCreateProtectedPipe reports whether this process may create a pipe under
+// ProtectedPrefix\Administrators. Such a daemon serves that name or nothing, rather
+// than falling back to a plain name.
+func SelfMayCreateProtectedPipe() bool {
+	return mayCreateProtectedPipe(selfIdentity)
+}
+
+// mayCreateProtectedPipe is true for LocalSystem or an enabled BUILTIN\Administrators
+// member, which is what creating under that namespace takes. An unreadable identity
+// counts as may, so the daemon fails to serve rather than falling back blindly.
+func mayCreateProtectedPipe(id Identity) bool {
+	if !id.Known() {
+		return true
+	}
+	return id.SID == sidLocalSystem || slices.Contains(id.Groups, sidAdministrators)
+}
+
 // pipeOwnerSID reads the owner of the pipe object a client is connected to. The
 // handle was opened with GENERIC_READ, which includes READ_CONTROL, so no extra
 // access is needed.
@@ -80,7 +98,7 @@ func pipeOwnerSID(handle windows.Handle) (string, error) {
 // default, an unelevated one's by the user, which is why both forms appear here.
 func trustedPipeOwner(owner string) bool {
 	switch owner {
-	case sidLocalSystem, sidLocalService, sidNetworkService, sidAdministrators:
+	case sidLocalSystem, sidAdministrators:
 		return true
 	}
 	return selfIdentity.Known() && selfIdentity.SID != "" && owner == selfIdentity.SID
