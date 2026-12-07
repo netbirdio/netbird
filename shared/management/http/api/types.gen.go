@@ -239,6 +239,9 @@ const (
 	EventActivityCodeDnsZoneRecordDelete                           EventActivityCode = "dns.zone.record.delete"
 	EventActivityCodeDnsZoneRecordUpdate                           EventActivityCode = "dns.zone.record.update"
 	EventActivityCodeDnsZoneUpdate                                 EventActivityCode = "dns.zone.update"
+	EventActivityCodeExitNodeCreate                                EventActivityCode = "exit.node.create"
+	EventActivityCodeExitNodeDelete                                EventActivityCode = "exit.node.delete"
+	EventActivityCodeExitNodeUpdate                                EventActivityCode = "exit.node.update"
 	EventActivityCodeGroupAdd                                      EventActivityCode = "group.add"
 	EventActivityCodeGroupDelete                                   EventActivityCode = "group.delete"
 	EventActivityCodeGroupUpdate                                   EventActivityCode = "group.update"
@@ -383,6 +386,12 @@ func (e EventActivityCode) Valid() bool {
 	case EventActivityCodeDnsZoneRecordUpdate:
 		return true
 	case EventActivityCodeDnsZoneUpdate:
+		return true
+	case EventActivityCodeExitNodeCreate:
+		return true
+	case EventActivityCodeExitNodeDelete:
+		return true
+	case EventActivityCodeExitNodeUpdate:
 		return true
 	case EventActivityCodeGroupAdd:
 		return true

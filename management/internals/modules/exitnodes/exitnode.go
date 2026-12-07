@@ -152,3 +152,12 @@ func (e *ExitNode) Copy() *ExitNode {
 func NewNotFoundError(exitNodeID ID) error {
 	return status.Errorf(status.NotFound, "exit node %s not found", exitNodeID)
 }
+
+// EventMeta returns the activity event metadata of the exit node.
+func (e *ExitNode) EventMeta() map[string]any {
+	peers := make([]string, 0, len(e.Peers))
+	for _, p := range e.Peers {
+		peers = append(peers, p.PeerID)
+	}
+	return map[string]any{"name": e.Name, "peers": peers}
+}

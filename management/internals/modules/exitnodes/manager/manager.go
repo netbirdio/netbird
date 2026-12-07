@@ -11,6 +11,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/shared/db"
 	"github.com/netbirdio/netbird/management/server/account"
+	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/permissions/modules"
 	"github.com/netbirdio/netbird/management/server/permissions/operations"
@@ -94,6 +95,7 @@ func (m *managerImpl) CreateExitNode(ctx context.Context, accountID, userID stri
 		return nil, err
 	}
 
+	m.accountManager.StoreEvent(ctx, userID, string(node.ID), accountID, activity.ExitNodeCreated, node.EventMeta())
 	return node, nil
 }
 
@@ -138,6 +140,7 @@ func (m *managerImpl) UpdateExitNode(ctx context.Context, accountID, userID stri
 		return nil, err
 	}
 
+	m.accountManager.StoreEvent(ctx, userID, string(node.ID), accountID, activity.ExitNodeUpdated, node.EventMeta())
 	return node, nil
 }
 
@@ -148,7 +151,8 @@ func (m *managerImpl) DeleteExitNode(ctx context.Context, accountID, userID stri
 		return err
 	}
 
-	if _, err := m.repo.Get(ctx, db.LockingStrengthNone, accountID, exitNodeID); err != nil {
+	node, err := m.repo.Get(ctx, db.LockingStrengthNone, accountID, exitNodeID)
+	if err != nil {
 		return err
 	}
 
@@ -164,13 +168,19 @@ func (m *managerImpl) DeleteExitNode(ctx context.Context, accountID, userID stri
 		}
 	}
 
-	return m.conn.RunInTx(ctx, func(tx *db.Tx) error {
+	err = m.conn.RunInTx(ctx, func(tx *db.Tx) error {
 		repo := m.repo.WithTx(tx)
 		if err := repo.LockAccount(ctx, accountID); err != nil {
 			return err
 		}
 		return repo.Delete(ctx, accountID, exitNodeID)
 	})
+	if err != nil {
+		return err
+	}
+
+	m.accountManager.StoreEvent(ctx, userID, string(exitNodeID), accountID, activity.ExitNodeDeleted, node.EventMeta())
+	return nil
 }
 
 func (m *managerImpl) validatePermission(ctx context.Context, accountID, userID string, operation operations.Operation) (context.Context, error) {

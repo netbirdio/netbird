@@ -2504,6 +2504,7 @@ components:
             "network.create", "network.update", "network.delete",
             "network.resource.create", "network.resource.update", "network.resource.delete",
             "network.router.create", "network.router.update", "network.router.delete",
+            "exit.node.create", "exit.node.update", "exit.node.delete",
             "resource.group.add", "resource.group.delete",
             "account.dns.domain.update",
             "account.setting.lazy.connection.enable", "account.setting.lazy.connection.disable",

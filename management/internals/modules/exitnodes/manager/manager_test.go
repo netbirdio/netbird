@@ -12,6 +12,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/shared/db"
 	"github.com/netbirdio/netbird/management/internals/shared/db/dbtest"
+	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/mock_server"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/permissions"
@@ -75,6 +76,12 @@ func allowAll(t *testing.T) *permissions.MockManager {
 	return perms
 }
 
+type storedEvent struct {
+	initiatorID, targetID string
+	activity              activity.ActivityDescriber
+	meta                  map[string]any
+}
+
 type managerEnv struct {
 	manager *managerImpl
 	repo    *exitnodes.MockRepository
@@ -82,6 +89,8 @@ type managerEnv struct {
 	// deletedPolicies records the policies the account manager was asked to delete.
 	deletedPolicies []string
 	deletePolicyErr error
+	// events records the activity events the manager stored.
+	events []storedEvent
 }
 
 func setupManager(t *testing.T) *managerEnv {
@@ -99,6 +108,11 @@ func setupManager(t *testing.T) *managerEnv {
 			}
 			env.deletedPolicies = append(env.deletedPolicies, policyID)
 			return env.store.DeletePolicy(ctx, accountID, policyID)
+		},
+		StoreEventFunc: func(_ context.Context, initiatorID, targetID, accountID string, activityID activity.ActivityDescriber, meta map[string]any) {
+			if accountID == testAccountID {
+				env.events = append(env.events, storedEvent{initiatorID: initiatorID, targetID: targetID, activity: activityID, meta: meta})
+			}
 		},
 	}
 
@@ -372,4 +386,50 @@ func TestManager_PermissionDenied(t *testing.T) {
 
 	_, err := m.CreateExitNode(ctx, testAccountID, testUserID, exitNode("US Egress", "peer-c"))
 	assertStatus(t, err, status.PermissionDenied)
+}
+
+func TestManager_WritesStoreActivityEvents(t *testing.T) {
+	env := setupManager(t)
+	ctx := context.Background()
+
+	env.repo.EXPECT().ListByAccount(gomock.Any(), db.LockingStrengthNone, testAccountID).Return(nil, nil).AnyTimes()
+	env.repo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+	created, err := env.manager.CreateExitNode(ctx, testAccountID, testUserID, exitNode("EU Egress", "peer-a"))
+	require.NoError(t, err)
+
+	env.repo.EXPECT().Get(gomock.Any(), db.LockingStrengthNone, testAccountID, created.ID).
+		Return(storedExitNode(created.ID, "EU Egress", "peer-a"), nil).Times(3)
+	env.repo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+	_, err = env.manager.UpdateExitNode(ctx, testAccountID, testUserID, storedExitNode(created.ID, "EU Egress Renamed", "peer-a"))
+	require.NoError(t, err)
+
+	env.repo.EXPECT().Delete(gomock.Any(), testAccountID, created.ID).Return(nil)
+	require.NoError(t, env.manager.DeleteExitNode(ctx, testAccountID, testUserID, created.ID))
+
+	require.Len(t, env.events, 3, "each write should store one activity event")
+	for i, want := range []struct {
+		activity activity.Activity
+		name     string
+	}{
+		{activity.ExitNodeCreated, "EU Egress"},
+		{activity.ExitNodeUpdated, "EU Egress Renamed"},
+		{activity.ExitNodeDeleted, "EU Egress"},
+	} {
+		event := env.events[i]
+		assert.Equal(t, want.activity, event.activity, "event %d should have the write's activity", i)
+		assert.Equal(t, testUserID, event.initiatorID, "event %d should name the user who made the write", i)
+		assert.Equal(t, string(created.ID), event.targetID, "event %d should target the exit node", i)
+		assert.Equal(t, want.name, event.meta["name"], "event %d should carry the exit node name", i)
+	}
+}
+
+func TestManager_FailedWriteStoresNoActivityEvent(t *testing.T) {
+	env := setupManager(t)
+
+	env.repo.EXPECT().ListByAccount(gomock.Any(), db.LockingStrengthNone, testAccountID).
+		Return([]*exitnodes.ExitNode{storedExitNode("other", "EU Egress", "peer-b")}, nil)
+	_, err := env.manager.CreateExitNode(context.Background(), testAccountID, testUserID, exitNode("EU Egress", "peer-a"))
+	require.Error(t, err)
+
+	assert.Empty(t, env.events, "a rejected write should store no activity event")
 }
