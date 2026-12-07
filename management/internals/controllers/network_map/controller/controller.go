@@ -16,11 +16,9 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller/cache"
-	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	"github.com/netbirdio/netbird/management/internals/server/config"
-	"github.com/netbirdio/netbird/management/internals/shared/db"
 	"github.com/netbirdio/netbird/management/internals/shared/grpc"
 	"github.com/netbirdio/netbird/management/internals/shared/requestbuffer"
 	"github.com/netbirdio/netbird/management/server/account"
@@ -66,19 +64,6 @@ type Controller struct {
 
 	nmdataStore  *networkmapdb.NetworkMapDBStoreImpl
 	nmdataBuffer *requestbuffer.Buffer[*networkmap.NetworkMapData]
-
-	exitNodes ExitNodeLister
-}
-
-// ExitNodeLister lists the exit nodes of an account.
-type ExitNodeLister interface {
-	ListByAccount(ctx context.Context, lockStrength db.LockingStrength, accountID string) ([]*exitnodes.ExitNode, error)
-}
-
-// SetExitNodes makes the network maps route internet traffic through the account's exit
-// nodes. The field is read without a lock, so call it before the controller serves requests.
-func (c *Controller) SetExitNodes(lister ExitNodeLister) {
-	c.exitNodes = lister
 }
 
 type bufferUpdate struct {
@@ -330,7 +315,6 @@ func (c *Controller) fetchNetworkMapData(ctx context.Context, accountID string) 
 	nmData.Services = c.proxyServicesFromRepo(ctx, accountID)
 	nmData.BuildPrivateServiceCandidates()
 	nmData.InjectProxyPolicies()
-	exitnodes.InjectIntoNetworkMapData(nmData, c.accountExitNodes(ctx, accountID))
 
 	return nmData, nil
 }

@@ -1,8 +1,9 @@
-package exitnodes_test
+package networkmapdb_test
 
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"net"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller/cache"
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
+	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	mgmtgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/networkmap"
@@ -42,22 +44,54 @@ var testPeerIPs = map[string]string{
 	"exit-c": "100.64.0.12",
 }
 
-func testExitNode() *exitnodes.ExitNode {
-	node := &exitnodes.ExitNode{
-		ID:        exitNodeID,
-		AccountID: "acc",
-		PublicID:  "en-1-public",
-		Name:      exitNodeName,
-		Enabled:   true,
-		AutoApply: true,
-		Peers: []exitnodes.Peer{
-			{PeerID: "exit-a", PublicID: "exit-a-public", Metric: 10, Enabled: true},
-			{PeerID: "exit-b", PublicID: "exit-b-public", Metric: 20, Enabled: true},
-			{PeerID: "exit-c", PublicID: "exit-c-public", Metric: 30, Enabled: false},
-		},
+// testExitNode returns the exit node's rows as the store query reads them: one per peer.
+func testExitNode() []networkmapdb.ExitNodePeer {
+	var rows []networkmapdb.ExitNodePeer
+	for _, p := range []struct {
+		id      string
+		metric  int64
+		enabled bool
+	}{{"exit-a", 10, true}, {"exit-b", 20, true}, {"exit-c", 30, false}} {
+		rows = append(rows, networkmapdb.ExitNodePeer{
+			ID:           exitNodeID,
+			PublicID:     sql.NullString{String: "en-1-public", Valid: true},
+			Name:         sql.NullString{String: exitNodeName, Valid: true},
+			Enabled:      sql.NullBool{Bool: true, Valid: true},
+			AutoApply:    sql.NullBool{Bool: true, Valid: true},
+			PeerID:       sql.NullString{String: p.id, Valid: true},
+			PeerPublicID: sql.NullString{String: p.id + "-public", Valid: true},
+			Metric:       sql.NullInt64{Int64: p.metric, Valid: true},
+			PeerEnabled:  sql.NullBool{Bool: p.enabled, Valid: true},
+		})
 	}
-	node.BindPeers()
-	return node
+	return rows
+}
+
+// setExitNode sets a field on every row of the exit node.
+func setExitNode(rows []networkmapdb.ExitNodePeer, set func(*networkmapdb.ExitNodePeer)) []networkmapdb.ExitNodePeer {
+	for i := range rows {
+		set(&rows[i])
+	}
+	return rows
+}
+
+// withExitNode adds the exit node to the network map data as the store does when it reads
+// the account: as a network resource with its routers and the policies that target it.
+func withExitNode(nmd *networkmap.NetworkMapData, rows []networkmapdb.ExitNodePeer) {
+	resources, routers, networkPublicIDs := networkmapdb.ExitNodeNetworkObjects("acc", rows)
+	nmd.Routers = routers
+	nmd.NetworkXIDToPublicID = networkPublicIDs
+
+	policies := make([]nmdata.Policy, 0, len(nmd.Policies))
+	for _, p := range nmd.Policies {
+		policies = append(policies, *p)
+	}
+	policyDestinations := map[string]map[string]any{exitPolicyID: {exitNodeID: struct{}{}}}
+	nmd.ResourcePolicies = networkmapdb.BuildResourcePolicies(resources, policies, nil, policyDestinations, nil)
+
+	for i := range resources {
+		nmd.NetworkResources = append(nmd.NetworkResources, &resources[i])
+	}
 }
 
 func peerKey(peerID string) string {
@@ -118,13 +152,12 @@ func networkMapsFor(t *testing.T, peerID string) map[string]*proto.NetworkMap {
 	return networkMapsForNode(t, peerID, testExitNode())
 }
 
-func networkMapsForNode(t *testing.T, peerID string, node *exitnodes.ExitNode) map[string]*proto.NetworkMap {
+func networkMapsForNode(t *testing.T, peerID string, node []networkmapdb.ExitNodePeer) map[string]*proto.NetworkMap {
 	t.Helper()
 	ctx := context.Background()
-	nodes := []*exitnodes.ExitNode{node}
 
 	nmd := testNetworkMapData()
-	exitnodes.InjectIntoNetworkMapData(nmd, nodes)
+	withExitNode(nmd, node)
 	peer := nmd.Peers[peerID]
 
 	components := nmd.GetPeerNetworkMapComponents(peerID, nmdata.CustomZone{})
@@ -190,8 +223,7 @@ func TestExitNodeNetworkMap_SourcePeer(t *testing.T) {
 }
 
 func TestExitNodeNetworkMap_AutoApplyOff(t *testing.T) {
-	node := testExitNode()
-	node.AutoApply = false
+	node := setExitNode(testExitNode(), func(r *networkmapdb.ExitNodePeer) { r.AutoApply.Bool = false })
 
 	for path, nm := range networkMapsForNode(t, "laptop", node) {
 		t.Run(path, func(t *testing.T) {
@@ -233,11 +265,10 @@ func TestExitNodeNetworkMap_RoutingPeer(t *testing.T) {
 
 func TestExitNodeNetworkMap_DisabledExitNode(t *testing.T) {
 	ctx := context.Background()
-	node := testExitNode()
-	node.Enabled = false
+	node := setExitNode(testExitNode(), func(r *networkmapdb.ExitNodePeer) { r.Enabled.Bool = false })
 
 	nmd := testNetworkMapData()
-	exitnodes.InjectIntoNetworkMapData(nmd, []*exitnodes.ExitNode{node})
+	withExitNode(nmd, node)
 	assert.Empty(t, nmd.NetworkResources, "a disabled exit node should not be sent")
 
 	nm := controller.NetworkMapFromData(ctx, nmd, "laptop", nmdata.CustomZone{}, nil)
