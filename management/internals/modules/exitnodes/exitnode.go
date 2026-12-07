@@ -69,7 +69,8 @@ func (e *ExitNode) BindPeers() {
 	}
 }
 
-// FromAPIRequest fills the exit node from an API request, trimming the name.
+// FromAPIRequest fills the exit node from an API request, trimming the name. An omitted
+// auto_apply means true, the default the API documents.
 func (e *ExitNode) FromAPIRequest(req *api.ExitNodeRequest) {
 	e.Name = strings.TrimSpace(req.Name)
 	e.Description = ""
@@ -77,7 +78,10 @@ func (e *ExitNode) FromAPIRequest(req *api.ExitNodeRequest) {
 		e.Description = *req.Description
 	}
 	e.Enabled = req.Enabled
-	e.AutoApply = req.AutoApply
+	e.AutoApply = true
+	if req.AutoApply != nil {
+		e.AutoApply = *req.AutoApply
+	}
 
 	e.Peers = make([]Peer, 0, len(req.Peers))
 	for _, p := range req.Peers {

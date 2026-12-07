@@ -2236,7 +2236,7 @@ components:
           type: boolean
           example: true
         auto_apply:
-          description: Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client
+          description: Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client. Defaults to true when omitted
           type: boolean
           default: true
           example: true
@@ -2249,7 +2249,6 @@ components:
       required:
         - name
         - enabled
-        - auto_apply
         - peers
     ExitNode:
       allOf:
@@ -2261,6 +2260,7 @@ components:
               example: chacdk86lnnboviihd7g
           required:
             - id
+            - auto_apply
         - $ref: '#/components/schemas/ExitNodeRequest'
     Nameserver:
       type: object

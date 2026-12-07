@@ -64,7 +64,7 @@ func TestExitNode_FromAPIRequestTrimsName(t *testing.T) {
 		Name:        "  EU Egress  ",
 		Description: &description,
 		Enabled:     true,
-		AutoApply:   true,
+		AutoApply:   new(true),
 		Peers:       []api.ExitNodePeer{{PeerId: "peer-1", Metric: 100, Enabled: true}},
 	}
 

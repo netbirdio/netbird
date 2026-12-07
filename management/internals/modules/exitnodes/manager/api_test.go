@@ -51,7 +51,7 @@ func TestAPI_ExitNodeLifecycle(t *testing.T) {
 		Name:        "US Egress",
 		Description: &description,
 		Enabled:     true,
-		AutoApply:   true,
+		AutoApply:   new(true),
 		Peers:       []api.ExitNodePeer{{PeerId: "peer-c", Metric: 100, Enabled: true}},
 	}
 
@@ -90,6 +90,41 @@ func TestAPI_ExitNodeLifecycle(t *testing.T) {
 
 	rec = doRequest(t, router, http.MethodGet, "/exit-nodes/"+created.Id, nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestAPI_AutoApplyDefaultsToTrue(t *testing.T) {
+	router := newTestRouter(t)
+
+	for _, tc := range []struct {
+		name, peerID string
+		autoApply    any
+		want         bool
+	}{
+		{name: "Omitted Egress", peerID: "peer-a", want: true},
+		{name: "Manual Egress", peerID: "peer-b", autoApply: false, want: false},
+		{name: "Auto Egress", peerID: "peer-c", autoApply: true, want: true},
+	} {
+		body := map[string]any{
+			"name":    tc.name,
+			"enabled": true,
+			"peers":   []map[string]any{{"peer_id": tc.peerID, "metric": 100, "enabled": true}},
+		}
+		if tc.autoApply != nil {
+			body["auto_apply"] = tc.autoApply
+		}
+
+		rec := doRequest(t, router, http.MethodPost, "/exit-nodes", body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var created api.ExitNode
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+		assert.Equal(t, tc.want, created.AutoApply, "%s: auto_apply should be %t", tc.name, tc.want)
+
+		rec = doRequest(t, router, http.MethodGet, "/exit-nodes/"+created.Id, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var got api.ExitNode
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		assert.Equal(t, tc.want, got.AutoApply, "%s: the stored auto_apply should be %t", tc.name, tc.want)
+	}
 }
 
 func TestAPI_ErrorStatusCodes(t *testing.T) {

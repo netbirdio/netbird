@@ -3401,7 +3401,7 @@ type EventActivityCode string
 
 // ExitNode defines model for ExitNode.
 type ExitNode struct {
-	// AutoApply Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client
+	// AutoApply Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client. Defaults to true when omitted
 	AutoApply bool `json:"auto_apply"`
 
 	// Description Exit node description
@@ -3434,8 +3434,8 @@ type ExitNodePeer struct {
 
 // ExitNodeRequest defines model for ExitNodeRequest.
 type ExitNodeRequest struct {
-	// AutoApply Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client
-	AutoApply bool `json:"auto_apply"`
+	// AutoApply Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client. Defaults to true when omitted
+	AutoApply *bool `json:"auto_apply,omitempty"`
 
 	// Description Exit node description
 	Description *string `json:"description,omitempty"`
