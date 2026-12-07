@@ -16,6 +16,7 @@ package affectedpeers
 
 import (
 	"context"
+	"slices"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/exp/maps"
@@ -415,6 +416,7 @@ func (r *resolver) walk() {
 		r.collectFromZones()
 		r.collectFromDNSSettings()
 		r.collectFromNetworkRouters()
+		r.collectFromExitNodePeers()
 		r.collectFromProxyServices()
 	}
 
@@ -1052,6 +1054,22 @@ func (r *resolver) collectFromNetworkRouters() {
 		if router.NetworkID != "" {
 			r.foldPolicySourcesForResources(r.networkResourceIDs(router.NetworkID))
 		}
+	}
+}
+
+// collectFromExitNodePeers handles a changed peer that routes for an exit node: the
+// sources of the policies reaching that exit node must learn the peer's new key or
+// address. Exit node peers are listed by ID, not by group, so only changed peers match.
+func (r *resolver) collectFromExitNodePeers() {
+	if len(r.changedPeers) == 0 {
+		return
+	}
+	for exitNodeID, peerIDs := range r.snap.exitNodePeers {
+		if !slices.ContainsFunc(peerIDs, func(id string) bool { return isInSet(id, r.changedPeers) }) {
+			continue
+		}
+		log.WithContext(r.ctx).Tracef("collectFromExitNodePeers: a routing peer of exit node %s changed -> folding sources reaching it", exitNodeID)
+		r.foldPolicySourcesForResources(map[string]struct{}{exitNodeID: {}})
 	}
 }
 
