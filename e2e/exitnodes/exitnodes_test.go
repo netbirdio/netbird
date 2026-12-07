@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -211,16 +212,17 @@ func TestExitNode_PolicyPortRestriction(t *testing.T) {
 }
 
 // TestExitNode_AutoApplyOff checks that an exit node that is not auto applied reaches
-// the client unselected, and routes once the user selects it.
+// the client unselected, and routes once the user selects it. The client keeps a user's
+// selection by network name, so each run uses a new name.
 func TestExitNode_AutoApplyOff(t *testing.T) {
-	const name = "en-manual"
+	name := "en-manual-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	node := createExitNode(t, name, false)
 	createPolicy(t, name, node.Id, env.groupA)
 
 	require.Eventually(t, func() bool {
-		_, out, err := env.alice.Exec(context.Background(), "netbird", "networks", "list")
-		return err == nil && strings.Contains(out, name)
-	}, propagationTimeout, pollInterval, "the exit node should reach the client before its selection is checked")
+		status, ok := networkStatus(env.alice, name)
+		return ok && status == "Not Selected"
+	}, propagationTimeout, pollInterval, "the exit node should reach the client unselected")
 	assertStaysWithoutAccess(t, env.alice, "an exit node that is not auto applied should stay unselected")
 
 	code, out, err := env.alice.Exec(context.Background(), "netbird", "networks", "select", name)
@@ -406,8 +408,9 @@ func connectsAllToAll(policy api.Policy) bool {
 	return false
 }
 
-// policyUpdateFrom rebuilds the policy as an update request, with the policy and every
-// rule set to enabled.
+// policyUpdateFrom rebuilds the policy as an update request with the policy set to
+// enabled. Disabling turns every rule off; enabling keeps each rule as it was, so a rule
+// that was off on its own stays off.
 func policyUpdateFrom(policy api.Policy, enabled bool) api.PolicyUpdate {
 	rules := make([]api.PolicyRuleUpdate, 0, len(policy.Rules))
 	for _, rule := range policy.Rules {
@@ -415,7 +418,7 @@ func policyUpdateFrom(policy api.Policy, enabled bool) api.PolicyUpdate {
 			Id:                  rule.Id,
 			Name:                rule.Name,
 			Description:         rule.Description,
-			Enabled:             enabled,
+			Enabled:             enabled && rule.Enabled,
 			Action:              api.PolicyRuleUpdateAction(rule.Action),
 			Bidirectional:       rule.Bidirectional,
 			Protocol:            api.PolicyRuleUpdateProtocol(rule.Protocol),
@@ -548,4 +551,25 @@ func requireUnprocessable(t *testing.T, err error, msg string) {
 	var apiErr *rest.APIError
 	require.ErrorAs(t, err, &apiErr, msg)
 	require.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode, "%s: %s", msg, apiErr.Message)
+}
+
+// networkStatus returns the selection status that `netbird networks list` prints for the
+// network with the given ID, and whether the list holds that network.
+func networkStatus(cl *harness.Client, id string) (string, bool) {
+	_, out, err := cl.Exec(context.Background(), "netbird", "networks", "list")
+	if err != nil {
+		return "", false
+	}
+	var inEntry bool
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if entryID, ok := strings.CutPrefix(line, "- ID: "); ok {
+			inEntry = entryID == id
+			continue
+		}
+		if status, ok := strings.CutPrefix(line, "Status: "); ok && inEntry {
+			return status, true
+		}
+	}
+	return "", false
 }
