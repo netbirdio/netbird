@@ -570,6 +570,19 @@ func TestEngine_ForgetPQPeerDropsProgrammedPSK(t *testing.T) {
 	assert.False(t, st.RosenpassEnabled, "a handshake after the peer was removed must not mark it")
 }
 
+// TestEngine_ForgetPQPeerDropsManagerPSK: removing the peer must also drop the PSK the
+// ML-KEM manager holds for it, or the peer added back would be programmed with it.
+func TestEngine_ForgetPQPeerDropsManagerPSK(t *testing.T) {
+	hI, hR := newPQHandshakerPair(t)
+	pqSignalBootstrap(t, hI, hR)
+	e := &Engine{pqkemManager: hI.mgr}
+
+	e.forgetPQPeer(pqTestPeerKey)
+
+	_, ok := hI.PSK(pqTestPeerKey)
+	assert.False(t, ok, "the manager must not keep the PSK of a removed peer")
+}
+
 // TestPQHandshaker_ReflectedOfferDowngrade replays the NTB-01-002 proof of concept end to
 // end: after an honest bootstrap, R's KEM-less offer reaches I, I's KEM offer in reply is
 // dropped, the attacker reflects R's offer back to R as if I sent it, and forwards R's
