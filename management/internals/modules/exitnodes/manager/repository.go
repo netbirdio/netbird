@@ -12,6 +12,7 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/shared/db"
+	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
 
@@ -33,15 +34,7 @@ func (r *sqlRepository) WithTx(tx *db.Tx) exitnodes.Repository {
 }
 
 func (r *sqlRepository) IncrementNetworkSerial(ctx context.Context, accountID string) error {
-	result := r.db.Table("accounts").Where("id = ?", accountID).Update("network_serial", gorm.Expr("network_serial + 1"))
-	if result.Error != nil {
-		log.WithContext(ctx).WithField("account_id", accountID).Errorf("failed to increment network serial: %v", result.Error)
-		return status.Errorf(status.Internal, "failed to increment network serial")
-	}
-	if result.RowsAffected == 0 {
-		return status.NewAccountNotFoundError(accountID)
-	}
-	return nil
+	return store.IncrementAccountNetworkSerial(ctx, r.db, accountID)
 }
 
 func (r *sqlRepository) ListByAccount(ctx context.Context, lockStrength db.LockingStrength, accountID string) ([]*exitnodes.ExitNode, error) {

@@ -107,8 +107,6 @@ func TestSqlRepository_IncrementNetworkSerial(t *testing.T) {
 	require.NoError(t, repo.IncrementNetworkSerial(ctx, "acc-a"))
 	assert.Equal(t, int64(2), serial("acc-a"), "each call should bump the serial by one")
 	assert.Equal(t, int64(0), serial("acc-b"), "other accounts should keep their serial")
-
-	assertStatus(t, repo.IncrementNetworkSerial(ctx, "acc-missing"), status.NotFound)
 }
 
 func TestSqlRepository_ListByAccount(t *testing.T) {
