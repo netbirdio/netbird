@@ -308,6 +308,45 @@ func TestMatchDomainBatching(t *testing.T) {
 	}
 }
 
+func TestAddLocalDNSRemovesStaleKey(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping scutil integration test in short mode")
+	}
+
+	const staleDomain = "stale-local.netbird.test"
+	localKey := getKeyWithInput(netbirdDNSStateKeyFormat, localSuffix)
+	configurator := &systemConfigurator{
+		createdKeys: make(map[string]struct{}),
+	}
+	t.Cleanup(func() {
+		_ = removeTestDNSKey(localKey)
+	})
+
+	// The previous network had a domain, so NetBird-Local was written for it.
+	configurator.systemDNSSettings = SystemDNSSettings{
+		Domains:    []string{staleDomain},
+		ServerIP:   netip.MustParseAddr("192.0.2.53"),
+		ServerPort: DefaultPort,
+	}
+	require.NoError(t, configurator.addLocalDNS())
+	require.Contains(t, readDomainsFromKey(t, localKey), staleDomain, "local key should be written")
+
+	// The new network has no usable domain (none, or only "."), so addLocalDNS
+	// re-reads the host settings. The previous network's entry must not survive:
+	// the key is either removed or rewritten with the host's own domains.
+	configurator.systemDNSSettings = SystemDNSSettings{}
+	require.NoError(t, configurator.addLocalDNS())
+
+	exists, err := checkDNSKeyExists(localKey)
+	require.NoError(t, err)
+	if len(configurator.systemDNSSettings.Domains) == 0 {
+		assert.False(t, exists, "local key should be removed when the host has no domains")
+		return
+	}
+	t.Logf("host has its own DNS domains %v, checking the key was rewritten", configurator.systemDNSSettings.Domains)
+	assert.NotContains(t, readDomainsFromKey(t, localKey), staleDomain, "stale domain should not remain")
+}
+
 func checkDNSKeyExists(key string) (bool, error) {
 	cmd := exec.Command(scutilPath)
 	cmd.Stdin = strings.NewReader("show " + key + "\nquit\n")

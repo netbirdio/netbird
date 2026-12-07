@@ -229,6 +229,9 @@ func (s *systemConfigurator) addLocalDNS() error {
 	localKey := getKeyWithInput(netbirdDNSStateKeyFormat, localSuffix)
 	if !s.systemDNSSettings.ServerIP.IsValid() || len(s.systemDNSSettings.Domains) == 0 {
 		log.Info("Not enabling local DNS server")
+		if err := s.removeKeysContaining(localSuffix); err != nil {
+			return fmt.Errorf("remove stale local DNS state: %w", err)
+		}
 		return nil
 	}
 
