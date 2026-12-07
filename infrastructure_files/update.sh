@@ -2,15 +2,16 @@
 #
 # NetBird self-hosted updater.
 #
-# Published as a release artifact next to getting-started.sh. The update.sh the
-# installer drops into an installation directory is a thin wrapper that fetches
-# this file for the target release and runs it, so update logic and migration
-# notes always come from the release being installed, never from a stale local
-# copy.
+# Published as a release artifact next to getting-started.sh and run the same
+# way, piped from the release, so update logic and migration notes always come
+# from the release being installed - never from a stale local copy.
 #
 # Run it from the installation directory (next to docker-compose.yml):
-#   ./update.sh                     # update to the latest release
-#   ./update.sh --version v0.90.0   # update to a specific release
+#   curl -fsSL https://github.com/netbirdio/netbird/releases/latest/download/update.sh | bash
+#
+# To target a specific release, fetch that release's updater so its migration
+# steps match the version being installed:
+#   curl -fsSL https://github.com/netbirdio/netbird/releases/download/v0.90.0/update.sh | bash -s -- --version v0.90.0
 #
 # The deployment runs entirely in containers, so an update is: rewrite the
 # image pins in .env, pull the new images, recreate the containers, and verify
@@ -280,7 +281,7 @@ adopt_compose() {
     return 0
   fi
   if ! compose_references 'netbirdio/netbird-server(:|$)'; then
-    die "docker-compose.yml has no recognizable netbird-server image line. If this is a pre-v0.65 five-container deployment, run migrate.sh first; otherwise update the image pins manually."
+    die "docker-compose.yml has no recognizable netbird-server image line. For a pre-v0.65 five-container deployment, run migrate.sh first. For an enterprise deployment, set the NETBIRD_*_TAG versions in .env instead. Otherwise update the image pins manually."
   fi
   echo "Converting docker-compose.yml image lines to the overridable format (backup: docker-compose.yml.bak)."
   render_adopted_compose < docker-compose.yml > docker-compose.yml.update-tmp
@@ -353,11 +354,14 @@ wait_server_healthy() {
 
 usage() {
   cat <<'EOF'
-NetBird self-hosted updater. Run from the installation directory.
+NetBird self-hosted updater. Run from the installation directory:
 
-Usage:
-  ./update.sh                     update to the latest release
-  ./update.sh --version vX.Y.Z    update to a specific release
+  curl -fsSL https://github.com/netbirdio/netbird/releases/latest/download/update.sh | bash
+
+Options:
+  --version vX.Y.Z    update to a specific release; fetch that release's
+                      updater (releases/download/vX.Y.Z/update.sh) so its
+                      migration steps match
 
 Environment:
   NETBIRD_NON_INTERACTIVE=true      proceed without a confirmation prompt
