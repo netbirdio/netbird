@@ -303,7 +303,7 @@ func parseSystemDNSSettings(out []byte) (SystemDNSSettings, []netip.Addr, error)
 		switch {
 		case strings.HasPrefix(line, "DomainName :"):
 			domainName := strings.TrimSpace(strings.TrimPrefix(line, "DomainName :"))
-			if domainName != "" {
+			if !isRootDomain(domainName) {
 				dnsSettings.Domains = append(dnsSettings.Domains, domainName)
 			}
 			continue
@@ -334,7 +334,9 @@ func parseSystemDNSSettings(out []byte) (SystemDNSSettings, []netip.Addr, error)
 		}
 
 		if inSearchDomainsArray {
-			dnsSettings.Domains = append(dnsSettings.Domains, value)
+			if !isRootDomain(value) {
+				dnsSettings.Domains = append(dnsSettings.Domains, value)
+			}
 			continue
 		}
 
@@ -355,6 +357,13 @@ func parseSystemDNSSettings(out []byte) (SystemDNSSettings, []netip.Addr, error)
 	}
 
 	return dnsSettings, serverAddresses, nil
+}
+
+// isRootDomain reports whether a domain from the system's DNS settings is empty or the DNS
+// root ("."). A DHCP server can hand out "." as its domain name; used as a match domain for
+// the local resolver it would catch every name and bypass NetBird's resolver.
+func isRootDomain(domain string) bool {
+	return strings.Trim(domain, ".") == ""
 }
 
 func (s *systemConfigurator) getOriginalNameservers() []netip.Addr {
