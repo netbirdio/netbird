@@ -103,7 +103,7 @@ func TestSetRunningPQMLKEMModes(t *testing.T) {
 	capable := &nmdata.Peer{Meta: nmdata.PeerSystemMeta{Capabilities: []int32{nmdata.PeerCapabilityPQMLKEM}}}
 	legacy := &nmdata.Peer{}
 	data := &networkmap.NetworkMapData{
-		Peers:           map[string]*nmdata.Peer{"capable": capable, "legacy": legacy},
+		Peers:           map[string]*nmdata.Peer{"capable": capable, "legacy": legacy, "missing": nil},
 		AccountSettings: &nmdata.AccountSettingsInfo{PQMLKEMMode: string(PQMLKEMModePermissive)},
 	}
 

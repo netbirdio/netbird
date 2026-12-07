@@ -287,6 +287,9 @@ func SetRunningPQMLKEMModes(data *networkmap.NetworkMapData) {
 		mode = PQMLKEMMode(data.AccountSettings.PQMLKEMMode)
 	}
 	for _, peer := range data.Peers {
+		if peer == nil {
+			continue
+		}
 		peer.PQMLKEMMode = int32(RunningPQMLKEMMode(peer, mode))
 	}
 }
