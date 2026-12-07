@@ -240,6 +240,40 @@ func TestTimeBasedAuthSecretsManager_CancelRefresh(t *testing.T) {
 	}
 }
 
+func TestTimeBasedAuthSecretsManager_RefreshWithoutCredentialsTTL(t *testing.T) {
+	secret := "some_secret"
+	peersManager := update_channel.NewPeersUpdateManager(nil)
+	peer := "some_peer"
+
+	rc := &config.Relay{
+		Addresses: []string{"localhost:0"},
+		Secret:    secret,
+	}
+
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+	settingsMockManager := settings.NewMockManager(ctrl)
+	groupsManager := groups.NewManagerMock()
+
+	tested, err := NewTimeBasedAuthSecretsManager(peersManager, &config.TURNConfig{
+		Secret:               secret,
+		Turns:                []*config.Host{TurnTestHost},
+		TimeBasedCredentials: true,
+	}, rc, settingsMockManager, groupsManager)
+	require.NoError(t, err)
+
+	// already canceled, so the refresh loops return right after creating their ticker
+	cancel := make(chan struct{})
+	close(cancel)
+
+	assert.NotPanics(t, func() {
+		tested.refreshTURNTokens(context.Background(), "someAccountID", peer, PeerAuthKeys{}, cancel)
+	}, "TURN refresh must use the default TTL")
+	assert.NotPanics(t, func() {
+		tested.refreshRelayTokens(context.Background(), "someAccountID", peer, PeerAuthKeys{}, cancel)
+	}, "relay refresh must use the default TTL")
+}
+
 const peerAuthTestSecret = "some_relay_secret"
 
 func newPeerAuthTestManager(t *testing.T, peerAuth config.PeerAuth) (*TimeBasedAuthSecretsManager, *update_channel.PeersUpdateManager) {

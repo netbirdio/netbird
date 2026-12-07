@@ -43,6 +43,8 @@ type TimeBasedAuthSecretsManager struct {
 	mux             sync.Mutex
 	turnCfg         *nbconfig.TURNConfig
 	relayCfg        *nbconfig.Relay
+	turnTTL         time.Duration
+	relayTTL        time.Duration
 	turnHmacToken   *auth.TimedHMAC
 	relayHmacToken  *authv2.Generator
 	updateManager   network_map.PeersUpdateManager
@@ -107,6 +109,7 @@ func NewTimeBasedAuthSecretsManager(updateManager network_map.PeersUpdateManager
 			log.Warnf("TURN credentials TTL is not set or invalid, using default value %s", defaultDuration)
 			duration = defaultDuration
 		}
+		mgr.turnTTL = duration
 		mgr.turnHmacToken = auth.NewTimedHMAC(turnCfg.Secret, duration)
 	}
 
@@ -116,6 +119,7 @@ func NewTimeBasedAuthSecretsManager(updateManager network_map.PeersUpdateManager
 			log.Warnf("Relay credentials TTL is not set or invalid, using default value %s", defaultDuration)
 			duration = defaultDuration
 		}
+		mgr.relayTTL = duration
 
 		hashedSecret := sha256.Sum256([]byte(relayCfg.Secret))
 		var err error
@@ -225,7 +229,7 @@ func (m *TimeBasedAuthSecretsManager) SetupRefresh(ctx context.Context, accountI
 }
 
 func (m *TimeBasedAuthSecretsManager) refreshTURNTokens(ctx context.Context, accountID, peerID string, keys PeerAuthKeys, cancel chan struct{}) {
-	ticker := time.NewTicker(m.turnCfg.CredentialsTTL.Duration / 4 * 3)
+	ticker := time.NewTicker(m.turnTTL / 4 * 3)
 	defer ticker.Stop()
 
 	for {
@@ -240,7 +244,7 @@ func (m *TimeBasedAuthSecretsManager) refreshTURNTokens(ctx context.Context, acc
 }
 
 func (m *TimeBasedAuthSecretsManager) refreshRelayTokens(ctx context.Context, accountID, peerID string, keys PeerAuthKeys, cancel chan struct{}) {
-	ticker := time.NewTicker(m.relayCfg.CredentialsTTL.Duration / 4 * 3)
+	ticker := time.NewTicker(m.relayTTL / 4 * 3)
 	defer ticker.Stop()
 
 	for {
