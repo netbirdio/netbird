@@ -180,7 +180,7 @@ All UI build, dev-loop, and cross-compile commands are described in the [UI clie
 
 #### gRPC
 
-Install the prerequisites from the [Go gRPC quickstart](https://grpc.io/docs/languages/go/quickstart/#prerequisites), then use the scripts listed under [Generated and synchronized files](#generated-and-synchronized-files). Protocol changes, including daemon IPC, need the design agreed in an issue before implementation; see [High-risk areas](#high-risk-areas).
+Install the `protoc` release pinned in [proto-tools.env](proto-tools.env); the scripts refuse any other version and install the matching Go plugins themselves. Then use the scripts listed under [Generated and synchronized files](#generated-and-synchronized-files). Protocol changes, including daemon IPC, need the design agreed in an issue before implementation; see [High-risk areas](#high-risk-areas).
 
 #### Docker
 
