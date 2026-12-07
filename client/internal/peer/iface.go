@@ -19,7 +19,7 @@ type WGIface interface {
 	GetStats() (map[string]configurer.WGStats, error)
 	GetProxy() wgproxy.Proxy
 	Address() wgaddr.Address
-	RemoveEndpointAddress(key string) error
+	RemoveEndpointAddress(key string, psk *wgtypes.Key) error
 	// LastActivities returns the last real-data activity time per peer (WireGuard
 	// keepalives excluded), used to gate post-quantum PSK rotation on active tunnels.
 	LastActivities() map[string]monotime.Time

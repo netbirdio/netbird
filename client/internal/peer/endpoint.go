@@ -65,12 +65,15 @@ func (e *EndpointUpdater) RemoveWgPeer() error {
 	return e.wgConfig.WgInterface.RemovePeer(e.wgConfig.RemoteKey)
 }
 
-func (e *EndpointUpdater) RemoveEndpointAddress() error {
+// RemoveEndpointAddress cancels a pending delayed update, so it cannot write the old
+// endpoint back afterwards, then clears the endpoint. See WGIface.RemoveEndpointAddress
+// for psk.
+func (e *EndpointUpdater) RemoveEndpointAddress(psk *wgtypes.Key) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	e.waitForCloseTheDelayedUpdate()
-	return e.wgConfig.WgInterface.RemoveEndpointAddress(e.wgConfig.RemoteKey)
+	return e.wgConfig.WgInterface.RemoveEndpointAddress(e.wgConfig.RemoteKey, psk)
 }
 
 func (e *EndpointUpdater) configureAsInitiator(addr *net.UDPAddr, presharedKey *wgtypes.Key) error {

@@ -217,3 +217,33 @@ func TestConn_QuantumResistant(t *testing.T) {
 		})
 	}
 }
+
+// TestConn_resetPresharedKey covers the key a peer gets when clearing its endpoint makes the
+// kernel backend recreate it. The kernel gives a recreated peer without a key the zero
+// PSK, so in strict mode the remote could complete a classical handshake until the
+// connection is configured again: strict must hand over the sentinel instead.
+func TestConn_resetPresharedKey(t *testing.T) {
+	sentinel, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
+	derivedPSK, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
+
+	newConn := func(pq PQHandshaker, strict bool) *Conn {
+		c := &Conn{Log: log.WithField("peer", "pq-reset-test")}
+		c.config.PQ = pq
+		c.config.PQStrict = strict
+		c.pqStrictSentinelKey = &sentinel
+		return c
+	}
+
+	got := newConn(fakePQ{psk: derivedPSK, ok: true}, true).resetPresharedKey()
+	require.NotNil(t, got, "strict mode must not let a recreated peer fall back to the zero PSK")
+	assert.Equal(t, sentinel, *got, "strict mode recreates the peer with the sentinel")
+
+	got = newConn(fakePQ{ok: false}, true).resetPresharedKey()
+	require.NotNil(t, got, "strict mode must not let a recreated peer fall back to the zero PSK")
+	assert.Equal(t, sentinel, *got, "strict mode recreates the peer with the sentinel")
+
+	assert.Nil(t, newConn(fakePQ{ok: false}, false).resetPresharedKey(), "non-strict mode keeps the previous behavior")
+	assert.Nil(t, newConn(nil, true).resetPresharedKey(), "without ML-KEM there is no sentinel to install")
+}

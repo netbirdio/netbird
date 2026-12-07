@@ -496,10 +496,10 @@ func (s *stubWGIface) RemovePeer(peerKey string) error { return nil }
 func (s *stubWGIface) GetStats() (map[string]configurer.WGStats, error) {
 	return map[string]configurer.WGStats{}, nil
 }
-func (s *stubWGIface) GetProxy() wgproxy.Proxy                { return nil }
-func (s *stubWGIface) Address() wgaddr.Address                { return wgaddr.Address{} }
-func (s *stubWGIface) RemoveEndpointAddress(key string) error { return nil }
-func (s *stubWGIface) IsUserspaceBind() bool                  { return false }
+func (s *stubWGIface) GetProxy() wgproxy.Proxy                          { return nil }
+func (s *stubWGIface) Address() wgaddr.Address                          { return wgaddr.Address{} }
+func (s *stubWGIface) RemoveEndpointAddress(string, *wgtypes.Key) error { return nil }
+func (s *stubWGIface) IsUserspaceBind() bool                            { return false }
 func (s *stubWGIface) LastActivities() map[string]monotime.Time {
 	return map[string]monotime.Time{}
 }

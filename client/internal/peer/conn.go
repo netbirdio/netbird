@@ -621,7 +621,7 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 	} else {
 		conn.Log.Infof("ICE disconnected, do not switch to Relay. Reset priority to: %s", conntype.None.String())
 		conn.currentConnPriority = conntype.None
-		if err := conn.config.WgConfig.WgInterface.RemoveEndpointAddress(conn.config.WgConfig.RemoteKey); err != nil {
+		if err := conn.endpointUpdater.RemoveEndpointAddress(conn.resetPresharedKey()); err != nil {
 			conn.Log.Errorf("failed to remove wg endpoint: %v", err)
 		}
 	}
@@ -749,7 +749,7 @@ func (conn *Conn) handleRelayDisconnectedLocked() {
 	if conn.currentConnPriority == conntype.Relay {
 		conn.Log.Debugf("clean up WireGuard config")
 		conn.currentConnPriority = conntype.None
-		if err := conn.config.WgConfig.WgInterface.RemoveEndpointAddress(conn.config.WgConfig.RemoteKey); err != nil {
+		if err := conn.endpointUpdater.RemoveEndpointAddress(conn.resetPresharedKey()); err != nil {
 			conn.Log.Errorf("failed to remove wg endpoint: %v", err)
 		}
 	}
@@ -1145,7 +1145,7 @@ func (conn *Conn) resetEndpoint() {
 	if conn.wgWatcher != nil {
 		conn.wgWatcher.Reset()
 	}
-	if err := conn.endpointUpdater.RemoveEndpointAddress(); err != nil {
+	if err := conn.endpointUpdater.RemoveEndpointAddress(conn.resetPresharedKey()); err != nil {
 		conn.Log.Warnf("failed to remove endpoint address before update: %v", err)
 	}
 }
@@ -1295,6 +1295,17 @@ func (conn *Conn) reapplyPQPSK(programmed *wgtypes.Key) {
 		return
 	}
 	conn.config.PQ.ReapplyPSK(conn.config.Key, programmed)
+}
+
+// resetPresharedKey is the preshared key a peer gets when clearing its endpoint makes the
+// backend recreate it. In ML-KEM strict mode that is the strict sentinel, so the
+// recreated peer accepts no classical handshake before the connection is configured
+// again. It runs under conn.mu, so it does not look up the PQ PSK in the manager.
+func (conn *Conn) resetPresharedKey() *wgtypes.Key {
+	if conn.config.PQ == nil || !conn.config.PQStrict {
+		return nil
+	}
+	return conn.pqStrictSentinelKey
 }
 
 // IdlePresharedKey is the preshared key an idle (lazy) WireGuard peer is installed with.
