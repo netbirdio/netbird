@@ -52,7 +52,8 @@ func newTestStore(t *testing.T) store.Store {
 		}
 	}
 
-	err = testStore.SaveAccount(ctx, &types.Account{
+	// SaveAccount is deprecated, but the store still has no other call that creates an account.
+	err = testStore.SaveAccount(ctx, &types.Account{ //nolint:staticcheck
 		Id:    testAccountID,
 		Peers: peers,
 		Groups: map[string]*types.Group{
