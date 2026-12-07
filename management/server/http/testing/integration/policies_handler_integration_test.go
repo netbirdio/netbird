@@ -263,6 +263,39 @@ func Test_Policies_Create(t *testing.T) {
 			},
 			expectedStatus: http.StatusUnprocessableEntity,
 		},
+		{
+			name: "Create policy with only an exit node rule",
+			requestBody: &api.PolicyCreate{
+				Name:    "exitNodePolicy",
+				Enabled: true,
+				Rules:   []api.PolicyRuleUpdate{exitNodeRuleUpdate(srcGroups)},
+			},
+			expectedStatus: http.StatusOK,
+			verifyResponse: func(t *testing.T, policy *api.Policy) {
+				t.Helper()
+				assert.Equal(t, 1, len(policy.Rules), "the exit node rule should be the policy's only rule")
+			},
+		},
+		{
+			name: "Create policy mixing an exit node rule with another rule",
+			requestBody: &api.PolicyCreate{
+				Name:    "mixedExitNodePolicy",
+				Enabled: true,
+				Rules: []api.PolicyRuleUpdate{
+					exitNodeRuleUpdate(srcGroups),
+					{
+						Name:          "allowAll",
+						Enabled:       true,
+						Action:        "accept",
+						Protocol:      "all",
+						Bidirectional: true,
+						Sources:       &srcGroups,
+						Destinations:  &dstGroups,
+					},
+				},
+			},
+			expectedStatus: http.StatusUnprocessableEntity,
+		},
 	}
 
 	for _, tc := range tt {
@@ -378,6 +411,27 @@ func Test_Policies_Update(t *testing.T) {
 			},
 		},
 		{
+			name:     "Update policy to mix an exit node rule with another rule",
+			policyId: "testPolicyId",
+			requestBody: &api.PolicyCreate{
+				Name:    "testPolicy",
+				Enabled: true,
+				Rules: []api.PolicyRuleUpdate{
+					{
+						Name:          "testRule",
+						Enabled:       true,
+						Action:        "accept",
+						Protocol:      "all",
+						Bidirectional: true,
+						Sources:       &srcGroups,
+						Destinations:  &dstGroups,
+					},
+					exitNodeRuleUpdate(srcGroups),
+				},
+			},
+			expectedStatus: http.StatusUnprocessableEntity,
+		},
+		{
 			name:     "Update non-existing policy",
 			policyId: "nonExistingPolicyId",
 			requestBody: &api.PolicyCreate{
@@ -484,5 +538,18 @@ func Test_Policies_Delete(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// exitNodeRuleUpdate is a rule giving the source groups access to an exit node. A policy
+// may hold such a rule only as its single rule.
+func exitNodeRuleUpdate(sources []string) api.PolicyRuleUpdate {
+	return api.PolicyRuleUpdate{
+		Name:                "exitNode",
+		Enabled:             true,
+		Action:              "accept",
+		Protocol:            "all",
+		Sources:             &sources,
+		DestinationResource: &api.Resource{Id: "exitNodeId", Type: api.ResourceTypeExitNode},
 	}
 }
