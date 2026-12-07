@@ -9,12 +9,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/netbirdio/netbird/shared/signal/proto"
+	"github.com/netbirdio/netbird/signal/metrics/metricstest"
 )
 
 // fakeDispatcher records every publish and subscribe instead of reaching NATS.
@@ -131,7 +133,12 @@ func TestSend_RejectsInvalidRemoteKey(t *testing.T) {
 // TestSend_LegacyHealthCheckSucceeds covers clients before v0.73.0, whose
 // IsHealthy sends RemoteKey "dummy" and marks Signal disconnected on any error.
 func TestSend_LegacyHealthCheckSucceeds(t *testing.T) {
-	s, d := newFakeDispatcherServer(t)
+	reader := sdkmetric.NewManualReader()
+	s, err := NewServer(context.Background(), sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test"))
+	require.NoError(t, err)
+	t.Cleanup(s.Stop)
+	d := &fakeDispatcher{}
+	s.dispatcher = d
 
 	resp, err := s.Send(context.Background(), &proto.EncryptedMessage{Key: testPeerKey(t), RemoteKey: legacyHealthCheckKey})
 	require.NoError(t, err, "legacy health check must succeed")
@@ -140,6 +147,10 @@ func TestSend_LegacyHealthCheckSucceeds(t *testing.T) {
 	published, subscribed := d.calls()
 	assert.Empty(t, published, "legacy health check must never be published")
 	assert.Empty(t, subscribed, "Send must never subscribe")
+
+	rm := metricstest.Collect(t, reader)
+	assert.Equal(t, map[string]int64{labelRouteRemote: 1}, metricstest.SumByAttribute(t, rm, "messages_received_total", labelRoute), "legacy health check must be counted as received")
+	assert.Equal(t, map[string]int64{labelRouteRemote: 1}, metricstest.SumByAttribute(t, rm, "send_success_total", labelRoute), "legacy health check must be counted as delivered")
 }
 
 func TestSend_ValidRemoteKeyIsPublished(t *testing.T) {
