@@ -55,6 +55,12 @@
       <string id="RosenpassPermissive_Name">Rosenpass permissive</string>
       <string id="RosenpassPermissive_Help">When enabled, the client falls back to plain WireGuard if a peer does not support Rosenpass; otherwise it refuses the connection.</string>
 
+      <string id="MLKEMEnabled_Name">Enable ML-KEM post-quantum key exchange</string>
+      <string id="MLKEMEnabled_Help">Experimental. When enabled, the client derives the WireGuard preshared key from a hybrid X25519 + ML-KEM-1024 exchange with peers that support it, and connects classically to the others unless strict mode is on. Enabling it turns Rosenpass off. Disabled turns it off, unless the NetBird Management settings require ML-KEM for the account. Overrides the device's --enable-pq-mlkem setting and the NB_ENABLE_PQ_MLKEM environment variable. Equivalent to --enable-pq-mlkem.</string>
+
+      <string id="MLKEMStrict_Name">ML-KEM strict mode</string>
+      <string id="MLKEMStrict_Help">Experimental. When enabled, the client blocks traffic to a peer until the ML-KEM key is established, so no peer is reached without post-quantum protection. Disabled lets the tunnel come up classically and upgrade once the exchange completes. Applies only while ML-KEM is enabled. Overrides the device's --pq-mlkem-strict setting and the NB_PQ_MLKEM_STRICT environment variable. Equivalent to --pq-mlkem-strict.</string>
+
       <string id="WireguardPort_Name">WireGuard port</string>
       <string id="WireguardPort_Help">UDP port used by the local WireGuard interface. Allowed range: 1-65535.</string>
       <string id="LazyConnection_Name">Lazy connections</string>

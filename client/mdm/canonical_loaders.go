@@ -28,6 +28,8 @@ var allKeys = []string{
 	KeyPreSharedKey,
 	KeyRosenpassEnabled,
 	KeyRosenpassPermissive,
+	KeyMLKEMEnabled,
+	KeyMLKEMStrict,
 	KeyWireguardPort,
 	KeyEnableLocalMetrics,
 	KeyLocalMetricsAddress,

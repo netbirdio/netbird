@@ -145,7 +145,7 @@ func TestRemoveEndpointAddressKeepsThePeerAndStopsTheKeepalive(t *testing.T) {
 	before := c.device.LookupPeer(wgbackend.NoisePublicKey(priv.PublicKey()))
 	require.NotNil(t, before, "the peer must be on the device")
 
-	require.NoError(t, c.RemoveEndpointAddress(peerKey), "remove endpoint address")
+	require.NoError(t, c.RemoveEndpointAddress(peerKey, nil), "remove endpoint address")
 
 	assert.Same(t, before, c.device.LookupPeer(wgbackend.NoisePublicKey(priv.PublicKey())),
 		"the peer object must survive the endpoint removal")

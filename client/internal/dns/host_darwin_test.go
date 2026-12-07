@@ -388,6 +388,25 @@ func TestParseSystemDNSSettings(t *testing.T) {
 			expectedIP:      netip.MustParseAddr("192.168.1.1"),
 		},
 		{
+			// a DHCP server can send "." (the DNS root) as its domain name; used as a
+			// match domain for NetBird-Local it would catch every lookup
+			name: "root_domain_skipped",
+			output: `<dictionary> {
+  DomainName : .
+  SearchDomains : <array> {
+    0 : .
+    1 : corp.example.com
+  }
+  ServerAddresses : <array> {
+    0 : 192.168.1.1
+  }
+}
+`,
+			expectedDomains: []string{"corp.example.com"},
+			expectedServers: []netip.Addr{netip.MustParseAddr("192.168.1.1")},
+			expectedIP:      netip.MustParseAddr("192.168.1.1"),
+		},
+		{
 			name: "ipv6_first_prefers_ipv4_server_ip",
 			output: `<dictionary> {
   ServerAddresses : <array> {

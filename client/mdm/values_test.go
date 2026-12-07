@@ -191,3 +191,20 @@ func TestUnusableSecretValueIsRedactedInLog(t *testing.T) {
 	assert.Contains(t, buf.String(), "MDM "+KeyPreSharedKey+" unusable value", "the drop should be logged")
 	assert.NotContains(t, buf.String(), psk, "the secret value must not reach the log")
 }
+
+// An unreadable mlkemStrict is enforced on, matching how NB_PQ_MLKEM_STRICT treats a
+// mistyped value: an administrator who asked for fail-closed mode must not end up
+// permissive.
+func TestUnreadableMLKEMStrictEnforcesOn(t *testing.T) {
+	policy := NewPolicy(map[string]any{KeyMLKEMStrict: "strictly"})
+	got, ok := policy.GetBool(KeyMLKEMStrict)
+	require.True(t, ok, "an unreadable %s must stay managed", KeyMLKEMStrict)
+	assert.True(t, got, "an unreadable %s must be enforced on", KeyMLKEMStrict)
+}
+
+// An unreadable mlkemEnabled is dropped rather than enforced on: enabling ML-KEM turns
+// Rosenpass off, so a typo would replace strict Rosenpass with permissive ML-KEM.
+func TestUnreadableMLKEMEnabledLeavesSettingToUser(t *testing.T) {
+	policy := NewPolicy(map[string]any{KeyMLKEMEnabled: "yes please"})
+	assert.False(t, policy.HasKey(KeyMLKEMEnabled), "an unreadable %s must not stay managed", KeyMLKEMEnabled)
+}

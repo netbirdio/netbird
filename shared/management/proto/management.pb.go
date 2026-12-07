@@ -84,6 +84,9 @@ const (
 	PeerCapability_PeerCapabilityIPv6Overlay PeerCapability = 2
 	// Client receives NetworkMap as components and assembles it locally.
 	PeerCapability_PeerCapabilityComponentNetworkMap PeerCapability = 3
+	// Client can run the ML-KEM post-quantum exchange and applies PeerConfig.pqMlkemMode.
+	// Advertised whether or not ML-KEM is enabled locally.
+	PeerCapability_PeerCapabilityPQMLKEM PeerCapability = 6
 )
 
 // Enum value maps for PeerCapability.
@@ -93,12 +96,14 @@ var (
 		1: "PeerCapabilitySourcePrefixes",
 		2: "PeerCapabilityIPv6Overlay",
 		3: "PeerCapabilityComponentNetworkMap",
+		6: "PeerCapabilityPQMLKEM",
 	}
 	PeerCapability_value = map[string]int32{
 		"PeerCapabilityUnknown":             0,
 		"PeerCapabilitySourcePrefixes":      1,
 		"PeerCapabilityIPv6Overlay":         2,
 		"PeerCapabilityComponentNetworkMap": 3,
+		"PeerCapabilityPQMLKEM":             6,
 	}
 )
 
@@ -404,6 +409,64 @@ func (ExposeProtocol) EnumDescriptor() ([]byte, []int) {
 	return file_management_proto_rawDescGZIP(), []int{6}
 }
 
+// PQMLKEMMode is an ML-KEM mode: the floor Management requires of a peer
+// (PeerConfig.pqMlkemMode) or a remote peer's effective mode
+// (RemotePeerConfig.pqMlkemMode). A value added later comes with its own
+// PeerCapability. Management sends it, in either field, only to a receiving peer that
+// advertises that capability, and sends older peers the closest value they know.
+type PQMLKEMMode int32
+
+const (
+	// No requirement or expectation: the local setting and the Signal exchange alone
+	// decide. Also what an older Management, which never sets the field, means.
+	PQMLKEMMode_PQMLKEMModeUnspecified PQMLKEMMode = 0
+	// Run ML-KEM with peers that support it; connect classically to those that do not.
+	PQMLKEMMode_PQMLKEMModePermissive PQMLKEMMode = 1
+	// Run ML-KEM and block traffic to a peer until the ML-KEM key is established.
+	PQMLKEMMode_PQMLKEMModeStrict PQMLKEMMode = 2
+)
+
+// Enum value maps for PQMLKEMMode.
+var (
+	PQMLKEMMode_name = map[int32]string{
+		0: "PQMLKEMModeUnspecified",
+		1: "PQMLKEMModePermissive",
+		2: "PQMLKEMModeStrict",
+	}
+	PQMLKEMMode_value = map[string]int32{
+		"PQMLKEMModeUnspecified": 0,
+		"PQMLKEMModePermissive":  1,
+		"PQMLKEMModeStrict":      2,
+	}
+)
+
+func (x PQMLKEMMode) Enum() *PQMLKEMMode {
+	p := new(PQMLKEMMode)
+	*p = x
+	return p
+}
+
+func (x PQMLKEMMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PQMLKEMMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_management_proto_enumTypes[7].Descriptor()
+}
+
+func (PQMLKEMMode) Type() protoreflect.EnumType {
+	return &file_management_proto_enumTypes[7]
+}
+
+func (x PQMLKEMMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PQMLKEMMode.Descriptor instead.
+func (PQMLKEMMode) EnumDescriptor() ([]byte, []int) {
+	return file_management_proto_rawDescGZIP(), []int{7}
+}
+
 type HostConfig_Protocol int32
 
 const (
@@ -443,11 +506,11 @@ func (x HostConfig_Protocol) String() string {
 }
 
 func (HostConfig_Protocol) Descriptor() protoreflect.EnumDescriptor {
-	return file_management_proto_enumTypes[7].Descriptor()
+	return file_management_proto_enumTypes[8].Descriptor()
 }
 
 func (HostConfig_Protocol) Type() protoreflect.EnumType {
-	return &file_management_proto_enumTypes[7]
+	return &file_management_proto_enumTypes[8]
 }
 
 func (x HostConfig_Protocol) Number() protoreflect.EnumNumber {
@@ -486,11 +549,11 @@ func (x DeviceAuthorizationFlowProvider) String() string {
 }
 
 func (DeviceAuthorizationFlowProvider) Descriptor() protoreflect.EnumDescriptor {
-	return file_management_proto_enumTypes[8].Descriptor()
+	return file_management_proto_enumTypes[9].Descriptor()
 }
 
 func (DeviceAuthorizationFlowProvider) Type() protoreflect.EnumType {
-	return &file_management_proto_enumTypes[8]
+	return &file_management_proto_enumTypes[9]
 }
 
 func (x DeviceAuthorizationFlowProvider) Number() protoreflect.EnumNumber {
@@ -1366,8 +1429,14 @@ type Flags struct {
 	// peers that have opted out.
 	RemoteJobsAllowed bool `protobuf:"varint,17,opt,name=remoteJobsAllowed,proto3" json:"remoteJobsAllowed,omitempty"`
 	ServerVNCAllowed  bool `protobuf:"varint,18,opt,name=serverVNCAllowed,proto3" json:"serverVNCAllowed,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// pqMlkemEnabled and pqMlkemStrict report the ML-KEM mode the peer is running, with
+	// the Management floor (PeerConfig.pqMlkemMode) applied: false when ML-KEM is set
+	// but could not start. pqMlkemStrict is set only together with pqMlkemEnabled. The
+	// client reports its meta again when either changes.
+	PqMlkemEnabled bool `protobuf:"varint,19,opt,name=pqMlkemEnabled,proto3" json:"pqMlkemEnabled,omitempty"`
+	PqMlkemStrict  bool `protobuf:"varint,20,opt,name=pqMlkemStrict,proto3" json:"pqMlkemStrict,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Flags) Reset() {
@@ -1522,6 +1591,20 @@ func (x *Flags) GetRemoteJobsAllowed() bool {
 func (x *Flags) GetServerVNCAllowed() bool {
 	if x != nil {
 		return x.ServerVNCAllowed
+	}
+	return false
+}
+
+func (x *Flags) GetPqMlkemEnabled() bool {
+	if x != nil {
+		return x.PqMlkemEnabled
+	}
+	return false
+}
+
+func (x *Flags) GetPqMlkemStrict() bool {
+	if x != nil {
+		return x.PqMlkemStrict
 	}
 	return false
 }
@@ -2531,7 +2614,14 @@ type PeerConfig struct {
 	// Auto-update config
 	AutoUpdate *AutoUpdateSettings `protobuf:"bytes,8,opt,name=autoUpdate,proto3" json:"autoUpdate,omitempty"`
 	// IPv6 overlay address as compact bytes: 16 bytes IP + 1 byte prefix length.
-	AddressV6     []byte `protobuf:"bytes,9,opt,name=address_v6,json=addressV6,proto3" json:"address_v6,omitempty"`
+	AddressV6 []byte `protobuf:"bytes,9,opt,name=address_v6,json=addressV6,proto3" json:"address_v6,omitempty"`
+	// pqMlkemMode is the minimum ML-KEM mode Management requires of this peer. The
+	// client runs max(local mode, pqMlkemMode), ordered off < permissive < strict, so
+	// Management can raise the mode but never lower or disable a local setting. A value
+	// the client does not know is treated as PQMLKEMModeUnspecified. Management sends a
+	// non-zero value only to peers advertising PeerCapabilityPQMLKEM, and sets it on
+	// every PeerConfig: a PeerConfig without it clears the floor.
+	PqMlkemMode   PQMLKEMMode `protobuf:"varint,12,opt,name=pqMlkemMode,proto3,enum=management.PQMLKEMMode" json:"pqMlkemMode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2627,6 +2717,13 @@ func (x *PeerConfig) GetAddressV6() []byte {
 		return x.AddressV6
 	}
 	return nil
+}
+
+func (x *PeerConfig) GetPqMlkemMode() PQMLKEMMode {
+	if x != nil {
+		return x.PqMlkemMode
+	}
+	return PQMLKEMMode_PQMLKEMModeUnspecified
 }
 
 type AutoUpdateSettings struct {
@@ -3115,7 +3212,16 @@ type RemotePeerConfig struct {
 	// connections to this remote peer. LazyStateDefault follows the account-wide
 	// flag; LazyStateLazy forces lazy; LazyStateEager forces an always-active
 	// connection. A local NB_LAZY_CONN/MDM override still wins over this.
-	LazyState     LazyState `protobuf:"varint,6,opt,name=lazyState,proto3,enum=management.LazyState" json:"lazyState,omitempty"`
+	LazyState LazyState `protobuf:"varint,6,opt,name=lazyState,proto3,enum=management.LazyState" json:"lazyState,omitempty"`
+	// pqMlkemMode is the ML-KEM mode this remote peer reports running (its Flags).
+	// Unspecified when the remote lacks PeerCapabilityPQMLKEM or does not run ML-KEM.
+	// Permissive and Strict both mean the remote runs ML-KEM, and so does a value the
+	// client does not know. A local peer running ML-KEM never concludes that such a
+	// remote does not run it: a Signal message that would mark it so counts as a failed
+	// exchange to retry, while messages that carry no ML-KEM material because of their
+	// role are handled as before. Until an ML-KEM key exists with that remote, the local
+	// peer installs no classical key for it, as in strict mode, idle peers included.
+	PqMlkemMode   PQMLKEMMode `protobuf:"varint,7,opt,name=pqMlkemMode,proto3,enum=management.PQMLKEMMode" json:"pqMlkemMode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3190,6 +3296,13 @@ func (x *RemotePeerConfig) GetLazyState() LazyState {
 		return x.LazyState
 	}
 	return LazyState_LazyStateDefault
+}
+
+func (x *RemotePeerConfig) GetPqMlkemMode() PQMLKEMMode {
+	if x != nil {
+		return x.PqMlkemMode
+	}
+	return PQMLKEMMode_PQMLKEMModeUnspecified
 }
 
 // SSHConfig represents SSH configurations of a peer.
@@ -5715,7 +5828,10 @@ type PeerCompact struct {
 	// Mirror of types.Peer.Status.LoginExpired. A flagged peer is expired
 	// regardless of last_login_unix_nano and the account's expiration settings,
 	// so the local peer's Calculate() lists it among the offline peers.
-	LoginExpired  bool `protobuf:"varint,15,opt,name=login_expired,json=loginExpired,proto3" json:"login_expired,omitempty"`
+	LoginExpired bool `protobuf:"varint,15,opt,name=login_expired,json=loginExpired,proto3" json:"login_expired,omitempty"`
+	// Mirror of the peer's reported running ML-KEM mode, the value the local peer's
+	// Calculate() emits as RemotePeerConfig.pqMlkemMode.
+	PqMlkemMode   PQMLKEMMode `protobuf:"varint,17,opt,name=pq_mlkem_mode,json=pqMlkemMode,proto3,enum=management.PQMLKEMMode" json:"pq_mlkem_mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5853,6 +5969,13 @@ func (x *PeerCompact) GetLoginExpired() bool {
 		return x.LoginExpired
 	}
 	return false
+}
+
+func (x *PeerCompact) GetPqMlkemMode() PQMLKEMMode {
+	if x != nil {
+		return x.PqMlkemMode
+	}
+	return PQMLKEMMode_PQMLKEMModeUnspecified
 }
 
 // PolicyCompact is the compact form of a policy rule. Group references use
@@ -7081,7 +7204,7 @@ const file_management_proto_rawDesc = "" +
 	"\x04File\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x14\n" +
 	"\x05exist\x18\x02 \x01(\bR\x05exist\x12*\n" +
-	"\x10processIsRunning\x18\x03 \x01(\bR\x10processIsRunning\"\xbb\x06\n" +
+	"\x10processIsRunning\x18\x03 \x01(\bR\x10processIsRunning\"\x89\a\n" +
 	"\x05Flags\x12*\n" +
 	"\x10rosenpassEnabled\x18\x01 \x01(\bR\x10rosenpassEnabled\x120\n" +
 	"\x13rosenpassPermissive\x18\x02 \x01(\bR\x13rosenpassPermissive\x12*\n" +
@@ -7103,7 +7226,9 @@ const file_management_proto_rawDesc = "" +
 	"\x0edisableSSHAuth\x18\x0f \x01(\bR\x0edisableSSHAuth\x12 \n" +
 	"\vdisableIPv6\x18\x10 \x01(\bR\vdisableIPv6\x12,\n" +
 	"\x11remoteJobsAllowed\x18\x11 \x01(\bR\x11remoteJobsAllowed\x12*\n" +
-	"\x10serverVNCAllowed\x18\x12 \x01(\bR\x10serverVNCAllowed\"\xd8\x06\n" +
+	"\x10serverVNCAllowed\x18\x12 \x01(\bR\x10serverVNCAllowed\x12&\n" +
+	"\x0epqMlkemEnabled\x18\x13 \x01(\bR\x0epqMlkemEnabled\x12$\n" +
+	"\rpqMlkemStrict\x18\x14 \x01(\bR\rpqMlkemStrict\"\xd8\x06\n" +
 	"\x0ePeerSystemMeta\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x12\n" +
 	"\x04goOS\x18\x02 \x01(\tR\x04goOS\x12\x16\n" +
@@ -7189,7 +7314,7 @@ const file_management_proto_rawDesc = "" +
 	"hostConfig\x18\x01 \x01(\v2\x16.management.HostConfigR\n" +
 	"hostConfig\x12\x12\n" +
 	"\x04user\x18\x02 \x01(\tR\x04user\x12\x1a\n" +
-	"\bpassword\x18\x03 \x01(\tR\bpassword\"\xf2\x02\n" +
+	"\bpassword\x18\x03 \x01(\tR\bpassword\"\xad\x03\n" +
 	"\n" +
 	"PeerConfig\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x10\n" +
@@ -7203,7 +7328,8 @@ const file_management_proto_rawDesc = "" +
 	"autoUpdate\x18\b \x01(\v2\x1e.management.AutoUpdateSettingsR\n" +
 	"autoUpdate\x12\x1d\n" +
 	"\n" +
-	"address_v6\x18\t \x01(\fR\taddressV6\"R\n" +
+	"address_v6\x18\t \x01(\fR\taddressV6\x129\n" +
+	"\vpqMlkemMode\x18\f \x01(\x0e2\x17.management.PQMLKEMModeR\vpqMlkemMode\"R\n" +
 	"\x12AutoUpdateSettings\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\"\n" +
 	"\falwaysUpdate\x18\x02 \x01(\bR\falwaysUpdate\"\x9b\x06\n" +
@@ -7246,7 +7372,7 @@ const file_management_proto_rawDesc = "" +
 	"\apub_key\x18\x01 \x01(\fR\x06pubKey\x12 \n" +
 	"\fuser_id_hash\x18\x02 \x01(\fR\n" +
 	"userIdHash\x12!\n" +
-	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\"\xf0\x01\n" +
+	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\"\xab\x02\n" +
 	"\x10RemotePeerConfig\x12\x1a\n" +
 	"\bwgPubKey\x18\x01 \x01(\tR\bwgPubKey\x12\x1e\n" +
 	"\n" +
@@ -7255,7 +7381,8 @@ const file_management_proto_rawDesc = "" +
 	"\tsshConfig\x18\x03 \x01(\v2\x15.management.SSHConfigR\tsshConfig\x12\x12\n" +
 	"\x04fqdn\x18\x04 \x01(\tR\x04fqdn\x12\"\n" +
 	"\fagentVersion\x18\x05 \x01(\tR\fagentVersion\x123\n" +
-	"\tlazyState\x18\x06 \x01(\x0e2\x15.management.LazyStateR\tlazyState\"~\n" +
+	"\tlazyState\x18\x06 \x01(\x0e2\x15.management.LazyStateR\tlazyState\x129\n" +
+	"\vpqMlkemMode\x18\a \x01(\x0e2\x17.management.PQMLKEMModeR\vpqMlkemMode\"~\n" +
 	"\tSSHConfig\x12\x1e\n" +
 	"\n" +
 	"sshEnabled\x18\x01 \x01(\bR\n" +
@@ -7468,7 +7595,7 @@ const file_management_proto_rawDesc = "" +
 	"\vnet_v6_cidr\x18\x03 \x01(\tR\tnetV6Cidr\x12\x10\n" +
 	"\x03dns\x18\x04 \x01(\tR\x03dns\x12\x16\n" +
 	"\x06serial\x18\x05 \x01(\x04R\x06serial\"!\n" +
-	"\x19NetworkMapComponentsDeltaJ\x04\b\x01\x10e\"\xc7\x04\n" +
+	"\x19NetworkMapComponentsDeltaJ\x04\b\x01\x10e\"\x84\x05\n" +
 	"\vPeerCompact\x12\x1c\n" +
 	"\n" +
 	"wg_pub_key\x18\x01 \x01(\fR\bwgPubKey\x12\x0e\n" +
@@ -7487,7 +7614,8 @@ const file_management_proto_rawDesc = "" +
 	"\x18supports_source_prefixes\x18\f \x01(\bR\x16supportsSourcePrefixes\x12,\n" +
 	"\x12server_ssh_allowed\x18\r \x01(\bR\x10serverSshAllowed\x12%\n" +
 	"\x0eproxy_embedded\x18\x0e \x01(\bR\rproxyEmbedded\x12#\n" +
-	"\rlogin_expired\x18\x0f \x01(\bR\floginExpired\"\xeb\x06\n" +
+	"\rlogin_expired\x18\x0f \x01(\bR\floginExpired\x12;\n" +
+	"\rpq_mlkem_mode\x18\x11 \x01(\x0e2\x17.management.PQMLKEMModeR\vpqMlkemMode\"\xeb\x06\n" +
 	"\rPolicyCompact\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
 	"\x06action\x18\x02 \x01(\x0e2\x16.management.RuleActionR\x06action\x124\n" +
@@ -7592,12 +7720,13 @@ const file_management_proto_rawDesc = "" +
 	"\x0eunknown_status\x10\x00\x12\r\n" +
 	"\tsucceeded\x10\x01\x12\n" +
 	"\n" +
-	"\x06failed\x10\x02*\x93\x01\n" +
+	"\x06failed\x10\x02*\xae\x01\n" +
 	"\x0ePeerCapability\x12\x19\n" +
 	"\x15PeerCapabilityUnknown\x10\x00\x12 \n" +
 	"\x1cPeerCapabilitySourcePrefixes\x10\x01\x12\x1d\n" +
 	"\x19PeerCapabilityIPv6Overlay\x10\x02\x12%\n" +
-	"!PeerCapabilityComponentNetworkMap\x10\x03*H\n" +
+	"!PeerCapabilityComponentNetworkMap\x10\x03\x12\x19\n" +
+	"\x15PeerCapabilityPQMLKEM\x10\x06*H\n" +
 	"\tLazyState\x12\x14\n" +
 	"\x10LazyStateDefault\x10\x00\x12\x11\n" +
 	"\rLazyStateLazy\x10\x01\x12\x12\n" +
@@ -7628,7 +7757,11 @@ const file_management_proto_rawDesc = "" +
 	"\n" +
 	"EXPOSE_UDP\x10\x03\x12\x0e\n" +
 	"\n" +
-	"EXPOSE_TLS\x10\x042\xd0\a\n" +
+	"EXPOSE_TLS\x10\x04*[\n" +
+	"\vPQMLKEMMode\x12\x1a\n" +
+	"\x16PQMLKEMModeUnspecified\x10\x00\x12\x19\n" +
+	"\x15PQMLKEMModePermissive\x10\x01\x12\x15\n" +
+	"\x11PQMLKEMModeStrict\x10\x022\xd0\a\n" +
 	"\x11ManagementService\x12E\n" +
 	"\x05Login\x12\x1c.management.EncryptedMessage\x1a\x1c.management.EncryptedMessage\"\x00\x12F\n" +
 	"\x04Sync\x12\x1c.management.EncryptedMessage\x1a\x1c.management.EncryptedMessage\"\x000\x01\x12B\n" +
@@ -7657,7 +7790,7 @@ func file_management_proto_rawDescGZIP() []byte {
 	return file_management_proto_rawDescData
 }
 
-var file_management_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_management_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
 var file_management_proto_msgTypes = make([]protoimpl.MessageInfo, 88)
 var file_management_proto_goTypes = []any{
 	(JobStatus)(0),                         // 0: management.JobStatus
@@ -7667,246 +7800,250 @@ var file_management_proto_goTypes = []any{
 	(RuleDirection)(0),                     // 4: management.RuleDirection
 	(RuleAction)(0),                        // 5: management.RuleAction
 	(ExposeProtocol)(0),                    // 6: management.ExposeProtocol
-	(HostConfig_Protocol)(0),               // 7: management.HostConfig.Protocol
-	(DeviceAuthorizationFlowProvider)(0),   // 8: management.DeviceAuthorizationFlow.provider
-	(*EncryptedMessage)(nil),               // 9: management.EncryptedMessage
-	(*JobRequest)(nil),                     // 10: management.JobRequest
-	(*JobResponse)(nil),                    // 11: management.JobResponse
-	(*BundleParameters)(nil),               // 12: management.BundleParameters
-	(*BundleResult)(nil),                   // 13: management.BundleResult
-	(*SyncRequest)(nil),                    // 14: management.SyncRequest
-	(*SyncResponse)(nil),                   // 15: management.SyncResponse
-	(*SyncMetaRequest)(nil),                // 16: management.SyncMetaRequest
-	(*LoginRequest)(nil),                   // 17: management.LoginRequest
-	(*PeerKeys)(nil),                       // 18: management.PeerKeys
-	(*Environment)(nil),                    // 19: management.Environment
-	(*File)(nil),                           // 20: management.File
-	(*Flags)(nil),                          // 21: management.Flags
-	(*PeerSystemMeta)(nil),                 // 22: management.PeerSystemMeta
-	(*LoginResponse)(nil),                  // 23: management.LoginResponse
-	(*ExtendAuthSessionRequest)(nil),       // 24: management.ExtendAuthSessionRequest
-	(*ExtendAuthSessionResponse)(nil),      // 25: management.ExtendAuthSessionResponse
-	(*ServerKeyResponse)(nil),              // 26: management.ServerKeyResponse
-	(*Empty)(nil),                          // 27: management.Empty
-	(*NetbirdConfig)(nil),                  // 28: management.NetbirdConfig
-	(*HostConfig)(nil),                     // 29: management.HostConfig
-	(*RelayConfig)(nil),                    // 30: management.RelayConfig
-	(*FlowConfig)(nil),                     // 31: management.FlowConfig
-	(*MetricsConfig)(nil),                  // 32: management.MetricsConfig
-	(*JWTConfig)(nil),                      // 33: management.JWTConfig
-	(*ProtectedHostConfig)(nil),            // 34: management.ProtectedHostConfig
-	(*PeerConfig)(nil),                     // 35: management.PeerConfig
-	(*AutoUpdateSettings)(nil),             // 36: management.AutoUpdateSettings
-	(*NetworkMap)(nil),                     // 37: management.NetworkMap
-	(*SSHAuth)(nil),                        // 38: management.SSHAuth
-	(*MachineUserIndexes)(nil),             // 39: management.MachineUserIndexes
-	(*VNCAuth)(nil),                        // 40: management.VNCAuth
-	(*SessionPubKey)(nil),                  // 41: management.SessionPubKey
-	(*RemotePeerConfig)(nil),               // 42: management.RemotePeerConfig
-	(*SSHConfig)(nil),                      // 43: management.SSHConfig
-	(*DeviceAuthorizationFlowRequest)(nil), // 44: management.DeviceAuthorizationFlowRequest
-	(*DeviceAuthorizationFlow)(nil),        // 45: management.DeviceAuthorizationFlow
-	(*PKCEAuthorizationFlowRequest)(nil),   // 46: management.PKCEAuthorizationFlowRequest
-	(*PKCEAuthorizationFlow)(nil),          // 47: management.PKCEAuthorizationFlow
-	(*ProviderConfig)(nil),                 // 48: management.ProviderConfig
-	(*Route)(nil),                          // 49: management.Route
-	(*DNSConfig)(nil),                      // 50: management.DNSConfig
-	(*CustomZone)(nil),                     // 51: management.CustomZone
-	(*SimpleRecord)(nil),                   // 52: management.SimpleRecord
-	(*NameServerGroup)(nil),                // 53: management.NameServerGroup
-	(*NameServer)(nil),                     // 54: management.NameServer
-	(*FirewallRule)(nil),                   // 55: management.FirewallRule
-	(*NetworkAddress)(nil),                 // 56: management.NetworkAddress
-	(*Checks)(nil),                         // 57: management.Checks
-	(*CertificateChallenge)(nil),           // 58: management.CertificateChallenge
-	(*CertificateProof)(nil),               // 59: management.CertificateProof
-	(*PortInfo)(nil),                       // 60: management.PortInfo
-	(*RouteFirewallRule)(nil),              // 61: management.RouteFirewallRule
-	(*ForwardingRule)(nil),                 // 62: management.ForwardingRule
-	(*ExposeServiceRequest)(nil),           // 63: management.ExposeServiceRequest
-	(*ExposeServiceResponse)(nil),          // 64: management.ExposeServiceResponse
-	(*RenewExposeRequest)(nil),             // 65: management.RenewExposeRequest
-	(*RenewExposeResponse)(nil),            // 66: management.RenewExposeResponse
-	(*StopExposeRequest)(nil),              // 67: management.StopExposeRequest
-	(*StopExposeResponse)(nil),             // 68: management.StopExposeResponse
-	(*NetworkMapEnvelope)(nil),             // 69: management.NetworkMapEnvelope
-	(*NetworkMapComponentsFull)(nil),       // 70: management.NetworkMapComponentsFull
-	(*ProxyPatch)(nil),                     // 71: management.ProxyPatch
-	(*AccountSettingsCompact)(nil),         // 72: management.AccountSettingsCompact
-	(*AccountNetwork)(nil),                 // 73: management.AccountNetwork
-	(*NetworkMapComponentsDelta)(nil),      // 74: management.NetworkMapComponentsDelta
-	(*PeerCompact)(nil),                    // 75: management.PeerCompact
-	(*PolicyCompact)(nil),                  // 76: management.PolicyCompact
-	(*ResourceCompact)(nil),                // 77: management.ResourceCompact
-	(*UserNameList)(nil),                   // 78: management.UserNameList
-	(*GroupCompact)(nil),                   // 79: management.GroupCompact
-	(*DNSSettingsCompact)(nil),             // 80: management.DNSSettingsCompact
-	(*RouteRaw)(nil),                       // 81: management.RouteRaw
-	(*NameServerGroupRaw)(nil),             // 82: management.NameServerGroupRaw
-	(*NetworkResourceRaw)(nil),             // 83: management.NetworkResourceRaw
-	(*NetworkRouterList)(nil),              // 84: management.NetworkRouterList
-	(*NetworkRouterEntry)(nil),             // 85: management.NetworkRouterEntry
-	(*PolicyIds)(nil),                      // 86: management.PolicyIds
-	(*UserIDList)(nil),                     // 87: management.UserIDList
-	(*PeerIndexSet)(nil),                   // 88: management.PeerIndexSet
-	nil,                                    // 89: management.SSHAuth.MachineUsersEntry
-	nil,                                    // 90: management.VNCAuth.MachineUsersEntry
-	(*PortInfo_Range)(nil),                 // 91: management.PortInfo.Range
-	nil,                                    // 92: management.NetworkMapComponentsFull.RoutersMapEntry
-	nil,                                    // 93: management.NetworkMapComponentsFull.ResourcePoliciesMapEntry
-	nil,                                    // 94: management.NetworkMapComponentsFull.GroupIdToUserIdsEntry
-	nil,                                    // 95: management.NetworkMapComponentsFull.PostureFailedPeersEntry
-	nil,                                    // 96: management.PolicyCompact.AuthorizedGroupsEntry
-	(*timestamppb.Timestamp)(nil),          // 97: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),            // 98: google.protobuf.Duration
+	(PQMLKEMMode)(0),                       // 7: management.PQMLKEMMode
+	(HostConfig_Protocol)(0),               // 8: management.HostConfig.Protocol
+	(DeviceAuthorizationFlowProvider)(0),   // 9: management.DeviceAuthorizationFlow.provider
+	(*EncryptedMessage)(nil),               // 10: management.EncryptedMessage
+	(*JobRequest)(nil),                     // 11: management.JobRequest
+	(*JobResponse)(nil),                    // 12: management.JobResponse
+	(*BundleParameters)(nil),               // 13: management.BundleParameters
+	(*BundleResult)(nil),                   // 14: management.BundleResult
+	(*SyncRequest)(nil),                    // 15: management.SyncRequest
+	(*SyncResponse)(nil),                   // 16: management.SyncResponse
+	(*SyncMetaRequest)(nil),                // 17: management.SyncMetaRequest
+	(*LoginRequest)(nil),                   // 18: management.LoginRequest
+	(*PeerKeys)(nil),                       // 19: management.PeerKeys
+	(*Environment)(nil),                    // 20: management.Environment
+	(*File)(nil),                           // 21: management.File
+	(*Flags)(nil),                          // 22: management.Flags
+	(*PeerSystemMeta)(nil),                 // 23: management.PeerSystemMeta
+	(*LoginResponse)(nil),                  // 24: management.LoginResponse
+	(*ExtendAuthSessionRequest)(nil),       // 25: management.ExtendAuthSessionRequest
+	(*ExtendAuthSessionResponse)(nil),      // 26: management.ExtendAuthSessionResponse
+	(*ServerKeyResponse)(nil),              // 27: management.ServerKeyResponse
+	(*Empty)(nil),                          // 28: management.Empty
+	(*NetbirdConfig)(nil),                  // 29: management.NetbirdConfig
+	(*HostConfig)(nil),                     // 30: management.HostConfig
+	(*RelayConfig)(nil),                    // 31: management.RelayConfig
+	(*FlowConfig)(nil),                     // 32: management.FlowConfig
+	(*MetricsConfig)(nil),                  // 33: management.MetricsConfig
+	(*JWTConfig)(nil),                      // 34: management.JWTConfig
+	(*ProtectedHostConfig)(nil),            // 35: management.ProtectedHostConfig
+	(*PeerConfig)(nil),                     // 36: management.PeerConfig
+	(*AutoUpdateSettings)(nil),             // 37: management.AutoUpdateSettings
+	(*NetworkMap)(nil),                     // 38: management.NetworkMap
+	(*SSHAuth)(nil),                        // 39: management.SSHAuth
+	(*MachineUserIndexes)(nil),             // 40: management.MachineUserIndexes
+	(*VNCAuth)(nil),                        // 41: management.VNCAuth
+	(*SessionPubKey)(nil),                  // 42: management.SessionPubKey
+	(*RemotePeerConfig)(nil),               // 43: management.RemotePeerConfig
+	(*SSHConfig)(nil),                      // 44: management.SSHConfig
+	(*DeviceAuthorizationFlowRequest)(nil), // 45: management.DeviceAuthorizationFlowRequest
+	(*DeviceAuthorizationFlow)(nil),        // 46: management.DeviceAuthorizationFlow
+	(*PKCEAuthorizationFlowRequest)(nil),   // 47: management.PKCEAuthorizationFlowRequest
+	(*PKCEAuthorizationFlow)(nil),          // 48: management.PKCEAuthorizationFlow
+	(*ProviderConfig)(nil),                 // 49: management.ProviderConfig
+	(*Route)(nil),                          // 50: management.Route
+	(*DNSConfig)(nil),                      // 51: management.DNSConfig
+	(*CustomZone)(nil),                     // 52: management.CustomZone
+	(*SimpleRecord)(nil),                   // 53: management.SimpleRecord
+	(*NameServerGroup)(nil),                // 54: management.NameServerGroup
+	(*NameServer)(nil),                     // 55: management.NameServer
+	(*FirewallRule)(nil),                   // 56: management.FirewallRule
+	(*NetworkAddress)(nil),                 // 57: management.NetworkAddress
+	(*Checks)(nil),                         // 58: management.Checks
+	(*CertificateChallenge)(nil),           // 59: management.CertificateChallenge
+	(*CertificateProof)(nil),               // 60: management.CertificateProof
+	(*PortInfo)(nil),                       // 61: management.PortInfo
+	(*RouteFirewallRule)(nil),              // 62: management.RouteFirewallRule
+	(*ForwardingRule)(nil),                 // 63: management.ForwardingRule
+	(*ExposeServiceRequest)(nil),           // 64: management.ExposeServiceRequest
+	(*ExposeServiceResponse)(nil),          // 65: management.ExposeServiceResponse
+	(*RenewExposeRequest)(nil),             // 66: management.RenewExposeRequest
+	(*RenewExposeResponse)(nil),            // 67: management.RenewExposeResponse
+	(*StopExposeRequest)(nil),              // 68: management.StopExposeRequest
+	(*StopExposeResponse)(nil),             // 69: management.StopExposeResponse
+	(*NetworkMapEnvelope)(nil),             // 70: management.NetworkMapEnvelope
+	(*NetworkMapComponentsFull)(nil),       // 71: management.NetworkMapComponentsFull
+	(*ProxyPatch)(nil),                     // 72: management.ProxyPatch
+	(*AccountSettingsCompact)(nil),         // 73: management.AccountSettingsCompact
+	(*AccountNetwork)(nil),                 // 74: management.AccountNetwork
+	(*NetworkMapComponentsDelta)(nil),      // 75: management.NetworkMapComponentsDelta
+	(*PeerCompact)(nil),                    // 76: management.PeerCompact
+	(*PolicyCompact)(nil),                  // 77: management.PolicyCompact
+	(*ResourceCompact)(nil),                // 78: management.ResourceCompact
+	(*UserNameList)(nil),                   // 79: management.UserNameList
+	(*GroupCompact)(nil),                   // 80: management.GroupCompact
+	(*DNSSettingsCompact)(nil),             // 81: management.DNSSettingsCompact
+	(*RouteRaw)(nil),                       // 82: management.RouteRaw
+	(*NameServerGroupRaw)(nil),             // 83: management.NameServerGroupRaw
+	(*NetworkResourceRaw)(nil),             // 84: management.NetworkResourceRaw
+	(*NetworkRouterList)(nil),              // 85: management.NetworkRouterList
+	(*NetworkRouterEntry)(nil),             // 86: management.NetworkRouterEntry
+	(*PolicyIds)(nil),                      // 87: management.PolicyIds
+	(*UserIDList)(nil),                     // 88: management.UserIDList
+	(*PeerIndexSet)(nil),                   // 89: management.PeerIndexSet
+	nil,                                    // 90: management.SSHAuth.MachineUsersEntry
+	nil,                                    // 91: management.VNCAuth.MachineUsersEntry
+	(*PortInfo_Range)(nil),                 // 92: management.PortInfo.Range
+	nil,                                    // 93: management.NetworkMapComponentsFull.RoutersMapEntry
+	nil,                                    // 94: management.NetworkMapComponentsFull.ResourcePoliciesMapEntry
+	nil,                                    // 95: management.NetworkMapComponentsFull.GroupIdToUserIdsEntry
+	nil,                                    // 96: management.NetworkMapComponentsFull.PostureFailedPeersEntry
+	nil,                                    // 97: management.PolicyCompact.AuthorizedGroupsEntry
+	(*timestamppb.Timestamp)(nil),          // 98: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),            // 99: google.protobuf.Duration
 }
 var file_management_proto_depIdxs = []int32{
-	12,  // 0: management.JobRequest.bundle:type_name -> management.BundleParameters
+	13,  // 0: management.JobRequest.bundle:type_name -> management.BundleParameters
 	0,   // 1: management.JobResponse.status:type_name -> management.JobStatus
-	13,  // 2: management.JobResponse.bundle:type_name -> management.BundleResult
-	22,  // 3: management.SyncRequest.meta:type_name -> management.PeerSystemMeta
-	28,  // 4: management.SyncResponse.netbirdConfig:type_name -> management.NetbirdConfig
-	35,  // 5: management.SyncResponse.peerConfig:type_name -> management.PeerConfig
-	42,  // 6: management.SyncResponse.remotePeers:type_name -> management.RemotePeerConfig
-	37,  // 7: management.SyncResponse.NetworkMap:type_name -> management.NetworkMap
-	57,  // 8: management.SyncResponse.Checks:type_name -> management.Checks
-	97,  // 9: management.SyncResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
-	69,  // 10: management.SyncResponse.NetworkMapEnvelope:type_name -> management.NetworkMapEnvelope
-	22,  // 11: management.SyncMetaRequest.meta:type_name -> management.PeerSystemMeta
-	22,  // 12: management.LoginRequest.meta:type_name -> management.PeerSystemMeta
-	18,  // 13: management.LoginRequest.peerKeys:type_name -> management.PeerKeys
-	56,  // 14: management.PeerSystemMeta.networkAddresses:type_name -> management.NetworkAddress
-	19,  // 15: management.PeerSystemMeta.environment:type_name -> management.Environment
-	20,  // 16: management.PeerSystemMeta.files:type_name -> management.File
-	21,  // 17: management.PeerSystemMeta.flags:type_name -> management.Flags
+	14,  // 2: management.JobResponse.bundle:type_name -> management.BundleResult
+	23,  // 3: management.SyncRequest.meta:type_name -> management.PeerSystemMeta
+	29,  // 4: management.SyncResponse.netbirdConfig:type_name -> management.NetbirdConfig
+	36,  // 5: management.SyncResponse.peerConfig:type_name -> management.PeerConfig
+	43,  // 6: management.SyncResponse.remotePeers:type_name -> management.RemotePeerConfig
+	38,  // 7: management.SyncResponse.NetworkMap:type_name -> management.NetworkMap
+	58,  // 8: management.SyncResponse.Checks:type_name -> management.Checks
+	98,  // 9: management.SyncResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
+	70,  // 10: management.SyncResponse.NetworkMapEnvelope:type_name -> management.NetworkMapEnvelope
+	23,  // 11: management.SyncMetaRequest.meta:type_name -> management.PeerSystemMeta
+	23,  // 12: management.LoginRequest.meta:type_name -> management.PeerSystemMeta
+	19,  // 13: management.LoginRequest.peerKeys:type_name -> management.PeerKeys
+	57,  // 14: management.PeerSystemMeta.networkAddresses:type_name -> management.NetworkAddress
+	20,  // 15: management.PeerSystemMeta.environment:type_name -> management.Environment
+	21,  // 16: management.PeerSystemMeta.files:type_name -> management.File
+	22,  // 17: management.PeerSystemMeta.flags:type_name -> management.Flags
 	1,   // 18: management.PeerSystemMeta.capabilities:type_name -> management.PeerCapability
-	59,  // 19: management.PeerSystemMeta.certificateProofs:type_name -> management.CertificateProof
-	28,  // 20: management.LoginResponse.netbirdConfig:type_name -> management.NetbirdConfig
-	35,  // 21: management.LoginResponse.peerConfig:type_name -> management.PeerConfig
-	57,  // 22: management.LoginResponse.Checks:type_name -> management.Checks
-	97,  // 23: management.LoginResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
-	22,  // 24: management.ExtendAuthSessionRequest.meta:type_name -> management.PeerSystemMeta
-	97,  // 25: management.ExtendAuthSessionResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
-	97,  // 26: management.ServerKeyResponse.expiresAt:type_name -> google.protobuf.Timestamp
-	29,  // 27: management.NetbirdConfig.stuns:type_name -> management.HostConfig
-	34,  // 28: management.NetbirdConfig.turns:type_name -> management.ProtectedHostConfig
-	29,  // 29: management.NetbirdConfig.signal:type_name -> management.HostConfig
-	30,  // 30: management.NetbirdConfig.relay:type_name -> management.RelayConfig
-	31,  // 31: management.NetbirdConfig.flow:type_name -> management.FlowConfig
-	32,  // 32: management.NetbirdConfig.metrics:type_name -> management.MetricsConfig
-	7,   // 33: management.HostConfig.protocol:type_name -> management.HostConfig.Protocol
-	98,  // 34: management.FlowConfig.interval:type_name -> google.protobuf.Duration
-	29,  // 35: management.ProtectedHostConfig.hostConfig:type_name -> management.HostConfig
-	43,  // 36: management.PeerConfig.sshConfig:type_name -> management.SSHConfig
-	36,  // 37: management.PeerConfig.autoUpdate:type_name -> management.AutoUpdateSettings
-	35,  // 38: management.NetworkMap.peerConfig:type_name -> management.PeerConfig
-	42,  // 39: management.NetworkMap.remotePeers:type_name -> management.RemotePeerConfig
-	49,  // 40: management.NetworkMap.Routes:type_name -> management.Route
-	50,  // 41: management.NetworkMap.DNSConfig:type_name -> management.DNSConfig
-	42,  // 42: management.NetworkMap.offlinePeers:type_name -> management.RemotePeerConfig
-	55,  // 43: management.NetworkMap.FirewallRules:type_name -> management.FirewallRule
-	61,  // 44: management.NetworkMap.routesFirewallRules:type_name -> management.RouteFirewallRule
-	62,  // 45: management.NetworkMap.forwardingRules:type_name -> management.ForwardingRule
-	38,  // 46: management.NetworkMap.sshAuth:type_name -> management.SSHAuth
-	40,  // 47: management.NetworkMap.vncAuth:type_name -> management.VNCAuth
-	89,  // 48: management.SSHAuth.machine_users:type_name -> management.SSHAuth.MachineUsersEntry
-	90,  // 49: management.VNCAuth.machine_users:type_name -> management.VNCAuth.MachineUsersEntry
-	41,  // 50: management.VNCAuth.session_pub_keys:type_name -> management.SessionPubKey
-	43,  // 51: management.RemotePeerConfig.sshConfig:type_name -> management.SSHConfig
-	2,   // 52: management.RemotePeerConfig.lazyState:type_name -> management.LazyState
-	33,  // 53: management.SSHConfig.jwtConfig:type_name -> management.JWTConfig
-	8,   // 54: management.DeviceAuthorizationFlow.Provider:type_name -> management.DeviceAuthorizationFlow.provider
-	48,  // 55: management.DeviceAuthorizationFlow.ProviderConfig:type_name -> management.ProviderConfig
-	48,  // 56: management.PKCEAuthorizationFlow.ProviderConfig:type_name -> management.ProviderConfig
-	53,  // 57: management.DNSConfig.NameServerGroups:type_name -> management.NameServerGroup
-	51,  // 58: management.DNSConfig.CustomZones:type_name -> management.CustomZone
-	52,  // 59: management.CustomZone.Records:type_name -> management.SimpleRecord
-	54,  // 60: management.NameServerGroup.NameServers:type_name -> management.NameServer
-	4,   // 61: management.FirewallRule.Direction:type_name -> management.RuleDirection
-	5,   // 62: management.FirewallRule.Action:type_name -> management.RuleAction
-	3,   // 63: management.FirewallRule.Protocol:type_name -> management.RuleProtocol
-	60,  // 64: management.FirewallRule.PortInfo:type_name -> management.PortInfo
-	58,  // 65: management.Checks.certificateChallenge:type_name -> management.CertificateChallenge
-	91,  // 66: management.PortInfo.range:type_name -> management.PortInfo.Range
-	5,   // 67: management.RouteFirewallRule.action:type_name -> management.RuleAction
-	3,   // 68: management.RouteFirewallRule.protocol:type_name -> management.RuleProtocol
-	60,  // 69: management.RouteFirewallRule.portInfo:type_name -> management.PortInfo
-	3,   // 70: management.ForwardingRule.protocol:type_name -> management.RuleProtocol
-	60,  // 71: management.ForwardingRule.destinationPort:type_name -> management.PortInfo
-	60,  // 72: management.ForwardingRule.translatedPort:type_name -> management.PortInfo
-	6,   // 73: management.ExposeServiceRequest.protocol:type_name -> management.ExposeProtocol
-	70,  // 74: management.NetworkMapEnvelope.full:type_name -> management.NetworkMapComponentsFull
-	74,  // 75: management.NetworkMapEnvelope.delta:type_name -> management.NetworkMapComponentsDelta
-	35,  // 76: management.NetworkMapComponentsFull.peer_config:type_name -> management.PeerConfig
-	73,  // 77: management.NetworkMapComponentsFull.network:type_name -> management.AccountNetwork
-	72,  // 78: management.NetworkMapComponentsFull.account_settings:type_name -> management.AccountSettingsCompact
-	80,  // 79: management.NetworkMapComponentsFull.dns_settings:type_name -> management.DNSSettingsCompact
-	75,  // 80: management.NetworkMapComponentsFull.peers:type_name -> management.PeerCompact
-	76,  // 81: management.NetworkMapComponentsFull.policies:type_name -> management.PolicyCompact
-	79,  // 82: management.NetworkMapComponentsFull.groups:type_name -> management.GroupCompact
-	81,  // 83: management.NetworkMapComponentsFull.routes:type_name -> management.RouteRaw
-	82,  // 84: management.NetworkMapComponentsFull.nameserver_groups:type_name -> management.NameServerGroupRaw
-	52,  // 85: management.NetworkMapComponentsFull.all_dns_records:type_name -> management.SimpleRecord
-	51,  // 86: management.NetworkMapComponentsFull.account_zones:type_name -> management.CustomZone
-	83,  // 87: management.NetworkMapComponentsFull.network_resources:type_name -> management.NetworkResourceRaw
-	92,  // 88: management.NetworkMapComponentsFull.routers_map:type_name -> management.NetworkMapComponentsFull.RoutersMapEntry
-	93,  // 89: management.NetworkMapComponentsFull.resource_policies_map:type_name -> management.NetworkMapComponentsFull.ResourcePoliciesMapEntry
-	94,  // 90: management.NetworkMapComponentsFull.group_id_to_user_ids:type_name -> management.NetworkMapComponentsFull.GroupIdToUserIdsEntry
-	95,  // 91: management.NetworkMapComponentsFull.posture_failed_peers:type_name -> management.NetworkMapComponentsFull.PostureFailedPeersEntry
-	71,  // 92: management.NetworkMapComponentsFull.proxy_patch:type_name -> management.ProxyPatch
-	42,  // 93: management.ProxyPatch.peers:type_name -> management.RemotePeerConfig
-	42,  // 94: management.ProxyPatch.offline_peers:type_name -> management.RemotePeerConfig
-	55,  // 95: management.ProxyPatch.firewall_rules:type_name -> management.FirewallRule
-	49,  // 96: management.ProxyPatch.routes:type_name -> management.Route
-	61,  // 97: management.ProxyPatch.route_firewall_rules:type_name -> management.RouteFirewallRule
-	62,  // 98: management.ProxyPatch.forwarding_rules:type_name -> management.ForwardingRule
-	5,   // 99: management.PolicyCompact.action:type_name -> management.RuleAction
-	3,   // 100: management.PolicyCompact.protocol:type_name -> management.RuleProtocol
-	91,  // 101: management.PolicyCompact.port_ranges:type_name -> management.PortInfo.Range
-	96,  // 102: management.PolicyCompact.authorized_groups:type_name -> management.PolicyCompact.AuthorizedGroupsEntry
-	77,  // 103: management.PolicyCompact.source_resource:type_name -> management.ResourceCompact
-	77,  // 104: management.PolicyCompact.destination_resource:type_name -> management.ResourceCompact
-	77,  // 105: management.GroupCompact.resources:type_name -> management.ResourceCompact
-	54,  // 106: management.NameServerGroupRaw.nameservers:type_name -> management.NameServer
-	85,  // 107: management.NetworkRouterList.entries:type_name -> management.NetworkRouterEntry
-	39,  // 108: management.SSHAuth.MachineUsersEntry.value:type_name -> management.MachineUserIndexes
-	39,  // 109: management.VNCAuth.MachineUsersEntry.value:type_name -> management.MachineUserIndexes
-	84,  // 110: management.NetworkMapComponentsFull.RoutersMapEntry.value:type_name -> management.NetworkRouterList
-	86,  // 111: management.NetworkMapComponentsFull.ResourcePoliciesMapEntry.value:type_name -> management.PolicyIds
-	87,  // 112: management.NetworkMapComponentsFull.GroupIdToUserIdsEntry.value:type_name -> management.UserIDList
-	88,  // 113: management.NetworkMapComponentsFull.PostureFailedPeersEntry.value:type_name -> management.PeerIndexSet
-	78,  // 114: management.PolicyCompact.AuthorizedGroupsEntry.value:type_name -> management.UserNameList
-	9,   // 115: management.ManagementService.Login:input_type -> management.EncryptedMessage
-	9,   // 116: management.ManagementService.Sync:input_type -> management.EncryptedMessage
-	27,  // 117: management.ManagementService.GetServerKey:input_type -> management.Empty
-	27,  // 118: management.ManagementService.isHealthy:input_type -> management.Empty
-	9,   // 119: management.ManagementService.GetDeviceAuthorizationFlow:input_type -> management.EncryptedMessage
-	9,   // 120: management.ManagementService.GetPKCEAuthorizationFlow:input_type -> management.EncryptedMessage
-	9,   // 121: management.ManagementService.SyncMeta:input_type -> management.EncryptedMessage
-	9,   // 122: management.ManagementService.Logout:input_type -> management.EncryptedMessage
-	9,   // 123: management.ManagementService.Job:input_type -> management.EncryptedMessage
-	9,   // 124: management.ManagementService.ExtendAuthSession:input_type -> management.EncryptedMessage
-	9,   // 125: management.ManagementService.CreateExpose:input_type -> management.EncryptedMessage
-	9,   // 126: management.ManagementService.RenewExpose:input_type -> management.EncryptedMessage
-	9,   // 127: management.ManagementService.StopExpose:input_type -> management.EncryptedMessage
-	9,   // 128: management.ManagementService.Login:output_type -> management.EncryptedMessage
-	9,   // 129: management.ManagementService.Sync:output_type -> management.EncryptedMessage
-	26,  // 130: management.ManagementService.GetServerKey:output_type -> management.ServerKeyResponse
-	27,  // 131: management.ManagementService.isHealthy:output_type -> management.Empty
-	9,   // 132: management.ManagementService.GetDeviceAuthorizationFlow:output_type -> management.EncryptedMessage
-	9,   // 133: management.ManagementService.GetPKCEAuthorizationFlow:output_type -> management.EncryptedMessage
-	27,  // 134: management.ManagementService.SyncMeta:output_type -> management.Empty
-	27,  // 135: management.ManagementService.Logout:output_type -> management.Empty
-	9,   // 136: management.ManagementService.Job:output_type -> management.EncryptedMessage
-	9,   // 137: management.ManagementService.ExtendAuthSession:output_type -> management.EncryptedMessage
-	9,   // 138: management.ManagementService.CreateExpose:output_type -> management.EncryptedMessage
-	9,   // 139: management.ManagementService.RenewExpose:output_type -> management.EncryptedMessage
-	9,   // 140: management.ManagementService.StopExpose:output_type -> management.EncryptedMessage
-	128, // [128:141] is the sub-list for method output_type
-	115, // [115:128] is the sub-list for method input_type
-	115, // [115:115] is the sub-list for extension type_name
-	115, // [115:115] is the sub-list for extension extendee
-	0,   // [0:115] is the sub-list for field type_name
+	60,  // 19: management.PeerSystemMeta.certificateProofs:type_name -> management.CertificateProof
+	29,  // 20: management.LoginResponse.netbirdConfig:type_name -> management.NetbirdConfig
+	36,  // 21: management.LoginResponse.peerConfig:type_name -> management.PeerConfig
+	58,  // 22: management.LoginResponse.Checks:type_name -> management.Checks
+	98,  // 23: management.LoginResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
+	23,  // 24: management.ExtendAuthSessionRequest.meta:type_name -> management.PeerSystemMeta
+	98,  // 25: management.ExtendAuthSessionResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
+	98,  // 26: management.ServerKeyResponse.expiresAt:type_name -> google.protobuf.Timestamp
+	30,  // 27: management.NetbirdConfig.stuns:type_name -> management.HostConfig
+	35,  // 28: management.NetbirdConfig.turns:type_name -> management.ProtectedHostConfig
+	30,  // 29: management.NetbirdConfig.signal:type_name -> management.HostConfig
+	31,  // 30: management.NetbirdConfig.relay:type_name -> management.RelayConfig
+	32,  // 31: management.NetbirdConfig.flow:type_name -> management.FlowConfig
+	33,  // 32: management.NetbirdConfig.metrics:type_name -> management.MetricsConfig
+	8,   // 33: management.HostConfig.protocol:type_name -> management.HostConfig.Protocol
+	99,  // 34: management.FlowConfig.interval:type_name -> google.protobuf.Duration
+	30,  // 35: management.ProtectedHostConfig.hostConfig:type_name -> management.HostConfig
+	44,  // 36: management.PeerConfig.sshConfig:type_name -> management.SSHConfig
+	37,  // 37: management.PeerConfig.autoUpdate:type_name -> management.AutoUpdateSettings
+	7,   // 38: management.PeerConfig.pqMlkemMode:type_name -> management.PQMLKEMMode
+	36,  // 39: management.NetworkMap.peerConfig:type_name -> management.PeerConfig
+	43,  // 40: management.NetworkMap.remotePeers:type_name -> management.RemotePeerConfig
+	50,  // 41: management.NetworkMap.Routes:type_name -> management.Route
+	51,  // 42: management.NetworkMap.DNSConfig:type_name -> management.DNSConfig
+	43,  // 43: management.NetworkMap.offlinePeers:type_name -> management.RemotePeerConfig
+	56,  // 44: management.NetworkMap.FirewallRules:type_name -> management.FirewallRule
+	62,  // 45: management.NetworkMap.routesFirewallRules:type_name -> management.RouteFirewallRule
+	63,  // 46: management.NetworkMap.forwardingRules:type_name -> management.ForwardingRule
+	39,  // 47: management.NetworkMap.sshAuth:type_name -> management.SSHAuth
+	41,  // 48: management.NetworkMap.vncAuth:type_name -> management.VNCAuth
+	90,  // 49: management.SSHAuth.machine_users:type_name -> management.SSHAuth.MachineUsersEntry
+	91,  // 50: management.VNCAuth.machine_users:type_name -> management.VNCAuth.MachineUsersEntry
+	42,  // 51: management.VNCAuth.session_pub_keys:type_name -> management.SessionPubKey
+	44,  // 52: management.RemotePeerConfig.sshConfig:type_name -> management.SSHConfig
+	2,   // 53: management.RemotePeerConfig.lazyState:type_name -> management.LazyState
+	7,   // 54: management.RemotePeerConfig.pqMlkemMode:type_name -> management.PQMLKEMMode
+	34,  // 55: management.SSHConfig.jwtConfig:type_name -> management.JWTConfig
+	9,   // 56: management.DeviceAuthorizationFlow.Provider:type_name -> management.DeviceAuthorizationFlow.provider
+	49,  // 57: management.DeviceAuthorizationFlow.ProviderConfig:type_name -> management.ProviderConfig
+	49,  // 58: management.PKCEAuthorizationFlow.ProviderConfig:type_name -> management.ProviderConfig
+	54,  // 59: management.DNSConfig.NameServerGroups:type_name -> management.NameServerGroup
+	52,  // 60: management.DNSConfig.CustomZones:type_name -> management.CustomZone
+	53,  // 61: management.CustomZone.Records:type_name -> management.SimpleRecord
+	55,  // 62: management.NameServerGroup.NameServers:type_name -> management.NameServer
+	4,   // 63: management.FirewallRule.Direction:type_name -> management.RuleDirection
+	5,   // 64: management.FirewallRule.Action:type_name -> management.RuleAction
+	3,   // 65: management.FirewallRule.Protocol:type_name -> management.RuleProtocol
+	61,  // 66: management.FirewallRule.PortInfo:type_name -> management.PortInfo
+	59,  // 67: management.Checks.certificateChallenge:type_name -> management.CertificateChallenge
+	92,  // 68: management.PortInfo.range:type_name -> management.PortInfo.Range
+	5,   // 69: management.RouteFirewallRule.action:type_name -> management.RuleAction
+	3,   // 70: management.RouteFirewallRule.protocol:type_name -> management.RuleProtocol
+	61,  // 71: management.RouteFirewallRule.portInfo:type_name -> management.PortInfo
+	3,   // 72: management.ForwardingRule.protocol:type_name -> management.RuleProtocol
+	61,  // 73: management.ForwardingRule.destinationPort:type_name -> management.PortInfo
+	61,  // 74: management.ForwardingRule.translatedPort:type_name -> management.PortInfo
+	6,   // 75: management.ExposeServiceRequest.protocol:type_name -> management.ExposeProtocol
+	71,  // 76: management.NetworkMapEnvelope.full:type_name -> management.NetworkMapComponentsFull
+	75,  // 77: management.NetworkMapEnvelope.delta:type_name -> management.NetworkMapComponentsDelta
+	36,  // 78: management.NetworkMapComponentsFull.peer_config:type_name -> management.PeerConfig
+	74,  // 79: management.NetworkMapComponentsFull.network:type_name -> management.AccountNetwork
+	73,  // 80: management.NetworkMapComponentsFull.account_settings:type_name -> management.AccountSettingsCompact
+	81,  // 81: management.NetworkMapComponentsFull.dns_settings:type_name -> management.DNSSettingsCompact
+	76,  // 82: management.NetworkMapComponentsFull.peers:type_name -> management.PeerCompact
+	77,  // 83: management.NetworkMapComponentsFull.policies:type_name -> management.PolicyCompact
+	80,  // 84: management.NetworkMapComponentsFull.groups:type_name -> management.GroupCompact
+	82,  // 85: management.NetworkMapComponentsFull.routes:type_name -> management.RouteRaw
+	83,  // 86: management.NetworkMapComponentsFull.nameserver_groups:type_name -> management.NameServerGroupRaw
+	53,  // 87: management.NetworkMapComponentsFull.all_dns_records:type_name -> management.SimpleRecord
+	52,  // 88: management.NetworkMapComponentsFull.account_zones:type_name -> management.CustomZone
+	84,  // 89: management.NetworkMapComponentsFull.network_resources:type_name -> management.NetworkResourceRaw
+	93,  // 90: management.NetworkMapComponentsFull.routers_map:type_name -> management.NetworkMapComponentsFull.RoutersMapEntry
+	94,  // 91: management.NetworkMapComponentsFull.resource_policies_map:type_name -> management.NetworkMapComponentsFull.ResourcePoliciesMapEntry
+	95,  // 92: management.NetworkMapComponentsFull.group_id_to_user_ids:type_name -> management.NetworkMapComponentsFull.GroupIdToUserIdsEntry
+	96,  // 93: management.NetworkMapComponentsFull.posture_failed_peers:type_name -> management.NetworkMapComponentsFull.PostureFailedPeersEntry
+	72,  // 94: management.NetworkMapComponentsFull.proxy_patch:type_name -> management.ProxyPatch
+	43,  // 95: management.ProxyPatch.peers:type_name -> management.RemotePeerConfig
+	43,  // 96: management.ProxyPatch.offline_peers:type_name -> management.RemotePeerConfig
+	56,  // 97: management.ProxyPatch.firewall_rules:type_name -> management.FirewallRule
+	50,  // 98: management.ProxyPatch.routes:type_name -> management.Route
+	62,  // 99: management.ProxyPatch.route_firewall_rules:type_name -> management.RouteFirewallRule
+	63,  // 100: management.ProxyPatch.forwarding_rules:type_name -> management.ForwardingRule
+	7,   // 101: management.PeerCompact.pq_mlkem_mode:type_name -> management.PQMLKEMMode
+	5,   // 102: management.PolicyCompact.action:type_name -> management.RuleAction
+	3,   // 103: management.PolicyCompact.protocol:type_name -> management.RuleProtocol
+	92,  // 104: management.PolicyCompact.port_ranges:type_name -> management.PortInfo.Range
+	97,  // 105: management.PolicyCompact.authorized_groups:type_name -> management.PolicyCompact.AuthorizedGroupsEntry
+	78,  // 106: management.PolicyCompact.source_resource:type_name -> management.ResourceCompact
+	78,  // 107: management.PolicyCompact.destination_resource:type_name -> management.ResourceCompact
+	78,  // 108: management.GroupCompact.resources:type_name -> management.ResourceCompact
+	55,  // 109: management.NameServerGroupRaw.nameservers:type_name -> management.NameServer
+	86,  // 110: management.NetworkRouterList.entries:type_name -> management.NetworkRouterEntry
+	40,  // 111: management.SSHAuth.MachineUsersEntry.value:type_name -> management.MachineUserIndexes
+	40,  // 112: management.VNCAuth.MachineUsersEntry.value:type_name -> management.MachineUserIndexes
+	85,  // 113: management.NetworkMapComponentsFull.RoutersMapEntry.value:type_name -> management.NetworkRouterList
+	87,  // 114: management.NetworkMapComponentsFull.ResourcePoliciesMapEntry.value:type_name -> management.PolicyIds
+	88,  // 115: management.NetworkMapComponentsFull.GroupIdToUserIdsEntry.value:type_name -> management.UserIDList
+	89,  // 116: management.NetworkMapComponentsFull.PostureFailedPeersEntry.value:type_name -> management.PeerIndexSet
+	79,  // 117: management.PolicyCompact.AuthorizedGroupsEntry.value:type_name -> management.UserNameList
+	10,  // 118: management.ManagementService.Login:input_type -> management.EncryptedMessage
+	10,  // 119: management.ManagementService.Sync:input_type -> management.EncryptedMessage
+	28,  // 120: management.ManagementService.GetServerKey:input_type -> management.Empty
+	28,  // 121: management.ManagementService.isHealthy:input_type -> management.Empty
+	10,  // 122: management.ManagementService.GetDeviceAuthorizationFlow:input_type -> management.EncryptedMessage
+	10,  // 123: management.ManagementService.GetPKCEAuthorizationFlow:input_type -> management.EncryptedMessage
+	10,  // 124: management.ManagementService.SyncMeta:input_type -> management.EncryptedMessage
+	10,  // 125: management.ManagementService.Logout:input_type -> management.EncryptedMessage
+	10,  // 126: management.ManagementService.Job:input_type -> management.EncryptedMessage
+	10,  // 127: management.ManagementService.ExtendAuthSession:input_type -> management.EncryptedMessage
+	10,  // 128: management.ManagementService.CreateExpose:input_type -> management.EncryptedMessage
+	10,  // 129: management.ManagementService.RenewExpose:input_type -> management.EncryptedMessage
+	10,  // 130: management.ManagementService.StopExpose:input_type -> management.EncryptedMessage
+	10,  // 131: management.ManagementService.Login:output_type -> management.EncryptedMessage
+	10,  // 132: management.ManagementService.Sync:output_type -> management.EncryptedMessage
+	27,  // 133: management.ManagementService.GetServerKey:output_type -> management.ServerKeyResponse
+	28,  // 134: management.ManagementService.isHealthy:output_type -> management.Empty
+	10,  // 135: management.ManagementService.GetDeviceAuthorizationFlow:output_type -> management.EncryptedMessage
+	10,  // 136: management.ManagementService.GetPKCEAuthorizationFlow:output_type -> management.EncryptedMessage
+	28,  // 137: management.ManagementService.SyncMeta:output_type -> management.Empty
+	28,  // 138: management.ManagementService.Logout:output_type -> management.Empty
+	10,  // 139: management.ManagementService.Job:output_type -> management.EncryptedMessage
+	10,  // 140: management.ManagementService.ExtendAuthSession:output_type -> management.EncryptedMessage
+	10,  // 141: management.ManagementService.CreateExpose:output_type -> management.EncryptedMessage
+	10,  // 142: management.ManagementService.RenewExpose:output_type -> management.EncryptedMessage
+	10,  // 143: management.ManagementService.StopExpose:output_type -> management.EncryptedMessage
+	131, // [131:144] is the sub-list for method output_type
+	118, // [118:131] is the sub-list for method input_type
+	118, // [118:118] is the sub-list for extension type_name
+	118, // [118:118] is the sub-list for extension extendee
+	0,   // [0:118] is the sub-list for field type_name
 }
 
 func init() { file_management_proto_init() }
@@ -7933,7 +8070,7 @@ func file_management_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_management_proto_rawDesc), len(file_management_proto_rawDesc)),
-			NumEnums:      9,
+			NumEnums:      10,
 			NumMessages:   88,
 			NumExtensions: 0,
 			NumServices:   1,

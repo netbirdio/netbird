@@ -231,6 +231,21 @@ type Body struct {
 	// fallback dial target when DNS resolution of relayServerAddress fails.
 	// SNI/TLS verification still uses relayServerAddress.
 	RelayServerIP []byte `protobuf:"bytes,11,opt,name=relayServerIP,proto3,oneof" json:"relayServerIP,omitempty"`
+	// mlkemPayload carries a post-quantum X25519 + ML-KEM-1024 handshake message that
+	// seeds the WireGuard PSK, riding this Body's OFFER/ANSWER: on an OFFER it is
+	// the KEM offer, on an ANSWER the KEM answer. It is opaque to signal — the
+	// pqkem library frames and parses it. Absent when the sender does not run the
+	// ML-KEM PQ exchange; unknown to older clients, which ignore it.
+	MlkemPayload []byte `protobuf:"bytes,12,opt,name=mlkemPayload,proto3,oneof" json:"mlkemPayload,omitempty"`
+	// mlkemPort is the UDP port of the sender's ML-KEM PQ service, bound on its
+	// WireGuard overlay IP. Peers send subsequent rekey messages there over the
+	// data path. Zero/absent when the ML-KEM PQ exchange is not running.
+	MlkemPort *uint32 `protobuf:"varint,13,opt,name=mlkemPort,proto3,oneof" json:"mlkemPort,omitempty"`
+	// senderKey is the sender's WireGuard public key, inside the encrypted body. The
+	// body is sealed with a key both peers share, so without it a message could be
+	// reflected back to its own sender. Receivers drop a body whose senderKey is not
+	// the peer they decrypted it from. Absent from older clients.
+	SenderKey     []byte `protobuf:"bytes,14,opt,name=senderKey,proto3,oneof" json:"senderKey,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -331,6 +346,27 @@ func (x *Body) GetSessionId() []byte {
 func (x *Body) GetRelayServerIP() []byte {
 	if x != nil {
 		return x.RelayServerIP
+	}
+	return nil
+}
+
+func (x *Body) GetMlkemPayload() []byte {
+	if x != nil {
+		return x.MlkemPayload
+	}
+	return nil
+}
+
+func (x *Body) GetMlkemPort() uint32 {
+	if x != nil && x.MlkemPort != nil {
+		return *x.MlkemPort
+	}
+	return 0
+}
+
+func (x *Body) GetSenderKey() []byte {
+	if x != nil {
+		return x.SenderKey
 	}
 	return nil
 }
@@ -445,7 +481,7 @@ const file_signalexchange_proto_rawDesc = "" +
 	"\aMessage\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\tR\x03key\x12\x1c\n" +
 	"\tremoteKey\x18\x03 \x01(\tR\tremoteKey\x12(\n" +
-	"\x04body\x18\x04 \x01(\v2\x14.signalexchange.BodyR\x04body\"\xd2\x04\n" +
+	"\x04body\x18\x04 \x01(\v2\x14.signalexchange.BodyR\x04body\"\xee\x05\n" +
 	"\x04Body\x12-\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x19.signalexchange.Body.TypeR\x04type\x12\x18\n" +
 	"\apayload\x18\x02 \x01(\tR\apayload\x12\"\n" +
@@ -457,7 +493,10 @@ const file_signalexchange_proto_rawDesc = "" +
 	"\x12relayServerAddress\x18\b \x01(\tH\x00R\x12relayServerAddress\x88\x01\x01\x12!\n" +
 	"\tsessionId\x18\n" +
 	" \x01(\fH\x01R\tsessionId\x88\x01\x01\x12)\n" +
-	"\rrelayServerIP\x18\v \x01(\fH\x02R\rrelayServerIP\x88\x01\x01\"R\n" +
+	"\rrelayServerIP\x18\v \x01(\fH\x02R\rrelayServerIP\x88\x01\x01\x12'\n" +
+	"\fmlkemPayload\x18\f \x01(\fH\x03R\fmlkemPayload\x88\x01\x01\x12!\n" +
+	"\tmlkemPort\x18\r \x01(\rH\x04R\tmlkemPort\x88\x01\x01\x12!\n" +
+	"\tsenderKey\x18\x0e \x01(\fH\x05R\tsenderKey\x88\x01\x01\"R\n" +
 	"\x04Type\x12\t\n" +
 	"\x05OFFER\x10\x00\x12\n" +
 	"\n" +
@@ -469,7 +508,12 @@ const file_signalexchange_proto_rawDesc = "" +
 	"\x13_relayServerAddressB\f\n" +
 	"\n" +
 	"_sessionIdB\x10\n" +
-	"\x0e_relayServerIPJ\x04\b\t\x10\n" +
+	"\x0e_relayServerIPB\x0f\n" +
+	"\r_mlkemPayloadB\f\n" +
+	"\n" +
+	"_mlkemPortB\f\n" +
+	"\n" +
+	"_senderKeyJ\x04\b\t\x10\n" +
 	"\".\n" +
 	"\x04Mode\x12\x1b\n" +
 	"\x06direct\x18\x01 \x01(\bH\x00R\x06direct\x88\x01\x01B\t\n" +

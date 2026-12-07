@@ -117,6 +117,7 @@ func (a *Account) toNetworkMapData(
 	nmd.Services = TwinServices(a.Services)
 	nmd.Domains = twinProxyDomains(a.Domains)
 
+	SetRunningPQMLKEMModes(nmd)
 	return nmd
 }
 
@@ -206,6 +207,8 @@ func twinPeer(p *nbpeer.Peer) *nmdata.Peer {
 			Flags: nmdata.Flags{
 				ServerSSHAllowed: p.Meta.Flags.ServerSSHAllowed,
 				DisableIPv6:      p.Meta.Flags.DisableIPv6,
+				PQMLKEMEnabled:   p.Meta.Flags.PQMLKEMEnabled,
+				PQMLKEMStrict:    p.Meta.Flags.PQMLKEMStrict,
 			},
 		},
 		Location: nmdata.PeerLocation{
@@ -601,6 +604,7 @@ func TwinAccountSettings(s *Settings) *nmdata.AccountSettingsInfo {
 		AutoUpdateVersion:               s.AutoUpdateVersion,
 		AutoUpdateAlways:                s.AutoUpdateAlways,
 		MetricsPushEnabled:              s.MetricsPushEnabled,
+		PQMLKEMMode:                     string(s.PQMLKEMMode),
 	}
 }
 
