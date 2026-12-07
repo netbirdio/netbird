@@ -17,8 +17,9 @@ func TestGetAccountSettings(t *testing.T) {
 	execQuery(t, ctx,
 		`insert into accounts (id, settings_peer_login_expiration_enabled, settings_peer_login_expiration, settings_peer_inactivity_expiration_enabled,
                       settings_peer_inactivity_expiration, settings_dns_domain, settings_ipv6_enabled_groups, settings_routing_peer_dns_resolution_enabled,
-                      settings_lazy_connection_enabled, settings_auto_update_version, settings_auto_update_always, settings_metrics_push_enabled)
-		 values('account-3',null,null,null,null,null,null,null,null,null,null,null)`)
+                      settings_lazy_connection_enabled, settings_auto_update_version, settings_auto_update_always, settings_metrics_push_enabled, settings_pq_mlkem_mode)
+		 values('account-3',null,null,null,null,null,null,null,null,null,null,null,null)`)
+	execQuery(t, ctx, `insert into accounts (id, settings_pq_mlkem_mode) values('account-4','strict')`)
 
 	accountSettings, err := conn(t, ctx).GetAccountSettings(ctx, "account-1")
 	assert.NoError(t, err)
@@ -34,6 +35,7 @@ func TestGetAccountSettings(t *testing.T) {
 		AutoUpdateVersion:               "disabled",
 		AutoUpdateAlways:                false,
 		MetricsPushEnabled:              false,
+		PQMLKEMMode:                     "off",
 	})
 
 	accountSettings, err = conn(t, ctx).GetAccountSettings(ctx, "account-2")
@@ -50,9 +52,14 @@ func TestGetAccountSettings(t *testing.T) {
 		AutoUpdateVersion:               "disabled",
 		AutoUpdateAlways:                false,
 		MetricsPushEnabled:              false,
+		PQMLKEMMode:                     "off",
 	})
 
 	accountSettings, err = conn(t, ctx).GetAccountSettings(ctx, "account-3")
 	assert.NoError(t, err)
 	assert.Equal(t, accountSettings, nmdata.AccountSettingsInfo{})
+
+	accountSettings, err = conn(t, ctx).GetAccountSettings(ctx, "account-4")
+	assert.NoError(t, err)
+	assert.Equal(t, "strict", accountSettings.PQMLKEMMode)
 }

@@ -269,6 +269,13 @@ message LoginRequest {
   // force_relay skips direct connections and always uses a relay. Absent
   // leaves the stored value unchanged.
   optional bool force_relay = 46;
+
+  // pqMlkemEnabled turns on the ML-KEM post-quantum PSK exchange and
+  // pqMlkemStrict blocks peer traffic until its key is established. Strict
+  // applies only while ML-KEM is enabled. Absent leaves the stored value
+  // unchanged.
+  optional bool pqMlkemEnabled = 47;
+  optional bool pqMlkemStrict = 48;
 }
 
 message LoginResponse {
@@ -428,6 +435,12 @@ message GetConfigResponse {
   repeated string mDMManagedFields = 28;
 
   bool force_relay = 32;
+
+  // pqMlkemEnabled and pqMlkemStrict are the stored profile values, after any
+  // MDM override. The NB_ENABLE_PQ_MLKEM and NB_PQ_MLKEM_STRICT environment
+  // variables of the daemon are not reflected here.
+  bool pqMlkemEnabled = 33;
+  bool pqMlkemStrict = 34;
 }
 
 // PeerState contains the latest state of a peer
@@ -464,6 +477,8 @@ message LocalPeerState {
   repeated string networks = 7;
   string ipv6 = 8;
   int32 wgPort = 9;
+  bool mlkemEnabled = 10;
+  bool mlkemStrict = 11;
 }
 
 // SignalState contains the latest state of a signal connection
@@ -868,6 +883,13 @@ message SetConfigRequest {
   // force_relay skips direct connections and always uses a relay. Absent
   // leaves the stored value unchanged.
   optional bool force_relay = 41;
+
+  // pqMlkemEnabled turns on the ML-KEM post-quantum PSK exchange and
+  // pqMlkemStrict blocks peer traffic until its key is established. Strict
+  // applies only while ML-KEM is enabled. Absent leaves the stored value
+  // unchanged.
+  optional bool pqMlkemEnabled = 42;
+  optional bool pqMlkemStrict = 43;
 }
 
 message SetConfigResponse{}
