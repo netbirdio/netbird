@@ -51,11 +51,7 @@ func newPQTransport(overlayIP netip.Addr, ns *wgbackend.NetstackNet) (*pqTranspo
 			}
 			return conn, nil
 		}
-		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IP(overlayIP.AsSlice()), Port: int(port)})
-		if err != nil {
-			return nil, err
-		}
-		return conn, nil
+		return listenHostUDP(overlayIP, port)
 	}
 	conn, err := listen(DefaultPort)
 	if err != nil {
@@ -112,4 +108,13 @@ func (t *pqTransport) Close() error {
 	err := t.conn.Close()
 	t.wg.Wait()
 	return err
+}
+
+// listenHostUDP binds the transport socket on the host network stack.
+func listenHostUDP(overlayIP netip.Addr, port uint16) (net.PacketConn, error) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IP(overlayIP.AsSlice()), Port: int(port)})
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
