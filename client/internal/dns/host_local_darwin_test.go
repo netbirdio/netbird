@@ -11,6 +11,10 @@ import (
 )
 
 func TestApplyLocalDNSRemovesStaleKey(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping scutil integration test in short mode")
+	}
+
 	const staleDomain = "stale-local.netbird.test"
 	localKey := getKeyWithInput(netbirdDNSStateKeyFormat, localSuffix)
 	configurator := &systemConfigurator{
