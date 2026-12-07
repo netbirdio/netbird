@@ -23,7 +23,8 @@ the peer, at every handshake. NetBird is the only writer:
 2. NetBird writes those bytes as the peer's PSK, through netlink for kernel WireGuard and
    through UAPI for wireguard-go.
 3. WireGuard's next handshake mixes the PSK into its own X25519 exchange. Traffic only ever
-   flows after a handshake, so every packet is protected by both.
+   flows after a handshake, so every packet sent once the PSK is in place is protected by
+   both.
 
 ```text
 WireGuard X25519 (ephemeral, every handshake) ──┐
@@ -45,11 +46,13 @@ rotation is clocked by the WireGuard rekey (about every two minutes) and only ru
 the peer exchanged real traffic recently, so an idle tunnel stops rotating. Each rotation
 message carries an HMAC keyed from the current PSK, and the new PSK also mixes in the
 previous one, so the keys form a chain: a rotation is accepted only from the peer that
-holds the current key.
+holds the current key, or for a short while after a switch the previous one, so a
+retransmitted message is not lost.
 
 **Key derivation.** The PSK is HKDF-SHA256 over `ML-KEM secret ‖ X25519 secret` (plus the
-previous PSK on rotation), bound to the full transcript and both peer identities, so a key
-cannot be replayed to another pair of peers. The combiner follows
+previous PSK on rotation, and the configured pre-shared key when there is one), bound to
+the full transcript and both peer identities, so a key cannot be replayed to another pair
+of peers. The combiner follows
 `draft-ietf-tls-ecdhe-mlkem`, with ML-KEM-1024 instead of 768 for a wider margin.
 
 ## Why X25519 + ML-KEM, if WireGuard already does X25519?
@@ -75,7 +78,7 @@ matters because:
 3. **The library knows nothing about WireGuard.** It outputs a hybrid secret that holds
    whatever consumes it, which is the standard hybrid construction
    (`draft-ietf-tls-ecdhe-mlkem`, the scheme TLS uses for post-quantum key exchange).
-4. **It is cheap:** 32 bytes on the wire and one Diffie-Hellman.
+4. **It is cheap:** the X25519 half adds 32 bytes to each message and one Diffie-Hellman.
 
 ## What it protects, and what it does not
 
