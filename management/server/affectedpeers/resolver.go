@@ -45,19 +45,6 @@ func SetAgentNetworkSynthesizer(fn func(ctx context.Context, s store.Store, acco
 	agentNetworkSynthesizer = fn
 }
 
-// exitNodeRoutingPeers returns the routing peer IDs of the account's exit nodes, keyed
-// by exit node ID. Exit nodes are not network resources in the store, so a policy whose
-// destination is one would otherwise fold no routers. It is registered via
-// SetExitNodeRoutingPeers to avoid an import cycle (exit nodes manager → account →
-// affectedpeers). nil when exit nodes are not wired.
-var exitNodeRoutingPeers func(ctx context.Context, s store.Store, accountID string) (map[string][]string, error)
-
-// SetExitNodeRoutingPeers registers the exit node routing peers lookup. Called once at
-// init, before any request is served.
-func SetExitNodeRoutingPeers(fn func(ctx context.Context, s store.Store, accountID string) (map[string][]string, error)) {
-	exitNodeRoutingPeers = fn
-}
-
 // Snapshot is an in-memory view of the collections needed to expand a Change.
 // Loaded in-tx, walked by Expand after commit. Only the collections the Change
 // can touch are loaded; the rest stay nil (see Load).
@@ -145,13 +132,15 @@ func (snap *Snapshot) loadPolicyRoutersResources(ctx context.Context, s store.St
 }
 
 // loadExitNodePeers loads the exit node routing peers, only when a policy of the account
-// or of the change targets an exit node, so other changes do not pay for the read.
+// or of the change targets an exit node, so other changes do not pay for the read. Exit
+// nodes are not network resources in the store, so without them a policy whose
+// destination is one would fold no routers.
 func (snap *Snapshot) loadExitNodePeers(ctx context.Context, s store.Store, accountID string, changed []*types.Policy) error {
-	if exitNodeRoutingPeers == nil || !targetsExitNode(snap.policies, changed) {
+	if !targetsExitNode(snap.policies, changed) {
 		return nil
 	}
 	var err error
-	snap.exitNodePeers, err = exitNodeRoutingPeers(ctx, s, accountID)
+	snap.exitNodePeers, err = s.GetExitNodeRoutingPeers(ctx, store.LockingStrengthNone, accountID)
 	return err
 }
 
