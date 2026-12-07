@@ -93,6 +93,8 @@ type managerEnv struct {
 	events []storedEvent
 	// peerUpdates records the reasons of the peer updates the manager asked for.
 	peerUpdates []types.UpdateReason
+	// peerUpdateCtxErrs records the context error each peer update was asked with.
+	peerUpdateCtxErrs []error
 	// serialBumps counts the network serial increments the manager made.
 	serialBumps int
 }
@@ -122,9 +124,10 @@ func setupManager(t *testing.T) *managerEnv {
 				env.events = append(env.events, storedEvent{initiatorID: initiatorID, targetID: targetID, activity: activityID, meta: meta})
 			}
 		},
-		UpdateAccountPeersFunc: func(_ context.Context, accountID string, reason types.UpdateReason) {
+		UpdateAccountPeersFunc: func(ctx context.Context, accountID string, reason types.UpdateReason) {
 			if accountID == testAccountID {
 				env.peerUpdates = append(env.peerUpdates, reason)
+				env.peerUpdateCtxErrs = append(env.peerUpdateCtxErrs, ctx.Err())
 			}
 		},
 	}
@@ -458,4 +461,17 @@ func TestManager_FailedWriteStoresNoActivityEvent(t *testing.T) {
 	require.Error(t, err)
 
 	assert.Empty(t, env.events, "a rejected write should store no activity event")
+}
+
+func TestManager_PeerUpdateOutlivesTheRequest(t *testing.T) {
+	env := setupManager(t)
+
+	// The write has committed by the time peers are updated. A client that drops the
+	// request then must not stop the peers from getting the change.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	env.manager.updatePeers(ctx, testAccountID, types.UpdateOperationUpdate)
+
+	require.Len(t, env.peerUpdateCtxErrs, 1, "one peer update should be sent")
+	assert.NoError(t, env.peerUpdateCtxErrs[0], "the peer update should not carry the request's cancellation")
 }
