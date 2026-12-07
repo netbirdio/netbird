@@ -235,10 +235,11 @@ func (am *DefaultAccountManager) MarkPeerDisconnected(ctx context.Context, peerP
 }
 
 // resolvePeerLocation looks up the geo location for realIP, returning nil when
-// there is nothing to apply: geo disabled, no real IP, the IP is unchanged from
-// what the peer already has, or the lookup failed. Geo lookups are skipped on
-// same-IP reconnects since they are comparatively expensive. The returned value
-// is applied by Peer.UpdateMetaIfNew so the change is persisted by its peer save.
+// there is nothing to apply: geo disabled, no real IP, the lookup failed, or the
+// resolved location matches what the peer already has. Every field is compared so
+// a geo database update that changes the country or city for an unchanged IP is
+// still picked up. The returned value is applied by Peer.UpdateMetaIfNew so the
+// change is persisted by its peer save.
 func (am *DefaultAccountManager) resolvePeerLocation(ctx context.Context, peer *nbpeer.Peer, realIP net.IP) *nbpeer.Location {
 	if am.geo == nil || realIP == nil {
 		return nil
@@ -248,15 +249,16 @@ func (am *DefaultAccountManager) resolvePeerLocation(ctx context.Context, peer *
 		log.WithContext(ctx).Warnf("failed to get location for peer %s realip: [%s]: %v", peer.ID, realIP.String(), err)
 		return nil
 	}
-	if peer.Location.ConnectionIP != nil && peer.Location.ConnectionIP.Equal(realIP) && peer.Location.GeoNameID == location.City.GeonameID {
-		return nil
-	}
-	return &nbpeer.Location{
+	resolved := nbpeer.Location{
 		ConnectionIP: realIP,
 		CountryCode:  location.Country.ISOCode,
 		CityName:     location.City.Names.En,
 		GeoNameID:    location.City.GeonameID,
 	}
+	if peer.Location.Equal(resolved) {
+		return nil
+	}
+	return &resolved
 }
 
 // UpdatePeer updates peer. Only Peer.Name, Peer.SSHEnabled, Peer.LoginExpirationEnabled and Peer.InactivityExpirationEnabled can be updated.
@@ -643,12 +645,7 @@ func (am *DefaultAccountManager) deletePeerInTransaction(ctx context.Context, ac
 	return settings, eventsToStore, snap, err
 }
 
-// GetNetworkMap returns Network map for a given peer (omits original peer from the Peers result)
-func (am *DefaultAccountManager) GetNetworkMap(ctx context.Context, peerID string) (*types.NetworkMap, error) {
-	return am.networkMapController.GetNetworkMap(ctx, peerID)
-}
-
-// GetPeerNetwork returns the Network for a given peer
+// GetPeerNetwork returns the Network for a given peer.
 func (am *DefaultAccountManager) GetPeerNetwork(ctx context.Context, peerID string) (*types.Network, error) {
 	account, err := am.Store.GetAccountByPeerID(ctx, peerID)
 	if err != nil {
