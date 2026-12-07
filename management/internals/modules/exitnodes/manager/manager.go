@@ -181,9 +181,11 @@ func (m *managerImpl) DeleteExitNode(ctx context.Context, accountID, userID stri
 }
 
 // updatePeers sends every peer of the account a new network map. The affected peers
-// resolver does not know exit nodes yet, so the update is not narrowed to them.
+// resolver has no change type for an exit node write, so the update is not narrowed. The
+// write has committed by now, so a dropped request must not cancel the update.
 func (m *managerImpl) updatePeers(ctx context.Context, accountID string, operation types.UpdateOperation) {
-	m.accountManager.UpdateAccountPeers(ctx, accountID, types.UpdateReason{Resource: types.UpdateResourceExitNode, Operation: operation})
+	reason := types.UpdateReason{Resource: types.UpdateResourceExitNode, Operation: operation}
+	m.accountManager.UpdateAccountPeers(context.WithoutCancel(ctx), accountID, reason)
 }
 
 func (m *managerImpl) validatePermission(ctx context.Context, accountID, userID string, operation operations.Operation) (context.Context, error) {
