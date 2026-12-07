@@ -114,3 +114,24 @@ func TestResolveAffectedPeers_SourcePeerLeavesExitNodePolicy_RefreshesExitNodePe
 	assert.Contains(t, result, peerIDs[1], "the exit node peer should stop forwarding for the peer that left the source group")
 	assert.NotContains(t, result, peerIDs[2], "a disabled exit node peer routes nothing and needs no update")
 }
+
+func TestResolveAffectedPeers_ExitNodePeerChanges_RefreshesPolicySources(t *testing.T) {
+	_, s, accountID, peerIDs, _, _ := setupExitNodeAffectedPeers(t)
+
+	// peer1 routes for the exit node. When it changes (a new key or address), the peers
+	// routing through it need a new map, or they keep sending traffic to the old peer.
+	result := resolveAffected(t, s, accountID, affectedpeers.Change{ChangedPeerIDs: []string{peerIDs[1]}})
+
+	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1]}, result,
+		"a changed exit node peer should refresh itself and the sources of the policies reaching the exit node")
+}
+
+func TestResolveAffectedPeers_DisabledExitNodePeerChanges_RefreshesOnlyItself(t *testing.T) {
+	_, s, accountID, peerIDs, _, _ := setupExitNodeAffectedPeers(t)
+
+	// peer2 is a disabled exit node peer, so no peer routes through it.
+	result := resolveAffected(t, s, accountID, affectedpeers.Change{ChangedPeerIDs: []string{peerIDs[2]}})
+
+	assert.ElementsMatch(t, []string{peerIDs[2]}, result,
+		"a change to a disabled exit node peer should not refresh the exit node's policy sources")
+}
