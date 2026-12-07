@@ -630,7 +630,7 @@ func (e *Engine) startPQKEMManager(publicKey wgtypes.Key) error {
 	if !e.pqMode.Enabled() {
 		return nil
 	}
-	tr, err := newPQTransport(e.config.WgAddr.IP, e.wgInterface.GetNet())
+	tr, err := newPQTransport(e.config.WgAddr.IP, e.wgInterface.Name(), e.wgInterface.GetNet())
 	if err != nil {
 		if e.pqMode.Strict() {
 			return fmt.Errorf("pqkem: strict mode enabled but transport bind failed: %w", err)
