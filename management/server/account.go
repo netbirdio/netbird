@@ -2153,7 +2153,7 @@ func (am *DefaultAccountManager) SyncAndMarkPeer(ctx context.Context, accountID 
 	}
 
 	if err := am.markPeerConnected(ctx, peerPubKey, accountID, syncTime.UnixNano(), netMap, settings); err != nil {
-		log.WithContext(ctx).Warnf("failed marking peer as connected %s %v", peerPubKey, err)
+		return nil, nil, nil, 0, fmt.Errorf("error marking peer as connected: %w", peerLookupError(err))
 	}
 
 	return peer, netMap, postureChecks, dnsfwdPort, nil

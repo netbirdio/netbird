@@ -2588,6 +2588,46 @@ func TestDefaultAccountManager_OnPeerDisconnected_LastSeenCheck(t *testing.T) {
 	})
 }
 
+type failingConnectController struct {
+	peerliveness.Controller
+	err error
+}
+
+func (c *failingConnectController) Connect(context.Context, string, string, int64) (bool, error) {
+	return false, c.err
+}
+
+func TestDefaultAccountManager_SyncAndMarkPeer_FailsWhenConnectFails(t *testing.T) {
+	manager, _ := createManagerWithNetworkMapStore(t)
+	ctx := context.Background()
+
+	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
+	require.NoError(t, err, "unable to create an account")
+
+	key, err := wgtypes.GenerateKey()
+	require.NoError(t, err, "unable to generate WireGuard key")
+	peerPubKey := key.PublicKey().String()
+	meta := nbpeer.PeerSystemMeta{Hostname: "test-peer"}
+
+	_, _, _, _, err = manager.AddPeer(ctx, "", "", userID, &nbpeer.Peer{Key: peerPubKey, Meta: meta}, false)
+	require.NoError(t, err, "unable to add peer")
+
+	oldStream := time.Now().UTC()
+	_, _, _, _, err = manager.SyncAndMarkPeer(ctx, accountID, peerPubKey, meta, nil, oldStream, nil)
+	require.NoError(t, err, "unable to sync peer")
+
+	connectErr := errors.New("connect write failed")
+	manager.peerLiveness = &failingConnectController{Controller: manager.peerLiveness, err: connectErr}
+
+	_, _, _, _, err = manager.SyncAndMarkPeer(ctx, accountID, peerPubKey, meta, nil, oldStream.Add(time.Second), nil)
+	require.ErrorIs(t, err, connectErr, "a stream whose connect was not stored must not be served")
+
+	peer, err := manager.Store.GetPeerByPeerPubKey(ctx, store.LockingStrengthNone, peerPubKey)
+	require.NoError(t, err)
+	assert.True(t, peer.Status.Connected, "the failed stream must not disconnect the older one")
+	assert.Equal(t, oldStream.UnixNano(), peer.Status.SessionStartedAt)
+}
+
 // TestDefaultAccountManager_MarkPeerConnected_ConcurrentRace exercises the
 // fencing protocol under contention: many goroutines race to mark the
 // same peer connected with distinct session tokens at the same time.
