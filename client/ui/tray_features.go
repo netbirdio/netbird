@@ -4,20 +4,29 @@ package main
 
 import (
 	"context"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 )
+
+const restrictionsRefreshTimeout = 10 * time.Second
 
 // refreshRestrictions re-reads the operator-disabled UI flags and re-gates the
 // menu. Must run on every config_changed event: the daemon re-applies its MDM
 // policy on each engine spawn.
 func (t *Tray) refreshRestrictions() {
-	r, err := t.svc.Settings.GetRestrictions(context.Background())
+	t.refreshMu.Lock()
+	defer t.refreshMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), restrictionsRefreshTimeout)
+	defer cancel()
+
+	r, err := t.svc.Settings.GetRestrictions(ctx)
 	if err != nil {
 		log.Debugf("get restrictions: %v", err)
 		return
 	}
-	clientRoutesDisabled, routesErr := t.svc.Settings.ClientRoutesDisabled(context.Background())
+	clientRoutesDisabled, routesErr := t.svc.Settings.ClientRoutesDisabled(ctx)
 	if routesErr != nil {
 		log.Debugf("get client routes state: %v", routesErr)
 	}
