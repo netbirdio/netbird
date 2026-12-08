@@ -47,6 +47,7 @@ type EphemeralManager struct {
 	tailPeer  *ephemeralPeer
 	peersLock sync.Mutex
 	timer     *time.Timer
+	stopped   bool
 
 	lifeTime      time.Duration
 	cleanupWindow time.Duration
@@ -92,11 +93,12 @@ func (e *EphemeralManager) LoadInitialPeers(ctx context.Context) {
 	}
 }
 
-// Stop timer
+// Stop stops the timer and keeps a running cleanup from scheduling another one.
 func (e *EphemeralManager) Stop() {
 	e.peersLock.Lock()
 	defer e.peersLock.Unlock()
 
+	e.stopped = true
 	if e.timer != nil {
 		e.timer.Stop()
 	}
@@ -147,7 +149,7 @@ func (e *EphemeralManager) OnPeerDisconnected(ctx context.Context, peer *nbpeer.
 }
 
 func (e *EphemeralManager) startTimer(ctx context.Context) {
-	if e.timer != nil || e.headPeer == nil {
+	if e.stopped || e.timer != nil || e.headPeer == nil {
 		return
 	}
 
@@ -194,17 +196,8 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 		}
 	}
 
-	if e.headPeer != nil {
-		delay := e.headPeer.deadline.Sub(timeNow()) + e.cleanupWindow
-		if delay < 0 {
-			delay = 0
-		}
-		e.timer = time.AfterFunc(delay, func() {
-			e.cleanup(ctx)
-		})
-	} else {
-		e.timer = nil
-	}
+	e.timer = nil
+	e.startTimer(ctx)
 
 	e.peersLock.Unlock()
 
@@ -250,8 +243,13 @@ func (e *EphemeralManager) requeuePeers(ctx context.Context, accountID string, p
 	e.peersLock.Lock()
 	defer e.peersLock.Unlock()
 
+	listed := make(map[string]struct{})
+	for p := e.headPeer; p != nil; p = p.next {
+		listed[p.id] = struct{}{}
+	}
+
 	for _, id := range peerIDs {
-		if e.isPeerOnList(id) {
+		if _, ok := listed[id]; ok {
 			continue
 		}
 		e.addPeer(accountID, id, e.newDeadLine())
@@ -299,15 +297,6 @@ func (e *EphemeralManager) removePeer(id string) bool {
 				e.tailPeer = p
 			}
 			p.next = p.next.next
-			return true
-		}
-	}
-	return false
-}
-
-func (e *EphemeralManager) isPeerOnList(id string) bool {
-	for p := e.headPeer; p != nil; p = p.next {
-		if p.id == id {
 			return true
 		}
 	}

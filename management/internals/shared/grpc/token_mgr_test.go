@@ -240,14 +240,25 @@ func TestTimeBasedAuthSecretsManager_CancelRefresh(t *testing.T) {
 	}
 }
 
-func TestTimeBasedAuthSecretsManager_RefreshWithoutCredentialsTTL(t *testing.T) {
+func TestTimeBasedAuthSecretsManager_RefreshWithInvalidCredentialsTTL(t *testing.T) {
+	for _, ttl := range []time.Duration{0, time.Nanosecond} {
+		t.Run(ttl.String(), func(t *testing.T) {
+			testRefreshWithInvalidCredentialsTTL(t, util.Duration{Duration: ttl})
+		})
+	}
+}
+
+func testRefreshWithInvalidCredentialsTTL(t *testing.T, ttl util.Duration) {
+	t.Helper()
+
 	secret := "some_secret"
 	peersManager := update_channel.NewPeersUpdateManager(nil)
 	peer := "some_peer"
 
 	rc := &config.Relay{
-		Addresses: []string{"localhost:0"},
-		Secret:    secret,
+		Addresses:      []string{"localhost:0"},
+		CredentialsTTL: ttl,
+		Secret:         secret,
 	}
 
 	ctrl := gomock.NewController(t)
@@ -256,11 +267,14 @@ func TestTimeBasedAuthSecretsManager_RefreshWithoutCredentialsTTL(t *testing.T) 
 	groupsManager := groups.NewManagerMock()
 
 	tested, err := NewTimeBasedAuthSecretsManager(peersManager, &config.TURNConfig{
+		CredentialsTTL:       ttl,
 		Secret:               secret,
 		Turns:                []*config.Host{TurnTestHost},
 		TimeBasedCredentials: true,
 	}, rc, settingsMockManager, groupsManager)
 	require.NoError(t, err)
+	assert.Equal(t, defaultDuration, tested.turnTTL, "TURN must use the default TTL")
+	assert.Equal(t, defaultDuration, tested.relayTTL, "relay must use the default TTL")
 
 	// already canceled, so the refresh loops return right after creating their ticker
 	cancel := make(chan struct{})

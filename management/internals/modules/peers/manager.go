@@ -47,7 +47,7 @@ type Manager interface {
 	GetPeerWithGroups(ctx context.Context, accountID, peerID string) (*peer.Peer, []*types.Group, error)
 }
 
-// DeletePeersError is returned by DeletePeers when only some peers could not be deleted.
+// DeletePeersError is returned by DeletePeers when one or more peers could not be deleted.
 type DeletePeersError struct {
 	PeerIDs []string
 }

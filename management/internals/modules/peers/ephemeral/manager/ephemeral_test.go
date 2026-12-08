@@ -324,6 +324,27 @@ func TestCleanupRetriesFailedDelete(t *testing.T) {
 	}
 }
 
+func TestCleanupDoesNotScheduleRetryAfterStop(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	mgr := NewEphemeralManager(&MockStore{}, peersManager)
+	mgr.lifeTime = 0
+
+	// the manager is stopped while the cleanup is deleting the peer
+	peersManager.EXPECT().
+		DeletePeers(gomock.Any(), "account", []string{"peer"}, gomock.Any(), true).
+		DoAndReturn(func(context.Context, string, []string, string, bool) error {
+			mgr.Stop()
+			return fmt.Errorf("boom!")
+		})
+
+	mgr.addPeer("account", "peer", mgr.newDeadLine())
+	mgr.cleanup(context.Background())
+
+	assert.Nil(t, mgr.timer, "no retry should be scheduled after Stop")
+}
+
 func seedPeers(store *MockStore, numberOfPeers int, numberOfEphemeralPeers int) {
 	store.account = newAccountWithId(context.Background(), "my account", "", "", false)
 

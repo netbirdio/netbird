@@ -26,6 +26,9 @@ import (
 
 const defaultDuration = 12 * time.Hour
 
+// minCredentialsTTL rejects TTLs too short for a working refresh interval.
+const minCredentialsTTL = time.Second
+
 // SecretsManager used to manage TURN and relay secrets
 //
 //go:generate go tool mockgen -source=./token_mgr.go -destination=./token_mgr_mock.go -package=grpc
@@ -105,7 +108,7 @@ func NewTimeBasedAuthSecretsManager(updateManager network_map.PeersUpdateManager
 
 	if turnCfg != nil {
 		duration := turnCfg.CredentialsTTL.Duration
-		if turnCfg.CredentialsTTL.Duration <= 0 {
+		if turnCfg.CredentialsTTL.Duration < minCredentialsTTL {
 			log.Warnf("TURN credentials TTL is not set or invalid, using default value %s", defaultDuration)
 			duration = defaultDuration
 		}
@@ -115,7 +118,7 @@ func NewTimeBasedAuthSecretsManager(updateManager network_map.PeersUpdateManager
 
 	if relayCfg != nil {
 		duration := relayCfg.CredentialsTTL.Duration
-		if relayCfg.CredentialsTTL.Duration <= 0 {
+		if relayCfg.CredentialsTTL.Duration < minCredentialsTTL {
 			log.Warnf("Relay credentials TTL is not set or invalid, using default value %s", defaultDuration)
 			duration = defaultDuration
 		}
