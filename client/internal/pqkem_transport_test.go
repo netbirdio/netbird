@@ -47,9 +47,9 @@ func receivePQ(t *testing.T, got <-chan pqInbound) pqInbound {
 func TestPQTransport_HostRoundTrip(t *testing.T) {
 	loopback := netip.MustParseAddr("127.0.0.1")
 
-	a, err := newPQTransport(loopback, "", nil)
+	a, err := newPQTransport(loopback, nil)
 	require.NoError(t, err)
-	b, err := newPQTransport(loopback, "", nil)
+	b, err := newPQTransport(loopback, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, a.LocalPort(), b.LocalPort(), "two transports on one IP must get distinct ports")
 
@@ -73,13 +73,13 @@ func TestPQTransport_NetstackRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = dev.Close() })
 
-	_, err = newPQTransport(overlay, "", nil)
+	_, err = newPQTransport(overlay, nil)
 	require.Error(t, err, "the netstack-only overlay IP must not be bindable on the host")
 
-	a, err := newPQTransport(overlay, "", ns)
+	a, err := newPQTransport(overlay, ns)
 	require.NoError(t, err)
 	assert.Equal(t, DefaultPort, a.LocalPort(), "the default port must be free on a fresh netstack")
-	b, err := newPQTransport(overlay, "", ns)
+	b, err := newPQTransport(overlay, ns)
 	require.NoError(t, err)
 
 	runPQTransport(t, a)

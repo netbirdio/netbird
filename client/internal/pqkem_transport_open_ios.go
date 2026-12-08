@@ -12,19 +12,18 @@ import (
 )
 
 // openPQTransport opens the ML-KEM transport on a private stack wired to the tunnel,
-// since iOS does not route the tunnel provider's own sockets into its tunnel. It falls
-// back to the interface-scoped host socket when the private stack cannot be set up.
+// since iOS does not route the tunnel provider's own sockets into its tunnel.
 func (e *Engine) openPQTransport() (pqkem.Transport, error) {
 	dev, wgDev := e.wgInterface.GetDevice(), e.wgInterface.GetWGDevice()
-	if dev != nil && wgDev != nil {
-		tr, err := e.openPQMemTransport(dev, wgDev)
-		if err == nil {
-			log.Infof("pqkem: using the in-memory transport")
-			return tr, nil
-		}
-		log.Warnf("pqkem: in-memory transport unavailable, using the host socket: %v", err)
+	if dev == nil || wgDev == nil {
+		return nil, fmt.Errorf("tunnel device not available")
 	}
-	return newPQTransport(e.config.WgAddr.IP, e.wgInterface.Name(), e.wgInterface.GetNet())
+	tr, err := e.openPQMemTransport(dev, wgDev)
+	if err != nil {
+		return nil, fmt.Errorf("in-memory transport: %w", err)
+	}
+	log.Infof("pqkem: using the in-memory transport")
+	return tr, nil
 }
 
 // openPQMemTransport reserves the transport port on the host first, on any address: the

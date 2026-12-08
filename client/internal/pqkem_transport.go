@@ -34,9 +34,8 @@ type pqTransport struct {
 // ns is the interface's netstack when it runs in netstack mode (js/wasm, embedded
 // clients): the overlay IP then exists only inside that userspace stack, so the socket
 // is opened there and its datagrams ride the tunnel like any other overlay traffic. A
-// nil ns binds on the host. ifaceName is the NetBird interface, used where the host
-// socket must be scoped to it (iOS).
-func newPQTransport(overlayIP netip.Addr, ifaceName string, ns *wgbackend.NetstackNet) (*pqTransport, error) {
+// nil ns binds on the host.
+func newPQTransport(overlayIP netip.Addr, ns *wgbackend.NetstackNet) (*pqTransport, error) {
 	if !overlayIP.IsValid() {
 		return nil, fmt.Errorf("invalid overlay IP for pqkem transport")
 	}
@@ -52,7 +51,11 @@ func newPQTransport(overlayIP netip.Addr, ifaceName string, ns *wgbackend.Netsta
 			}
 			return conn, nil
 		}
-		return listenHostUDP(overlayIP, port, ifaceName)
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IP(overlayIP.AsSlice()), Port: int(port)})
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
 	}
 	conn, err := listen(DefaultPort)
 	if err != nil {
