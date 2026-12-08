@@ -3,8 +3,11 @@ package manager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -15,8 +18,8 @@ import (
 )
 
 // newTestConn returns a connection with the exit node tables and a minimal accounts table
-// holding accountIDs, whose rows LockAccount locks. In production the exit node tables
-// live in the store's database next to the real accounts table.
+// holding accountIDs. In production the exit node tables live in the store's database next
+// to the real accounts table.
 func newTestConn(t *testing.T, accountIDs ...string) *db.Conn {
 	t.Helper()
 	conn := dbtest.NewConn(t, &exitnodes.ExitNode{}, &exitnodes.Peer{})
@@ -87,21 +90,6 @@ func TestSqlRepository_CreateAndGet(t *testing.T) {
 	}, got.Peers, "peers should come back ordered by metric with every field stored")
 
 	_, err = repo.Get(ctx, db.LockingStrengthNone, "acc-b", "en-1")
-	assertStatus(t, err, status.NotFound)
-}
-
-func TestSqlRepository_LockAccount(t *testing.T) {
-	repo, conn := newTestRepository(t)
-	ctx := context.Background()
-
-	err := conn.RunInTx(ctx, func(tx *db.Tx) error {
-		return repo.WithTx(tx).LockAccount(ctx, "acc-a")
-	})
-	assert.NoError(t, err, "an existing account should be locked")
-
-	err = conn.RunInTx(ctx, func(tx *db.Tx) error {
-		return repo.WithTx(tx).LockAccount(ctx, "acc-missing")
-	})
 	assertStatus(t, err, status.NotFound)
 }
 
@@ -207,7 +195,7 @@ func TestSqlRepository_NameUniquePerAccount(t *testing.T) {
 	require.NoError(t, createInTx(t, conn, repo, newStoredExitNode("en-1", "acc-a", "EU Egress", exitnodes.Peer{PeerID: "peer-1", Metric: 100})))
 
 	err := createInTx(t, conn, repo, newStoredExitNode("en-2", "acc-a", "EU Egress", exitnodes.Peer{PeerID: "peer-2", Metric: 100}))
-	assert.Error(t, err, "the unique index should reject a second exit node with the same name in the account")
+	assertStatus(t, err, status.AlreadyExists)
 	_, err = repo.Get(ctx, db.LockingStrengthNone, "acc-a", "en-2")
 	assertStatus(t, err, status.NotFound)
 
@@ -219,10 +207,54 @@ func TestSqlRepository_NameUniquePerAccount(t *testing.T) {
 	err = conn.RunInTx(ctx, func(tx *db.Tx) error {
 		return repo.WithTx(tx).Update(ctx, renamed)
 	})
-	assert.Error(t, err, "the unique index should reject renaming an exit node to a name the account uses")
+	assertStatus(t, err, status.AlreadyExists)
 	stored, err := repo.Get(ctx, db.LockingStrengthNone, "acc-a", "en-4")
 	require.NoError(t, err)
 	assert.Equal(t, "US Egress", stored.Name, "a rejected rename should keep the old name")
+}
+
+func TestSqlRepository_PeerUniquePerAccount(t *testing.T) {
+	repo, conn := newTestRepository(t)
+	ctx := context.Background()
+
+	require.NoError(t, createInTx(t, conn, repo, newStoredExitNode("en-1", "acc-a", "EU Egress", exitnodes.Peer{PeerID: "peer-1", Metric: 100})))
+
+	// Two writes that both passed the manager's conflict check end here: the index must
+	// reject the second one with a conflict, not an internal error.
+	err := createInTx(t, conn, repo, newStoredExitNode("en-2", "acc-a", "US Egress", exitnodes.Peer{PeerID: "peer-1", Metric: 100}))
+	assertStatus(t, err, status.AlreadyExists)
+	_, err = repo.Get(ctx, db.LockingStrengthNone, "acc-a", "en-2")
+	assertStatus(t, err, status.NotFound)
+
+	require.NoError(t, createInTx(t, conn, repo, newStoredExitNode("en-3", "acc-a", "US Egress", exitnodes.Peer{PeerID: "peer-2", Metric: 100})))
+	update := newStoredExitNode("en-3", "acc-a", "US Egress", exitnodes.Peer{PeerID: "peer-1", Metric: 100})
+	err = conn.RunInTx(ctx, func(tx *db.Tx) error {
+		return repo.WithTx(tx).Update(ctx, update)
+	})
+	assertStatus(t, err, status.AlreadyExists)
+	stored, err := repo.Get(ctx, db.LockingStrengthNone, "acc-a", "en-3")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"peer-2"}, peerIDs(stored), "a rejected update should keep the old peers")
+}
+
+func TestIsDuplicateKey(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "postgres unique violation", err: fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23505"}), want: true},
+		{name: "postgres other error", err: &pgconn.PgError{Code: "23503"}, want: false},
+		{name: "sqlite unique violation", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintUnique}, want: true},
+		{name: "sqlite primary key violation", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintPrimaryKey}, want: true},
+		{name: "sqlite not null violation", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintNotNull}, want: false},
+		{name: "other error", err: errors.New("connection reset"), want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isDuplicateKey(tt.err), "duplicate key detection should match the driver error")
+		})
+	}
 }
 
 func TestSqlRepository_WithTxRollsBack(t *testing.T) {

@@ -98,7 +98,6 @@ func setupManager(t *testing.T) *managerEnv {
 
 	repo := exitnodes.NewMockRepository(gomock.NewController(t))
 	repo.EXPECT().WithTx(gomock.Any()).Return(repo).AnyTimes()
-	repo.EXPECT().LockAccount(gomock.Any(), testAccountID).Return(nil).AnyTimes()
 
 	env := &managerEnv{repo: repo, store: newTestStore(t)}
 	accountManager := &mock_server.MockAccountManager{
@@ -397,7 +396,7 @@ func TestManager_WritesStoreActivityEvents(t *testing.T) {
 	created, err := env.manager.CreateExitNode(ctx, testAccountID, testUserID, exitNode("EU Egress", "peer-a"))
 	require.NoError(t, err)
 
-	env.repo.EXPECT().Get(gomock.Any(), db.LockingStrengthNone, testAccountID, created.ID).
+	env.repo.EXPECT().Get(gomock.Any(), gomock.Any(), testAccountID, created.ID).
 		Return(storedExitNode(created.ID, "EU Egress", "peer-a"), nil).Times(3)
 	env.repo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
 	_, err = env.manager.UpdateExitNode(ctx, testAccountID, testUserID, storedExitNode(created.ID, "EU Egress Renamed", "peer-a"))

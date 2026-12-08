@@ -76,20 +76,12 @@ func (m *managerImpl) CreateExitNode(ctx context.Context, accountID, userID stri
 	if err := m.validate(ctx, accountID, node, nil); err != nil {
 		return nil, err
 	}
+	if err := m.checkConflicts(ctx, accountID, node); err != nil {
+		return nil, err
+	}
 
 	err = m.conn.RunInTx(ctx, func(tx *db.Tx) error {
-		repo := m.repo.WithTx(tx)
-		if err := repo.LockAccount(ctx, accountID); err != nil {
-			return err
-		}
-		existing, err := repo.ListByAccount(ctx, db.LockingStrengthNone, accountID)
-		if err != nil {
-			return err
-		}
-		if err := checkConflicts(existing, node); err != nil {
-			return err
-		}
-		return repo.Create(ctx, node)
+		return m.repo.WithTx(tx).Create(ctx, node)
 	})
 	if err != nil {
 		return nil, err
@@ -118,20 +110,15 @@ func (m *managerImpl) UpdateExitNode(ctx context.Context, accountID, userID stri
 		return nil, err
 	}
 	assignPublicIDs(node, current)
+	if err := m.checkConflicts(ctx, accountID, node); err != nil {
+		return nil, err
+	}
 
 	err = m.conn.RunInTx(ctx, func(tx *db.Tx) error {
 		repo := m.repo.WithTx(tx)
-		if err := repo.LockAccount(ctx, accountID); err != nil {
-			return err
-		}
-		if _, err := repo.Get(ctx, db.LockingStrengthNone, accountID, node.ID); err != nil {
-			return err
-		}
-		existing, err := repo.ListByAccount(ctx, db.LockingStrengthNone, accountID)
-		if err != nil {
-			return err
-		}
-		if err := checkConflicts(existing, node); err != nil {
+		// Locking the row keeps a concurrent delete from landing between this check and
+		// the write, which would leave peer rows behind for an exit node that is gone.
+		if _, err := repo.Get(ctx, db.LockingStrengthUpdate, accountID, node.ID); err != nil {
 			return err
 		}
 		return repo.Update(ctx, node)
@@ -169,11 +156,7 @@ func (m *managerImpl) DeleteExitNode(ctx context.Context, accountID, userID stri
 	}
 
 	err = m.conn.RunInTx(ctx, func(tx *db.Tx) error {
-		repo := m.repo.WithTx(tx)
-		if err := repo.LockAccount(ctx, accountID); err != nil {
-			return err
-		}
-		return repo.Delete(ctx, accountID, exitNodeID)
+		return m.repo.WithTx(tx).Delete(ctx, accountID, exitNodeID)
 	})
 	if err != nil {
 		return err
@@ -253,8 +236,18 @@ func assignPublicIDs(node, current *exitnodes.ExitNode) {
 	}
 }
 
-// checkConflicts enforces the account-wide rules: unique names and one exit node per peer.
-func checkConflicts(existing []*exitnodes.ExitNode, node *exitnodes.ExitNode) error {
+// checkConflicts reports a name or peer the account already uses, naming the exit node
+// that holds it. It runs before the write, so two concurrent writes can both pass it; the
+// unique indexes reject the second one.
+func (m *managerImpl) checkConflicts(ctx context.Context, accountID string, node *exitnodes.ExitNode) error {
+	existing, err := m.repo.ListByAccount(ctx, db.LockingStrengthNone, accountID)
+	if err != nil {
+		return err
+	}
+	return findConflict(existing, node)
+}
+
+func findConflict(existing []*exitnodes.ExitNode, node *exitnodes.ExitNode) error {
 	peerIDs := make(map[string]struct{}, len(node.Peers))
 	for _, p := range node.Peers {
 		peerIDs[p.PeerID] = struct{}{}

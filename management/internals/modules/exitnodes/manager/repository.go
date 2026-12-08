@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/mattn/go-sqlite3"
 	log "github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -12,6 +14,9 @@ import (
 	"github.com/netbirdio/netbird/management/internals/shared/db"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
+
+// pgUniqueViolation is the Postgres SQLSTATE for a unique index violation.
+const pgUniqueViolation = "23505"
 
 type sqlRepository struct {
 	conn *db.Conn
@@ -25,19 +30,6 @@ func NewRepository(conn *db.Conn) exitnodes.Repository {
 
 func (r *sqlRepository) WithTx(tx *db.Tx) exitnodes.Repository {
 	return &sqlRepository{conn: r.conn, db: r.conn.DB(tx)}
-}
-
-func (r *sqlRepository) LockAccount(ctx context.Context, accountID string) error {
-	var ids []string
-	err := withLock(r.db, db.LockingStrengthUpdate).Table("accounts").Where("id = ?", accountID).Pluck("id", &ids).Error
-	if err != nil {
-		log.WithContext(ctx).WithField("account_id", accountID).Errorf("failed to lock account: %v", err)
-		return status.Errorf(status.Internal, "failed to lock account")
-	}
-	if len(ids) == 0 {
-		return status.NewAccountNotFoundError(accountID)
-	}
-	return nil
 }
 
 func (r *sqlRepository) ListByAccount(ctx context.Context, lockStrength db.LockingStrength, accountID string) ([]*exitnodes.ExitNode, error) {
@@ -68,6 +60,9 @@ func (r *sqlRepository) Get(ctx context.Context, lockStrength db.LockingStrength
 
 func (r *sqlRepository) Create(ctx context.Context, exitNode *exitnodes.ExitNode) error {
 	if err := r.db.Omit("Peers").Create(exitNode).Error; err != nil {
+		if isDuplicateKey(err) {
+			return nameTakenError(exitNode)
+		}
 		log.WithContext(ctx).WithFields(log.Fields{"account_id": exitNode.AccountID, "exit_node_id": exitNode.ID}).Errorf("failed to create exit node: %v", err)
 		return status.Errorf(status.Internal, "failed to create exit node")
 	}
@@ -82,6 +77,9 @@ func (r *sqlRepository) Update(ctx context.Context, exitNode *exitnodes.ExitNode
 		Where("account_id = ? AND id = ?", exitNode.AccountID, exitNode.ID).
 		Select("name", "description", "enabled", "auto_apply").
 		Updates(exitNode).Error
+	if isDuplicateKey(err) {
+		return nameTakenError(exitNode)
+	}
 	if err != nil {
 		log.WithContext(ctx).WithFields(fields).Errorf("failed to update exit node: %v", err)
 		return status.Errorf(status.Internal, "failed to update exit node")
@@ -120,10 +118,32 @@ func (r *sqlRepository) createPeers(ctx context.Context, exitNode *exitnodes.Exi
 
 	exitNode.BindPeers()
 	if err := r.db.Create(&exitNode.Peers).Error; err != nil {
+		if isDuplicateKey(err) {
+			return status.Errorf(status.AlreadyExists, "a peer of exit node %s already belongs to another exit node", exitNode.Name)
+		}
 		log.WithContext(ctx).WithFields(log.Fields{"account_id": exitNode.AccountID, "exit_node_id": exitNode.ID}).Errorf("failed to create exit node peers: %v", err)
 		return status.Errorf(status.Internal, "failed to save exit node peers")
 	}
 	return nil
+}
+
+func nameTakenError(exitNode *exitnodes.ExitNode) error {
+	return status.Errorf(status.AlreadyExists, "exit node with name %s already exists", exitNode.Name)
+}
+
+// isDuplicateKey reports whether err is a unique index or primary key violation. The
+// indexes on exit node names and peers are what keep two concurrent writes from both
+// taking the same name or peer.
+func isDuplicateKey(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == pgUniqueViolation
+	}
+	var sqliteErr sqlite3.Error
+	if errors.As(err, &sqliteErr) {
+		return sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique || sqliteErr.ExtendedCode == sqlite3.ErrConstraintPrimaryKey
+	}
+	return false
 }
 
 func withLock(query *gorm.DB, lockStrength db.LockingStrength) *gorm.DB {
