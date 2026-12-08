@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 
@@ -169,7 +170,7 @@ func testPeerKey(t *testing.T) string {
 }
 
 // deviceWGClient keeps peers the way the kernel does: removing a peer discards its
-// preshared key, and a peer created without one gets the zero key.
+// preshared key, a peer created without one gets the zero key, and a prefix is held once.
 type deviceWGClient struct {
 	mu    sync.Mutex
 	peers map[wgtypes.Key]wgtypes.Peer
@@ -212,7 +213,11 @@ func (d *deviceWGClient) ConfigureDevice(_ string, cfg wgtypes.Config) error {
 		if pc.ReplaceAllowedIPs {
 			peer.AllowedIPs = nil
 		}
-		peer.AllowedIPs = append(peer.AllowedIPs, pc.AllowedIPs...)
+		for _, ipNet := range pc.AllowedIPs {
+			if !slices.ContainsFunc(peer.AllowedIPs, func(n net.IPNet) bool { return n.String() == ipNet.String() }) {
+				peer.AllowedIPs = append(peer.AllowedIPs, ipNet)
+			}
+		}
 		if pc.Endpoint != nil {
 			peer.Endpoint = pc.Endpoint
 		}
@@ -297,7 +302,7 @@ func TestKernelConfigurer_RemoveEndpointAddressKeepsPresharedKey(t *testing.T) {
 		assert.Equal(t, replacement, dev.presharedKey(t, peerKey), "a later reset should keep the explicitly installed key")
 	})
 
-	t.Run("peer configured out of band", func(t *testing.T) {
+	t.Run("peer the configurer has not seen", func(t *testing.T) {
 		c, dev := newConfigurer()
 		peerKey := testPeerKey(t)
 		parsedPeerKey, err := wgtypes.ParseKey(peerKey)
