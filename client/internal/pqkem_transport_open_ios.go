@@ -27,13 +27,13 @@ func (e *Engine) openPQTransport() (pqkem.Transport, error) {
 	return newPQTransport(e.config.WgAddr.IP, e.wgInterface.Name(), e.wgInterface.GetNet())
 }
 
-// openPQMemTransport reserves the transport port on the host first: the bind succeeds on
-// iOS even though sends from it never reach the tunnel.
+// openPQMemTransport reserves the transport port on the host first, on any address: the
+// overlay IP is not on the tunnel interface yet when the engine starts, so a bind to it
+// fails on a fresh connect.
 func (e *Engine) openPQMemTransport(dev pqInboundTapper, wgDev pqOutbound) (*pqMemTransport, error) {
-	ip := net.IP(e.config.WgAddr.IP.Unmap().AsSlice())
-	reserved, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: DefaultPort})
+	reserved, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: DefaultPort})
 	if err != nil {
-		reserved, err = net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+		reserved, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reserve host port: %w", err)
