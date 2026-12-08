@@ -142,7 +142,7 @@ func TestConn_IdlePresharedKey(t *testing.T) {
 		{"permissive installs the derived PQ PSK", newConn(fakePQ{psk: derivedPSK, ok: true}, false, &staticPSK), &derivedPSK},
 		{"permissive before a PQ PSK installs the static key", newConn(fakePQ{ok: false}, false, &staticPSK), &staticPSK},
 		{"without ML-KEM installs the static key", newConn(nil, false, &staticPSK), &staticPSK},
-		{"permissive without any key installs none", newConn(fakePQ{ok: false}, false, nil), nil},
+		{"permissive without any key installs the zero key", newConn(fakePQ{ok: false}, false, nil), &wgtypes.Key{}},
 		{"without ML-KEM or a static key installs none", newConn(nil, false, nil), nil},
 	}
 	for _, tc := range tests {
