@@ -36,6 +36,8 @@ const (
 	pqFragTTL = 5 * time.Second
 	// pqFragMax bounds the number of fragmented datagrams tracked at once.
 	pqFragMax = 64
+	// pqEarlyMax bounds the trailing fragments kept in case their first fragment comes later.
+	pqEarlyMax = 16
 	// pqMaxDatagram is the largest IP datagram the transport accepts: the receive loop
 	// reads 2048 bytes of UDP payload.
 	pqMaxDatagram = 2048 + header.UDPMinimumSize + header.IPv4MaximumHeaderSize
@@ -44,6 +46,13 @@ const (
 type pqFragKey struct {
 	src tcpip.Address
 	id  uint16
+}
+
+// pqEarlyFrag is a copy of a trailing fragment that arrived before its first fragment.
+type pqEarlyFrag struct {
+	key    pqFragKey
+	at     time.Time
+	packet []byte
 }
 
 // pqMemTransport runs the ML-KEM transport on a private userspace stack wired straight
@@ -60,9 +69,11 @@ type pqMemTransport struct {
 	// whose replies the tap would take.
 	reserved net.PacketConn
 
-	mu     sync.RWMutex
-	closed bool
-	frags  map[pqFragKey]time.Time
+	mu        sync.RWMutex
+	closed    bool
+	frags     map[pqFragKey]time.Time
+	early     [pqEarlyMax]pqEarlyFrag
+	earlyNext int
 
 	closeOnce sync.Once
 	closeErr  error
@@ -185,45 +196,76 @@ func (t *pqMemTransport) consume(packet []byte) bool {
 	if len(packet) < hl+header.UDPMinimumSize || header.UDP(packet[hl:]).DestinationPort() != t.port {
 		return false
 	}
+	t.inject(packet)
 	if ip.More() {
 		t.trackLocked(key)
+		t.replayEarlyLocked(key)
 	}
-	t.inject(packet)
 	return true
 }
 
 // consumeTrailingLocked claims a trailing fragment of a datagram whose first fragment
-// was consumed. Fragments that arrive before their first one are left to the host.
+// was consumed, until the entry expires: the last fragment can arrive before a middle
+// one. Other fragments stay with the host, and a copy is kept in case their first
+// fragment comes later.
 func (t *pqMemTransport) consumeTrailingLocked(key pqFragKey, ip header.IPv4, packet []byte) bool {
-	expiry, ok := t.frags[key]
-	if !ok {
-		return false
-	}
-	if time.Now().After(expiry) {
-		delete(t.frags, key)
-		return false
-	}
 	end := int(ip.FragmentOffset()) + len(packet) - int(ip.HeaderLength())
+	expiry, ok := t.frags[key]
+	if !ok || time.Now().After(expiry) {
+		delete(t.frags, key)
+		if end <= pqMaxDatagram {
+			t.stashEarlyLocked(key, packet)
+		}
+		return false
+	}
 	if end <= pqMaxDatagram {
 		t.inject(packet)
-	}
-	if !ip.More() {
-		delete(t.frags, key)
 	}
 	return true
 }
 
+// trackLocked claims the trailing fragments of a datagram. A full table drops its oldest
+// entry, whose fragments have most likely all arrived.
 func (t *pqMemTransport) trackLocked(key pqFragKey) {
 	now := time.Now()
 	if len(t.frags) >= pqFragMax {
+		var oldest pqFragKey
+		var oldestExpiry time.Time
 		for k, expiry := range t.frags {
 			if now.After(expiry) {
 				delete(t.frags, k)
+				continue
+			}
+			if oldestExpiry.IsZero() || expiry.Before(oldestExpiry) {
+				oldest, oldestExpiry = k, expiry
 			}
 		}
+		if len(t.frags) >= pqFragMax {
+			delete(t.frags, oldest)
+		}
 	}
-	if len(t.frags) < pqFragMax {
-		t.frags[key] = now.Add(pqFragTTL)
+	t.frags[key] = now.Add(pqFragTTL)
+}
+
+func (t *pqMemTransport) stashEarlyLocked(key pqFragKey, packet []byte) {
+	e := &t.early[t.earlyNext]
+	e.key, e.at, e.packet = key, time.Now(), append(e.packet[:0], packet...)
+	t.earlyNext = (t.earlyNext + 1) % pqEarlyMax
+}
+
+// replayEarlyLocked injects the kept trailing fragments of a datagram whose first
+// fragment just arrived.
+func (t *pqMemTransport) replayEarlyLocked(key pqFragKey) {
+	cutoff := time.Now().Add(-pqFragTTL)
+	for i := range t.early {
+		e := &t.early[i]
+		if len(e.packet) == 0 || e.key != key {
+			continue
+		}
+		if e.at.After(cutoff) {
+			t.inject(e.packet)
+		}
+		e.packet = e.packet[:0]
 	}
 }
 
@@ -247,6 +289,7 @@ func (t *pqMemTransport) Close() error {
 		t.mu.Lock()
 		t.closed = true
 		t.frags = nil
+		t.early = [pqEarlyMax]pqEarlyFrag{}
 		t.mu.Unlock()
 
 		t.closeErr = t.pqTransport.Close()

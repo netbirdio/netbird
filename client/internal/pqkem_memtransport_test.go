@@ -133,7 +133,7 @@ func TestPQMemTransport_ConsumeOnlyOwnTraffic(t *testing.T) {
 		{"first fragment of own datagram", udpFragment(t, peer, self, DefaultPort, 7, 0, true), true},
 		{"middle fragment of own datagram", udpFragment(t, peer, self, 0, 7, 100, true), true},
 		{"last fragment of own datagram", udpFragment(t, peer, self, 0, 7, 200, false), true},
-		{"fragment after the datagram completed", udpFragment(t, peer, self, 0, 7, 300, false), false},
+		{"fragment after the last one, within the TTL", udpFragment(t, peer, self, 0, 7, 300, false), true},
 		{"same IP ID from another source", udpFragment(t, netip.MustParseAddr("100.64.0.3"), self, 0, 7, 100, false), false},
 		{"first fragment for another port", udpFragment(t, peer, self, 53, 8, 0, true), false},
 		{"trailing fragment for another port", udpFragment(t, peer, self, 0, 8, 100, false), false},
@@ -181,6 +181,70 @@ func TestOpenPQMemTransport_ReservesOnAnyAddress(t *testing.T) {
 	require.NoError(t, err, "a taken port must fall back to another one")
 	t.Cleanup(func() { _ = b.Close() })
 	assert.NotEqual(t, a.LocalPort(), b.LocalPort(), "two transports must not share a host port")
+}
+
+// heldOut keeps what the transport sends, so a test can deliver it in its own order.
+type heldOut struct {
+	mu   sync.Mutex
+	pkts [][]byte
+}
+
+func (o *heldOut) CreateOutboundPacket(payload []byte, _ net.IP) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.pkts = append(o.pkts, append([]byte(nil), payload...))
+	return nil
+}
+
+// TestPQMemTransport_ReassemblesReorderedFragments: WireGuard may deliver the fragments of a
+// rotation message in any order. Below an MTU of about 880 a message takes three fragments,
+// so the last one can also arrive before the middle one.
+func TestPQMemTransport_ReassemblesReorderedFragments(t *testing.T) {
+	cases := []struct {
+		name  string
+		mtu   uint16
+		order []int
+	}{
+		{"trailing fragment first", 1280, []int{1, 0}},
+		{"first, last, middle", 800, []int{0, 2, 1}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ipA, ipB := netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("100.64.0.2")
+			out, wireB := &heldOut{}, &memWire{}
+			a, err := newPQMemTransport(ipA, c.mtu, out, &memWire{}, nil)
+			require.NoError(t, err)
+			b, err := newPQMemTransport(ipB, c.mtu, &memOut{peer: &memWire{}}, wireB, nil)
+			require.NoError(t, err)
+			gotB := runPQTransport(t, b.pqTransport)
+			t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+
+			msg := bytes.Repeat([]byte{0xa5}, 1700)
+			require.NoError(t, a.Send(netip.AddrPortFrom(ipB, DefaultPort), msg))
+			require.Len(t, out.pkts, len(c.order), "the message must leave as %d fragments", len(c.order))
+			for _, i := range c.order {
+				wireB.deliver(out.pkts[i])
+			}
+			assert.Equal(t, msg, receivePQ(t, gotB).msg, "the reordered fragments must be reassembled")
+		})
+	}
+}
+
+// TestPQMemTransport_TracksNewDatagramWhenFull: with the tracking table full of datagrams
+// still within their TTL, a new datagram's trailing fragments must still be claimed.
+func TestPQMemTransport_TracksNewDatagramWhenFull(t *testing.T) {
+	self, peer := netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("100.64.0.2")
+	wire := &memWire{}
+	tr, err := newPQMemTransport(self, 1280, &memOut{peer: &memWire{}}, wire, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	for id := uint16(1); id <= pqFragMax; id++ {
+		require.True(t, wire.deliver(udpFragment(t, peer, self, DefaultPort, id, 0, true)), "first fragment %d", id)
+	}
+	const newID = pqFragMax + 1
+	require.True(t, wire.deliver(udpFragment(t, peer, self, DefaultPort, newID, 0, true)), "first fragment of the new datagram")
+	assert.True(t, wire.deliver(udpFragment(t, peer, self, 0, newID, 100, false)), "its trailing fragment must be claimed")
 }
 
 // refusingOut is a tunnel that has no peer for any destination.
