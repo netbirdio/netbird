@@ -99,14 +99,14 @@ func TestAllowedPipeSDDL(t *testing.T) {
 	t.Run("no principals leaves the pipe open", func(t *testing.T) {
 		sddl, err := allowedPipeSDDL(nil)
 		require.NoError(t, err)
-		assert.Contains(t, sddl, "(A;;GA;;;WD)", "an unconfigured pipe stays open to every local caller")
+		assert.Contains(t, sddl, "(A;;0x12019b;;;WD)", "an unconfigured pipe stays open to every local caller, connect-only")
 	})
 
 	t.Run("a principal replaces the Everyone ACE", func(t *testing.T) {
 		sddl, err := allowedPipeSDDL([]string{"sid:S-1-5-21-1-2-3-1001"})
 		require.NoError(t, err)
 		assert.NotContains(t, sddl, "(A;;GA;;;WD)")
-		assert.Contains(t, sddl, "(A;;GA;;;S-1-5-21-1-2-3-1001)")
+		assert.Contains(t, sddl, "(A;;0x12019b;;;S-1-5-21-1-2-3-1001)", "a configured principal gets connect-only access")
 		assert.Contains(t, sddl, "(A;;GA;;;SY)", "LocalSystem runs the daemon")
 		assert.Contains(t, sddl, "(A;;GA;;;BA)", "an elevated caller is never locked out")
 		assert.True(t, strings.HasPrefix(sddl, "D:P"), "the DACL must stay protected: %s", sddl)

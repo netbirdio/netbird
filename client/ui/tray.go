@@ -14,6 +14,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
+	"github.com/netbirdio/netbird/client/mdm"
 	"github.com/netbirdio/netbird/client/ui/authsession"
 	"github.com/netbirdio/netbird/client/ui/i18n"
 	"github.com/netbirdio/netbird/client/ui/preferences"
@@ -54,6 +55,9 @@ type TrayServices struct {
 	Session     *authsession.Session
 	Localizer   *Localizer
 	Preferences *preferences.Store
+	// MDMLoader is read when a notification is due, so a policy that turns
+	// notifications off applies even while the daemon sends no events.
+	MDMLoader *mdm.Loader
 }
 
 type Tray struct {
@@ -159,13 +163,17 @@ type Tray struct {
 	// with itself.
 	exitNodesRebuildMu sync.Mutex
 
+	refreshMu sync.Mutex
+
 	// featureMu guards the daemon feature kill switches mirrored on the tray.
 	// Fetched at startup and refreshed on every config_changed event (the
 	// daemon re-applies MDM policy per engine spawn), so featuresDisabled can
 	// grey out menus without polling GetFeatures.
-	featureMu       sync.Mutex
-	disableProfiles bool
-	disableNetworks bool
+	featureMu                   sync.Mutex
+	disableProfiles             bool
+	disableNetworks             bool
+	clientRoutesDisabled        bool
+	runningClientRoutesDisabled *bool
 }
 
 func NewTray(app *application.App, window *application.WebviewWindow, svc TrayServices) *Tray {
@@ -178,7 +186,7 @@ func NewTray(app *application.App, window *application.WebviewWindow, svc TraySe
 		// in the right locale — no English flash then re-paint.
 		loc: svc.Localizer,
 	}
-	t.updater = newTrayUpdater(app, t.showMainAt, svc.Update, svc.Notifier, t.loc, func() { t.applyIcon() }, func() { t.relayoutMenu() })
+	t.updater = newTrayUpdater(app, t.showMainAt, svc.Update, svc.Notifier, t.isNotificationsEnabled, t.loc, func() { t.applyIcon() }, func() { t.relayoutMenu() })
 	t.tray = app.SystemTray.New()
 	// Seed panel-theme detection before the first paint so the initial icon
 	// matches the panel's light/dark scheme (Linux only).
@@ -209,6 +217,9 @@ func NewTray(app *application.App, window *application.WebviewWindow, svc TraySe
 	// hook a React-initiated switch leaves the tray's submenu stale.
 	app.Event.On(services.EventProfileChanged, func(*application.CustomEvent) {
 		go t.loadProfiles()
+	})
+	app.Event.On(services.EventSettingsSaved, func(*application.CustomEvent) {
+		go t.refreshRestrictions()
 	})
 	// Defer the first profile load until the menu impl is live — Menu.Update()
 	// short-circuits while app.running is false, and AppKit's main queue isn't
@@ -346,7 +357,7 @@ func (t *Tray) relayoutMenu() {
 	exitNodeEntries := append([]exitNodeEntry(nil), t.exitNodes...)
 	t.exitNodesMu.Unlock()
 
-	disableProfiles, disableNetworks := t.featuresDisabled()
+	disableProfiles, disableNetworks, clientRoutesDisabled := t.featuresDisabled()
 
 	daemonUnavailable := services.IsDaemonOutage(lastStatus)
 	connecting := strings.EqualFold(lastStatus, services.StatusConnecting)
@@ -376,7 +387,7 @@ func (t *Tray) relayoutMenu() {
 		t.downItem.SetEnabled(connected || connecting)
 	}
 	if t.exitNodeItem != nil {
-		t.exitNodeItem.SetEnabled(connected && len(exitNodeEntries) > 0 && !disableNetworks)
+		t.exitNodeItem.SetEnabled(connected && len(exitNodeEntries) > 0 && !disableNetworks && !clientRoutesDisabled)
 	}
 	if t.settingsItem != nil {
 		t.settingsItem.SetEnabled(!daemonUnavailable)
@@ -505,7 +516,8 @@ func (t *Tray) handleQuit() {
 	t.profileMu.Unlock()
 	t.svc.DaemonFeed.CancelProfileSwitch()
 
-	if t.svc.Preferences == nil || !t.svc.Preferences.Get().KeepConnectedOnQuit {
+	userKeep := t.svc.Preferences != nil && t.svc.Preferences.Get().KeepConnectedOnQuit
+	if !keepConnectedOnQuit(mdm.NewLoader(nil).Load(), userKeep) {
 		ctx, cancel := context.WithTimeout(context.Background(), quitDownTimeout)
 		defer cancel()
 		if err := t.svc.Connection.Down(ctx); err != nil {
@@ -593,4 +605,13 @@ func (t *Tray) notify(title, body, id string) {
 // adds the user-visible toast.
 func (t *Tray) notifyError(message string) {
 	t.notify(t.loc.T("notify.error.title"), message, notifyIDTrayError)
+}
+
+// keepConnectedOnQuit returns the MDM-enforced choice when the policy manages
+// it, else the user's.
+func keepConnectedOnQuit(policy *mdm.Policy, userKeep bool) bool {
+	if v, ok := policy.GetBool(mdm.KeyKeepConnectedOnQuit); ok {
+		return v
+	}
+	return userKeep
 }

@@ -3,8 +3,16 @@ package client
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netbirdio/netbird/relay/server"
+	"github.com/netbirdio/netbird/shared/relay/auth/allow"
+	relayAuth "github.com/netbirdio/netbird/shared/relay/auth/hmac"
 )
 
 func TestServerPicker_UnavailableServers(t *testing.T) {
@@ -20,7 +28,7 @@ func TestServerPicker_UnavailableServers(t *testing.T) {
 	defer cancel()
 
 	go func() {
-		_, err := sp.PickServer(ctx)
+		_, err := sp.Pick(ctx)
 		if err == nil {
 			t.Error(err)
 		}
@@ -29,6 +37,161 @@ func TestServerPicker_UnavailableServers(t *testing.T) {
 
 	<-ctx.Done()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Errorf("PickServer() took too long to complete")
+		t.Errorf("Pick() took too long to complete")
 	}
+}
+
+// countingAuth counts the auth messages a relay server receives. The server
+// validates an auth message before it registers the peer, so the count is the
+// number of times a peer was registered on that relay.
+type countingAuth struct {
+	allow.Auth
+	count atomic.Int32
+}
+
+func (a *countingAuth) Validate(data any) error {
+	a.count.Add(1)
+	return a.Auth.Validate(data)
+}
+
+func startCountingRelayServer(t *testing.T) (server.ListenerConfig, *countingAuth) {
+	t.Helper()
+
+	address, _ := freeAddr(t)
+	cfg := server.ListenerConfig{Address: address}
+	counter := &countingAuth{}
+	srvCfg := newManagerTestServerConfig(cfg.Address)
+	srvCfg.AuthValidator = counter
+	srv, err := server.NewServer(srvCfg)
+	require.NoError(t, err, "create relay server")
+
+	errChan := make(chan error, 1)
+	go func() {
+		if err := srv.Listen(cfg); err != nil {
+			errChan <- err
+		}
+	}()
+	t.Cleanup(func() {
+		_ = srv.Shutdown(context.Background())
+	})
+	require.NoError(t, waitForServerToStart(errChan), "start relay server")
+	return cfg, counter
+}
+
+func TestServerPicker_LosingDialNeverRegistersPeer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	sp := &ServerPicker{
+		TokenStore:        &relayAuth.TokenStore{},
+		PeerID:            "alice",
+		ConnectionTimeout: lifecycleTestTimeout,
+	}
+	winnerCfg, winnerAuths := startCountingRelayServer(t)
+	loserCfg, loserAuths := startCountingRelayServer(t)
+
+	// Both transport connections are up before the picker sees either result,
+	// so the loser is past the dial step when the winner is chosen.
+	urls := []string{"rel://" + winnerCfg.Address, "rel://" + loserCfg.Address}
+	results := make(chan connResult, len(urls))
+	for i, url := range urls {
+		connected := make(chan connResult, 1)
+		sp.startConnection(ctx, connected, url, i)
+		cr := <-connected
+		require.NoError(t, cr.Err, "dial %s", url)
+		results <- cr
+	}
+
+	picked := make(chan connResult)
+	processed := make(chan struct{})
+	go func() {
+		defer close(processed)
+		sp.processConnResults(ctx, ctx, results, picked, func() {})
+	}()
+
+	var winner connResult
+	select {
+	case winner = <-picked:
+	case <-time.After(lifecycleTestTimeout):
+		t.Fatal("the picker did not hand over a session")
+	}
+	require.NoError(t, winner.Err, "the pick must succeed")
+	require.NotNil(t, winner.Session, "the winner must carry its session")
+	t.Cleanup(func() { _ = winner.Client.Close() })
+
+	// Wait until the picker has dealt with the loser as well.
+	select {
+	case <-processed:
+	case <-time.After(lifecycleTestTimeout):
+		t.Fatal("the picker did not finish handling the results")
+	}
+
+	// The loser's connection is dropped, which is closed from the relay's side
+	// of the wire too, but it was never authenticated.
+	assert.Equal(t, int32(1), winnerAuths.count.Load(), "the chosen relay must be authenticated once")
+	assert.Zero(t, loserAuths.count.Load(), "a relay whose dial lost must never receive the auth message")
+}
+
+func TestServerPicker_PickDoesNotWaitForSlowLoser(t *testing.T) {
+	// The proxy forwards TCP only, so keep the relay client off QUIC.
+	t.Setenv(EnvRelayTransport, string(TransportModeWS))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	fastAddr := startRelayServer(t).Address
+	slowCfg, slowAuths := startCountingRelayServer(t)
+	slow := startRelayProxy(t, slowCfg.Address)
+
+	// The paused proxy holds the slow dial in the transport step.
+	slow.pause()
+	sp := &ServerPicker{
+		TokenStore:        &relayAuth.TokenStore{},
+		PeerID:            "alice",
+		ConnectionTimeout: lifecycleTestTimeout,
+	}
+	sp.ServerURLs.Store([]string{"rel://" + slow.addr, "rel://" + fastAddr})
+
+	s, err := sp.Pick(ctx)
+	require.NoError(t, err, "the fast relay must win while the slow dial is held")
+	t.Cleanup(func() { _ = s.Close(true) })
+	assert.Equal(t, 1, slow.acceptedConns(), "the slow dial must have been started")
+
+	// Once the held dial is released it must not register the peer.
+	slow.resume()
+	require.Eventually(t, func() bool {
+		return slow.liveConns() == 0
+	}, lifecycleTestTimeout, 5*time.Millisecond, "the aborted dial must not leave a connection behind")
+	assert.Zero(t, slowAuths.count.Load(), "the slow relay must never receive the auth message")
+}
+
+func TestServerPicker_ClosesSessionNobodyTook(t *testing.T) {
+	// The proxy forwards TCP only, so keep the relay client off QUIC.
+	t.Setenv(EnvRelayTransport, string(TransportModeWS))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	proxy := startRelayProxy(t, startRelayServer(t).Address)
+	sp := &ServerPicker{
+		TokenStore:        &relayAuth.TokenStore{},
+		PeerID:            "alice",
+		ConnectionTimeout: 200 * time.Millisecond,
+	}
+	sp.ServerURLs.Store([]string{"rel://" + proxy.addr})
+
+	// The paused proxy keeps the handshake in flight past the pick timeout, so
+	// the connection can only complete after the caller has given up.
+	proxy.pause()
+	_, err := sp.Pick(ctx)
+	require.Error(t, err, "the pick must give up while the handshake is held")
+	require.Eventually(t, func() bool {
+		return proxy.liveConns() == 1
+	}, lifecycleTestTimeout, 5*time.Millisecond, "the candidate must still be connecting after the pick gave up")
+	proxy.resume()
+
+	require.Eventually(t, func() bool {
+		return proxy.liveConns() == 0
+	}, lifecycleTestTimeout, 5*time.Millisecond, "a connection that completes after the pick gave up must be closed")
+	assert.Equal(t, 1, proxy.acceptedConns(), "the candidate must have dialed once")
 }

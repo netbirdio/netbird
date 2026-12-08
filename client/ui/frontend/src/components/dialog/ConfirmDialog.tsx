@@ -6,10 +6,11 @@ type ConfirmDialogProps = {
     children: ReactNode;
     "aria-label"?: string;
     "aria-labelledby"?: string;
+    className?: string;
 };
 
 export const ConfirmDialog = forwardRef<HTMLDivElement, ConfirmDialogProps>(function ConfirmDialog(
-    { children, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledBy },
+    { children, "aria-label": ariaLabel, "aria-labelledby": ariaLabelledBy, className },
     ref,
 ) {
     return (
@@ -25,6 +26,7 @@ export const ConfirmDialog = forwardRef<HTMLDivElement, ConfirmDialogProps>(func
                 ref={ref}
                 className={cn(
                     "flex flex-col items-center gap-5 px-8 pt-6 pb-7 text-center",
+                    className,
                     isMacOS() && "pt-10",
                 )}
             >

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -18,9 +19,11 @@ const (
 )
 
 type connResult struct {
-	RelayClient *Client
-	Url         string
-	Err         error
+	// Session is set once the candidate is authenticated and handed over.
+	Session *session
+	Client  *Client
+	Url     string
+	Err     error
 	// transport is the connection that still has to authenticate; nil when Err is set.
 	transport *transportDial
 	// attempt is the index of the dial in the server list.
@@ -35,46 +38,42 @@ type ServerPicker struct {
 	ConnectionTimeout time.Duration
 	TransportFallback *transportFallback
 	NetEvents         NetEvents
+	AuthKey           ed25519.PrivateKey
 }
 
-func (sp *ServerPicker) PickServer(parentCtx context.Context) (*Client, error) {
+// Pick dials every server and returns the session of the first one that
+// connects. Only the transport dials are raced: the auth message registers the
+// peer on the relay, so it is sent on the chosen connection alone. A relay never
+// sees a peer from a dial that lost, so closing that dial cannot be reported as
+// the peer going offline.
+func (sp *ServerPicker) Pick(parentCtx context.Context) (*session, error) {
 	ctx, cancel := context.WithTimeout(parentCtx, sp.ConnectionTimeout)
 	defer cancel()
 
-	totalServers := len(sp.ServerURLs.Load().([]string))
+	serverURLs := sp.ServerURLs.Load().([]string)
 
-	connResultChan := make(chan connResult, totalServers)
-	successChan := make(chan connResult, 1)
-	errChan := make(chan error, 1)
+	connResultChan := make(chan connResult, len(serverURLs))
+	pickedChan := make(chan connResult)
 	concurrentLimiter := make(chan struct{}, maxConcurrentServers)
 
-	log.Debugf("pick server from list: %v", sp.ServerURLs.Load().([]string))
-	// Each dial gets its own context: the chosen client is bound to its context
-	// for its whole lifetime, so only the dials that lost the race are cancelled
-	// and the chosen client's context is released when the client closes.
-	urls := sp.ServerURLs.Load().([]string)
-	dialCancels := make([]context.CancelFunc, len(urls))
-	dialCtxs := make([]context.Context, len(urls))
-	for i := range urls {
+	// Each attempt dials on its own context so a dial that lost is aborted
+	// instead of finishing and being dropped.
+	dialCtxs := make([]context.Context, len(serverURLs))
+	dialCancels := make([]context.CancelFunc, len(serverURLs))
+	for i := range serverURLs {
 		dialCtxs[i], dialCancels[i] = context.WithCancel(parentCtx)
 	}
-	// Only the dial of the transport connections is raced. The auth message
-	// registers the peer on the relay, so it is sent on the chosen one alone: a
-	// relay never sees a peer from a dial that lost, and closing that dial cannot
-	// be reported as the peer going offline.
-	onChosen := func(cr connResult) {
-		cancelDials(dialCancels, cr.attempt)
-		cr.RelayClient.releaseContextOnClose(dialCancels[cr.attempt])
-	}
-	go sp.processConnResults(connResultChan, successChan, errChan, onChosen)
 
-	for i, url := range urls {
+	log.Debugf("pick server from list: %v", serverURLs)
+	go sp.processConnResults(ctx, parentCtx, connResultChan, pickedChan, func() { cancelDials(dialCancels) })
+
+	for i, url := range serverURLs {
 		// todo check if we have a successful connection so we do not need to connect to other servers
 		select {
 		case concurrentLimiter <- struct{}{}:
 		case <-ctx.Done():
-			for ; i < len(urls); i++ {
-				connResultChan <- connResult{Url: urls[i], Err: ctx.Err(), attempt: i}
+			for ; i < len(serverURLs); i++ {
+				connResultChan <- connResult{Url: serverURLs[i], Err: ctx.Err(), attempt: i}
 			}
 			continue
 		}
@@ -82,66 +81,53 @@ func (sp *ServerPicker) PickServer(parentCtx context.Context) (*Client, error) {
 			defer func() {
 				<-concurrentLimiter
 			}()
-			sp.startConnection(dialCtxs[attempt], connResultChan, attempt, url)
+			sp.startConnection(dialCtxs[attempt], connResultChan, url, attempt)
 		}(i, url)
 	}
 
 	select {
-	case cr, ok := <-successChan:
-		if !ok {
-			cancelDials(dialCancels, -1)
-			return nil, <-errChan
+	case cr := <-pickedChan:
+		if cr.Err != nil {
+			return nil, cr.Err
 		}
-		return chosenClient(cr), nil
+		log.Infof("chosen home Relay server: %s, instance URL: %s, server IP: %s", cr.Url, cr.Session.instanceURL, connectedIP(cr.Session.conn))
+		return cr.Session, nil
 	case <-ctx.Done():
-		// A dial that succeeded as the timeout fired is already the chosen one.
-		select {
-		case cr, ok := <-successChan:
-			if ok {
-				return chosenClient(cr), nil
-			}
-		default:
-		}
-		cancelDials(dialCancels, -1)
+		cancelDials(dialCancels)
 		return nil, fmt.Errorf("connect to relay server: %w", ctx.Err())
 	}
 }
 
-func chosenClient(cr connResult) *Client {
-	instanceURL, serverIP, err := cr.RelayClient.serverInstanceAddress()
-	if err != nil {
-		log.Infof("chosen home Relay server: %s, instance address unavailable: %v", cr.Url, err)
-		return cr.RelayClient
-	}
-	log.Infof("chosen home Relay server: %s, instance URL: %s, server IP: %s", cr.Url, instanceURL, serverIP)
-	return cr.RelayClient
-}
-
-// cancelDials cancels every dial except the attempt to keep; -1 cancels all.
-func cancelDials(dialCancels []context.CancelFunc, keep int) {
-	for attempt, cancel := range dialCancels {
-		if attempt != keep {
-			cancel()
-		}
+func cancelDials(cancels []context.CancelFunc) {
+	for _, cancel := range cancels {
+		cancel()
 	}
 }
 
-func (sp *ServerPicker) startConnection(ctx context.Context, resultChan chan connResult, attempt int, url string) {
+func (sp *ServerPicker) startConnection(ctx context.Context, resultChan chan connResult, url string, attempt int) {
 	log.Infof("try to connecting to relay server: %s", url)
 	relayClient := NewClient(url, sp.TokenStore, sp.PeerID, sp.MTU)
 	relayClient.SetTransportFallback(sp.TransportFallback)
 	relayClient.netEvents = sp.NetEvents
+	relayClient.authKey = sp.AuthKey
 	td, err := relayClient.dialTransport(ctx)
 	resultChan <- connResult{
-		RelayClient: relayClient,
-		Url:         url,
-		Err:         err,
-		transport:   td,
-		attempt:     attempt,
+		Client:    relayClient,
+		Url:       url,
+		Err:       err,
+		transport: td,
+		attempt:   attempt,
 	}
 }
 
-func (sp *ServerPicker) processConnResults(resultChan chan connResult, successChan chan connResult, errChan chan error, onChosen func(connResult)) {
+// processConnResults authenticates on the first transport connection that
+// arrives and hands its session to pickedChan; the others are dropped without
+// authenticating. A transport that arrives after ctx ended is dropped too, so a
+// pick that gave up never registers the peer. The session lives until sessionCtx
+// ends. release cancels the dial contexts: it runs once the winner is
+// authenticated, to abort the dials still in flight, and again on return.
+func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resultChan chan connResult, pickedChan chan connResult, release func()) {
+	defer release()
 	var hasSuccess bool
 	var errs []error
 	for numOfResults := 0; numOfResults < cap(resultChan); numOfResults++ {
@@ -152,13 +138,14 @@ func (sp *ServerPicker) processConnResults(resultChan chan connResult, successCh
 			continue
 		}
 
-		if hasSuccess {
+		if hasSuccess || ctx.Err() != nil {
 			log.Infof("dropping unnecessary Relay connection to: %s", cr.Url)
 			cr.transport.discard()
 			continue
 		}
 
-		if err := cr.RelayClient.connectOn(cr.transport); err != nil {
+		s, err := cr.Client.connectSessionOn(sessionCtx, cr.transport)
+		if err != nil {
 			log.Tracef("failed to authenticate on Relay server: %s: %v", cr.Url, err)
 			errs = append(errs, err)
 			continue
@@ -166,13 +153,29 @@ func (sp *ServerPicker) processConnResults(resultChan chan connResult, successCh
 		log.Infof("connected to Relay server: %s", cr.Url)
 
 		hasSuccess = true
-		onChosen(cr)
-		successChan <- cr
+		release()
+		cr.Session = s
+		if handOver(ctx, pickedChan, cr) {
+			continue
+		}
+
+		log.Infof("closing unnecessary Relay connection to: %s", cr.Url)
+		if err := s.Close(true); err != nil {
+			log.Errorf("failed to close connection to %s: %v", cr.Url, err)
+		}
 	}
 	if !hasSuccess {
-		errChan <- pickErr(errs)
+		handOver(ctx, pickedChan, connResult{Err: pickErr(errs)})
 	}
-	close(successChan)
+}
+
+func handOver(ctx context.Context, pickedChan chan connResult, cr connResult) bool {
+	select {
+	case pickedChan <- cr:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // pickErr combines per-server connection failures into a single error.
