@@ -100,7 +100,7 @@ func TestListeners_InstallIdlePeerWithItsPresharedKey(t *testing.T) {
 
 			installed := iface.installed()
 			require.Len(t, installed, 1, "the idle peer must be installed once")
-			assert.Nil(t, installed[0], "without a key the idle peer's key must be left unchanged")
+			assert.Nil(t, installed[0], "without a key the idle peer must be installed with none")
 		})
 	}
 }

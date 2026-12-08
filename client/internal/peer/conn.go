@@ -1309,18 +1309,20 @@ func (conn *Conn) resetPresharedKey() *wgtypes.Key {
 }
 
 // IdlePresharedKey is the preshared key an idle (lazy) WireGuard peer is installed with.
-// An idle peer accepts a handshake the remote initiates directly, so in ML-KEM strict
-// mode it must already carry the PQ PSK, or the strict sentinel until one exists;
-// installed without a key, a fresh peer would accept a classical session before any
-// exchange. Outside strict mode it returns nil and leaves the idle peer's key unchanged.
+// An idle peer is always freshly created and accepts a handshake the remote initiates
+// directly, so it must carry the key an active connection would use: the PQ PSK once
+// derived, the strict sentinel until then in ML-KEM strict mode, and otherwise the
+// configured preshared key. Nil installs the peer with no key.
 func (conn *Conn) IdlePresharedKey() *wgtypes.Key {
-	if conn.config.PQ == nil || !conn.config.PQStrict {
-		return nil
+	if conn.config.PQ != nil {
+		if psk, ok := conn.pqPSK(); ok {
+			return psk
+		}
+		if conn.config.PQStrict {
+			return conn.pqStrictSentinelKey
+		}
 	}
-	if psk, ok := conn.pqPSK(); ok {
-		return psk
-	}
-	return conn.pqStrictSentinelKey
+	return conn.config.WgConfig.PreSharedKey
 }
 
 // presharedKey resolves the WireGuard preshared key for the peer. pqPSK is the
