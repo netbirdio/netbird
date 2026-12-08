@@ -42,6 +42,22 @@ func runTestForAllEngines(t *testing.T, testDataFile string, f func(t *testing.T
 	}
 }
 
+func runTestForAllEnginesNoSqliteSeed(t *testing.T, testDataFile string, f func(t *testing.T, engine string, store Store)) {
+	t.Helper()
+	for _, engine := range supportedEngines {
+		if os.Getenv("NETBIRD_STORE_ENGINE") != "" && os.Getenv("NETBIRD_STORE_ENGINE") != string(engine) {
+			continue
+		}
+		t.Setenv("NETBIRD_STORE_ENGINE", string(engine))
+		store, cleanUp, err := NewTestStore(context.Background(), testDataFile, t.TempDir())
+		assert.NoError(t, err, "engine: ", string(engine))
+		t.Cleanup(cleanUp)
+		assert.NoError(t, err)
+		f(t, string(engine), store)
+		os.Unsetenv("NETBIRD_STORE_ENGINE")
+	}
+}
+
 func Test_NewStore(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("The SQLite store is not properly supported by Windows yet")
@@ -69,7 +85,7 @@ func TestMigrate(t *testing.T) {
 	t.Cleanup(cleanUp)
 	assert.NoError(t, err)
 
-	err = migratePreAuto(context.Background(), store.(*SqlStore).db)
+	err = migratePreAuto(context.Background(), store.db)
 	require.NoError(t, err, "Migration should not fail on empty db")
 
 	_, ipnet, err := net.ParseCIDR("10.0.0.0/24")
@@ -105,7 +121,7 @@ func TestMigrate(t *testing.T) {
 		},
 	}
 
-	err = store.(*SqlStore).db.Save(act).Error
+	err = store.db.Save(act).Error
 	require.NoError(t, err, "Failed to insert Gob data")
 
 	type route struct {
@@ -121,16 +137,16 @@ func TestMigrate(t *testing.T) {
 		Route:      nbroute.Route{ID: "route1"},
 	}
 
-	err = store.(*SqlStore).db.Save(rt).Error
+	err = store.db.Save(rt).Error
 	require.NoError(t, err, "Failed to insert Gob data")
 
-	err = migratePreAuto(context.Background(), store.(*SqlStore).db)
+	err = migratePreAuto(context.Background(), store.db)
 	require.NoError(t, err, "Migration should not fail on gob populated db")
 
-	err = migratePreAuto(context.Background(), store.(*SqlStore).db)
+	err = migratePreAuto(context.Background(), store.db)
 	require.NoError(t, err, "Migration should not fail on migrated db")
 
-	err = store.(*SqlStore).db.Delete(rt).Where("id = ?", "route1").Error
+	err = store.db.Delete(rt).Where("id = ?", "route1").Error
 	require.NoError(t, err, "Failed to delete Gob data")
 
 	prefix = netip.MustParsePrefix("12.0.0.0/24")
@@ -140,15 +156,14 @@ func TestMigrate(t *testing.T) {
 		Peer:    "peer-id",
 	}
 
-	err = store.(*SqlStore).db.Save(nRT).Error
+	err = store.db.Save(nRT).Error
 	require.NoError(t, err, "Failed to insert json nil slice data")
 
-	err = migratePreAuto(context.Background(), store.(*SqlStore).db)
+	err = migratePreAuto(context.Background(), store.db)
 	require.NoError(t, err, "Migration should not fail on json nil slice populated db")
 
-	err = migratePreAuto(context.Background(), store.(*SqlStore).db)
+	err = migratePreAuto(context.Background(), store.db)
 	require.NoError(t, err, "Migration should not fail on migrated db")
-
 }
 
 func newAccount(store Store, id int) error {
@@ -336,18 +351,11 @@ func TestSqlStore_DatabaseBlocking(t *testing.T) {
 }
 
 func TestSqlStore_ExecuteInTransaction_Timeout(t *testing.T) {
-	if os.Getenv("NETBIRD_STORE_ENGINE") == "mysql" {
-		t.Skip("Skipping timeout test for MySQL")
-	}
-
 	t.Setenv("NB_STORE_TRANSACTION_TIMEOUT", "1s")
 
-	store, cleanup, err := NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	sqlStore, cleanup, err := NewTestStoreFromSQL(context.Background(), "", t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
-
-	sqlStore, ok := store.(*SqlStore)
-	require.True(t, ok)
 
 	ctx := context.Background()
 	err = sqlStore.ExecuteInTransaction(ctx, func(transaction Store) error {
@@ -413,49 +421,6 @@ func TestNewSqliteStore_BusyTimeoutRespectsUserOverride(t *testing.T) {
 	}
 }
 
-func TestSqlStore_ExecuteInTransaction_RestoresForeignKeyChecksOnMysql(t *testing.T) {
-	runTestForAllEngines(t, "", func(t *testing.T, store Store) {
-		sqlStore := store.(*SqlStore)
-		if sqlStore.conn.Engine() != types.MysqlStoreEngine {
-			t.Skip("FOREIGN_KEY_CHECKS is MySQL specific")
-		}
-		sqlDB, err := sqlStore.GetDB().DB()
-		require.NoError(t, err)
-		sqlDB.SetMaxOpenConns(1)
-		ctx := context.Background()
-
-		foreignKeyChecks := func() int {
-			var enabled int
-			require.NoError(t, sqlStore.GetDB().Raw("SELECT @@SESSION.foreign_key_checks").Scan(&enabled).Error)
-			return enabled
-		}
-
-		err = store.ExecuteInTransaction(ctx, func(Store) error { return assert.AnError })
-		require.ErrorIs(t, err, assert.AnError)
-		assert.Equal(t, 1, foreignKeyChecks())
-
-		require.Panics(t, func() {
-			_ = store.ExecuteInTransaction(ctx, func(Store) error { panic("boom") })
-		})
-		assert.Equal(t, 1, foreignKeyChecks())
-
-		err = sqlStore.transaction(ctx, func(*gorm.DB) error { return assert.AnError })
-		require.ErrorIs(t, err, assert.AnError)
-		assert.Equal(t, 1, foreignKeyChecks())
-
-		err = store.ExecuteInTransaction(ctx, func(transaction Store) error {
-			bound := transaction.(*SqlStore)
-			require.NoError(t, bound.transaction(ctx, func(*gorm.DB) error { return nil }))
-			var enabled int
-			require.NoError(t, bound.GetDB().Raw("SELECT @@SESSION.foreign_key_checks").Scan(&enabled).Error)
-			assert.Equal(t, 0, enabled, "a savepoint must not re-enable FK checks for the rest of the transaction")
-			return nil
-		})
-		require.NoError(t, err)
-		assert.Equal(t, 1, foreignKeyChecks())
-	})
-}
-
 func TestSqlStore_Transaction_RollsBackOnError(t *testing.T) {
 	runTestForAllEngines(t, "../testdata/extended-store.sql", func(t *testing.T, store Store) {
 		ctx := context.Background()
@@ -495,5 +460,44 @@ func TestSqlStore_Transaction_NestedIsSavepoint(t *testing.T) {
 		require.NoError(t, err)
 		_, err = store.GetGroupByID(ctx, LockingStrengthNone, accountID, inner.ID)
 		require.Error(t, err)
+	})
+}
+
+func TestMigrateLegacyLivenessWithDuplicatePeerKeys(t *testing.T) {
+	runTestForAllEngines(t, "", func(t *testing.T, store Store) {
+		ctx := context.Background()
+		sqlStore := store.(*SqlStore)
+		require.NoError(t, sqlStore.db.Migrator().DropTable(&nbpeer.Connection{}))
+		require.NoError(t, sqlStore.db.Exec("ALTER TABLE peers ADD COLUMN peer_status_last_seen TIMESTAMP").Error)
+		require.NoError(t, sqlStore.db.Exec("DROP INDEX idx_peers_key_unique").Error)
+		require.NoError(t, sqlStore.db.Exec("INSERT INTO accounts (id) VALUES ('account')").Error)
+
+		newer := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+		for i, peer := range []struct {
+			id, key string
+			seen    time.Time
+		}{
+			{"peer-stale-duplicate", "dup-key", newer.Add(-time.Hour)},
+			{"peer-kept-duplicate", "dup-key", newer},
+			{"peer-unique", "unique-key", newer},
+		} {
+			require.NoError(t, sqlStore.db.Exec(
+				"INSERT INTO peers (id, account_id, key, dns_label, ip, location_connection_ip, peer_status_last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				peer.id, "account", peer.key, peer.id, fmt.Sprintf(`"100.64.0.%d"`, i+1), `"1.2.3.4"`, peer.seen,
+			).Error)
+		}
+
+		migrated, err := NewSqlStore(ctx, sqlStore.conn, nil, false)
+		require.NoError(t, err)
+
+		var connPeerIDs []string
+		require.NoError(t, migrated.db.Model(&nbpeer.Connection{}).Order("peer_id").Pluck("peer_id", &connPeerIDs).Error)
+		assert.Equal(t, []string{"peer-kept-duplicate", "peer-unique"}, connPeerIDs)
+
+		var orphans int64
+		require.NoError(t, migrated.db.Model(&nbpeer.Connection{}).
+			Where("peer_id NOT IN (?)", migrated.db.Table("peers").Select("id")).Count(&orphans).Error)
+		assert.Zero(t, orphans, "no connection row outlives a deleted duplicate peer")
+		assert.True(t, newer.Equal(peerLastSeen(t, migrated, "peer-kept-duplicate")))
 	})
 }

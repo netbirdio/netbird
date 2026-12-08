@@ -17,13 +17,15 @@ export const MainExitNodeSwitcher = () => {
     const dir = useDirection();
     const { t } = useTranslation();
     const { status } = useStatus();
-    const { exitNodes, toggleExitNode } = useNetworks();
+    const { exitNodes, toggleExitNode, clientRoutesDisabled } = useNetworks();
     const active = exitNodes.find((n) => n.selected) ?? null;
     const isConnected = status?.status === "Connected";
     const hasAny = exitNodes.length > 0;
-    const disabled = !isConnected || !hasAny;
+    const disabled = !isConnected || !hasAny || clientRoutesDisabled;
 
-    const [open, setOpen] = useState(false);
+    const [openRequested, setOpen] = useState(false);
+    if (disabled && openRequested) setOpen(false);
+    const open = openRequested && !disabled;
     const listRef = useRef<HTMLDivElement>(null);
 
     const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -53,7 +55,10 @@ export const MainExitNodeSwitcher = () => {
     const activeDescription = active
         ? t("exitNodes.card.statusActive")
         : t("exitNodes.card.statusInactive");
-    const description = hasAny ? activeDescription : t("exitNodes.empty.title");
+    const availableDescription = clientRoutesDisabled
+        ? t("exitNodes.card.statusClientRoutesDisabled")
+        : activeDescription;
+    const description = hasAny ? availableDescription : t("exitNodes.empty.title");
 
     return (
         <Popover.Root open={open} onOpenChange={setOpen}>
@@ -81,8 +86,8 @@ export const MainExitNodeSwitcher = () => {
                     }}
                     style={{ width: "var(--radix-popover-trigger-width)" }}
                     className={cn(
-                        "wails-no-draggable z-50 select-none overflow-hidden rounded-lg border border-nb-gray-900 bg-nb-gray-935 p-1 text-nb-gray-200 shadow-lg",
-                        "data-[state=open]:animate-in data-[state=closed]:animate-out",
+                        "wails-no-draggable z-50 overflow-hidden rounded-lg border border-nb-gray-900 bg-nb-gray-935 p-1 text-nb-gray-200 shadow-lg select-none",
+                        "data-[state=closed]:animate-out data-[state=open]:animate-in",
                         "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
                         "data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95",
                         "data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2",
@@ -93,12 +98,16 @@ export const MainExitNodeSwitcher = () => {
                         loop
                         shouldFilter={false}
                         onKeyDown={(e) => e.stopPropagation()}
-                        className={"outline-none focus:outline-none focus-visible:outline-none"}
+                        className={
+                            "outline-hidden focus:outline-hidden focus-visible:outline-hidden"
+                        }
                     >
                         <Command.List
                             ref={listRef}
                             aria-label={t("exitNodes.dropdown.trigger")}
-                            className={"outline-none focus:outline-none focus-visible:outline-none"}
+                            className={
+                                "outline-hidden focus:outline-hidden focus-visible:outline-hidden"
+                            }
                         >
                             <NoneRow isActive={!active} onSelect={() => handleSelect(NONE_VALUE)} />
                             {hasAny && <div className={"-mx-1 my-1 h-px bg-nb-gray-910"} />}
@@ -122,7 +131,7 @@ export const MainExitNodeSwitcher = () => {
                                     <ScrollArea.Scrollbar
                                         orientation={"vertical"}
                                         className={cn(
-                                            "flex touch-none select-none transition-colors",
+                                            "flex touch-none transition-colors select-none",
                                             "w-1.5 bg-transparent",
                                         )}
                                     >
@@ -161,7 +170,7 @@ const ExitNodeTriggerCard = forwardRef<HTMLButtonElement, TriggerProps>(
                 tabIndex={0}
                 disabled={disabled}
                 className={cn(
-                    "flex w-full items-center gap-3 rounded-xl p-2.5 pe-5 text-start outline-none",
+                    "flex w-full items-center gap-3 rounded-xl p-2.5 pe-5 text-start outline-hidden",
                     "border border-nb-gray-800 bg-nb-gray-940 dark:border-nb-gray-920",
                     "transition-colors duration-150",
                     "wails-no-draggable",
@@ -219,7 +228,7 @@ const NoneRow = ({ isActive, onSelect }: NoneRowProps) => {
             onSelect={onSelect}
             className={cn(
                 "flex items-center gap-2 px-2 py-2 pe-3",
-                "cursor-default rounded-md text-sm outline-none",
+                "cursor-default rounded-md text-sm outline-hidden",
                 "data-[selected=true]:bg-nb-gray-900",
             )}
         >
@@ -244,7 +253,7 @@ const ExitNodeRow = ({ id, label, isActive, onSelect }: ExitNodeRowProps) => (
         onSelect={onSelect}
         className={cn(
             "flex items-center gap-2 px-2 py-2 pe-3",
-            "cursor-default rounded-md text-sm outline-none",
+            "cursor-default rounded-md text-sm outline-hidden",
             "data-[selected=true]:bg-nb-gray-900",
         )}
     >

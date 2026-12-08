@@ -29,6 +29,7 @@ import (
 	"github.com/netbirdio/netbird/client/internal/peer"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/internal/updater/installer"
+	"github.com/netbirdio/netbird/client/mdm"
 	nbstatus "github.com/netbirdio/netbird/client/status"
 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
 	"github.com/netbirdio/netbird/shared/netiputil"
@@ -54,6 +55,8 @@ scutil_dns.txt: DNS configuration from scutil --dns (macOS only), if --system-in
 dns_windows.txt: Anonymized NRPT rules and policy table in effect, DNS client policy, and per-interface and per-adapter DNS configuration (Windows only), if --system-info flag was provided.
 resolved_domains.txt: Anonymized resolved domain IP addresses from the status recorder.
 config.txt: Anonymized configuration information of the NetBird client.
+profiles.txt: Inventory of the profiles stored on this device, one block per profile: profile ID (the config filename stem), display name, path, whether it was the active profile when the bundle was created, and the owners recorded in the profile JSON. Profile names and paths are not anonymized.
+active_profile.json: Verbatim copy of the daemon's active profile state file, naming the profile ID that was active and the user it was activated for.
 network_map.json: Anonymized sync response containing peer configurations, routes, DNS settings, and firewall rules.
 state.json: Anonymized client state dump containing netbird states for the active profile.
 service_params.json: Sanitized service install parameters (service.json). Sensitive environment variable values are masked. Only present when service.json exists.
@@ -171,10 +174,12 @@ The interfaces.txt file contains information about network interfaces, including
 
 The IP addresses in the interfaces file are anonymized using the same process as described above. Interface names, indexes, MTUs, and flags are not anonymized.
 
+Profiles
+The profiles.txt file lists every profile JSON on disk, including profiles the running client does not load. Owners are recorded as principals, "uid:<id>" on Unix and "sid:<sid>" on Windows. The whole owners list is reported, while the client currently honors only the first entry. An empty list means the profile predates ownership or was never claimed.
+
 Configuration
 The config.txt file contains anonymized configuration information of the NetBird client. Sensitive information such as private keys and SSH keys are excluded. The following fields are anonymized:
 - ManagementURL
-- AdminURL
 - NATExternalIPs
 - CustomDNSAddress
 
@@ -452,6 +457,10 @@ func (g *BundleGenerator) createArchive() error {
 		log.Errorf("failed to add config to debug bundle: %v", err)
 	}
 
+	if err := g.addProfiles(); err != nil {
+		log.Errorf("failed to add profiles to debug bundle: %v", err)
+	}
+
 	if err := g.addResolvedDomains(); err != nil {
 		log.Errorf("failed to add resolved domains to debug bundle: %v", err)
 	}
@@ -461,7 +470,7 @@ func (g *BundleGenerator) createArchive() error {
 	}
 
 	if err := g.addProf(); err != nil {
-		log.Errorf("failed to add profiles to debug bundle: %v", err)
+		log.Errorf("failed to add pprof profiles to debug bundle: %v", err)
 	}
 
 	if err := g.addCPUProfile(); err != nil {
@@ -589,6 +598,43 @@ func (g *BundleGenerator) addStatus() error {
 	return nil
 }
 
+// mdmOnlyKeys are the policy keys with no Config field: config.txt would
+// otherwise show that they are managed but not their value.
+var mdmOnlyKeys = []string{
+	mdm.KeyDisableUpdateSettings,
+	mdm.KeyDisableProfiles,
+	mdm.KeyDisableNetworks,
+	mdm.KeyDisableAdvancedView,
+	mdm.KeyDisableAutostart,
+	mdm.KeyDisableMetricsCollection,
+	mdm.KeyKeepConnectedOnQuit,
+	mdm.KeyDefaultLanguage,
+	mdm.KeyDefaultViewMode,
+	mdm.KeyDefaultTheme,
+	mdm.KeySplitTunnelMode,
+	mdm.KeySplitTunnelApps,
+	mdm.KeyAllowGroups,
+}
+
+// addMDMOnlyValues writes the values of the managed keys that have no Config
+// field. Group names can identify the organization, so an anonymized bundle
+// only counts them.
+func (g *BundleGenerator) addMDMOnlyValues(sb *strings.Builder) {
+	policy := g.internalConfig.Policy()
+	for _, key := range mdmOnlyKeys {
+		v, ok := policy.Value(key)
+		if !ok {
+			continue
+		}
+		rendered := fmt.Sprint(v)
+		if key == mdm.KeyAllowGroups && g.anonymize {
+			groups, _ := policy.GetStringSlice(key)
+			rendered = fmt.Sprintf("<%d group(s) redacted>", len(mdm.SplitList(groups)))
+		}
+		sb.WriteString(fmt.Sprintf("MDM %s: %s\n", key, rendered))
+	}
+}
+
 func (g *BundleGenerator) addConfig() error {
 	if g.internalConfig == nil {
 		log.Debug("skipping empty config in debug bundle")
@@ -602,9 +648,6 @@ func (g *BundleGenerator) addConfig() error {
 		if g.internalConfig.ManagementURL != nil {
 			configContent.WriteString(fmt.Sprintf("ManagementURL: %s\n", g.anonymizer.AnonymizeURI(g.internalConfig.ManagementURL.String())))
 		}
-		if g.internalConfig.AdminURL != nil {
-			configContent.WriteString(fmt.Sprintf("AdminURL: %s\n", g.anonymizer.AnonymizeURI(g.internalConfig.AdminURL.String())))
-		}
 		configContent.WriteString(fmt.Sprintf("NATExternalIPs: %v\n", anonymizeNATExternalIPs(g.internalConfig.NATExternalIPs, g.anonymizer)))
 		if g.internalConfig.CustomDNSAddress != "" {
 			configContent.WriteString(fmt.Sprintf("CustomDNSAddress: %s\n", g.anonymizer.AnonymizeString(g.internalConfig.CustomDNSAddress)))
@@ -612,9 +655,6 @@ func (g *BundleGenerator) addConfig() error {
 	} else {
 		if g.internalConfig.ManagementURL != nil {
 			configContent.WriteString(fmt.Sprintf("ManagementURL: %s\n", g.internalConfig.ManagementURL.String()))
-		}
-		if g.internalConfig.AdminURL != nil {
-			configContent.WriteString(fmt.Sprintf("AdminURL: %s\n", g.internalConfig.AdminURL.String()))
 		}
 		configContent.WriteString(fmt.Sprintf("NATExternalIPs: %v\n", g.internalConfig.NATExternalIPs))
 		if g.internalConfig.CustomDNSAddress != "" {
@@ -629,6 +669,7 @@ func (g *BundleGenerator) addConfig() error {
 	if managed := g.internalConfig.Policy().ManagedKeys(); len(managed) > 0 {
 		configContent.WriteString(fmt.Sprintf("MDMManagedFields: %v\n", managed))
 	}
+	g.addMDMOnlyValues(&configContent)
 
 	configReader := strings.NewReader(configContent.String())
 	if err := g.addFileToZip(configReader, "config.txt"); err != nil {
@@ -722,6 +763,228 @@ func isSensitiveEnvVar(key string) bool {
 	return false
 }
 
+const (
+	profilesBundleFile      = "profiles.txt"
+	activeProfileBundleFile = "active_profile.json"
+
+	profileJSONSuffix      = ".json"
+	profileStateJSONSuffix = ".state.json"
+
+	noneValue = "(none)"
+)
+
+// profileMeta is the slice of a profile JSON the bundle reports on. The owners
+// list is read whole, unlike the client, which honors only the first entry.
+type profileMeta struct {
+	Name   string
+	Owners []string
+}
+
+// profileEntry is one profile JSON found on disk.
+type profileEntry struct {
+	id       string
+	name     string
+	path     string
+	owners   []string
+	isActive bool
+	// loadErr is kept instead of returned so one unreadable profile does not
+	// hide the rest.
+	loadErr error
+}
+
+// addProfiles inventories every profile JSON on disk with its ID, name and
+// owners, and dumps the active profile state file verbatim.
+func (g *BundleGenerator) addProfiles() error {
+	activeState, activeRaw, activeErr := readActiveProfileState()
+	if activeErr != nil {
+		log.Warnf("failed to read active profile state for debug bundle: %v", activeErr)
+	}
+
+	entries := collectProfileEntries(activeState)
+	content := renderProfiles(entries, activeState, activeErr)
+
+	if err := g.addFileToZip(strings.NewReader(content), profilesBundleFile); err != nil {
+		return fmt.Errorf("add profiles file to zip: %w", err)
+	}
+
+	// A file that is present but empty still says something: the state was
+	// truncated rather than never written.
+	if activeRaw == nil {
+		return nil
+	}
+	if err := g.addFileToZip(bytes.NewReader(activeRaw), activeProfileBundleFile); err != nil {
+		return fmt.Errorf("add active profile state to zip: %w", err)
+	}
+
+	return nil
+}
+
+// readActiveProfileState reads the state file directly rather than through
+// ServiceManager, whose getters seed a default one when it is missing. Bundle
+// collection must not write the state it reports on. The raw bytes come back
+// even when parsing fails, so a corrupted file still reaches the bundle, and
+// they are nil only when nothing was read at all.
+func readActiveProfileState() (*profilemanager.ActiveProfileState, []byte, error) {
+	data, err := os.ReadFile(profilemanager.ActiveProfileStatePath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, fmt.Errorf("read active profile state: %w", err)
+	}
+
+	var state profilemanager.ActiveProfileState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, data, fmt.Errorf("parse active profile state: %w", err)
+	}
+
+	return &state, data, nil
+}
+
+// collectProfileEntries walks the state directory. The default profile sits at
+// the top level and every subdirectory holds profiles of its own.
+func collectProfileEntries(active *profilemanager.ActiveProfileState) []profileEntry {
+	root := profilemanager.DefaultConfigPathDir
+
+	var entries []profileEntry
+	if _, err := os.Stat(profilemanager.DefaultConfigPath); err == nil {
+		entries = append(entries, newProfileEntry(profilemanager.DefaultProfileName, profilemanager.DefaultConfigPath, active))
+	}
+
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		log.Warnf("failed to read profiles directory %s: %v", root, err)
+		return entries
+	}
+
+	var nested []profileEntry
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		nested = append(nested, collectProfilesInDir(filepath.Join(root, dir.Name()), active)...)
+	}
+
+	sort.Slice(nested, func(i, j int) bool { return nested[i].path < nested[j].path })
+
+	return append(entries, nested...)
+}
+
+func collectProfilesInDir(dir string, active *profilemanager.ActiveProfileState) []profileEntry {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		log.Warnf("failed to read profiles directory %s: %v", dir, err)
+		return nil
+	}
+
+	var entries []profileEntry
+	for _, file := range files {
+		if file.IsDir() || !isProfileJSON(file.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, file.Name())
+		id := strings.TrimSuffix(file.Name(), profileJSONSuffix)
+		entries = append(entries, newProfileEntry(id, path, active))
+	}
+
+	return entries
+}
+
+func isProfileJSON(name string) bool {
+	return strings.HasSuffix(name, profileJSONSuffix) && !strings.HasSuffix(name, profileStateJSONSuffix) && !strings.HasSuffix(name, ".prefs.json")
+}
+
+func newProfileEntry(id, path string, active *profilemanager.ActiveProfileState) profileEntry {
+	entry := profileEntry{
+		id:       id,
+		name:     id,
+		path:     path,
+		isActive: active != nil && active.ID.String() == id,
+	}
+
+	meta, err := readProfileMeta(path)
+	if err != nil {
+		entry.loadErr = err
+		return entry
+	}
+
+	// The profile loader falls back to the ID when the name field is unset.
+	if name := profilemanager.StripCtrlChars(meta.Name); name != "" {
+		entry.name = name
+	}
+	for _, owner := range meta.Owners {
+		entry.owners = append(entry.owners, profilemanager.StripCtrlChars(owner))
+	}
+
+	return entry
+}
+
+func readProfileMeta(path string) (profileMeta, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return profileMeta{}, fmt.Errorf("read profile: %w", err)
+	}
+
+	var meta profileMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return profileMeta{}, fmt.Errorf("parse profile: %w", err)
+	}
+
+	return meta, nil
+}
+
+func renderProfiles(entries []profileEntry, active *profilemanager.ActiveProfileState, activeErr error) string {
+	var content strings.Builder
+
+	content.WriteString("NetBird profiles\n\n")
+	content.WriteString(fmt.Sprintf("Profiles directory: %s\n", profilemanager.DefaultConfigPathDir))
+	content.WriteString(fmt.Sprintf("Active profile state file: %s\n", profilemanager.ActiveProfileStatePath))
+
+	switch {
+	case activeErr != nil:
+		content.WriteString(fmt.Sprintf("Active profile: unknown (%v)\n", activeErr))
+	case active == nil:
+		content.WriteString("Active profile: none recorded\n")
+	default:
+		content.WriteString(fmt.Sprintf("Active profile: %s\n", active.ID))
+	}
+
+	content.WriteString(fmt.Sprintf("Profiles found: %d\n", len(entries)))
+
+	for _, entry := range entries {
+		content.WriteString("\n")
+		entry.render(&content)
+	}
+
+	return content.String()
+}
+
+func (e profileEntry) render(content *strings.Builder) {
+	content.WriteString(fmt.Sprintf("[%s]\n", e.id))
+	content.WriteString(fmt.Sprintf("  Name:   %s\n", e.name))
+	content.WriteString(fmt.Sprintf("  Path:   %s\n", e.path))
+	content.WriteString(fmt.Sprintf("  Active: %s\n", yesNo(e.isActive)))
+	content.WriteString(fmt.Sprintf("  Owners: %s\n", valueOrNone(strings.Join(e.owners, ", "))))
+
+	if e.loadErr != nil {
+		content.WriteString(fmt.Sprintf("  Error:  %v\n", e.loadErr))
+	}
+}
+
+func valueOrNone(value string) string {
+	if value == "" {
+		return noneValue
+	}
+	return value
+}
+
+func yesNo(value bool) string {
+	if value {
+		return "yes"
+	}
+	return "no"
+}
+
 func (g *BundleGenerator) addCommonConfigFields(configContent *strings.Builder) {
 	configContent.WriteString("NetBird Client Configuration:\n\n")
 
@@ -737,6 +1000,11 @@ func (g *BundleGenerator) addCommonConfigFields(configContent *strings.Builder) 
 	configContent.WriteString(fmt.Sprintf("DisableIPv6Discovery: %v\n", g.internalConfig.DisableIPv6Discovery))
 	configContent.WriteString(fmt.Sprintf("RosenpassEnabled: %v\n", g.internalConfig.RosenpassEnabled))
 	configContent.WriteString(fmt.Sprintf("RosenpassPermissive: %v\n", g.internalConfig.RosenpassPermissive))
+	configContent.WriteString(fmt.Sprintf("MLKEMEnabled: %v\n", g.internalConfig.MLKEMEnabled))
+	configContent.WriteString(fmt.Sprintf("MLKEMStrict: %v\n", g.internalConfig.MLKEMStrict))
+	mlkemEnabled, mlkemStrict := g.internalConfig.MLKEMInEffect()
+	configContent.WriteString(fmt.Sprintf("MLKEMEnabledInEffect: %v\n", mlkemEnabled))
+	configContent.WriteString(fmt.Sprintf("MLKEMStrictInEffect: %v\n", mlkemStrict))
 	if g.internalConfig.ServerSSHAllowed != nil {
 		configContent.WriteString(fmt.Sprintf("ServerSSHAllowed: %v\n", *g.internalConfig.ServerSSHAllowed))
 	}
@@ -761,6 +1029,12 @@ func (g *BundleGenerator) addCommonConfigFields(configContent *strings.Builder) 
 	if g.internalConfig.SSHJWTCacheTTL != nil {
 		configContent.WriteString(fmt.Sprintf("SSHJWTCacheTTL: %d\n", *g.internalConfig.SSHJWTCacheTTL))
 	}
+	if g.internalConfig.ServerVNCAllowed != nil {
+		configContent.WriteString(fmt.Sprintf("ServerVNCAllowed: %v\n", *g.internalConfig.ServerVNCAllowed))
+	}
+	if g.internalConfig.DisableVNCApproval != nil {
+		configContent.WriteString(fmt.Sprintf("DisableVNCApproval: %v\n", *g.internalConfig.DisableVNCApproval))
+	}
 
 	configContent.WriteString(fmt.Sprintf("DisableClientRoutes: %v\n", g.internalConfig.DisableClientRoutes))
 	configContent.WriteString(fmt.Sprintf("DisableServerRoutes: %v\n", g.internalConfig.DisableServerRoutes))
@@ -769,6 +1043,8 @@ func (g *BundleGenerator) addCommonConfigFields(configContent *strings.Builder) 
 	configContent.WriteString(fmt.Sprintf("BlockLANAccess: %v\n", g.internalConfig.BlockLANAccess))
 	configContent.WriteString(fmt.Sprintf("BlockInbound: %v\n", g.internalConfig.BlockInbound))
 	configContent.WriteString(fmt.Sprintf("DisableIPv6: %v\n", g.internalConfig.DisableIPv6))
+	configContent.WriteString(fmt.Sprintf("ForceRelay: %v\n", g.internalConfig.ForceRelay))
+	configContent.WriteString(fmt.Sprintf("ForceRelayInEffect: %v\n", g.internalConfig.ForceRelayInEffect()))
 	configContent.WriteString(fmt.Sprintf("LocalMetricsEnabled: %v\n", g.internalConfig.LocalMetricsEnabled))
 	configContent.WriteString(fmt.Sprintf("LocalMetricsAddress: %s\n", g.internalConfig.LocalMetricsAddress))
 	configContent.WriteString(fmt.Sprintf("SyncMessageVersion: %v\n", g.internalConfig.SyncMessageVersion))
@@ -952,6 +1228,11 @@ func (g *BundleGenerator) maskSecrets() {
 
 	if g.syncResponse.NetbirdConfig.Relay != nil {
 		g.syncResponse.NetbirdConfig.Relay.TokenPayload = maskedValue
+	}
+
+	// The auth token is a credential and names the peer's keys, so it is masked even without anonymizing.
+	if len(g.syncResponse.NetbirdConfig.AuthToken) > 0 {
+		g.syncResponse.NetbirdConfig.AuthToken = []byte(maskedValue)
 	}
 
 	for i := range g.syncResponse.NetbirdConfig.Turns {
