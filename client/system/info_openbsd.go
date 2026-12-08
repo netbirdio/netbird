@@ -23,9 +23,9 @@ func UpdateStaticInfoAsync() {
 
 // GetInfo retrieves and parses the system information
 func GetInfo(ctx context.Context) *Info {
-	out := _getInfo()
+	out := unameOutput()
 	for strings.Contains(out, "broken pipe") {
-		out = _getInfo()
+		out = unameOutput()
 		time.Sleep(500 * time.Millisecond)
 	}
 	osStr := strings.ReplaceAll(out, "\n", "")
@@ -65,7 +65,7 @@ func GetInfo(ctx context.Context) *Info {
 	}
 }
 
-func _getInfo() string {
+func unameOutput() string {
 	// OpenBSD's uname has no -i flag; -sr yields "OpenBSD <release>"
 	cmd := exec.Command("uname", "-sr")
 	cmd.Stdin = strings.NewReader("some input")
