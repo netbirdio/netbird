@@ -91,12 +91,12 @@ func (k *TCPKeepAlive) Applied() time.Duration {
 	return k.period
 }
 
-// keepaliveTime returns the gRPC keepalive ping time of a new connection. A
+// KeepaliveTime returns the gRPC keepalive ping time of a new connection. A
 // client that asks for the aligned heartbeat pings only after the receive
 // timeout of its period, so a ping never lands between two heartbeats. It
 // keeps that time on a server that answers stock: a redial would compute the
 // network map and register on Signal twice. Other clients keep the stock time.
-func keepaliveTime() time.Duration {
+func KeepaliveTime() time.Duration {
 	period, ok := clientPeriod()
 	if !ok {
 		return stockKeepaliveTime

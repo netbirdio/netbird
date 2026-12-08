@@ -25,12 +25,19 @@ import (
 
 var ErrClientClosed = errors.New("client is closed")
 
+// errStreamEnded reports a send on a stream that is no longer the current one.
+var errStreamEnded = errors.New("flow stream ended")
+
 // minHealthyDuration is the minimum time a stream must survive before a failure
 // resets the backoff timer. Streams that fail faster are considered unhealthy and
 // should not reset backoff, so that MaxElapsedTime can eventually stop retries.
 const minHealthyDuration = 5 * time.Second
 
+// Option configures a GRPCClient.
+type Option func(*GRPCClient)
+
 type GRPCClient struct {
+	aligned    *alignedHeartbeat
 	realClient proto.FlowServiceClient
 	clientConn *grpc.ClientConn
 	stream     proto.FlowService_EventsClient
@@ -41,7 +48,20 @@ type GRPCClient struct {
 	mu         sync.Mutex // protects clientConn, realClient, stream, closed, and receiving
 }
 
-func NewClient(addr, payload, signature string, interval time.Duration) (*GRPCClient, error) {
+// WithAlignedHeartbeat makes a mobile client ask the receiver for heartbeats
+// aligned to the phase of publicKey, the WireGuard public key of the peer.
+func WithAlignedHeartbeat(publicKey []byte) Option {
+	return func(c *GRPCClient) {
+		c.aligned = newAlignedHeartbeat(publicKey)
+	}
+}
+
+func NewClient(addr, payload, signature string, interval time.Duration, options ...Option) (*GRPCClient, error) {
+	c := &GRPCClient{aligned: newAlignedHeartbeat(nil)}
+	for _, option := range options {
+		option(c)
+	}
+
 	parsedURL, err := url.Parse(addr)
 	if err != nil {
 		return nil, fmt.Errorf("parsing url: %w", err)
@@ -64,9 +84,10 @@ func NewClient(addr, payload, signature string, interval time.Duration) (*GRPCCl
 
 	opts = append(opts,
 		nbgrpc.WithCustomDialer(tlsEnabled, wsproxy.FlowComponent),
+		nbgrpc.WithDialHooks(nil, c.aligned.keepAlive),
 		grpc.WithIdleTimeout(interval*2),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
-			Time:    30 * time.Second,
+			Time:    nbgrpc.KeepaliveTime(),
 			Timeout: 10 * time.Second,
 		}),
 		withAuthToken(payload, signature),
@@ -79,12 +100,24 @@ func NewClient(addr, payload, signature string, interval time.Duration) (*GRPCCl
 		return nil, fmt.Errorf("creating new grpc client: %w", err)
 	}
 
-	return &GRPCClient{
-		realClient: proto.NewFlowServiceClient(conn),
-		clientConn: conn,
-		target:     target,
-		opts:       opts,
-	}, nil
+	c.realClient = proto.NewFlowServiceClient(conn)
+	c.clientConn = conn
+	c.target = target
+	c.opts = opts
+	return c, nil
+}
+
+// Heartbeats returns a channel that receives a value for each receiver
+// heartbeat on an aligned stream, after the client has answered it. A value
+// that is not read yet covers later heartbeats.
+func (c *GRPCClient) Heartbeats() <-chan struct{} {
+	return c.aligned.beats
+}
+
+// AlignedPeriod returns the heartbeat period the receiver confirmed on the
+// current stream, zero while the stream runs stock or no stream is open.
+func (c *GRPCClient) AlignedPeriod() time.Duration {
+	return c.aligned.confirmedPeriod()
 }
 
 func (c *GRPCClient) Close() error {
@@ -238,7 +271,7 @@ func (c *GRPCClient) establishStream(ctx context.Context) (proto.FlowService_Eve
 		}
 	}()
 
-	if err = stream.Send(&proto.FlowEvent{IsInitiator: true}); err != nil {
+	if err = stream.Send(c.aligned.initiator()); err != nil {
 		return nil, fmt.Errorf("send initiator: %w", err)
 	}
 
@@ -259,21 +292,84 @@ func (c *GRPCClient) establishStream(ctx context.Context) (proto.FlowService_Eve
 }
 
 func (c *GRPCClient) receive(stream proto.FlowService_EventsClient, msgHandler func(msg *proto.FlowEventAck) error) error {
+	defer c.aligned.streamEnded()
+
+	var answers chan<- struct{}
+	defer func() {
+		if answers != nil {
+			close(answers)
+		}
+	}()
+
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
 			return err
 		}
 
-		if msg.IsInitiator {
+		switch {
+		case msg.GetHeartbeat() != nil:
+			if c.aligned.confirmedPeriod() == 0 {
+				log.Tracef("ignoring a flow receiver heartbeat on a stock stream")
+				continue
+			}
+			if answers == nil {
+				answers = c.startHeartbeatAnswers(stream)
+			}
+			// A signal not taken yet covers this heartbeat.
+			select {
+			case answers <- struct{}{}:
+			default:
+			}
+		case msg.GetIsInitiator():
 			log.Tracef("received initiator message from flow receiver")
-			continue
-		}
-
-		if err := msgHandler(msg); err != nil {
-			return fmt.Errorf("handle message: %w", err)
+			c.aligned.applyAnswer(msg)
+		default:
+			if err := msgHandler(msg); err != nil {
+				return fmt.Errorf("handle message: %w", err)
+			}
 		}
 	}
+}
+
+// startHeartbeatAnswers answers the heartbeats of stream that are signalled on
+// the returned channel, one at a time, until it is closed. The answers leave
+// from a goroutine of their own: a send blocked on a full stream holds the
+// send lock, and only the receive loop reads the acks that free the stream.
+func (c *GRPCClient) startHeartbeatAnswers(stream proto.FlowService_EventsClient) chan<- struct{} {
+	pending := make(chan struct{}, 1)
+	go func() {
+		for range pending {
+			c.answerHeartbeat(stream)
+		}
+	}()
+	return pending
+}
+
+// answerHeartbeat answers a receiver heartbeat on stream at once, in the wake
+// it caused, so the receiver sees the client alive through any proxy. Then it
+// passes the heartbeat on to the event sender.
+func (c *GRPCClient) answerHeartbeat(stream proto.FlowService_EventsClient) {
+	if err := c.sendOn(stream, &proto.FlowEvent{Heartbeat: &proto.Heartbeat{}}); err != nil {
+		log.Debugf("failed to answer the flow receiver heartbeat: %v", err)
+	}
+	c.aligned.signalHeartbeat()
+}
+
+// sendOn sends event on stream only while it is the current stream. An answer
+// to a heartbeat of an ended stream never reaches the next one, which may run
+// stock against a receiver that would take it for an event.
+func (c *GRPCClient) sendOn(stream proto.FlowService_EventsClient, event *proto.FlowEvent) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.stream != stream {
+		return errStreamEnded
+	}
+	if err := stream.Send(event); err != nil {
+		return fmt.Errorf("send flow event: %w", err)
+	}
+	return nil
 }
 
 func checkHeader(stream proto.FlowService_EventsClient) error {
