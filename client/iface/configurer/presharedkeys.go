@@ -12,9 +12,9 @@ import (
 // peer the configurer has to recreate gets its current key back without a device dump.
 // Like allowedIPStore, it relies on WGIface serializing configurer calls to stay in step
 // with the device, and it shares that store's blind spot: a key set out of band is not
-// seen once the configurer tracks the peer, so the next endpoint removal drops it. Only a
-// peer the configurer first meets through an endpoint removal is read back from the
-// device with its key; one it first meets through UpdatePeer is tracked without it.
+// seen once the configurer tracks the peer, so the next endpoint removal drops it. A peer
+// whose allowed IPs are read back from the device has its key read with them; UpdatePeer
+// records only a key it is given.
 type presharedKeyStore struct {
 	mu   sync.RWMutex
 	keys map[wgtypes.Key]wgtypes.Key
