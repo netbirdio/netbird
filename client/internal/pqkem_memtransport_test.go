@@ -2,6 +2,7 @@ package internal
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"net/netip"
 	"sync"
@@ -160,4 +161,43 @@ func TestPQMemTransport_ReservedPort(t *testing.T) {
 	require.NoError(t, tr.Close())
 	_, err = reserved.WriteTo([]byte("x"), reserved.LocalAddr())
 	assert.Error(t, err, "Close must release the reserved host socket")
+}
+
+// TestOpenPQMemTransport_ReservesOnAnyAddress: on iOS the engine opens the transport before
+// the overlay IP is on the tunnel interface, so the host port must be reserved without it.
+// 192.0.2.1 (TEST-NET-1) stands in for an overlay IP no host interface carries.
+func TestOpenPQMemTransport_ReservesOnAnyAddress(t *testing.T) {
+	overlay := netip.MustParseAddr("192.0.2.1")
+
+	a, err := openPQMemTransport(overlay, 1280, &memOut{peer: &memWire{}}, &memWire{})
+	require.NoError(t, err, "the transport must open while the overlay IP is not on the host")
+	t.Cleanup(func() { _ = a.Close() })
+	reserved, ok := a.reserved.LocalAddr().(*net.UDPAddr)
+	require.True(t, ok, "the reserving socket must be UDP")
+	assert.True(t, reserved.IP.IsUnspecified(), "the port must be reserved on any address")
+	assert.Equal(t, reserved.Port, a.LocalPort(), "the transport must use the reserved port")
+
+	b, err := openPQMemTransport(overlay, 1280, &memOut{peer: &memWire{}}, &memWire{})
+	require.NoError(t, err, "a taken port must fall back to another one")
+	t.Cleanup(func() { _ = b.Close() })
+	assert.NotEqual(t, a.LocalPort(), b.LocalPort(), "two transports must not share a host port")
+}
+
+// refusingOut is a tunnel that has no peer for any destination.
+type refusingOut struct{}
+
+func (refusingOut) CreateOutboundPacket([]byte, net.IP) error {
+	return errors.New("no peer found")
+}
+
+// TestPQMemTransport_SendReportsTunnelRefusal checks a packet the tunnel refuses fails the
+// send, whole or as a fragment, so the manager logs it instead of waiting for a timeout.
+func TestPQMemTransport_SendReportsTunnelRefusal(t *testing.T) {
+	tr, err := newPQMemTransport(netip.MustParseAddr("100.64.0.1"), 1280, refusingOut{}, &memWire{}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	dst := netip.AddrPortFrom(netip.MustParseAddr("100.64.0.2"), DefaultPort)
+	assert.Error(t, tr.Send(dst, []byte("offer")), "a packet the tunnel refuses must fail the send")
+	assert.Error(t, tr.Send(dst, bytes.Repeat([]byte{0xa5}, 1700)), "a refused fragment must fail the send")
 }

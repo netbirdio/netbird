@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -8,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	log "github.com/sirupsen/logrus"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -64,6 +66,20 @@ type pqMemTransport struct {
 
 	closeOnce sync.Once
 	closeErr  error
+}
+
+// openPQMemTransport opens the transport on a host port reserved on any address, since the
+// overlay IP is not on the tunnel interface yet at engine start on iOS. The reserving socket
+// is never read: it only keeps the port from going to another socket.
+func openPQMemTransport(overlayIP netip.Addr, mtu uint16, out pqOutbound, tap pqInboundTapper) (*pqMemTransport, error) {
+	reserved, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: DefaultPort})
+	if err != nil {
+		reserved, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reserve host port: %w", err)
+	}
+	return newPQMemTransport(overlayIP, mtu, out, tap, reserved)
 }
 
 // newPQMemTransport binds the transport on the port held by reserved, or on DefaultPort
@@ -248,33 +264,34 @@ type pqLinkEndpoint struct {
 	mtu        uint32
 }
 
+// WritePackets stops at the first packet the tunnel refuses: the stack passes only the
+// error up, so returning it is what lets the send fail.
 func (e *pqLinkEndpoint) WritePackets(pkts stack.PacketBufferList) (int, tcpip.Error) {
 	var written int
 	for _, pkt := range pkts.AsSlice() {
-		if e.writePacket(pkt) {
-			written++
+		if err := e.writePacket(pkt); err != nil {
+			log.Debugf("pqkem: write into the tunnel: %v", err)
+			return written, &tcpip.ErrHostUnreachable{}
 		}
+		written++
 	}
 	return written, nil
 }
 
 // writePacket sends one packet into the tunnel. Only UDP leaves the stack: the ICMP
 // errors it would generate (port unreachable, reassembly timeout) are not ours to send.
-func (e *pqLinkEndpoint) writePacket(pkt *stack.PacketBuffer) bool {
+func (e *pqLinkEndpoint) writePacket(pkt *stack.PacketBuffer) error {
 	view := stack.PayloadSince(pkt.NetworkHeader())
 	if view == nil {
-		return false
+		return errors.New("packet without network header")
 	}
 	defer view.Release()
 	raw := view.AsSlice()
 	if len(raw) < header.IPv4MinimumSize || header.IPv4(raw).TransportProtocol() != header.UDPProtocolNumber {
-		return false
+		return nil
 	}
 	dst := header.IPv4(raw).DestinationAddress().As4()
-	if err := e.out.CreateOutboundPacket(raw, net.IP(dst[:])); err != nil {
-		return false
-	}
-	return true
+	return e.out.CreateOutboundPacket(raw, net.IP(dst[:]))
 }
 
 func (e *pqLinkEndpoint) Attach(d stack.NetworkDispatcher) {

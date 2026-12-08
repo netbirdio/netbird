@@ -4,7 +4,6 @@ package internal
 
 import (
 	"fmt"
-	"net"
 
 	log "github.com/sirupsen/logrus"
 
@@ -18,24 +17,10 @@ func (e *Engine) openPQTransport() (pqkem.Transport, error) {
 	if dev == nil || wgDev == nil {
 		return nil, fmt.Errorf("tunnel device not available")
 	}
-	tr, err := e.openPQMemTransport(dev, wgDev)
+	tr, err := openPQMemTransport(e.config.WgAddr.IP, e.wgInterface.MTU(), wgDev, dev)
 	if err != nil {
 		return nil, fmt.Errorf("in-memory transport: %w", err)
 	}
 	log.Infof("pqkem: using the in-memory transport")
 	return tr, nil
-}
-
-// openPQMemTransport reserves the transport port on the host first, on any address: the
-// overlay IP is not on the tunnel interface yet when the engine starts, so a bind to it
-// fails on a fresh connect.
-func (e *Engine) openPQMemTransport(dev pqInboundTapper, wgDev pqOutbound) (*pqMemTransport, error) {
-	reserved, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: DefaultPort})
-	if err != nil {
-		reserved, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero})
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reserve host port: %w", err)
-	}
-	return newPQMemTransport(e.config.WgAddr.IP, e.wgInterface.MTU(), wgDev, dev, reserved)
 }
