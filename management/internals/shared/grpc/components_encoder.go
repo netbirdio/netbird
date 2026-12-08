@@ -266,6 +266,8 @@ func (e *componentEncoder) encodePolicyRule(pol *nmdata.Policy, r *nmdata.Policy
 		DestinationGroupIds:   e.groupPublicXids(r.Destinations),
 		AuthorizedUser:        r.AuthorizedUser,
 		AuthorizedGroups:      e.encodeAuthorizedGroups(r.AuthorizedGroups),
+		SessionPubKey:         r.SessionPubKey,
+		SessionDisplayName:    r.SessionDisplayName,
 		SourceResource:        e.resourceToProto(r.SourceResource),
 		DestinationResource:   e.resourceToProto(r.DestinationResource),
 		SourcePostureCheckIds: e.postureCheckSeqs(pol.SourcePostureChecks),
@@ -751,6 +753,7 @@ func toPeerCompact(p *nmdata.Peer) *proto.PeerCompact {
 		ServerSshAllowed:       p.Meta.Flags.ServerSSHAllowed,
 		ProxyEmbedded:          p.ProxyMeta.Embedded,
 		LoginExpired:           p.StatusLoginExpired,
+		PqMlkemMode:            proto.PQMLKEMMode(p.PQMLKEMMode),
 	}
 	if p.LastLogin != nil {
 		pc.LastLoginUnixNano = p.LastLogin.UnixNano()

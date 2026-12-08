@@ -465,6 +465,16 @@ func setSSHSetConfigFields(req *proto.SetConfigRequest, cmd *cobra.Command) {
 	}
 }
 
+// setVNCSetConfigFields is setSSHSetConfigFields for the VNC server flags.
+func setVNCSetConfigFields(req *proto.SetConfigRequest, cmd *cobra.Command) {
+	if cmd.Flag(serverVNCAllowedFlag).Changed {
+		req.ServerVNCAllowed = &serverVNCAllowed
+	}
+	if cmd.Flag(disableVNCApprovalFlag).Changed {
+		req.DisableVNCApproval = &disableVNCApproval
+	}
+}
+
 // refusedSettingsUpdate reports whether err is the daemon refusing the settings
 // a request carried — the update-settings kill switch, or a field an MDM policy
 // manages — and returns the reason it gave.
@@ -500,8 +510,11 @@ func setupSetConfigReq(customDNSAddressConverted []byte, cmd *cobra.Command, pro
 	if cmd.Flag(rosenpassPermissiveFlag).Changed {
 		req.RosenpassPermissive = &rosenpassPermissive
 	}
+	setBoolPtrIfChanged(cmd, enablePQMLKEMFlag, &req.PqMlkemEnabled, pqMLKEMEnabled)
+	setBoolPtrIfChanged(cmd, pqMLKEMStrictFlag, &req.PqMlkemStrict, pqMLKEMStrict)
 	setSSHSetConfigFields(&req, cmd)
 	setBoolPtrIfChanged(cmd, remoteJobsAllowedFlag, &req.RemoteJobsAllowed, remoteJobsAllowed)
+	setVNCSetConfigFields(&req, cmd)
 
 	if cmd.Flag(interfaceNameFlag).Changed {
 		if err := parseInterfaceName(interfaceName); err != nil {
@@ -530,46 +543,52 @@ func setupSetConfigReq(customDNSAddressConverted []byte, cmd *cobra.Command, pro
 		req.DisableAutoConnect = &autoConnectDisabled
 	}
 
+	setNetworkSetConfigFields(&req, cmd)
+	setLocalMetricsSetConfigFields(&req, cmd)
+
+	return &req
+}
+
+// setNetworkSetConfigFields copies the routing, DNS and firewall toggles the
+// user actually passed into req.
+func setNetworkSetConfigFields(req *proto.SetConfigRequest, cmd *cobra.Command) {
 	if cmd.Flag(dnsRouteIntervalFlag).Changed {
 		req.DnsRouteInterval = durationpb.New(dnsRouteInterval)
 	}
-
 	if cmd.Flag(disableClientRoutesFlag).Changed {
 		req.DisableClientRoutes = &disableClientRoutes
 	}
-
 	if cmd.Flag(disableServerRoutesFlag).Changed {
 		req.DisableServerRoutes = &disableServerRoutes
 	}
-
 	if cmd.Flag(disableDNSFlag).Changed {
 		req.DisableDns = &disableDNS
 	}
-
 	if cmd.Flag(disableFirewallFlag).Changed {
 		req.DisableFirewall = &disableFirewall
 	}
-
 	if cmd.Flag(blockLANAccessFlag).Changed {
 		req.BlockLanAccess = &blockLANAccess
 	}
-
 	if cmd.Flag(blockInboundFlag).Changed {
 		req.BlockInbound = &blockInbound
 	}
-
 	if cmd.Flag(disableIPv6Flag).Changed {
 		req.DisableIpv6 = &disableIPv6
 	}
 
+	setBoolPtrIfChanged(cmd, forceRelayFlag, &req.ForceRelay, forceRelay)
+}
+
+// setLocalMetricsSetConfigFields copies the local metrics endpoint flags the
+// user actually passed into req.
+func setLocalMetricsSetConfigFields(req *proto.SetConfigRequest, cmd *cobra.Command) {
 	if cmd.Flag(enableLocalMetricsFlag).Changed {
 		req.EnableLocalMetrics = &localMetricsEnabled
 	}
 	if cmd.Flag(localMetricsAddressFlag).Changed {
 		req.LocalMetricsAddress = &localMetricsAddr
 	}
-
-	return &req
 }
 
 func setupConfig(customDNSAddressConverted []byte, cmd *cobra.Command, configFilePath string) (*profilemanager.ConfigInput, error) {
@@ -589,35 +608,22 @@ func setupConfig(customDNSAddressConverted []byte, cmd *cobra.Command, configFil
 	if cmd.Flag(rosenpassPermissiveFlag).Changed {
 		ic.RosenpassPermissive = &rosenpassPermissive
 	}
+	setBoolPtrIfChanged(cmd, enablePQMLKEMFlag, &ic.MLKEMEnabled, pqMLKEMEnabled)
+	setBoolPtrIfChanged(cmd, pqMLKEMStrictFlag, &ic.MLKEMStrict, pqMLKEMStrict)
 
 	if cmd.Flag(serverSSHAllowedFlag).Changed {
 		ic.ServerSSHAllowed = &serverSSHAllowed
 	}
 	setBoolPtrIfChanged(cmd, remoteJobsAllowedFlag, &ic.RemoteJobsAllowed, remoteJobsAllowed)
 
-	if cmd.Flag(enableSSHRootFlag).Changed {
-		ic.EnableSSHRoot = &enableSSHRoot
+	if cmd.Flag(serverVNCAllowedFlag).Changed {
+		ic.ServerVNCAllowed = &serverVNCAllowed
+	}
+	if cmd.Flag(disableVNCApprovalFlag).Changed {
+		ic.DisableVNCApproval = &disableVNCApproval
 	}
 
-	if cmd.Flag(enableSSHSFTPFlag).Changed {
-		ic.EnableSSHSFTP = &enableSSHSFTP
-	}
-
-	if cmd.Flag(enableSSHLocalPortForwardFlag).Changed {
-		ic.EnableSSHLocalPortForwarding = &enableSSHLocalPortForward
-	}
-
-	if cmd.Flag(enableSSHRemotePortForwardFlag).Changed {
-		ic.EnableSSHRemotePortForwarding = &enableSSHRemotePortForward
-	}
-
-	if cmd.Flag(disableSSHAuthFlag).Changed {
-		ic.DisableSSHAuth = &disableSSHAuth
-	}
-
-	if cmd.Flag(sshJWTCacheTTLFlag).Changed {
-		ic.SSHJWTCacheTTL = &sshJWTCacheTTL
-	}
+	applySSHFlagsToConfig(cmd, &ic)
 
 	if cmd.Flag(interfaceNameFlag).Changed {
 		if err := parseInterfaceName(interfaceName); err != nil {
@@ -687,6 +693,8 @@ func setupConfig(customDNSAddressConverted []byte, cmd *cobra.Command, configFil
 		ic.DisableIPv6 = &disableIPv6
 	}
 
+	setBoolPtrIfChanged(cmd, forceRelayFlag, &ic.ForceRelay, forceRelay)
+
 	if cmd.Flag(enableLocalMetricsFlag).Changed {
 		ic.LocalMetricsEnabled = &localMetricsEnabled
 	}
@@ -696,6 +704,27 @@ func setupConfig(customDNSAddressConverted []byte, cmd *cobra.Command, configFil
 	}
 
 	return &ic, nil
+}
+
+func applySSHFlagsToConfig(cmd *cobra.Command, ic *profilemanager.ConfigInput) {
+	if cmd.Flag(enableSSHRootFlag).Changed {
+		ic.EnableSSHRoot = &enableSSHRoot
+	}
+	if cmd.Flag(enableSSHSFTPFlag).Changed {
+		ic.EnableSSHSFTP = &enableSSHSFTP
+	}
+	if cmd.Flag(enableSSHLocalPortForwardFlag).Changed {
+		ic.EnableSSHLocalPortForwarding = &enableSSHLocalPortForward
+	}
+	if cmd.Flag(enableSSHRemotePortForwardFlag).Changed {
+		ic.EnableSSHRemotePortForwarding = &enableSSHRemotePortForward
+	}
+	if cmd.Flag(disableSSHAuthFlag).Changed {
+		ic.DisableSSHAuth = &disableSSHAuth
+	}
+	if cmd.Flag(sshJWTCacheTTLFlag).Changed {
+		ic.SSHJWTCacheTTL = &sshJWTCacheTTL
+	}
 }
 
 // setSSHLoginFields copies the SSH server flags the user actually passed
@@ -726,6 +755,16 @@ func setSSHLoginFields(req *proto.LoginRequest, cmd *cobra.Command) {
 	}
 }
 
+// setVNCLoginFields is setSSHLoginFields for the VNC server flags.
+func setVNCLoginFields(req *proto.LoginRequest, cmd *cobra.Command) {
+	if cmd.Flag(serverVNCAllowedFlag).Changed {
+		req.ServerVNCAllowed = &serverVNCAllowed
+	}
+	if cmd.Flag(disableVNCApprovalFlag).Changed {
+		req.DisableVNCApproval = &disableVNCApproval
+	}
+}
+
 func setupLoginRequest(providedSetupKey string, customDNSAddressConverted []byte, cmd *cobra.Command) (*proto.LoginRequest, error) {
 	loginRequest := proto.LoginRequest{
 		SetupKey:            providedSetupKey,
@@ -751,9 +790,12 @@ func setupLoginRequest(providedSetupKey string, customDNSAddressConverted []byte
 	if cmd.Flag(rosenpassPermissiveFlag).Changed {
 		loginRequest.RosenpassPermissive = &rosenpassPermissive
 	}
+	setBoolPtrIfChanged(cmd, enablePQMLKEMFlag, &loginRequest.PqMlkemEnabled, pqMLKEMEnabled)
+	setBoolPtrIfChanged(cmd, pqMLKEMStrictFlag, &loginRequest.PqMlkemStrict, pqMLKEMStrict)
 
 	setSSHLoginFields(&loginRequest, cmd)
 	setBoolPtrIfChanged(cmd, remoteJobsAllowedFlag, &loginRequest.RemoteJobsAllowed, remoteJobsAllowed)
+	setVNCLoginFields(&loginRequest, cmd)
 
 	if cmd.Flag(disableAutoConnectFlag).Changed {
 		loginRequest.DisableAutoConnect = &autoConnectDisabled
@@ -819,6 +861,8 @@ func setupLoginRequest(providedSetupKey string, customDNSAddressConverted []byte
 	if cmd.Flag(disableIPv6Flag).Changed {
 		loginRequest.DisableIpv6 = &disableIPv6
 	}
+
+	setBoolPtrIfChanged(cmd, forceRelayFlag, &loginRequest.ForceRelay, forceRelay)
 
 	return &loginRequest, nil
 }
