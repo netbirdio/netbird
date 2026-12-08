@@ -86,7 +86,7 @@ func (e *EphemeralManager) LoadInitialPeers(ctx context.Context) {
 	defer e.peersLock.Unlock()
 
 	e.loadEphemeralPeers(ctx)
-	if e.headPeer != nil {
+	if e.headPeer != nil && !e.stopped {
 		e.timer = time.AfterFunc(e.lifeTime, func() {
 			e.cleanup(ctx)
 		})

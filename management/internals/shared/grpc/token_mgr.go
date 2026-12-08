@@ -411,7 +411,7 @@ func newPeerAuthIssuer(cfg nbconfig.PeerAuth, relayCfg *nbconfig.Relay) (*peerAu
 	log.Infof("peer auth signing key id %d, public key %s", peerauth.Ed25519KeyID(pub), base64.StdEncoding.EncodeToString(pub))
 
 	ttl := defaultDuration
-	if relayCfg != nil && relayCfg.CredentialsTTL.Duration > 0 {
+	if relayCfg != nil && relayCfg.CredentialsTTL.Duration >= minCredentialsTTL {
 		ttl = relayCfg.CredentialsTTL.Duration
 	}
 	return &peerAuthIssuer{signingKey: signingKey, ttl: ttl}, nil

@@ -265,16 +265,18 @@ func testRefreshWithInvalidCredentialsTTL(t *testing.T, ttl util.Duration) {
 	t.Cleanup(ctrl.Finish)
 	settingsMockManager := settings.NewMockManager(ctrl)
 	groupsManager := groups.NewManagerMock()
+	keyFile, _ := writePeerAuthSigningKey(t)
 
 	tested, err := NewTimeBasedAuthSecretsManager(peersManager, &config.TURNConfig{
 		CredentialsTTL:       ttl,
 		Secret:               secret,
 		Turns:                []*config.Host{TurnTestHost},
 		TimeBasedCredentials: true,
-	}, rc, settingsMockManager, groupsManager)
+	}, rc, settingsMockManager, groupsManager, WithPeerAuth(config.PeerAuth{SigningKeyFile: keyFile}))
 	require.NoError(t, err)
 	assert.Equal(t, defaultDuration, tested.turnTTL, "TURN must use the default TTL")
 	assert.Equal(t, defaultDuration, tested.relayTTL, "relay must use the default TTL")
+	assert.Equal(t, defaultDuration, tested.peerAuth.ttl, "auth token must use the default TTL")
 
 	// already canceled, so the refresh loops return right after creating their ticker
 	cancel := make(chan struct{})

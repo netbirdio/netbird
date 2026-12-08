@@ -345,6 +345,18 @@ func TestCleanupDoesNotScheduleRetryAfterStop(t *testing.T) {
 	assert.Nil(t, mgr.timer, "no retry should be scheduled after Stop")
 }
 
+func TestLoadInitialPeersDoesNotScheduleCleanupAfterStop(t *testing.T) {
+	mockStore := &MockStore{}
+	seedPeers(mockStore, 0, 1)
+
+	mgr := NewEphemeralManager(mockStore, peers.NewMockManager(gomock.NewController(t)))
+	mgr.Stop()
+	mgr.LoadInitialPeers(context.Background())
+
+	assert.NotNil(t, mgr.headPeer, "the peer should be loaded")
+	assert.Nil(t, mgr.timer, "no cleanup should be scheduled after Stop")
+}
+
 func seedPeers(store *MockStore, numberOfPeers int, numberOfEphemeralPeers int) {
 	store.account = newAccountWithId(context.Background(), "my account", "", "", false)
 
