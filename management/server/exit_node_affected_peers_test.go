@@ -135,3 +135,52 @@ func TestResolveAffectedPeers_DisabledExitNodePeerChanges_RefreshesOnlyItself(t 
 	assert.ElementsMatch(t, []string{peerIDs[2]}, result,
 		"a change to a disabled exit node peer should not refresh the exit node's policy sources")
 }
+
+func TestResolveAffectedPeers_ExitNodeWrite_RefreshesSourcesAndRoutingPeers(t *testing.T) {
+	_, s, accountID, peerIDs, _, _ := setupExitNodeAffectedPeers(t)
+
+	// The manager passes the routing peers of the exit node before and after the write.
+	// peer3 stands for a peer the write removed, which the snapshot no longer lists.
+	change := affectedpeers.Change{
+		ExitNodeIDs:   []string{affectedExitNodeID},
+		OutputPeerIDs: []string{peerIDs[1], peerIDs[2], peerIDs[3]},
+	}
+	result := resolveAffected(t, s, accountID, change)
+
+	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1], peerIDs[2], peerIDs[3]}, result,
+		"an exit node write should refresh the policy sources and the given routing peers")
+}
+
+func TestResolveAffectedPeers_DisabledExitNodeWrite_RefreshesPolicySources(t *testing.T) {
+	_, s, accountID, peerIDs, _, _ := setupExitNodeAffectedPeers(t)
+	ctx := context.Background()
+
+	// Disabling the exit node takes its routing peers out of the snapshot. Its policy
+	// sources must still refresh, or they keep routing through it.
+	cs, ok := s.(interface{ Conn() *db.Conn })
+	require.True(t, ok, "the test store must expose its connection")
+	repo := exitnodesmanager.NewRepository(cs.Conn())
+	node, err := repo.Get(ctx, db.LockingStrengthNone, accountID, affectedExitNodeID)
+	require.NoError(t, err)
+	node.Enabled = false
+	require.NoError(t, cs.Conn().RunInTx(ctx, func(tx *db.Tx) error {
+		return repo.WithTx(tx).Update(ctx, node)
+	}))
+
+	change := affectedpeers.Change{ExitNodeIDs: []string{affectedExitNodeID}, OutputPeerIDs: []string{peerIDs[1], peerIDs[2]}}
+	result := resolveAffected(t, s, accountID, change)
+
+	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1], peerIDs[2]}, result,
+		"disabling an exit node should refresh its policy sources and its routing peers")
+}
+
+func TestResolveAffectedPeers_ExitNodeWithoutPolicy_RefreshesOnlyItsPeers(t *testing.T) {
+	_, s, accountID, peerIDs, _, _ := setupExitNodeAffectedPeers(t)
+
+	// A newly created exit node has no policy reaching it yet.
+	change := affectedpeers.Change{ExitNodeIDs: []string{"exit-node-new"}, OutputPeerIDs: []string{peerIDs[3]}}
+	result := resolveAffected(t, s, accountID, change)
+
+	assert.ElementsMatch(t, []string{peerIDs[3]}, result,
+		"an exit node no policy reaches should refresh only its own routing peers")
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/shared/db"
 	"github.com/netbirdio/netbird/management/internals/shared/db/dbtest"
 	"github.com/netbirdio/netbird/management/server/activity"
+	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/mock_server"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/permissions"
@@ -27,9 +28,11 @@ const (
 	testAccountID = "test-account-id"
 	testUserID    = "test-user-id"
 	testGroupID   = "test-group-id"
+	// testSourcePeerID is the only member of testGroupID, the source of the test policies.
+	testSourcePeerID = "peer-source"
 )
 
-var testPeerIDs = []string{"peer-a", "peer-b", "peer-c", "peer-d"}
+var testPeerIDs = []string{"peer-a", "peer-b", "peer-c", "peer-d", testSourcePeerID}
 
 // newTestStore returns a store holding one account with the test peers.
 func newTestStore(t *testing.T) store.Store {
@@ -58,7 +61,7 @@ func newTestStore(t *testing.T) store.Store {
 		Id:    testAccountID,
 		Peers: peers,
 		Groups: map[string]*types.Group{
-			testGroupID: {ID: testGroupID, AccountID: testAccountID, Name: "Users"},
+			testGroupID: {ID: testGroupID, AccountID: testAccountID, Name: "Users", Peers: []string{testSourcePeerID}},
 		},
 	})
 	require.NoError(t, err)
@@ -93,6 +96,10 @@ type managerEnv struct {
 	events []storedEvent
 	// peerUpdates records the reasons of the peer updates the manager asked for.
 	peerUpdates []types.UpdateReason
+	// updatedPeers records the peers each update reached, as the resolver expands them.
+	updatedPeers [][]string
+	// fullUpdates counts the updates sent to every peer of the account.
+	fullUpdates int
 	// peerUpdateCtxErrs records the context error each peer update was asked with.
 	peerUpdateCtxErrs []error
 	// serialBumps counts the network serial increments the manager made.
@@ -124,11 +131,15 @@ func setupManager(t *testing.T) *managerEnv {
 				env.events = append(env.events, storedEvent{initiatorID: initiatorID, targetID: targetID, activity: activityID, meta: meta})
 			}
 		},
-		UpdateAccountPeersFunc: func(ctx context.Context, accountID string, reason types.UpdateReason) {
+		ExpandAndUpdateAffectedFunc: func(ctx context.Context, accountID string, snap *affectedpeers.Snapshot, change affectedpeers.Change, reason types.UpdateReason) {
 			if accountID == testAccountID {
 				env.peerUpdates = append(env.peerUpdates, reason)
 				env.peerUpdateCtxErrs = append(env.peerUpdateCtxErrs, ctx.Err())
+				env.updatedPeers = append(env.updatedPeers, snap.Expand(ctx, accountID, change))
 			}
+		},
+		UpdateAccountPeersFunc: func(context.Context, string, types.UpdateReason) {
+			env.fullUpdates++
 		},
 	}
 
@@ -192,13 +203,20 @@ func TestManager_CreateStoresBoundExitNode(t *testing.T) {
 	}
 	assert.NotEqual(t, stored.Peers[0].PublicID, stored.Peers[1].PublicID, "peer public IDs should be unique")
 	assert.Equal(t, []types.UpdateReason{{Resource: types.UpdateResourceExitNode, Operation: types.UpdateOperationCreate}},
-		env.peerUpdates, "create should update the account peers once")
+		env.peerUpdates, "create should update peers once")
+	require.Len(t, env.updatedPeers, 1)
+	assert.ElementsMatch(t, []string{"peer-c", "peer-d"}, env.updatedPeers[0],
+		"create should update only the new exit node's peers: no policy reaches it yet")
+	assert.Zero(t, env.fullUpdates, "create should not update every peer of the account")
 	assert.Equal(t, 1, env.serialBumps, "create should bump the network serial once")
 }
 
 func TestManager_UpdateKeepsPublicIDs(t *testing.T) {
 	env := setupManager(t)
 	ctx := context.Background()
+
+	require.NoError(t, env.store.CreatePolicy(ctx, exitNodePolicy("policy-1", "en-1")))
+	require.NoError(t, env.store.CreatePolicy(ctx, exitNodePolicy("policy-2", "en-2")))
 
 	current := storedExitNode("en-1", "EU Egress", "peer-a", "peer-b")
 	current.PublicID = "node-public"
@@ -231,7 +249,11 @@ func TestManager_UpdateKeepsPublicIDs(t *testing.T) {
 	assert.NotEqual(t, "from-request", stored.Peers[1].PublicID, "a public ID from the request should be ignored")
 	assert.NotEqual(t, "peer-b-public", stored.Peers[1].PublicID, "a removed peer's public ID should not be reused")
 	assert.Equal(t, []types.UpdateReason{{Resource: types.UpdateResourceExitNode, Operation: types.UpdateOperationUpdate}},
-		env.peerUpdates, "update should update the account peers once")
+		env.peerUpdates, "update should update peers once")
+	require.Len(t, env.updatedPeers, 1)
+	assert.ElementsMatch(t, []string{"peer-a", "peer-b", "peer-c", testSourcePeerID}, env.updatedPeers[0],
+		"update should reach the old and new exit node peers and the sources of the policy reaching it")
+	assert.Zero(t, env.fullUpdates, "update should not update every peer of the account")
 	assert.Equal(t, 1, env.serialBumps, "update should bump the network serial once")
 }
 
@@ -381,7 +403,11 @@ func TestManager_DeleteRemovesPolicies(t *testing.T) {
 	env.repo.EXPECT().Delete(gomock.Any(), testAccountID, exitnodes.ID("en-1")).Return(nil)
 	require.NoError(t, env.manager.DeleteExitNode(ctx, testAccountID, testUserID, "en-1"))
 	assert.Equal(t, []types.UpdateReason{{Resource: types.UpdateResourceExitNode, Operation: types.UpdateOperationDelete}},
-		env.peerUpdates, "delete should update the account peers once")
+		env.peerUpdates, "delete should update peers once")
+	require.Len(t, env.updatedPeers, 1)
+	assert.ElementsMatch(t, []string{"peer-a"}, env.updatedPeers[0],
+		"delete should reach the removed exit node's peers; its policies were deleted and updated their sources")
+	assert.Zero(t, env.fullUpdates, "delete should not update every peer of the account")
 	assert.Equal(t, 1, env.serialBumps, "delete should bump the network serial once")
 
 	assert.Equal(t, []string{"policy-1"}, env.deletedPolicies, "only the policy targeting the exit node should be deleted")
@@ -470,7 +496,7 @@ func TestManager_PeerUpdateOutlivesTheRequest(t *testing.T) {
 	// request then must not stop the peers from getting the change.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	env.manager.updatePeers(ctx, testAccountID, types.UpdateOperationUpdate)
+	env.manager.updatePeers(ctx, testAccountID, "en-1", types.UpdateOperationUpdate, storedExitNode("en-1", "EU Egress", "peer-a"))
 
 	require.Len(t, env.peerUpdateCtxErrs, 1, "one peer update should be sent")
 	assert.NoError(t, env.peerUpdateCtxErrs[0], "the peer update should not carry the request's cancellation")
