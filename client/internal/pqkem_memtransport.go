@@ -281,8 +281,8 @@ func (t *pqMemTransport) inject(packet []byte) {
 	(*d).DeliverNetworkPacket(ipv4.ProtocolNumber, pkt)
 }
 
-// Close implements pqkem.Transport. It is idempotent, and no tap call is running once
-// it returns.
+// Close implements pqkem.Transport. It is idempotent. A tap call that races it finds the
+// transport closed and leaves the packet to the host, without touching the stack.
 func (t *pqMemTransport) Close() error {
 	t.closeOnce.Do(func() {
 		t.tap.SetInboundTap(nil)
