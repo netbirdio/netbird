@@ -1,7 +1,8 @@
 package version
 
 import (
-	"os/exec"
+	"os"
+	"path/filepath"
 	"runtime"
 )
 
@@ -10,18 +11,14 @@ const (
 	urlMacM1M2  = "https://pkgs.netbird.io/macos/arm64"
 )
 
+var brewPrefixes = []string{"/opt/homebrew", "/usr/local"}
+
 // DownloadUrl return with the proper download link
 func DownloadUrl() string {
-	cmd := exec.Command("brew", "list --formula | grep -i netbird")
-	if err := cmd.Start(); err != nil {
-		goto PKGINSTALL
-	}
-
-	if err := cmd.Wait(); err == nil {
+	if installedWithBrew(brewPrefixes) {
 		return downloadURL
 	}
 
-PKGINSTALL:
 	switch runtime.GOARCH {
 	case "amd64":
 		return urlMacIntel
@@ -30,4 +27,16 @@ PKGINSTALL:
 	default:
 		return downloadURL
 	}
+}
+
+// installedWithBrew reports whether the netbird formula is in the Cellar of one
+// of the Homebrew prefixes. The brew binary is not run: the UI's PATH does not
+// include Homebrew.
+func installedWithBrew(prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if _, err := os.Stat(filepath.Join(prefix, "Cellar", "netbird")); err == nil {
+			return true
+		}
+	}
+	return false
 }

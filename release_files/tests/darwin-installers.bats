@@ -1,0 +1,192 @@
+#!/usr/bin/env bats
+#
+# Tests for the macOS installer scripts that have to coexist with a Homebrew
+# install: release_files/darwin_pkg/preinstall and release_files/darwin-ui-installer.sh.
+# Both take NETBIRD_ROOT, a prefix for every path they touch, so they run
+# against a scratch tree here instead of the real filesystem.
+#
+# Run with:  bats release_files/tests/
+
+setup() {
+  tmp=$(mktemp -d)
+  export NETBIRD_ROOT="$tmp/root"
+  CALLS="$tmp/calls"
+  : >"$CALLS"
+  export CALLS
+  PRE="${BATS_TEST_DIRNAME}/../darwin_pkg/preinstall"
+  POST="${BATS_TEST_DIRNAME}/../darwin_pkg/postinstall"
+  UI_INSTALLER="${BATS_TEST_DIRNAME}/../darwin-ui-installer.sh"
+
+  # Stubs for the macOS tools, first on PATH. The daemon stubs below log
+  # every call, which is what the tests assert on.
+  mkdir -p "$tmp/stubs" "$NETBIRD_ROOT"
+  for tool in osascript open pkill pgrep launchctl; do
+    printf '#!/bin/sh\nexit 1\n' >"$tmp/stubs/$tool"
+    chmod +x "$tmp/stubs/$tool"
+  done
+  printf '#!/bin/sh\necho ""\n' >"$tmp/stubs/stat"
+  chmod +x "$tmp/stubs/stat"
+  # which only sees the stub directory, so a netbird installed on the machine
+  # running the tests is never picked up.
+  printf '#!/bin/sh\n[ -x "%s/$1" ] && echo "%s/$1"\nexit 0\n' "$tmp/stubs" "$tmp/stubs" >"$tmp/stubs/which"
+  chmod +x "$tmp/stubs/which"
+  export PATH="$tmp/stubs:$PATH"
+}
+
+teardown() {
+  rm -rf "$tmp"
+}
+
+# fake_daemon writes an executable at $1 that records its arguments, tagged
+# with $2, and answers `version` with 0.85.0.
+fake_daemon() {
+  mkdir -p "$(dirname "$1")"
+  cat >"$1" <<EOF
+#!/bin/sh
+echo "$2 \$*" >>"$CALLS"
+[ "\$1" = version ] && echo 0.85.0
+exit 0
+EOF
+  chmod +x "$1"
+}
+
+# brew_formula installs a formula layout under prefix $1: the Cellar binary,
+# the opt symlink, and (when $2 is "linked") the bin symlink.
+brew_formula() {
+  local prefix="$NETBIRD_ROOT$1"
+  fake_daemon "$prefix/Cellar/netbird/0.83.2/bin/netbird" "brew-daemon"
+  mkdir -p "$prefix/opt" "$prefix/bin"
+  ln -s "$prefix/Cellar/netbird/0.83.2" "$prefix/opt/netbird"
+  if [ "${2:-}" = linked ]; then
+    ln -s "$prefix/Cellar/netbird/0.83.2/bin/netbird" "$prefix/bin/netbird"
+  fi
+}
+
+brew_cask_app() {
+  mkdir -p "$NETBIRD_ROOT/Applications/Netbird UI.app/Contents"
+  touch "$NETBIRD_ROOT/Applications/Netbird UI.app/installer.sh"
+  mkdir -p "$NETBIRD_ROOT${1:-/opt/homebrew}/Caskroom/netbird-ui/0.81.4"
+}
+
+@test "preinstall: without Homebrew it only stops the packaged daemon" {
+  fake_daemon "$NETBIRD_ROOT/usr/local/bin/netbird" pkg-daemon
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$CALLS")" = "pkg-daemon service stop" ]
+}
+
+@test "preinstall: Homebrew formula and cask are replaced, not written into" {
+  brew_formula /opt/homebrew linked
+  brew_cask_app
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  grep -q "brew-daemon service stop" "$CALLS"
+  grep -q "brew-daemon service uninstall" "$CALLS"
+  [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
+  [ ! -e "$NETBIRD_ROOT/opt/homebrew/bin/netbird" ]
+  # The cask record goes, so a later brew uninstall cannot run the cask's hook
+  # that deletes the packaged daemon's launchd plist. The formula stays.
+  [ ! -e "$NETBIRD_ROOT/opt/homebrew/Caskroom/netbird-ui" ]
+  [ -d "$NETBIRD_ROOT/opt/homebrew/Cellar/netbird" ]
+}
+
+@test "preinstall: cleans up a Mac already broken by an earlier pkg run" {
+  # State left by the old preinstall: root-owned Netbird UI.app holding the
+  # pkg payload, cask still registered, Homebrew daemon still installed.
+  brew_formula /opt/homebrew linked
+  brew_cask_app
+  mkdir -p "$NETBIRD_ROOT/Applications/Netbird UI.app/Contents/MacOS"
+  rm -f "$NETBIRD_ROOT/Applications/Netbird UI.app/installer.sh"
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  grep -q "brew-daemon service uninstall" "$CALLS"
+  [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
+  [ ! -e "$NETBIRD_ROOT/opt/homebrew/Caskroom/netbird-ui" ]
+}
+
+@test "preinstall: an unlinked formula is still found and stopped" {
+  brew_formula /opt/homebrew unlinked
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  grep -q "brew-daemon service stop" "$CALLS"
+}
+
+@test "preinstall: Intel prefix is handled" {
+  brew_formula /usr/local linked
+  brew_cask_app /usr/local
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  grep -q "brew-daemon service uninstall" "$CALLS"
+  [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
+  [ ! -L "$NETBIRD_ROOT/usr/local/bin/netbird" ]
+}
+
+@test "preinstall: a packaged symlink in /usr/local/bin is left alone" {
+  fake_daemon "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" pkg-daemon
+  mkdir -p "$NETBIRD_ROOT/usr/local/bin"
+  ln -s /Applications/NetBird.app/Contents/MacOS/netbird "$NETBIRD_ROOT/usr/local/bin/netbird"
+  brew_cask_app
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  [ -L "$NETBIRD_ROOT/usr/local/bin/netbird" ]
+}
+
+@test "ui installer: finds the formula when it is installed but not linked" {
+  brew_formula /opt/homebrew unlinked
+  brew_cask_app
+
+  run bash "$UI_INSTALLER" 0.85.0
+
+  [ "$status" -eq 0 ]
+  grep -q "brew-daemon service install" "$CALLS"
+  grep -q "brew-daemon service start" "$CALLS"
+}
+
+@test "ui installer: still fails when no daemon exists anywhere" {
+  run bash "$UI_INSTALLER" 0.85.0
+
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"brew link netbird"* ]]
+}
+
+@test "postinstall: a payload relocated into Netbird UI.app is moved to NetBird.app" {
+  # Installer picks the relocation target before preinstall removes the
+  # Homebrew app, so the payload can still land under the cask's name.
+  fake_daemon "$NETBIRD_ROOT/Applications/Netbird UI.app/Contents/MacOS/netbird" pkg-daemon
+
+  run bash "$POST"
+
+  [ "$status" -eq 0 ]
+  [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
+  [ -x "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" ]
+  [ "$(readlink "$NETBIRD_ROOT/usr/local/bin/netbird")" = "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" ]
+  grep -q "pkg-daemon service install" "$CALLS"
+}
+
+@test "postinstall: a payload in place is used and nothing is moved" {
+  fake_daemon "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" pkg-daemon
+
+  run bash "$POST"
+
+  [ "$status" -eq 0 ]
+  grep -q "pkg-daemon service start" "$CALLS"
+}
+
+@test "postinstall: fails when no payload exists" {
+  run bash "$POST"
+
+  [ "$status" -eq 1 ]
+  grep -q "could not be copied" "$NETBIRD_ROOT/var/log/netbird/client_post_install.log"
+}
