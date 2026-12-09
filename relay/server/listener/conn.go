@@ -16,3 +16,9 @@ type Conn interface {
 	// MaxMessageSize returns the largest message a single Write carries.
 	MaxMessageSize() int
 }
+
+// GracefulCloser is implemented by a Conn that can let the peer read the messages
+// already written before it closes.
+type GracefulCloser interface {
+	CloseGracefully(ctx context.Context) error
+}

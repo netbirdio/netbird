@@ -131,3 +131,53 @@ func signaled(signal <-chan struct{}) bool {
 		return false
 	}
 }
+
+// gracefulConn records what the peer had done when it asked for a graceful close.
+type gracefulConn struct {
+	*scriptedConn
+
+	mu            sync.Mutex
+	called        bool
+	framesAtClose [][]byte
+	closedEarly   bool
+}
+
+func (c *gracefulConn) CloseGracefully(context.Context) error {
+	frames := c.frames()
+
+	// A real connection waits here for the client. Anything that closes the
+	// connection in the meantime cuts that wait short.
+	closedEarly := false
+	select {
+	case <-c.closed:
+		closedEarly = true
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	c.mu.Lock()
+	c.called = true
+	c.framesAtClose = frames
+	c.closedEarly = closedEarly
+	c.mu.Unlock()
+	return c.scriptedConn.Close()
+}
+
+func TestPeer_CloseGracefullyLetsConnDeliverCloseMessage(t *testing.T) {
+	relay := newTestRelay(t, &allow.Auth{})
+	conn := &gracefulConn{scriptedConn: newScriptedConn()}
+	conn.deliver(t, authFrame(t, "alice"))
+	relay.Accept(conn)
+	conn.waitFrames(t, 1)
+
+	stored, ok := relay.store.Peer(messages.HashID("alice"))
+	require.True(t, ok, "the peer must be in the store")
+	stored.(*Peer).CloseGracefully(context.Background())
+
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	require.True(t, conn.called, "a connection that can close gracefully must be asked to")
+	require.Len(t, conn.framesAtClose, 2, "the auth response and the close message must be written first")
+	assert.Equal(t, messages.MarshalCloseMsg(), conn.framesAtClose[1], "the close message must be the last message")
+	assert.False(t, conn.closedEarly, "nothing may close the connection while it waits for the client")
+	assert.True(t, conn.isClosed(), "the connection must be closed afterwards")
+}
