@@ -23,15 +23,22 @@ type openbsdService struct {
 }
 
 // Run starts the program and blocks until a termination signal arrives,
-// mirroring the kardianos/service run loop on the other Unix platforms.
+// mirroring the kardianos/service run loop on the other Unix platforms. The
+// program context is watched too: SetupCloseHandler consumes signals that
+// arrive before Notify is registered and cancels the context instead.
 func (s *openbsdService) Run() error {
+	sigCh := make(chan os.Signal, 3)
+	signal.Notify(sigCh, syscall.SIGTERM, os.Interrupt)
+	defer signal.Stop(sigCh)
+
 	if err := s.prg.Start(s); err != nil {
 		return err
 	}
 
-	sigCh := make(chan os.Signal, 3)
-	signal.Notify(sigCh, syscall.SIGTERM, os.Interrupt)
-	<-sigCh
+	select {
+	case <-sigCh:
+	case <-s.prg.ctx.Done():
+	}
 
 	return s.prg.Stop(s)
 }

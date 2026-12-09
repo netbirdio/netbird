@@ -69,15 +69,24 @@ func (l *wgLink) assignAddr(address *wgaddr.Address) error {
 }
 
 // addInterfaceRoute routes network through the interface that owns gateway.
-// An already-present route is fine: address reassignment flushes interface
-// routes, so a survivor matches what would have been added.
+// Address reassignment flushes interface routes, so an existing route is
+// normally this interface's own; verify that instead of assuming it, so a
+// route owned by another interface surfaces as a conflict.
 func addInterfaceRoute(family, network, gateway string) error {
 	out, err := exec.Command("route", "-n", "add", family, network, "-iface", gateway).CombinedOutput()
-	if err != nil {
-		if strings.Contains(string(out), "File exists") {
-			return nil
-		}
+	if err == nil {
+		return nil
+	}
+	if !strings.Contains(string(out), "File exists") {
 		return fmt.Errorf("add route %s via %s: %s: %w", network, gateway, out, err)
+	}
+
+	get, err := exec.Command("route", "-n", "get", family, network).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("inspect existing route %s: %s: %w", network, get, err)
+	}
+	if !strings.Contains(string(get), gateway) {
+		return fmt.Errorf("route %s exists with a different gateway: %s", network, get)
 	}
 	return nil
 }

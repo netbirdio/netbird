@@ -100,7 +100,9 @@ func parseResolvConfLine(rconf *resolvConf, line string) {
 
 	if strings.HasPrefix(line, "nameserver") {
 		splitLines := strings.Fields(line)
-		if len(splitLines) != 2 {
+		// resolvd on OpenBSD tags its entries ("nameserver 1.2.3.4 # resolvd: vio0");
+		// accept a trailing comment, reject anything else beyond the address.
+		if len(splitLines) < 2 || (len(splitLines) > 2 && !strings.HasPrefix(splitLines[2], "#")) {
 			return
 		}
 		if addr, err := netip.ParseAddr(splitLines[1]); err == nil {

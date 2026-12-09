@@ -14,9 +14,11 @@ var (
 	CreateTUNFromFile = tun.CreateTUNFromFile
 )
 
-// tunNameRE matches the names the OpenBSD tun driver accepts. Checked before
+// tunNameRE matches the names the OpenBSD tun driver accepts, bounded to units
+// 0-255: wireguard-go derives the name back from the device minor modulo 256,
+// so a larger or zero-padded unit would alias another interface. Checked before
 // the name is passed to MAKEDEV(8), which runs it through shell expansion.
-var tunNameRE = regexp.MustCompile(`^tun[0-9]+$`)
+var tunNameRE = regexp.MustCompile(`^tun(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$`)
 
 // createTUN creates the device node before opening it: OpenBSD ships nodes
 // for tun0 through tun3 only, and the default interface sits at tun100.

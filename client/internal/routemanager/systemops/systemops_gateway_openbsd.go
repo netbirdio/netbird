@@ -38,6 +38,9 @@ func interfaceGateway(intf *net.Interface, want6 bool) (route.Addr, error) {
 			}
 			continue
 		}
+		if !ip.IsGlobalUnicast() {
+			continue
+		}
 		return addrToRouteAddr(ip)
 	}
 

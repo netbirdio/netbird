@@ -46,7 +46,7 @@ func (r *resolvdConfigurator) applyDNSConfig(config HostDNSConfig, stateManager 
 	}
 
 	if err := r.propose(config.ServerIP); err != nil {
-		log.Warnf("failed to announce nameserver to resolvd: %v", err)
+		return fmt.Errorf("announce nameserver to resolvd: %w", err)
 	}
 	return nil
 }
