@@ -144,7 +144,7 @@ func TestPolicyType(t *testing.T) {
 func TestParseAccessReply(t *testing.T) {
 	const transition = uint32(1) << 5
 
-	got, err := parseAccessReply([]byte("ffffffff ffffffff 0 ffffffff 12 0"), transition)
+	got, err := parseAccessReply([]byte("ffffffff fffffff0 0 ffffffff 12 0"), transition)
 	require.NoError(t, err)
 	assert.True(t, got, "a vector with the bit set allows the permission")
 
