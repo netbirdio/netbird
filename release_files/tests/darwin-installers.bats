@@ -20,10 +20,13 @@ setup() {
   # Stubs for the macOS tools, first on PATH. The daemon stubs below log
   # every call, which is what the tests assert on.
   mkdir -p "$tmp/stubs" "$NETBIRD_ROOT"
-  for tool in osascript open pkill pgrep launchctl; do
+  for tool in osascript pkill pgrep launchctl; do
     printf '#!/bin/sh\nexit 1\n' >"$tmp/stubs/$tool"
     chmod +x "$tmp/stubs/$tool"
   done
+  # open succeeds, as it does with a user logged in; the UI installer ends with it.
+  printf '#!/bin/sh\nexit 0\n' >"$tmp/stubs/open"
+  chmod +x "$tmp/stubs/open"
   printf '#!/bin/sh\necho ""\n' >"$tmp/stubs/stat"
   chmod +x "$tmp/stubs/stat"
   # which only sees the stub directory, so a netbird installed on the machine
