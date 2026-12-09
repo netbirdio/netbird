@@ -72,10 +72,8 @@ func (sp *ServerPicker) Pick(parentCtx context.Context) (*session, error) {
 		select {
 		case concurrentLimiter <- struct{}{}:
 		case <-ctx.Done():
-			for ; i < len(serverURLs); i++ {
-				connResultChan <- connResult{Url: serverURLs[i], Err: ctx.Err(), attempt: i}
-			}
-			continue
+			failUnstarted(connResultChan, serverURLs, i, ctx.Err())
+			return awaitPick(ctx, pickedChan, dialCancels)
 		}
 		go func(attempt int, url string) {
 			defer func() {
@@ -84,6 +82,19 @@ func (sp *ServerPicker) Pick(parentCtx context.Context) (*session, error) {
 			sp.startConnection(dialCtxs[attempt], connResultChan, url, attempt)
 		}(i, url)
 	}
+
+	return awaitPick(ctx, pickedChan, dialCancels)
+}
+
+// failUnstarted queues one failed result for every dial from index first on, so
+// the result channel still carries exactly one result per server.
+func failUnstarted(resultChan chan connResult, urls []string, first int, err error) {
+	for i := first; i < len(urls); i++ {
+		resultChan <- connResult{Url: urls[i], Err: err, attempt: i}
+	}
+}
+
+func awaitPick(ctx context.Context, pickedChan chan connResult, dialCancels []context.CancelFunc) (*session, error) {
 
 	select {
 	case cr := <-pickedChan:

@@ -139,23 +139,46 @@ func TestServerPicker_PickDoesNotWaitForSlowLoser(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	fastAddr := startRelayServer(t).Address
+	fastCfg := startRelayServer(t)
 	slowCfg, slowAuths := startCountingRelayServer(t)
+	fast := startRelayProxy(t, fastCfg.Address)
 	slow := startRelayProxy(t, slowCfg.Address)
 
-	// The paused proxy holds the slow dial in the transport step.
+	// Both proxies hold their dial in the transport step. The fast one is only
+	// released once the slow dial is in flight, so the slow dial is cancelled
+	// by the pick and not before it started.
+	fast.pause()
 	slow.pause()
 	sp := &ServerPicker{
 		TokenStore:        &relayAuth.TokenStore{},
 		PeerID:            "alice",
 		ConnectionTimeout: lifecycleTestTimeout,
 	}
-	sp.ServerURLs.Store([]string{"rel://" + slow.addr, "rel://" + fastAddr})
+	sp.ServerURLs.Store([]string{"rel://" + slow.addr, "rel://" + fast.addr})
 
-	s, err := sp.Pick(ctx)
-	require.NoError(t, err, "the fast relay must win while the slow dial is held")
-	t.Cleanup(func() { _ = s.Close(true) })
-	assert.Equal(t, 1, slow.acceptedConns(), "the slow dial must have been started")
+	type pickResult struct {
+		s   *session
+		err error
+	}
+	picked := make(chan pickResult, 1)
+	go func() {
+		s, err := sp.Pick(ctx)
+		picked <- pickResult{s, err}
+	}()
+
+	require.Eventually(t, func() bool {
+		return slow.acceptedConns() == 1 && fast.acceptedConns() == 1
+	}, lifecycleTestTimeout, 5*time.Millisecond, "both dials must be in flight before the fast relay is released")
+	fast.resume()
+
+	var res pickResult
+	select {
+	case res = <-picked:
+	case <-time.After(lifecycleTestTimeout):
+		t.Fatal("the pick waited for the held slow dial")
+	}
+	require.NoError(t, res.err, "the fast relay must win while the slow dial is held")
+	t.Cleanup(func() { _ = res.s.Close(true) })
 
 	// Once the held dial is released it must not register the peer.
 	slow.resume()
@@ -163,6 +186,44 @@ func TestServerPicker_PickDoesNotWaitForSlowLoser(t *testing.T) {
 		return slow.liveConns() == 0
 	}, lifecycleTestTimeout, 5*time.Millisecond, "the aborted dial must not leave a connection behind")
 	assert.Zero(t, slowAuths.count.Load(), "the slow relay must never receive the auth message")
+}
+
+func TestServerPicker_TimesOutWithMoreServersThanDialSlots(t *testing.T) {
+	// The proxy forwards TCP only, so keep the relay client off QUIC.
+	t.Setenv(EnvRelayTransport, string(TransportModeWS))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	// The paused proxy holds every dial, so the dial slots stay taken and the
+	// servers beyond them are never started.
+	proxy := startRelayProxy(t, startRelayServer(t).Address)
+	proxy.pause()
+	t.Cleanup(proxy.resume)
+
+	urls := make([]string, 2*maxConcurrentServers+1)
+	for i := range urls {
+		urls[i] = "rel://" + proxy.addr
+	}
+	sp := &ServerPicker{
+		TokenStore:        &relayAuth.TokenStore{},
+		PeerID:            "alice",
+		ConnectionTimeout: 300 * time.Millisecond,
+	}
+	sp.ServerURLs.Store(urls)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := sp.Pick(ctx)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.Error(t, err, "no relay answers, so the pick must fail")
+	case <-time.After(lifecycleTestTimeout):
+		t.Fatal("the pick did not return after its timeout")
+	}
 }
 
 func TestServerPicker_ClosesSessionNobodyTook(t *testing.T) {
