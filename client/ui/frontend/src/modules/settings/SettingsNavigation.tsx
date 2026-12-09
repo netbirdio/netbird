@@ -3,7 +3,6 @@ import { Tooltip } from "@/components/Tooltip.tsx";
 import { VerticalTabs } from "@/components/VerticalTabs.tsx";
 import { UpdateBadge } from "@/modules/auto-update/UpdateBadge.tsx";
 import { useClientVersion } from "@/contexts/ClientVersionContext.tsx";
-import { useRestrictions } from "@/contexts/RestrictionsContext.tsx";
 import {
     BoltIcon,
     InfoIcon,
@@ -16,12 +15,27 @@ import {
     UserCircleIcon,
 } from "lucide-react";
 
-export const SettingsNavigation = () => {
+type SettingsNavigationProps = {
+    // The page owns tab visibility: a trigger shown for a tab the page does not
+    // render is reset straight back to the default tab.
+    visibleTabs: ReadonlySet<string>;
+};
+
+const triggers = [
+    { value: "general", icon: SlidersHorizontalIcon, titleKey: "settings.tabs.general" },
+    { value: "network", icon: NetworkIcon, titleKey: "settings.tabs.network" },
+    { value: "security", icon: ShieldIcon, titleKey: "settings.tabs.security" },
+    { value: "profiles", icon: UserCircleIcon, titleKey: "settings.tabs.profiles" },
+    { value: "ssh", icon: SquareTerminalIcon, titleKey: "settings.tabs.ssh" },
+    { value: "vnc", icon: MonitorIcon, titleKey: "settings.tabs.vnc" },
+    { value: "advanced", icon: BoltIcon, titleKey: "settings.tabs.advanced" },
+    { value: "troubleshooting", icon: LifeBuoyIcon, titleKey: "settings.tabs.troubleshooting" },
+    { value: "about", icon: InfoIcon, titleKey: "settings.tabs.about" },
+] as const;
+
+export const SettingsNavigation = ({ visibleTabs }: SettingsNavigationProps) => {
     const { t } = useTranslation();
     const { updateAvailable } = useClientVersion();
-    const { mdm, features } = useRestrictions();
-    const showSsh = mdm.allowServerSSH ?? !features.disableUpdateSettings;
-    const showVnc = mdm.allowServerVNC ?? !features.disableUpdateSettings;
 
     const aboutAdornment = updateAvailable ? (
         <Tooltip content={t("settings.tabs.updateAvailable")} side={"right"}>
@@ -32,64 +46,17 @@ export const SettingsNavigation = () => {
     return (
         <div className={"flex w-52 shrink-0 flex-col items-center select-none"}>
             <VerticalTabs.List aria-label={t("settings.nav.label")}>
-                <VerticalTabs.Trigger
-                    value={"general"}
-                    icon={SlidersHorizontalIcon}
-                    title={t("settings.tabs.general")}
-                />
-                {!features.disableUpdateSettings && (
-                    <>
+                {triggers
+                    .filter(({ value }) => visibleTabs.has(value))
+                    .map(({ value, icon, titleKey }) => (
                         <VerticalTabs.Trigger
-                            value={"network"}
-                            icon={NetworkIcon}
-                            title={t("settings.tabs.network")}
+                            key={value}
+                            value={value}
+                            icon={icon}
+                            title={t(titleKey)}
+                            adornment={value === "about" ? aboutAdornment : undefined}
                         />
-                        <VerticalTabs.Trigger
-                            value={"security"}
-                            icon={ShieldIcon}
-                            title={t("settings.tabs.security")}
-                        />
-                    </>
-                )}
-                {!features.disableProfiles && (
-                    <VerticalTabs.Trigger
-                        value={"profiles"}
-                        icon={UserCircleIcon}
-                        title={t("settings.tabs.profiles")}
-                    />
-                )}
-                {showSsh && (
-                    <VerticalTabs.Trigger
-                        value={"ssh"}
-                        icon={SquareTerminalIcon}
-                        title={t("settings.tabs.ssh")}
-                    />
-                )}
-                {showVnc && (
-                    <VerticalTabs.Trigger
-                        value={"vnc"}
-                        icon={MonitorIcon}
-                        title={t("settings.tabs.vnc")}
-                    />
-                )}
-                {!features.disableUpdateSettings && (
-                    <VerticalTabs.Trigger
-                        value={"advanced"}
-                        icon={BoltIcon}
-                        title={t("settings.tabs.advanced")}
-                    />
-                )}
-                <VerticalTabs.Trigger
-                    value={"troubleshooting"}
-                    icon={LifeBuoyIcon}
-                    title={t("settings.tabs.troubleshooting")}
-                />
-                <VerticalTabs.Trigger
-                    value={"about"}
-                    icon={InfoIcon}
-                    title={t("settings.tabs.about")}
-                    adornment={aboutAdornment}
-                />
+                    ))}
             </VerticalTabs.List>
         </div>
     );
