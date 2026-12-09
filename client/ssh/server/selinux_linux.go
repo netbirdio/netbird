@@ -24,7 +24,6 @@ import (
 const (
 	selinuxEnforcePath = "/sys/fs/selinux/enforce"
 	selinuxFSRoot      = "/sys/fs/selinux"
-	selinuxConfigPath  = "/etc/selinux/config"
 	selinuxRootDir     = "/etc/selinux"
 	selinuxExecAttr    = "/proc/thread-self/attr/exec"
 
