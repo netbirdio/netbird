@@ -32,7 +32,7 @@ func interfaceGateway(intf *net.Interface, want6 bool) (route.Addr, error) {
 		if ip.Is6() != want6 {
 			continue
 		}
-		if ip.IsLinkLocalUnicast() {
+		if want6 && ip.IsLinkLocalUnicast() {
 			if !linkLocal.IsValid() {
 				linkLocal = ip.WithZone(intf.Name)
 			}

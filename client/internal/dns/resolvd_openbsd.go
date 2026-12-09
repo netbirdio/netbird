@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os/exec"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -26,6 +27,7 @@ func newDefaultHostManager(wgInterface string) (restoreHostManager, error) {
 	if err != nil {
 		return nil, err
 	}
+	fc.wgIface = wgInterface
 	return &resolvdConfigurator{fileConfigurator: fc, wgInterface: wgInterface}, nil
 }
 
@@ -37,18 +39,23 @@ func (r *resolvdConfigurator) applyDNSConfig(config HostDNSConfig, stateManager 
 	if err := r.fileConfigurator.applyDNSConfig(config, stateManager); err != nil {
 		return err
 	}
-
-	// The embedded file configurator stores the shutdown state without the
-	// interface, which the unclean-shutdown withdraw needs.
-	state := &ShutdownState{ManagerType: fileManager, DNSAddress: config.ServerIP, WgIface: r.wgInterface}
-	if err := stateManager.UpdateState(state); err != nil {
-		log.Warnf("failed to update shutdown state: %v", err)
-	}
-
-	if err := r.propose(config.ServerIP); err != nil {
-		return fmt.Errorf("announce nameserver to resolvd: %w", err)
-	}
+	r.proposeWithRetry(config.ServerIP)
 	return nil
+}
+
+// proposeWithRetry retries transient proposal failures, then logs. The failure
+// must not fail the apply: that would skip the server's fallback registration
+// and leave public queries unanswered, which is worse than resolvd listing
+// another resolver first.
+func (r *resolvdConfigurator) proposeWithRetry(ip netip.Addr) {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = r.propose(ip); err == nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	log.Warnf("failed to announce nameserver to resolvd: %v", err)
 }
 
 func (r *resolvdConfigurator) restoreHostDNS() error {

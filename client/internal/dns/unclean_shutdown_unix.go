@@ -35,7 +35,7 @@ func (s *ShutdownState) Cleanup() error {
 }
 
 // TODO: move file contents to state manager
-func createUncleanShutdownIndicator(sourcePath string, dnsAddress netip.Addr, stateManager *statemanager.Manager) error {
+func createUncleanShutdownIndicator(sourcePath string, dnsAddress netip.Addr, wgIface string, stateManager *statemanager.Manager) error {
 	dir := filepath.Dir(fileUncleanShutdownResolvConfLocation)
 	if err := os.MkdirAll(dir, os.FileMode(0755)); err != nil {
 		return fmt.Errorf("create dir %s: %w", dir, err)
@@ -48,6 +48,7 @@ func createUncleanShutdownIndicator(sourcePath string, dnsAddress netip.Addr, st
 	state := &ShutdownState{
 		ManagerType: fileManager,
 		DNSAddress:  dnsAddress,
+		WgIface:     wgIface,
 	}
 	if err := stateManager.UpdateState(state); err != nil {
 		return fmt.Errorf("update state: %w", err)
