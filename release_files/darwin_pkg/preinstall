@@ -72,6 +72,19 @@ quit_ui() {
     pkill -KILL -x "$UI_PROCESS" || true
 }
 
+# wait_for_service_unload polls for up to $1 seconds until launchd no longer has
+# the netbird service. bootout returns before the label is gone, and starting the
+# packaged service while it is still loaded fails.
+wait_for_service_unload() {
+    waited=0
+    while [ "$waited" -lt "$1" ]; do
+        launchctl print system/netbird > /dev/null 2>&1 || return 0
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 1
+}
+
 # installed_with_brew looks for the Homebrew formula, cask and app on disk.
 # Running brew is not an option: the installer runs this script as root with a
 # system PATH, and Homebrew refuses to run as root.
@@ -98,6 +111,7 @@ remove_brew_install() {
     # uninstall does. postinstall installs the packaged service afterwards.
     launchctl bootout system/netbird || true
     rm -f "$LAUNCHD_PLIST"
+    wait_for_service_unload 10 || echo "system/netbird still loaded; postinstall may fail to start the service."
 
     for prefix in $BREW_PREFIXES; do
         link=$ROOT$prefix/bin/netbird

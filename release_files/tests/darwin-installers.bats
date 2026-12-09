@@ -24,7 +24,18 @@ setup() {
     printf '#!/bin/sh\nexit 1\n' >"$tmp/stubs/$tool"
     chmod +x "$tmp/stubs/$tool"
   done
-  printf '#!/bin/sh\necho "launchctl $*" >>"$CALLS"\nexit 0\n' >"$tmp/stubs/launchctl"
+  # launchctl records its calls. `print` reports the service loaded for as many
+  # polls as $tmp/loaded says, then unloaded, like launchd after a bootout.
+  cat >"$tmp/stubs/launchctl" <<EOF
+#!/bin/sh
+echo "launchctl \$*" >>"\$CALLS"
+if [ "\$1" = print ]; then
+  n=\$(cat "$tmp/loaded" 2>/dev/null || echo 0)
+  [ "\$n" -gt 0 ] || exit 1
+  echo \$((n - 1)) >"$tmp/loaded"
+fi
+exit 0
+EOF
   chmod +x "$tmp/stubs/launchctl"
   # open succeeds, as it does with a user logged in; the UI installer ends with it.
   printf '#!/bin/sh\nexit 0\n' >"$tmp/stubs/open"
@@ -130,6 +141,18 @@ brew_service_removed() {
   [ ! -e "$NETBIRD_ROOT/opt/homebrew/Caskroom/netbird-ui" ]
 }
 
+@test "preinstall: waits for launchd to drop the Homebrew service" {
+  brew_formula /opt/homebrew linked
+  brew_cask_app
+  # bootout returns while the label is still loaded for two more polls.
+  echo 2 >"$tmp/loaded"
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  [ "$(grep -c "launchctl print system/netbird" "$CALLS")" -eq 3 ]
+}
+
 @test "preinstall: the formula hint only appears when the formula is installed" {
   brew_cask_app
 
@@ -172,7 +195,7 @@ brew_service_removed() {
 @test "preinstall: a packaged symlink in /usr/local/bin is left alone" {
   fake_daemon "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" pkg-daemon
   mkdir -p "$NETBIRD_ROOT/usr/local/bin"
-  ln -s /Applications/NetBird.app/Contents/MacOS/netbird "$NETBIRD_ROOT/usr/local/bin/netbird"
+  ln -s "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" "$NETBIRD_ROOT/usr/local/bin/netbird"
   brew_cask_app
 
   run bash "$PRE"

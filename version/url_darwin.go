@@ -29,12 +29,13 @@ func DownloadUrl() string {
 	}
 }
 
-// installedWithBrew reports whether the netbird formula is in the Cellar of one
-// of the Homebrew prefixes. The brew binary is not run: the UI's PATH does not
-// include Homebrew.
+// installedWithBrew reports whether the netbird-ui cask is installed in one of
+// the Homebrew prefixes. The cask record is checked rather than the formula: the
+// package install removes the record but leaves the formula in place. The brew
+// binary is not run: the UI's PATH does not include Homebrew.
 func installedWithBrew(prefixes []string) bool {
 	for _, prefix := range prefixes {
-		if _, err := os.Stat(filepath.Join(prefix, "Cellar", "netbird")); err == nil {
+		if _, err := os.Stat(filepath.Join(prefix, "Caskroom", "netbird-ui")); err == nil {
 			return true
 		}
 	}

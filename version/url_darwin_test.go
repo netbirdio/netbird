@@ -10,12 +10,14 @@ import (
 )
 
 func TestInstalledWithBrew(t *testing.T) {
-	intel := t.TempDir()
-	arm := t.TempDir()
+	cask := t.TempDir()
+	formulaOnly := t.TempDir()
 	empty := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(arm, "Cellar", "netbird", "0.85.0"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(cask, "Caskroom", "netbird-ui", "0.85.0"), 0o755))
+	// A package install over Homebrew leaves the formula but removes the cask.
+	require.NoError(t, os.MkdirAll(filepath.Join(formulaOnly, "Cellar", "netbird", "0.85.0"), 0o755))
 
-	assert.True(t, installedWithBrew([]string{empty, arm}), "formula in the second prefix must be found")
-	assert.False(t, installedWithBrew([]string{empty, intel}), "no formula in any prefix")
+	assert.True(t, installedWithBrew([]string{empty, cask}), "cask in the second prefix must be found")
+	assert.False(t, installedWithBrew([]string{empty, formulaOnly}), "a formula without the cask is a package install")
 	assert.False(t, installedWithBrew(nil), "no prefixes")
 }
