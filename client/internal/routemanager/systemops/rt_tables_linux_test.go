@@ -133,6 +133,17 @@ func TestRegisterRoutingTableName(t *testing.T) {
 		assert.NoFileExists(t, dropIn)
 	})
 
+	t.Run("FailsWhenDropInDirectoryUnreadable", func(t *testing.T) {
+		dir := t.TempDir()
+		// A regular file where the directory should be makes the listing fail with an
+		// error other than "not exist", which must not be treated as an empty directory.
+		require.NoError(t, os.WriteFile(dir+"/rt_tables.d", nil, 0o644))
+
+		err := registerRoutingTableName(dir+"/rt_tables", dir+"/rt_tables.d/netbird.conf")
+
+		assert.Error(t, err, "an unreadable drop-in directory must be reported")
+	})
+
 	t.Run("SkipsWhenOtherDropInHasEntry", func(t *testing.T) {
 		dir := t.TempDir()
 		dropIn := dir + "/rt_tables.d/netbird.conf"
