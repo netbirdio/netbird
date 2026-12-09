@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -21,7 +23,7 @@ import (
 
 const (
 	selinuxEnforcePath = "/sys/fs/selinux/enforce"
-	selinuxUserPath    = "/sys/fs/selinux/user"
+	selinuxFSRoot      = "/sys/fs/selinux"
 	selinuxConfigPath  = "/etc/selinux/config"
 	selinuxRootDir     = "/etc/selinux"
 	selinuxExecAttr    = "/proc/thread-self/attr/exec"
@@ -35,21 +37,22 @@ const (
 	// sshd session of the same user would.
 	sshdRoleType = "system_r:sshd_t"
 
-	// maxContextReply bounds the reply read from the kernel's compute_user interface.
-	maxContextReply = 64 * 1024
+	// maxAccessReply bounds the reply read from the kernel's access interface.
+	maxAccessReply = 4096
 )
 
 // selinuxLookup resolves the context a user's session runs in from the loaded policy
 // and its configuration files.
 type selinuxLookup struct {
 	rootDir string
-	// reachable returns the contexts the policy lets the SELinux user be logged in as
-	// when starting from the given context.
-	reachable func(from, seuser string) ([]string, error)
+	// canTransition reports whether the loaded policy lets a process in the from context
+	// change to the candidate context. A candidate the policy does not accept as a valid
+	// context is not an error, it is a context the process cannot change to.
+	canTransition func(from, candidate string) (bool, error)
 }
 
 func newSELinuxLookup() *selinuxLookup {
-	return &selinuxLookup{rootDir: selinuxRootDir, reachable: kernelReachableContexts}
+	return &selinuxLookup{rootDir: selinuxRootDir, canTransition: kernelPolicy{root: selinuxFSRoot}.canTransition}
 }
 
 // selinuxEnabled reports whether the running kernel has SELinux enabled. Only a missing
@@ -276,7 +279,8 @@ func policyType(rootDir string) string {
 }
 
 // defaultContext picks the context a login of username gets: the first context in the
-// preference order that the policy lets the user's SELinux identity reach.
+// preference order that the policy accepts for the user's SELinux identity and lets sshd
+// change to, which is what libselinux get_ordered_context_list does.
 func (l *selinuxLookup) defaultContext(username string, groups []string) (string, error) {
 	seuser, level, err := l.seuser(username, groups)
 	if err != nil {
@@ -288,19 +292,21 @@ func (l *selinuxLookup) defaultContext(username string, groups []string) (string
 		from += ":" + level
 	}
 
-	reachable, err := l.reachable(from, seuser)
-	if err != nil {
-		return "", fmt.Errorf("compute contexts of SELinux user %q: %w", seuser, err)
-	}
-
 	for _, pref := range l.preferences(seuser) {
-		for _, candidate := range reachable {
-			if contextRoleType(candidate) == pref {
-				return candidate, nil
-			}
+		candidate := seuser + ":" + pref
+		if level != "" {
+			candidate += ":" + level
+		}
+
+		ok, err := l.canTransition(from, candidate)
+		if err != nil {
+			return "", fmt.Errorf("check context %q: %w", candidate, err)
+		}
+		if ok {
+			return candidate, nil
 		}
 	}
-	return "", fmt.Errorf("no default context for SELinux user %q among %d reachable", seuser, len(reachable))
+	return "", fmt.Errorf("no default context for SELinux user %q", seuser)
 }
 
 // seuser maps a login name to its SELinux user and level: an exact entry first, then an
@@ -421,41 +427,99 @@ func readColonFile(path string) ([][]string, error) {
 	return records, scanner.Err()
 }
 
-// kernelReachableContexts asks the kernel which contexts the policy allows the SELinux user
-// to be logged in as from the given context. The reply is a NUL separated count followed
-// by that many contexts.
-func kernelReachableContexts(from, seuser string) ([]string, error) {
-	f, err := os.OpenFile(selinuxUserPath, os.O_RDWR, 0)
+// kernelPolicy answers questions about the loaded policy through selinuxfs.
+type kernelPolicy struct {
+	root string
+}
+
+// canTransition reports whether the kernel accepts candidate as a context and the policy
+// allows the process transition from the from context to it.
+func (k kernelPolicy) canTransition(from, candidate string) (bool, error) {
+	valid, err := k.validContext(candidate)
+	if err != nil || !valid {
+		return false, err
+	}
+
+	class, perm, err := k.transitionPermission()
 	if err != nil {
-		return nil, fmt.Errorf("open compute_user interface: %w", err)
+		return false, err
+	}
+	return k.allowed(from, candidate, class, perm)
+}
+
+// validContext asks the kernel whether the context is valid under the loaded policy: the
+// user may hold the role, the role may be in the type, and the level is in range.
+func (k kernelPolicy) validContext(ctx string) (bool, error) {
+	f, err := os.OpenFile(filepath.Join(k.root, "context"), os.O_WRONLY, 0)
+	if err != nil {
+		return false, fmt.Errorf("open context interface: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := f.WriteString(from + " " + seuser + "\x00"); err != nil {
-		return nil, fmt.Errorf("query compute_user interface: %w", err)
+	_, err = f.WriteString(ctx + "\x00")
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, syscall.EINVAL):
+		return false, nil
+	default:
+		return false, fmt.Errorf("validate context %q: %w", ctx, err)
 	}
-
-	buf := make([]byte, maxContextReply)
-	n, err := f.Read(buf)
-	if err != nil {
-		return nil, fmt.Errorf("read compute_user reply: %w", err)
-	}
-	return parseContextReply(buf[:n])
 }
 
-func parseContextReply(reply []byte) ([]string, error) {
-	fields := strings.Split(strings.TrimRight(string(reply), "\x00"), "\x00")
-	if len(fields) == 0 || fields[0] == "" {
-		return nil, errors.New("empty compute_user reply")
+// transitionPermission returns the class number of the process class and the permission bit
+// of its transition permission, which the policy numbers itself.
+func (k kernelPolicy) transitionPermission() (uint16, uint32, error) {
+	class, err := readUintFile(filepath.Join(k.root, "class", "process", "index"))
+	if err != nil {
+		return 0, 0, fmt.Errorf("process class index: %w", err)
+	}
+	perm, err := readUintFile(filepath.Join(k.root, "class", "process", "perms", "transition"))
+	if err != nil {
+		return 0, 0, fmt.Errorf("transition permission index: %w", err)
+	}
+	if class == 0 || class > math.MaxUint16 || perm == 0 || perm > 32 {
+		return 0, 0, fmt.Errorf("process class %d or transition permission %d out of range", class, perm)
+	}
+	return uint16(class), uint32(1) << (perm - 1), nil
+}
+
+// allowed asks the kernel access vector interface whether the policy grants the permission
+// bit of the class from the source to the target context.
+func (k kernelPolicy) allowed(from, target string, class uint16, perm uint32) (bool, error) {
+	f, err := os.OpenFile(filepath.Join(k.root, "access"), os.O_RDWR, 0)
+	if err != nil {
+		return false, fmt.Errorf("open access interface: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	if _, err := fmt.Fprintf(f, "%s %s %d %x", from, target, class, perm); err != nil {
+		return false, fmt.Errorf("query access interface: %w", err)
 	}
 
-	var count int
-	if _, err := fmt.Sscanf(fields[0], "%d", &count); err != nil {
-		return nil, fmt.Errorf("parse compute_user count %q: %w", fields[0], err)
+	buf := make([]byte, maxAccessReply)
+	n, err := f.Read(buf)
+	if err != nil {
+		return false, fmt.Errorf("read access reply: %w", err)
 	}
-	contexts := fields[1:]
-	if count != len(contexts) {
-		return nil, fmt.Errorf("compute_user returned %d contexts, expected %d", len(contexts), count)
+	return parseAccessReply(buf[:n], perm)
+}
+
+// parseAccessReply reads the allowed vector from an access interface reply, a line of hex
+// vectors followed by the policy sequence number and flags, and reports whether it holds
+// every bit of perm.
+func parseAccessReply(reply []byte, perm uint32) (bool, error) {
+	var allowed, decided, auditAllow, auditDeny uint32
+	if _, err := fmt.Sscanf(strings.TrimRight(string(reply), "\x00\n"), "%x %x %x %x", &allowed, &decided, &auditAllow, &auditDeny); err != nil {
+		return false, fmt.Errorf("parse access reply %q: %w", reply, err)
 	}
-	return contexts, nil
+	return allowed&perm == perm, nil
+}
+
+func readUintFile(path string) (uint64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32)
 }

@@ -28,10 +28,21 @@ func newTestLookup(t *testing.T, seusers, defaultContexts string, userFiles map[
 	}
 
 	return &selinuxLookup{
-		rootDir: root,
-		reachable: func(from, seuser string) ([]string, error) {
-			return reachable, nil
-		},
+		rootDir:       root,
+		canTransition: transitionsTo(reachable),
+	}
+}
+
+// transitionsTo is a policy that lets the sshd context change to the given contexts only,
+// matched on role and type as the user and level come from the SELinux user mapping.
+func transitionsTo(reachable []string) func(from, candidate string) (bool, error) {
+	return func(from, candidate string) (bool, error) {
+		for _, ctx := range reachable {
+			if contextRoleType(ctx) == contextRoleType(candidate) {
+				return true, nil
+			}
+		}
+		return false, nil
 	}
 }
 
@@ -130,20 +141,61 @@ func TestPolicyType(t *testing.T) {
 	assert.Equal(t, "mls", policyType(root))
 }
 
-func TestParseContextReply(t *testing.T) {
-	got, err := parseContextReply([]byte("2\x00user_u:user_r:user_t:s0\x00user_u:user_r:container_t:s0\x00"))
+func TestParseAccessReply(t *testing.T) {
+	const transition = uint32(1) << 5
+
+	got, err := parseAccessReply([]byte("ffffffff ffffffff 0 ffffffff 12 0"), transition)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"user_u:user_r:user_t:s0", "user_u:user_r:container_t:s0"}, got)
+	assert.True(t, got, "a vector with the bit set allows the permission")
 
-	got, err = parseContextReply([]byte("0\x00"))
+	got, err = parseAccessReply([]byte("1f ffffffff 0 ffffffff 12 0\n"), transition)
 	require.NoError(t, err)
-	assert.Empty(t, got)
+	assert.False(t, got, "a vector without the bit denies the permission")
 
-	_, err = parseContextReply([]byte("3\x00user_u:user_r:user_t:s0\x00"))
-	assert.Error(t, err, "a count that does not match the contexts must be rejected")
+	_, err = parseAccessReply([]byte("not a reply"), transition)
+	assert.Error(t, err, "an unparseable reply must be an error, never an allow")
 
-	_, err = parseContextReply(nil)
+	_, err = parseAccessReply(nil, transition)
 	assert.Error(t, err)
+}
+
+// The class and permission numbers are assigned by the policy, so they are read from the
+// class directory of selinuxfs.
+func TestTransitionPermission(t *testing.T) {
+	root := t.TempDir()
+	perms := filepath.Join(root, "class", "process", "perms")
+	require.NoError(t, os.MkdirAll(perms, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "class", "process", "index"), []byte("2\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(perms, "transition"), []byte("6\n"), 0o644))
+
+	class, bit, err := kernelPolicy{root: root}.transitionPermission()
+	require.NoError(t, err)
+	assert.Equal(t, uint16(2), class)
+	assert.Equal(t, uint32(1)<<5, bit, "permission index 6 is bit 5")
+
+	require.NoError(t, os.WriteFile(filepath.Join(perms, "transition"), []byte("0\n"), 0o644))
+	_, _, err = kernelPolicy{root: root}.transitionPermission()
+	assert.Error(t, err, "permission indexes start at 1")
+
+	require.NoError(t, os.Remove(filepath.Join(perms, "transition")))
+	_, _, err = kernelPolicy{root: root}.transitionPermission()
+	assert.Error(t, err, "a missing interface must fail the lookup, not allow")
+}
+
+// A host whose kernel offers no selinuxfs interfaces cannot answer, which refuses the login
+// rather than picking a context.
+func TestCanTransition_MissingInterface(t *testing.T) {
+	ok, err := kernelPolicy{root: t.TempDir()}.canTransition("system_u:system_r:sshd_t:s0", "user_u:user_r:user_t:s0")
+	assert.Error(t, err)
+	assert.False(t, ok)
+}
+
+func TestDefaultContext_TransitionErrorDenies(t *testing.T) {
+	l := newTestLookup(t, "selu:user_u:s0\n", testDefaultContexts, nil, nil)
+	l.canTransition = func(string, string) (bool, error) { return false, errors.New("selinuxfs unavailable") }
+
+	_, err := l.defaultContext("selu", nil)
+	assert.Error(t, err, "a failed policy query must not select a context")
 }
 
 func TestRoleType(t *testing.T) {
@@ -160,10 +212,8 @@ func TestContextRoleType(t *testing.T) {
 
 func TestDefaultContext_NoMLSContexts(t *testing.T) {
 	l := &selinuxLookup{
-		rootDir: t.TempDir(),
-		reachable: func(string, string) ([]string, error) {
-			return []string{"user_u:user_r:user_t"}, nil
-		},
+		rootDir:       t.TempDir(),
+		canTransition: transitionsTo([]string{"user_u:user_r:user_t"}),
 	}
 	policy := filepath.Join(l.rootDir, "targeted")
 	require.NoError(t, os.MkdirAll(filepath.Join(policy, "contexts"), 0o755))
