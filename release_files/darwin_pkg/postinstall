@@ -17,6 +17,18 @@ RELOCATED_APP="$ROOT/Applications/Netbird UI.app"
 mkdir -p "$LOG_DIR"
 mkdir -p "$ROOT/usr/local/bin/"
 
+# start_service makes up to $1 attempts to start the service. A service that
+# preinstall booted out can stay loaded in launchd for a while, and a start in
+# that window fails.
+start_service() {
+    attempt=1
+    while ! "$NETBIRD_BIN" service start; do
+        [ "$attempt" -ge "$1" ] && return 1
+        attempt=$((attempt + 1))
+        sleep 2
+    done
+}
+
 # move_relocated_app moves a payload that Installer wrote into the Homebrew
 # app's path to $APP, replacing an older app there. Preinstall has removed the
 # Homebrew app by then, so a bundle there holding the daemon binary is the
@@ -50,7 +62,7 @@ move_relocated_app() {
     fi
 
     "$NETBIRD_BIN" service install || true
-    "$NETBIRD_BIN" service start || true
+    start_service 5 || echo "NetBird service did not start; start it with: sudo netbird service start"
 
     console_user=$(stat -f%Su /dev/console 2>/dev/null)
     case "$console_user" in

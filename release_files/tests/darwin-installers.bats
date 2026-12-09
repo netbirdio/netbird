@@ -259,6 +259,32 @@ brew_service_removed() {
   grep -q "pkg-daemon service start" "$CALLS"
 }
 
+@test "postinstall: retries a service start that fails while the old service unloads" {
+  bin="$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird"
+  mkdir -p "$(dirname "$bin")"
+  # The first two starts fail, as they do while launchd still has the label.
+  echo 2 >"$tmp/start-failures"
+  cat >"$bin" <<EOF
+#!/bin/sh
+echo "pkg-daemon \$*" >>"$CALLS"
+if [ "\$2" = start ]; then
+  n=\$(cat "$tmp/start-failures")
+  if [ "\$n" -gt 0 ]; then
+    echo \$((n - 1)) >"$tmp/start-failures"
+    exit 1
+  fi
+fi
+exit 0
+EOF
+  chmod +x "$bin"
+
+  run bash "$POST"
+
+  [ "$status" -eq 0 ]
+  [ "$(grep -c "pkg-daemon service start" "$CALLS")" -eq 3 ]
+  refute_grep "did not start" "$NETBIRD_ROOT/var/log/netbird/client_post_install.log"
+}
+
 @test "postinstall: fails when no payload exists" {
   run bash "$POST"
 
