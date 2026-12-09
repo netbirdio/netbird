@@ -33,6 +33,15 @@ func TestExtractPeerMeta_RemovesNulAndInvalidUTF8(t *testing.T) {
 	assert.Equal(t, "C:\\x.exe", meta.Files[0].Path)
 }
 
+func TestExtractPeerMeta_PQMLKEMFlags(t *testing.T) {
+	meta := extractPeerMeta(context.Background(), &proto.PeerSystemMeta{
+		Flags: &proto.Flags{PqMlkemEnabled: true, PqMlkemStrict: true},
+	})
+
+	assert.True(t, meta.Flags.PQMLKEMEnabled)
+	assert.True(t, meta.Flags.PQMLKEMStrict)
+}
+
 func TestCleanClientString(t *testing.T) {
 	tests := map[string]string{
 		"":                    "",

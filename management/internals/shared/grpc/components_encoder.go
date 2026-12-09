@@ -753,6 +753,7 @@ func toPeerCompact(p *nmdata.Peer) *proto.PeerCompact {
 		ServerSshAllowed:       p.Meta.Flags.ServerSSHAllowed,
 		ProxyEmbedded:          p.ProxyMeta.Embedded,
 		LoginExpired:           p.StatusLoginExpired,
+		PqMlkemMode:            proto.PQMLKEMMode(p.PQMLKEMMode),
 	}
 	if p.LastLogin != nil {
 		pc.LastLoginUnixNano = p.LastLogin.UnixNano()

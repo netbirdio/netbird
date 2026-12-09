@@ -108,6 +108,16 @@ func wellKnownAccountName(t *testing.T, sidType windows.WELL_KNOWN_SID_TYPE) str
 	return domain + `\` + name
 }
 
+// accountByName returns the account the way a lookup reports it: the name
+// together with the SID it resolves to.
+func accountByName(t *testing.T, name string) *user.User {
+	t.Helper()
+
+	sid, _, _, err := windows.LookupSID("", name)
+	require.NoError(t, err, "resolve %s to a SID", name)
+	return &user.User{Username: name, Uid: sid.String()}
+}
+
 func TestIsBuiltinAdministratorSID(t *testing.T) {
 	tests := []struct {
 		name string
@@ -157,28 +167,36 @@ func TestIsPrivilegedUserSID(t *testing.T) {
 }
 
 func TestIsWindowsAccountPrivilegedOrUnknown(t *testing.T) {
+	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	require.NoError(t, err, "create SYSTEM SID")
+	guest := localAccountNameByRID(t, 501)
+
 	tests := []struct {
-		name     string
-		username string
-		want     bool
+		name    string
+		account *user.User
+		want    bool
 	}{
-		{"system", wellKnownAccountName(t, windows.WinLocalSystemSid), true},
-		{"local_service", wellKnownAccountName(t, windows.WinLocalServiceSid), true},
-		{"network_service", wellKnownAccountName(t, windows.WinNetworkServiceSid), true},
-		{"administrators_group", wellKnownAccountName(t, windows.WinBuiltinAdministratorsSid), true},
+		{"system", accountByName(t, wellKnownAccountName(t, windows.WinLocalSystemSid)), true},
+		{"local_service", accountByName(t, wellKnownAccountName(t, windows.WinLocalServiceSid)), true},
+		{"network_service", accountByName(t, wellKnownAccountName(t, windows.WinNetworkServiceSid)), true},
+		{"administrators_group", accountByName(t, wellKnownAccountName(t, windows.WinBuiltinAdministratorsSid)), true},
 		// The built-in Administrator (RID 500) and Guest (RID 501) accounts
 		// exist on every Windows installation, though they may be disabled.
-		{"builtin_administrator", localAccountNameByRID(t, 500), true},
-		{"guest", localAccountNameByRID(t, 501), false},
+		{"builtin_administrator", accountByName(t, localAccountNameByRID(t, 500)), true},
+		{"guest", accountByName(t, guest), false},
 		// Unresolvable accounts fail closed.
-		{"nonexistent_user", "netbird-no-such-user", true},
-		{"empty_username", "", true},
+		{"nonexistent_user", &user.User{Username: "netbird-no-such-user"}, true},
+		{"empty_username", &user.User{}, true},
+		// On a domain member os/user names LocalSystem after the computer
+		// account, an unprivileged domain account. Guest stands in for it here:
+		// a name that does not lead back to the account's SID fails closed.
+		{"system_under_unprivileged_name", &user.User{Username: guest, Uid: system.String()}, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := isWindowsAccountPrivilegedOrUnknown(tt.username)
-			assert.Equal(t, tt.want, result, "account privilege classification for %q", tt.username)
+			result := isWindowsAccountPrivilegedOrUnknown(tt.account)
+			assert.Equal(t, tt.want, result, "account privilege classification for %q (%s)", tt.account.Username, tt.account.Uid)
 		})
 	}
 }

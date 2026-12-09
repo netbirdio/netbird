@@ -31,14 +31,14 @@ import (
 	"github.com/netbirdio/netbird/route"
 )
 
-// agentNetworkSynthesizer returns the account's synthesised (never-persisted)
+// agentNetworkSynthesizer returns the account's synthesized (never-persisted)
 // agent-network reverse-proxy services. It is registered at boot via
 // SetAgentNetworkSynthesizer to avoid an import cycle (agentnetwork → account →
 // affectedpeers). nil when agent-network is not wired, in which case only
 // persisted services are considered.
 var agentNetworkSynthesizer func(ctx context.Context, s store.Store, accountID string) ([]*rpservice.Service, error)
 
-// SetAgentNetworkSynthesizer registers the agent-network service synthesiser.
+// SetAgentNetworkSynthesizer registers the agent-network service synthesizer.
 // Called once during boot, before any request is served.
 func SetAgentNetworkSynthesizer(fn func(ctx context.Context, s store.Store, accountID string) ([]*rpservice.Service, error)) {
 	agentNetworkSynthesizer = fn
