@@ -1176,6 +1176,9 @@ func infoToMetaData(info *system.Info) *proto.PeerSystemMeta {
 			DisableIPv6:         info.DisableIPv6,
 
 			DisableSSHAuth: info.DisableSSHAuth,
+
+			PqMlkemEnabled: info.PQMLKEMEnabled,
+			PqMlkemStrict:  info.PQMLKEMStrict,
 		},
 
 		Capabilities: peerCapabilities(*info),
@@ -1188,6 +1191,7 @@ func infoToMetaData(info *system.Info) *proto.PeerSystemMeta {
 func peerCapabilities(info system.Info) []proto.PeerCapability {
 	caps := []proto.PeerCapability{
 		proto.PeerCapability_PeerCapabilitySourcePrefixes,
+		proto.PeerCapability_PeerCapabilityPQMLKEM,
 	}
 	if !info.DisableIPv6 {
 		caps = append(caps, proto.PeerCapability_PeerCapabilityIPv6Overlay)

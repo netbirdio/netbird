@@ -142,12 +142,12 @@ func TestSendStripsServerHeartbeat(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	const localVictim = "local-victim"
+	localVictim := testPeerKey(t)
 	localStream := &hbStream{ctx: ctx}
 	require.NoError(t, s.registry.Register(peer.NewPeer(localVictim, localStream, cancel)))
 
 	// A victim on another instance is reached only through the dispatcher.
-	const remoteVictim = "remote-victim"
+	remoteVictim := testPeerKey(t)
 	remote := make(chan *proto.EncryptedMessage, 1)
 	require.NoError(t, s.dispatcher.ListenForMessages(ctx, remoteVictim, func(_ context.Context, m *proto.EncryptedMessage) {
 		remote <- m
@@ -209,7 +209,7 @@ func TestAlignedGauge(t *testing.T) {
 		return total
 	}
 
-	_, stockDone, stopStock := connectPeer(t, s, metadata.Pairs(proto.HeaderId, "stock-peer"))
+	_, stockDone, stopStock := connectPeer(t, s, metadata.Pairs(proto.HeaderId, testPeerKey(t)))
 	assert.Equal(t, int64(0), gauge(), "a stock stream is not counted")
 	stopStock()
 	require.NoError(t, <-stockDone)

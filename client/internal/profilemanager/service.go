@@ -63,6 +63,9 @@ type AmbiguityKind int
 const (
 	AmbiguityKindIDPrefix AmbiguityKind = iota
 	AmbiguityKindName
+	// AmbiguityKindNameAndIDPrefix is a handle that is one profile's display
+	// name and a prefix of another profile's ID.
+	AmbiguityKindNameAndIDPrefix
 )
 
 // profileMeta is the minimal slice of a profile JSON we need, so we avoid
@@ -79,12 +82,21 @@ const (
 )
 
 func (e *ErrAmbiguousHandle) Error() string {
+	var b strings.Builder
 	switch e.Kind {
 	case AmbiguityKindIDPrefix:
-		return fmt.Sprintf("ID prefix %q is ambiguous (matches %d profiles)", e.Handle, len(e.Candidates))
+		fmt.Fprintf(&b, "ID prefix %q is ambiguous (matches %d profiles)", e.Handle, len(e.Candidates))
+	case AmbiguityKindNameAndIDPrefix:
+		fmt.Fprintf(&b, "%q is ambiguous as a profile name and an ID prefix (matches %d profiles)", e.Handle, len(e.Candidates))
 	default:
-		return fmt.Sprintf("name %q is ambiguous (%d profiles share this name)", e.Handle, len(e.Candidates))
+		fmt.Fprintf(&b, "name %q is ambiguous (%d profiles share this name)", e.Handle, len(e.Candidates))
 	}
+	// Full IDs, since the short form in `profile list --show-id` can be the
+	// string that collided.
+	for _, c := range e.Candidates {
+		fmt.Fprintf(&b, "\n  %s  %s", c.ID, StripCtrlChars(c.Name))
+	}
+	return b.String()
 }
 
 func init() {
@@ -1093,9 +1105,9 @@ func (s *ServiceManager) activeProfileID() (ID, bool) {
 }
 
 // MatchProfiles returns every profile a user-supplied handle matches, at the
-// highest precedence tier that matched at all: exact ID, then exact name, then
-// ID prefix. It answers existence and nothing else, so choosing between several
-// matches is left to the caller that knows who is asking.
+// highest precedence tier that matched at all: exact ID, then exact name and ID
+// prefix together. It answers existence and nothing else, so choosing between
+// several matches is left to the caller that knows who is asking.
 func (s *ServiceManager) MatchProfiles(handle string) (HandleMatch, error) {
 	if handle == "" {
 		return HandleMatch{}, fmt.Errorf("profile handle is empty")
@@ -1118,32 +1130,54 @@ func (s *ServiceManager) MatchProfiles(handle string) (HandleMatch, error) {
 		return HandleMatch{Profiles: idMatches, Kind: AmbiguityKindName}, nil
 	}
 
-	var nameMatches []Profile
-	for i := range profiles {
-		if profiles[i].Name == handle {
-			nameMatches = append(nameMatches, profiles[i])
-		}
-	}
-	if len(nameMatches) > 0 {
+	nameMatches, prefixMatches := matchNameOrIDPrefix(profiles, handle)
+	switch {
+	case len(nameMatches) > 0 && len(prefixMatches) > 0:
+		// Neither tier may win silently: a display name is free text, so
+		// anyone can name a profile after someone else's ID prefix.
+		return mergeNameAndPrefixMatches(nameMatches, prefixMatches), nil
+	case len(nameMatches) > 0:
 		return HandleMatch{Profiles: nameMatches, Kind: AmbiguityKindName}, nil
-	}
-
-	// ID prefix match. Skip the default profile so `select d` does not
-	// accidentally pick it via prefix.
-	var prefixMatches []Profile
-	for i := range profiles {
-		if profiles[i].ID == defaultProfileName {
-			continue
-		}
-		if strings.HasPrefix(profiles[i].ID.String(), handle) {
-			prefixMatches = append(prefixMatches, profiles[i])
-		}
-	}
-	if len(prefixMatches) > 0 {
+	case len(prefixMatches) > 0:
 		return HandleMatch{Profiles: prefixMatches, Kind: AmbiguityKindIDPrefix}, nil
 	}
 
 	return HandleMatch{}, ErrProfileNotFound
+}
+
+// matchNameOrIDPrefix returns the profiles whose display name equals handle and
+// those whose ID starts with it. The default profile is left out of the prefix
+// matches so `select d` does not pick it.
+func matchNameOrIDPrefix(profiles []Profile, handle string) (nameMatches, prefixMatches []Profile) {
+	for i := range profiles {
+		if profiles[i].Name == handle {
+			nameMatches = append(nameMatches, profiles[i])
+		}
+		if profiles[i].ID != defaultProfileName && strings.HasPrefix(profiles[i].ID.String(), handle) {
+			prefixMatches = append(prefixMatches, profiles[i])
+		}
+	}
+	return nameMatches, prefixMatches
+}
+
+// mergeNameAndPrefixMatches joins both sets, counting a profile once when its
+// name is a prefix of its own ID.
+func mergeNameAndPrefixMatches(nameMatches, prefixMatches []Profile) HandleMatch {
+	merged := append([]Profile(nil), nameMatches...)
+	seen := make(map[string]struct{}, len(nameMatches))
+	for _, p := range nameMatches {
+		seen[p.Path] = struct{}{}
+	}
+	for _, p := range prefixMatches {
+		if _, dup := seen[p.Path]; dup {
+			continue
+		}
+		merged = append(merged, p)
+	}
+
+	// A single profile here is one whose name is a prefix of its own ID. Kind
+	// is only read when several profiles matched, so it needs no case of its own.
+	return HandleMatch{Profiles: merged, Kind: AmbiguityKindNameAndIDPrefix}
 }
 
 // ProfileByPath returns the profile stored at this path.

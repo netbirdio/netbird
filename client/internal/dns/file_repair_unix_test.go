@@ -194,10 +194,10 @@ func Test_repairCatchesWriteRacingRepair(t *testing.T) {
 
 	var calls atomic.Int32
 	updateFn := func([]string, netip.Addr, *resolvConf, *statemanager.Manager) ([]byte, error) {
-		n := calls.Add(1)
 		if err := os.WriteFile(operationFile, []byte(good), 0644); err != nil {
 			return nil, err
 		}
+		n := calls.Add(1)
 		if n == 1 {
 			// the third party's second write lands right after the repair
 			if err := writeFileAtomic(operationFile, upstream); err != nil {
@@ -213,11 +213,16 @@ func Test_repairCatchesWriteRacingRepair(t *testing.T) {
 
 	require.NoError(t, writeFileAtomic(operationFile, upstream))
 
+	// The first repair leaves the good content on disk for a moment before the racing
+	// write, so the content alone does not prove the second repair ran. calls counts
+	// completed writes, so read the file only once the second one is done.
 	assert.Eventually(t, func() bool {
+		if calls.Load() < 2 {
+			return false
+		}
 		content, err := os.ReadFile(operationFile)
 		return err == nil && string(content) == good
-	}, 2*time.Second, 10*time.Millisecond, "resolv.conf should be repaired after the racing write")
-	assert.GreaterOrEqual(t, calls.Load(), int32(2), "the racing write should trigger a second repair")
+	}, 2*time.Second, 10*time.Millisecond, "the racing write should trigger a second repair that restores resolv.conf")
 }
 
 // A change made between NetBird's write and the arming of the watch produces no event, so the
