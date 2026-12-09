@@ -15,8 +15,8 @@ import (
 
 // resolveGroupNames resolves group IDs to names through the NSS-aware lookup, which also covers
 // groups that a statically linked build cannot see in /etc/group. An ID without a group entry
-// cannot match a group mapping and is skipped. Any other failure is returned, so that a
-// mapping decision is never taken on a group list that may be incomplete.
+// has no name to return and is skipped. Any other failure is returned, so that a decision
+// is never taken on a group list that may be incomplete.
 func resolveGroupNames(ids []string) ([]string, error) {
 	names := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -24,7 +24,7 @@ func resolveGroupNames(ids []string) ([]string, error) {
 		if err != nil {
 			var unknown user.UnknownGroupIdError
 			if errors.As(err, &unknown) {
-				log.Debugf("group %s has no name, it cannot match a SELinux group mapping", id)
+				log.Debugf("group %s has no name, skipping it", id)
 				continue
 			}
 			return nil, fmt.Errorf("resolve group %s: %w", id, err)
