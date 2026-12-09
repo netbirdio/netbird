@@ -175,7 +175,15 @@ func localGroupNames(u *user.User) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list groups of %q: %w", u.Username, err)
 	}
-	return resolveGroupNames(ids)
+
+	names, unnamed, err := resolveGroupNames(ids)
+	if err != nil {
+		return nil, err
+	}
+	if len(unnamed) > 0 {
+		log.Debugf("groups %v of %q have no name, they cannot match a SELinux group mapping", unnamed, u.Username)
+	}
+	return names, nil
 }
 
 // ExecInSessionContext drops privileges and replaces the current process with argv, started
