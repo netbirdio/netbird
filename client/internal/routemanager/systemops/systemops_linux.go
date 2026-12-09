@@ -810,9 +810,9 @@ func addRoutingTableName() error {
 // directory. iproute2 reads every such file and, unlike rt_tables, the directory exists on
 // distributions that keep the stock table list under /usr/share/iproute2.
 func registerRoutingTableName(legacyPath, dropInPath string) error {
-	dropIns, err := filepath.Glob(filepath.Join(filepath.Dir(dropInPath), "*.conf"))
+	dropIns, err := listDropIns(filepath.Dir(dropInPath))
 	if err != nil {
-		return fmt.Errorf("list %s: %w", filepath.Dir(dropInPath), err)
+		return err
 	}
 
 	for _, path := range append([]string{legacyPath}, dropIns...) {
@@ -836,6 +836,28 @@ func registerRoutingTableName(legacyPath, dropInPath string) error {
 	}
 
 	return nil
+}
+
+// listDropIns returns the *.conf files of the drop-in directory. A missing directory holds
+// none, any other read error is returned so an unreadable directory is not mistaken for an
+// empty one.
+func listDropIns(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list %s: %w", dir, err)
+	}
+
+	var paths []string
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".conf" {
+			continue
+		}
+		paths = append(paths, filepath.Join(dir, entry.Name()))
+	}
+	return paths, nil
 }
 
 // tableEntryExists reports whether the file at path holds an entry for the table ID. A missing
