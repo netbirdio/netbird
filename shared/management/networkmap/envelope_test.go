@@ -253,6 +253,37 @@ func TestEnvelopeToNetworkMap_LoginExpiredFlagPeerIsOffline(t *testing.T) {
 	assert.Empty(t, result.NetworkMap.RemotePeers, "the flagged peer must not be connectable")
 }
 
+func TestEnvelopeToNetworkMap_CarriesRemotePeerPQMLKEMMode(t *testing.T) {
+	c, localPeerKey := buildSmokeComponents(t)
+	c.Peers["peer-B"].PQMLKEMMode = int32(proto.PQMLKEMMode_PQMLKEMModeStrict)
+	strictKey := c.Peers["peer-B"].Key
+
+	envelope := mgmtgrpc.EncodeNetworkMapEnvelope(mgmtgrpc.ComponentsEnvelopeInput{
+		Components: c,
+		DNSDomain:  "netbird.cloud",
+	})
+	wire, err := goproto.Marshal(envelope)
+	require.NoError(t, err)
+	var decoded proto.NetworkMapEnvelope
+	require.NoError(t, goproto.Unmarshal(wire, &decoded))
+
+	result, err := nbnetworkmap.EnvelopeToNetworkMap(context.Background(), &decoded, localPeerKey, "netbird.cloud", false)
+	require.NoError(t, err)
+
+	modes := map[string]proto.PQMLKEMMode{}
+	for _, rp := range result.NetworkMap.RemotePeers {
+		modes[rp.WgPubKey] = rp.PqMlkemMode
+	}
+	require.Contains(t, modes, strictKey)
+	for key, mode := range modes {
+		if key == strictKey {
+			assert.Equal(t, proto.PQMLKEMMode_PQMLKEMModeStrict, mode)
+		} else {
+			assert.Equal(t, proto.PQMLKEMMode_PQMLKEMModeUnspecified, mode, "peer %s runs no ML-KEM", key)
+		}
+	}
+}
+
 // TestEnvelopeRoundTrip_AllGroupShortCircuitParity reproduces prod accounts
 // with several groups literally named "All" where the "All"-named group does
 // not contain every peer. Server-side Calculate short-circuits destination
@@ -325,7 +356,7 @@ func TestEnvelopeRoundTrip_AllGroupShortCircuitParity(t *testing.T) {
 	}
 	clientRules := make([]string, 0, len(clientNM.FirewallRules))
 	for _, r := range clientNM.FirewallRules {
-		clientRules = append(clientRules, fmt.Sprintf("%s/%d", r.PeerIP, r.Direction)) // nolint:staticcheck
+		clientRules = append(clientRules, fmt.Sprintf("%s/%d", r.PeerIP, r.Direction)) //nolint:staticcheck
 	}
 	require.ElementsMatch(t, serverRules, clientRules,
 		"client-side Calculate must expand destination groups exactly like the server")

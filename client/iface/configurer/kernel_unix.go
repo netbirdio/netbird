@@ -131,9 +131,10 @@ func (c *KernelConfigurer) UpdatePeer(peerKey string, allowedIps []netip.Prefix,
 }
 
 // RemoveEndpointAddress clears the endpoint of a peer while keeping it configured.
-// Neither the netlink API nor the userspace one can clear an endpoint in place, so the peer
-// is removed and re-added with the allowed IPs it already had.
-func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string) error {
+// The netlink API cannot clear an endpoint in place, so the peer is removed and re-added
+// with the allowed IPs it already had and with psk. A nil psk re-adds it without a key,
+// which accepts a classical handshake until the connection is configured again.
+func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string, psk *wgtypes.Key) error {
 	peerKeyParsed, err := wgtypes.ParseKey(peerKey)
 	if err != nil {
 		return err
@@ -157,6 +158,7 @@ func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string) error {
 		PublicKey:         peerKeyParsed,
 		AllowedIPs:        prefixesToIPNets(allowedIPs),
 		ReplaceAllowedIPs: true,
+		PresharedKey:      psk,
 	}
 
 	if err := c.configure(wgtypes.Config{Peers: []wgtypes.PeerConfig{reAddPeerCfg}}); err != nil {
