@@ -31,15 +31,20 @@ setup() {
   chmod +x "$tmp/stubs/open"
   printf '#!/bin/sh\necho ""\n' >"$tmp/stubs/stat"
   chmod +x "$tmp/stubs/stat"
-  # which only sees the stub directory, so a netbird installed on the machine
-  # running the tests is never picked up.
-  printf '#!/bin/sh\n[ -x "%s/$1" ] && echo "%s/$1"\nexit 0\n' "$tmp/stubs" "$tmp/stubs" >"$tmp/stubs/which"
-  chmod +x "$tmp/stubs/which"
   export PATH="$tmp/stubs:$PATH"
 }
 
 teardown() {
   rm -rf "$tmp"
+}
+
+# refute_grep fails when pattern $1 is in file $2. `! grep` cannot do this:
+# bash exempts a negated command from errexit, so it never fails a test.
+refute_grep() {
+  if grep -q "$1" "$2"; then
+    echo "unexpected '$1' in $2" >&2
+    return 1
+  fi
 }
 
 # fake_daemon writes an executable at $1 that records its arguments, tagged
@@ -81,7 +86,7 @@ brew_cask_app() {
 brew_service_removed() {
   grep -q "launchctl bootout system/netbird" "$CALLS"
   [ ! -e "$NETBIRD_ROOT/Library/LaunchDaemons/netbird.plist" ]
-  ! grep -q "brew-daemon" "$CALLS"
+  refute_grep "brew-daemon" "$CALLS"
 }
 
 @test "preinstall: without Homebrew it only stops the packaged daemon" {
@@ -125,6 +130,23 @@ brew_service_removed() {
   [ ! -e "$NETBIRD_ROOT/opt/homebrew/Caskroom/netbird-ui" ]
 }
 
+@test "preinstall: the formula hint only appears when the formula is installed" {
+  brew_cask_app
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  refute_grep "brew uninstall netbird" "$NETBIRD_ROOT/var/log/netbird/client_pre_install.log"
+
+  brew_formula /opt/homebrew linked
+  brew_cask_app
+
+  run bash "$PRE"
+
+  [ "$status" -eq 0 ]
+  grep -q "brew uninstall netbird" "$NETBIRD_ROOT/var/log/netbird/client_pre_install.log"
+}
+
 @test "preinstall: an unlinked formula is still found and stopped" {
   brew_formula /opt/homebrew unlinked
 
@@ -132,7 +154,7 @@ brew_service_removed() {
 
   [ "$status" -eq 0 ]
   grep -q "launchctl bootout system/netbird" "$CALLS"
-  ! grep -q "brew-daemon" "$CALLS"
+  refute_grep "brew-daemon" "$CALLS"
 }
 
 @test "preinstall: Intel prefix is handled" {
@@ -202,7 +224,7 @@ brew_service_removed() {
   [ "$status" -eq 0 ]
   [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
   grep -q "pkg-daemon service install" "$CALLS"
-  ! grep -q "old-daemon" "$CALLS"
+  refute_grep "old-daemon" "$CALLS"
 }
 
 @test "postinstall: a payload in place is used and nothing is moved" {

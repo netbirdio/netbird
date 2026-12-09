@@ -2,15 +2,19 @@
 
 export PATH=$PATH:/usr/local/bin:/opt/homebrew/bin
 
-# NETBIRD_ROOT prefixes the Homebrew paths, so the script can run against a
-# scratch tree. The cask never sets it.
+# NETBIRD_ROOT prefixes the Homebrew paths, for tests; with it set, PATH is not
+# searched. The cask never sets it.
 ROOT=${NETBIRD_ROOT:-}
 
 # find_netbird prints the daemon binary: the one on PATH, else the formula's
 # opt path. Homebrew keeps opt/netbird for an installed formula that is not
 # linked, where there is no netbird in bin.
 find_netbird() {
-  bin=$(which netbird)
+  bin=
+  if [ -z "$ROOT" ]
+  then
+    bin=$(which netbird)
+  fi
   if [ -n "$bin" ]
   then
     echo "$bin"

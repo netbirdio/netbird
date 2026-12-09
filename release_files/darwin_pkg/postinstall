@@ -2,8 +2,8 @@
 
 set -x
 
-# NETBIRD_ROOT prefixes every filesystem path, so the script can run against a
-# scratch tree. The installer never sets it.
+# NETBIRD_ROOT prefixes the paths the script reads and writes, for tests. It
+# does not isolate the service calls. The installer never sets it.
 ROOT=${NETBIRD_ROOT:-}
 APP=$ROOT/Applications/NetBird.app
 NETBIRD_BIN=$ROOT/usr/local/bin/netbird
