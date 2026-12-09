@@ -145,7 +145,7 @@ func TestUnreadableBooleanLeavesSettingToUser(t *testing.T) {
 	policy := NewPolicy(map[string]any{
 		KeyDisableDNS:                 "perhaps",
 		KeyForceRelay:                 "maybe",
-		KeyDisableUpdateNotifications: "ture",
+		KeyDisableUpdateNotifications: "banana",
 		KeyDisableIPv6:                true,
 	})
 
