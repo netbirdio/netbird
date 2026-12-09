@@ -20,10 +20,12 @@ setup() {
   # Stubs for the macOS tools, first on PATH. The daemon stubs below log
   # every call, which is what the tests assert on.
   mkdir -p "$tmp/stubs" "$NETBIRD_ROOT"
-  for tool in osascript pkill pgrep launchctl; do
+  for tool in osascript pkill pgrep; do
     printf '#!/bin/sh\nexit 1\n' >"$tmp/stubs/$tool"
     chmod +x "$tmp/stubs/$tool"
   done
+  printf '#!/bin/sh\necho "launchctl $*" >>"$CALLS"\nexit 0\n' >"$tmp/stubs/launchctl"
+  chmod +x "$tmp/stubs/launchctl"
   # open succeeds, as it does with a user logged in; the UI installer ends with it.
   printf '#!/bin/sh\nexit 0\n' >"$tmp/stubs/open"
   chmod +x "$tmp/stubs/open"
@@ -69,6 +71,17 @@ brew_cask_app() {
   mkdir -p "$NETBIRD_ROOT/Applications/Netbird UI.app/Contents"
   touch "$NETBIRD_ROOT/Applications/Netbird UI.app/installer.sh"
   mkdir -p "$NETBIRD_ROOT${1:-/opt/homebrew}/Caskroom/netbird-ui/0.81.4"
+  # The cask's installer.sh installs the daemon service from the formula.
+  mkdir -p "$NETBIRD_ROOT/Library/LaunchDaemons"
+  touch "$NETBIRD_ROOT/Library/LaunchDaemons/netbird.plist"
+}
+
+# brew_service_removed checks that the Homebrew service went through launchctl
+# and that the Homebrew binary, writable by the Homebrew user, never ran.
+brew_service_removed() {
+  grep -q "launchctl bootout system/netbird" "$CALLS"
+  [ ! -e "$NETBIRD_ROOT/Library/LaunchDaemons/netbird.plist" ]
+  ! grep -q "brew-daemon" "$CALLS"
 }
 
 @test "preinstall: without Homebrew it only stops the packaged daemon" {
@@ -87,8 +100,7 @@ brew_cask_app() {
   run bash "$PRE"
 
   [ "$status" -eq 0 ]
-  grep -q "brew-daemon service stop" "$CALLS"
-  grep -q "brew-daemon service uninstall" "$CALLS"
+  brew_service_removed
   [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
   [ ! -e "$NETBIRD_ROOT/opt/homebrew/bin/netbird" ]
   # The cask record goes, so a later brew uninstall cannot run the cask's hook
@@ -108,7 +120,7 @@ brew_cask_app() {
   run bash "$PRE"
 
   [ "$status" -eq 0 ]
-  grep -q "brew-daemon service uninstall" "$CALLS"
+  brew_service_removed
   [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
   [ ! -e "$NETBIRD_ROOT/opt/homebrew/Caskroom/netbird-ui" ]
 }
@@ -119,7 +131,8 @@ brew_cask_app() {
   run bash "$PRE"
 
   [ "$status" -eq 0 ]
-  grep -q "brew-daemon service stop" "$CALLS"
+  grep -q "launchctl bootout system/netbird" "$CALLS"
+  ! grep -q "brew-daemon" "$CALLS"
 }
 
 @test "preinstall: Intel prefix is handled" {
@@ -129,7 +142,7 @@ brew_cask_app() {
   run bash "$PRE"
 
   [ "$status" -eq 0 ]
-  grep -q "brew-daemon service uninstall" "$CALLS"
+  brew_service_removed
   [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
   [ ! -L "$NETBIRD_ROOT/usr/local/bin/netbird" ]
 }
@@ -176,6 +189,20 @@ brew_cask_app() {
   [ -x "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" ]
   [ "$(readlink "$NETBIRD_ROOT/usr/local/bin/netbird")" = "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" ]
   grep -q "pkg-daemon service install" "$CALLS"
+}
+
+@test "postinstall: a relocated payload replaces an older NetBird.app" {
+  # A Mac with both the pkg and the cask: Installer may still pick the cask's
+  # path, leaving the older packaged app in place.
+  fake_daemon "$NETBIRD_ROOT/Applications/NetBird.app/Contents/MacOS/netbird" old-daemon
+  fake_daemon "$NETBIRD_ROOT/Applications/Netbird UI.app/Contents/MacOS/netbird" pkg-daemon
+
+  run bash "$POST"
+
+  [ "$status" -eq 0 ]
+  [ ! -e "$NETBIRD_ROOT/Applications/Netbird UI.app" ]
+  grep -q "pkg-daemon service install" "$CALLS"
+  ! grep -q "old-daemon" "$CALLS"
 }
 
 @test "postinstall: a payload in place is used and nothing is moved" {

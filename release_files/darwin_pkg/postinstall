@@ -18,13 +18,14 @@ mkdir -p "$LOG_DIR"
 mkdir -p "$ROOT/usr/local/bin/"
 
 # move_relocated_app moves a payload that Installer wrote into the Homebrew
-# app's path to $APP. Preinstall has removed the Homebrew app by then, so a
-# bundle there holding the daemon binary is the payload.
+# app's path to $APP, replacing an older app there. Preinstall has removed the
+# Homebrew app by then, so a bundle there holding the daemon binary is the
+# payload.
 move_relocated_app() {
-    test -d "$APP" && return 0
     test -x "$RELOCATED_APP/Contents/MacOS/netbird" || return 0
 
     echo "Installer placed the app at $RELOCATED_APP; moving it to $APP."
+    rm -rf "$APP"
     mv "$RELOCATED_APP" "$APP"
 }
 

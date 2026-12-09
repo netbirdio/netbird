@@ -11,6 +11,7 @@ NETBIRD_BIN=$ROOT/usr/local/bin/netbird
 UI_PROCESS=netbird-ui
 BREW_UI_APP="$ROOT/Applications/Netbird UI.app"
 BREW_PREFIXES="/opt/homebrew /usr/local"
+LAUNCHD_PLIST=$ROOT/Library/LaunchDaemons/netbird.plist
 
 mkdir -p "$LOG_DIR"
 
@@ -92,13 +93,13 @@ installed_with_brew() {
 # daemon, so brew must not consider the cask installed any more. The formula
 # has no such hook and stays in the Cellar.
 remove_brew_install() {
-    for prefix in $BREW_PREFIXES; do
-        brew_bin=$ROOT$prefix/opt/netbird/bin/netbird
-        if [ -x "$brew_bin" ]; then
-            "$brew_bin" service stop || true
-            "$brew_bin" service uninstall || true
-        fi
+    # The Homebrew binary is writable by the Homebrew user, so it is never run
+    # here as root: the service goes through launchctl, as the cask's own
+    # uninstall does. postinstall installs the packaged service afterwards.
+    launchctl bootout system/netbird || true
+    rm -f "$LAUNCHD_PLIST"
 
+    for prefix in $BREW_PREFIXES; do
         link=$ROOT$prefix/bin/netbird
         case "$(readlink "$link" 2>/dev/null)" in
             */Cellar/netbird/*) rm -f "$link" ;;
