@@ -85,6 +85,11 @@ type Info struct {
 	EnableSSHRemotePortForwarding bool
 	DisableSSHAuth                bool
 
+	// PQMLKEMEnabled and PQMLKEMStrict are the ML-KEM mode the client runs, with the
+	// Management floor applied.
+	PQMLKEMEnabled bool
+	PQMLKEMStrict  bool
+
 	SyncMessageVersion *int
 }
 
@@ -135,6 +140,13 @@ func (i *Info) SetFlags(
 	if disableSSHAuth != nil {
 		i.DisableSSHAuth = *disableSSHAuth
 	}
+}
+
+// SetPQMLKEM sets the ML-KEM mode the client runs. Strict is reported only together
+// with enabled.
+func (i *Info) SetPQMLKEM(enabled, strict bool) {
+	i.PQMLKEMEnabled = enabled
+	i.PQMLKEMStrict = enabled && strict
 }
 
 // removeAddresses drops network addresses whose IP matches any of the given
