@@ -59,7 +59,7 @@ func (l *wgLink) assignAddr(address *wgaddr.Address) error {
 	}
 
 	if address.HasIPv6() {
-		if err := addInterfaceRoute("-inet6", address.IPv6Net.String(), address.IPv6String()); err != nil {
+		if err := addInterfaceRoute("-inet6", address.IPv6Net.String(), address.IPv6.String()); err != nil {
 			log.Warnf("failed to add IPv6 network route, continuing v4-only: %v", err)
 			address.ClearIPv6()
 		}

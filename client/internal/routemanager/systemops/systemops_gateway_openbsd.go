@@ -18,6 +18,7 @@ func interfaceGateway(intf *net.Interface, want6 bool) (route.Addr, error) {
 		return nil, fmt.Errorf("interface addrs: %w", err)
 	}
 
+	var linkLocal netip.Addr
 	for _, a := range addrs {
 		ipNet, ok := a.(*net.IPNet)
 		if !ok {
@@ -28,15 +29,28 @@ func interfaceGateway(intf *net.Interface, want6 bool) (route.Addr, error) {
 			continue
 		}
 		ip = ip.Unmap()
-		if ip.Is6() != want6 || ip.IsLinkLocalUnicast() {
+		if ip.Is6() != want6 {
+			continue
+		}
+		if ip.IsLinkLocalUnicast() {
+			if !linkLocal.IsValid() {
+				linkLocal = ip.WithZone(intf.Name)
+			}
 			continue
 		}
 		return addrToRouteAddr(ip)
+	}
+
+	// The v6 split-default blackhole is installed even on v4-only overlays,
+	// where the interface's only v6 is its link-local address; the kernel
+	// accepts it as gateway when the zone is given.
+	if linkLocal.IsValid() {
+		return addrToRouteAddr(linkLocal)
 	}
 
 	family := "IPv4"
 	if want6 {
 		family = "IPv6"
 	}
-	return nil, fmt.Errorf("no global %s address on %s", family, intf.Name)
+	return nil, fmt.Errorf("no usable %s address on %s", family, intf.Name)
 }

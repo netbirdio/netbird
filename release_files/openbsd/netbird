@@ -5,7 +5,8 @@
 # kardianos/service has no OpenBSD backend, so `netbird service install`
 # is not available here. Install this script instead:
 #
-#   doas install -m 555 netbird /etc/rc.d/netbird
+#   doas install -m 755 netbird /usr/local/bin/netbird
+#   doas install -m 555 rc.d/netbird /etc/rc.d/netbird
 #   doas rcctl enable netbird
 #   doas rcctl start netbird
 #

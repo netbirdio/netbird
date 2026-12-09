@@ -37,6 +37,14 @@ func (r *resolvdConfigurator) applyDNSConfig(config HostDNSConfig, stateManager 
 	if err := r.fileConfigurator.applyDNSConfig(config, stateManager); err != nil {
 		return err
 	}
+
+	// The embedded file configurator stores the shutdown state without the
+	// interface, which the unclean-shutdown withdraw needs.
+	state := &ShutdownState{ManagerType: fileManager, DNSAddress: config.ServerIP, WgIface: r.wgInterface}
+	if err := stateManager.UpdateState(state); err != nil {
+		log.Warnf("failed to update shutdown state: %v", err)
+	}
+
 	if err := r.propose(config.ServerIP); err != nil {
 		log.Warnf("failed to announce nameserver to resolvd: %v", err)
 	}
@@ -48,6 +56,17 @@ func (r *resolvdConfigurator) restoreHostDNS() error {
 		log.Warnf("failed to withdraw nameserver proposal from resolvd: %v", err)
 	}
 	return r.fileConfigurator.restoreHostDNS()
+}
+
+func (r *resolvdConfigurator) restoreUncleanShutdownDNS(storedDNSAddress netip.Addr) error {
+	// The interface usually died with the daemon and resolvd dropped the
+	// proposal with it, so a failed withdraw is expected noise.
+	if r.wgInterface != "" {
+		if err := r.withdraw(); err != nil {
+			log.Debugf("withdraw nameserver proposal from resolvd: %v", err)
+		}
+	}
+	return r.fileConfigurator.restoreUncleanShutdownDNS(storedDNSAddress)
 }
 
 // propose announces ip as the interface's nameserver over the routing socket.
