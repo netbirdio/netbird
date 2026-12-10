@@ -42,8 +42,18 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 	defer s.mutex.Unlock()
 
 	if !s.clientRunning {
-		// The client is not running, so there's no engine to restart.
-		return nil
+		// No engine to restart, but a daemon parked on a login can now
+		// enroll with a setup key the new policy brought. A Down or Logout
+		// does not wait for its run to exit, so wait here before starting
+		// another one.
+		if !s.awaitingMDMEnrollment() {
+			return nil
+		}
+		log.Info("MDM setup key available while waiting for a login, enrolling")
+		if err := s.waitPreviousRunLocked(); err != nil {
+			return err
+		}
+		return s.restartEngineForMDMLocked()
 	}
 	if s.actCancel != nil {
 		s.actCancel()
