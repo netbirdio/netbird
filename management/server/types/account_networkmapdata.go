@@ -4,6 +4,7 @@ import (
 	"github.com/miekg/dns"
 
 	nbdns "github.com/netbirdio/netbird/dns"
+	proxydomain "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/domain"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	"github.com/netbirdio/netbird/management/internals/modules/zones"
 	"github.com/netbirdio/netbird/management/internals/modules/zones/records"
@@ -114,7 +115,9 @@ func (a *Account) toNetworkMapData(
 	nmd.AppliedZoneCandidates = buildAppliedZoneCandidates(accountZones)
 	nmd.PrivateServiceCandidates = a.buildPrivateServiceCandidates()
 	nmd.Services = TwinServices(a.Services)
+	nmd.Domains = twinProxyDomains(a.Domains)
 
+	SetRunningPQMLKEMModes(nmd)
 	return nmd
 }
 
@@ -140,6 +143,7 @@ func TwinServices(services []*service.Service) []*nmdata.Service {
 				path = *t.Path
 			}
 			targets = append(targets, &nmdata.ServiceTarget{
+				ID:         t.ID,
 				Enabled:    t.Enabled,
 				Path:       path,
 				Port:       t.Port,
@@ -153,6 +157,7 @@ func TwinServices(services []*service.Service) []*nmdata.Service {
 			Enabled:      svc.Enabled,
 			Private:      svc.Private,
 			Mode:         svc.Mode,
+			Domain:       svc.Domain,
 			ProxyCluster: svc.ProxyCluster,
 			AccessGroups: svc.AccessGroups,
 			Targets:      targets,
@@ -185,6 +190,8 @@ func twinPeer(p *nbpeer.Peer) *nmdata.Peer {
 		IP:                     p.IP,
 		IPv6:                   p.IPv6,
 		RequiresApproval:       p.Status != nil && p.Status.RequiresApproval,
+		Connected:              p.Status != nil && p.Status.Connected,
+		StatusLoginExpired:     p.Status != nil && p.Status.LoginExpired,
 		ExtraDNSLabels:         p.ExtraDNSLabels,
 		ProxyMeta:              nmdata.ProxyMeta{Embedded: p.ProxyMeta.Embedded, Cluster: p.ProxyMeta.Cluster},
 		Meta: nmdata.PeerSystemMeta{
@@ -194,11 +201,14 @@ func twinPeer(p *nbpeer.Peer) *nmdata.Peer {
 			KernelVersion:      p.Meta.KernelVersion,
 			NetworkAddresses:   networkAddresses,
 			Files:              files,
+			Certificates:       p.Meta.Certificates,
 			Capabilities:       p.Meta.Capabilities,
 			SyncMessageVersion: p.Meta.SyncMessageVersion,
 			Flags: nmdata.Flags{
 				ServerSSHAllowed: p.Meta.Flags.ServerSSHAllowed,
 				DisableIPv6:      p.Meta.Flags.DisableIPv6,
+				PQMLKEMEnabled:   p.Meta.Flags.PQMLKEMEnabled,
+				PQMLKEMStrict:    p.Meta.Flags.PQMLKEMStrict,
 			},
 		},
 		Location: nmdata.PeerLocation{
@@ -209,8 +219,7 @@ func twinPeer(p *nbpeer.Peer) *nmdata.Peer {
 	}
 }
 
-// TwinPeer converts a real peer to its slim nmdata twin. Exported for the
-// port-forwarding integration, which builds proxy NetworkMaps holding twins.
+// TwinPeer converts a real peer to its slim nmdata twin.
 func TwinPeer(p *nbpeer.Peer) *nmdata.Peer {
 	return twinPeer(p)
 }
@@ -237,12 +246,24 @@ func twinGroup(g *Group) *nmdata.Group {
 	if g == nil {
 		return nil
 	}
-	return &nmdata.Group{
-		ID:       g.ID,
-		Name:     g.Name,
-		PublicID: g.PublicID,
-		Peers:    g.Peers,
+	var resources []nmdata.Resource
+	if len(g.Resources) > 0 {
+		resources = make([]nmdata.Resource, len(g.Resources))
+		for i, r := range g.Resources {
+			resources[i] = twinResource(r)
+		}
 	}
+	return &nmdata.Group{
+		ID:        g.ID,
+		Name:      g.Name,
+		PublicID:  g.PublicID,
+		Peers:     g.Peers,
+		Resources: resources,
+	}
+}
+
+func twinResource(r Resource) nmdata.Resource {
+	return nmdata.Resource{ID: r.ID, Type: string(r.Type)}
 }
 
 func twinPolicy(p *Policy) *nmdata.Policy {
@@ -282,12 +303,14 @@ func twinRule(r *PolicyRule) *nmdata.PolicyRule {
 		Bidirectional:       r.Bidirectional,
 		Sources:             r.Sources,
 		Destinations:        r.Destinations,
-		SourceResource:      nmdata.Resource{ID: r.SourceResource.ID, Type: string(r.SourceResource.Type)},
-		DestinationResource: nmdata.Resource{ID: r.DestinationResource.ID, Type: string(r.DestinationResource.Type)},
+		SourceResource:      twinResource(r.SourceResource),
+		DestinationResource: twinResource(r.DestinationResource),
 		Ports:               r.Ports,
 		PortRanges:          portRanges,
 		AuthorizedGroups:    r.AuthorizedGroups,
 		AuthorizedUser:      r.AuthorizedUser,
+		SessionPubKey:       r.SessionPubKey,
+		SessionDisplayName:  r.SessionDisplayName,
 	}
 }
 
@@ -449,6 +472,9 @@ func TwinPostureChecks(pc *posture.Checks) *nmdata.PostureChecks {
 		}
 		out.Checks.ProcessCheck = &nmdata.ProcessCheck{Processes: procs}
 	}
+	if def.CertificateCheck != nil {
+		out.Checks.CertificateCheck = &nmdata.CertificateCheck{CACertificates: def.CertificateCheck.CACertificates}
+	}
 	return out
 }
 
@@ -578,6 +604,7 @@ func TwinAccountSettings(s *Settings) *nmdata.AccountSettingsInfo {
 		AutoUpdateVersion:               s.AutoUpdateVersion,
 		AutoUpdateAlways:                s.AutoUpdateAlways,
 		MetricsPushEnabled:              s.MetricsPushEnabled,
+		PQMLKEMMode:                     string(s.PQMLKEMMode),
 	}
 }
 
@@ -620,4 +647,20 @@ func TwinCustomZone(z nbdns.CustomZone) nmdata.CustomZone {
 		SearchDomainDisabled: z.SearchDomainDisabled,
 		NonAuthoritative:     z.NonAuthoritative,
 	}
+}
+
+// twinProxyDomains converts the account's registered reverse-proxy domains to
+// their slim twins, so private-service zone apex resolution runs on the twin.
+func twinProxyDomains(domains []*proxydomain.Domain) []nmdata.ProxyDomain {
+	if len(domains) == 0 {
+		return nil
+	}
+	out := make([]nmdata.ProxyDomain, 0, len(domains))
+	for _, d := range domains {
+		if d == nil {
+			continue
+		}
+		out = append(out, nmdata.ProxyDomain{Domain: d.Domain, TargetCluster: d.TargetCluster})
+	}
+	return out
 }

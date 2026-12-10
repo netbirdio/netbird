@@ -14,6 +14,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/configs"
 	"github.com/netbirdio/netbird/client/internal/daemonaddr"
+	"github.com/netbirdio/netbird/client/internal/elevate"
 	"github.com/netbirdio/netbird/util"
 )
 
@@ -34,6 +35,15 @@ type serviceParams struct {
 	DisableNetworks       bool              `json:"disable_networks,omitempty"`
 	EnableJSONSocket      bool              `json:"enable_json_socket,omitempty"`
 	ServiceEnvVars        map[string]string `json:"service_env_vars,omitempty"`
+	// AllowGroups holds the --allow-group values as the administrator gave
+	// them, so a reinstall restricts the daemon to the same group even if its
+	// ID has changed in the meantime.
+	AllowGroups []string `json:"allow_groups,omitempty"`
+	// AllowGroupIDs holds what those values resolved to at install time, in
+	// kind:value form. This is what the installed service actually enforces.
+	AllowGroupIDs []string `json:"allow_group_ids,omitempty"`
+	// DisableUpdateNotifications persists --disable-update-notifications.
+	DisableUpdateNotifications bool `json:"disable_update_notifications,omitempty"`
 }
 
 // serviceParamsPath returns the path to the service params file.
@@ -43,10 +53,33 @@ func serviceParamsPath() string {
 
 // loadServiceParams reads saved service parameters from disk.
 // Returns nil with no error if the file does not exist.
+//
+// The file is read by an elevated install and decides the arguments and the
+// environment of the service it then registers, so it is used only when its
+// ownership and permissions are the ones saveServiceParams leaves behind. That
+// restricted ACL is applied when the file is written, which is not necessarily
+// before it is first read, so this is checked rather than assumed. A file that
+// fails the check is treated as absent, and the install proceeds with its
+// defaults.
 func loadServiceParams() (*serviceParams, error) {
 	path := serviceParamsPath()
 
-	data, err := os.ReadFile(path)
+	// Resolve links first so the checks apply to the file that is actually read.
+	// Since the check covers every directory above it as well, nobody who fails
+	// it can swap the file between here and the read below.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil //nolint:nilnil
+		}
+		return nil, fmt.Errorf("resolve service params %s: %w", path, err)
+	}
+
+	if err := elevate.CheckOnlyOwnerWritable(resolved); err != nil {
+		return nil, fmt.Errorf("refusing to read service params from %s: %w", resolved, err)
+	}
+
+	data, err := os.ReadFile(resolved)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil //nolint:nilnil
@@ -87,7 +120,10 @@ func currentServiceParams() *serviceParams {
 		EnableCapture:         captureEnabled,
 		DisableNetworks:       networksDisabled,
 		EnableJSONSocket:      enableJSONSocket,
+		AllowGroups:           allowGroups,
+		AllowGroupIDs:         resolvedAllowGroups,
 	}
+	params.DisableUpdateNotifications = updateNotificationsDisabled
 
 	if len(serviceEnvVars) > 0 {
 		parsed, err := parseServiceEnvVars(serviceEnvVars)
@@ -120,11 +156,11 @@ func applyServiceParams(cmd *cobra.Command, params *serviceParams) {
 
 	// For fields with non-empty defaults, keep the != "" guard so that an older
 	// service.json missing the field doesn't clobber the default with an empty string.
-	if !rootCmd.PersistentFlags().Changed("log-level") && params.LogLevel != "" {
+	if !cmd.Flags().Changed("log-level") && params.LogLevel != "" {
 		logLevel = params.LogLevel
 	}
 
-	if !rootCmd.PersistentFlags().Changed("daemon-addr") && params.DaemonAddr != "" {
+	if !cmd.Flags().Changed("daemon-addr") && params.DaemonAddr != "" {
 		daemonAddr = params.DaemonAddr
 		// An install that predates named-pipe support has the loopback TCP
 		// address saved. Callers carry no identity over TCP, so move it to the
@@ -135,42 +171,54 @@ func applyServiceParams(cmd *cobra.Command, params *serviceParams) {
 		}
 	}
 
-	if !serviceCmd.PersistentFlags().Changed("json-socket") && params.JSONSocket != "" {
+	if !cmd.Flags().Changed("json-socket") && params.JSONSocket != "" {
 		jsonSocket = params.JSONSocket
 	}
 
-	if !serviceCmd.PersistentFlags().Changed("enable-json-socket") {
+	if !cmd.Flags().Changed("enable-json-socket") {
 		enableJSONSocket = params.EnableJSONSocket
 	}
 
 	// For optional fields where empty means "use default", always apply so
 	// that an explicit clear (--management-url "") persists across reinstalls.
-	if !rootCmd.PersistentFlags().Changed("management-url") {
+	if !cmd.Flags().Changed(managementURLFlag) {
 		managementURL = params.ManagementURL
 	}
 
-	if !rootCmd.PersistentFlags().Changed("config") {
+	if !cmd.Flags().Changed(configFlag) {
 		configPath = params.ConfigPath
 	}
 
-	if !rootCmd.PersistentFlags().Changed("log-file") {
+	if !cmd.Flags().Changed("log-file") {
 		logFiles = params.LogFiles
 	}
 
-	if !serviceCmd.PersistentFlags().Changed("disable-profiles") {
+	if !cmd.Flags().Changed("disable-profiles") {
 		profilesDisabled = params.DisableProfiles
 	}
 
-	if !serviceCmd.PersistentFlags().Changed("disable-update-settings") {
+	if !cmd.Flags().Changed("disable-update-settings") {
 		updateSettingsDisabled = params.DisableUpdateSettings
 	}
 
-	if !serviceCmd.PersistentFlags().Changed("enable-capture") {
+	if !cmd.Flags().Changed("disable-update-notifications") {
+		updateNotificationsDisabled = params.DisableUpdateNotifications
+	}
+
+	if !cmd.Flags().Changed("enable-capture") {
 		captureEnabled = params.EnableCapture
 	}
 
-	if !serviceCmd.PersistentFlags().Changed("disable-networks") {
+	if !cmd.Flags().Changed("disable-networks") {
 		networksDisabled = params.DisableNetworks
+	}
+
+	// The names, not the resolved IDs: the resolution is redone on every
+	// install so a group that has been recreated with a different ID keeps
+	// working. Passing --allow-group "" leaves the flag Changed with no
+	// values, which drops the restriction rather than restoring the saved one.
+	if !cmd.Flags().Changed("allow-group") {
+		allowGroups = params.AllowGroups
 	}
 
 	applyServiceEnvParams(cmd, params)
@@ -182,10 +230,16 @@ func applyServiceParams(cmd *cobra.Command, params *serviceParams) {
 // If --service-env was explicitly set to empty, all saved env vars are cleared.
 // If --service-env was not set, saved env vars are used entirely.
 func applyServiceEnvParams(cmd *cobra.Command, params *serviceParams) {
+	// A forbidden name explicitly passed on the command line is an error the
+	// operator is told about, but one restored from a file written by an older
+	// version is dropped: an install that refuses to run would leave the host
+	// without a daemon over a variable nobody is asking for any more.
+	saved := dropForbiddenServiceEnvVars(cmd, params.ServiceEnvVars)
+
 	if !cmd.Flags().Changed("service-env") {
-		if len(params.ServiceEnvVars) > 0 {
+		if len(saved) > 0 {
 			// No explicit env vars: rebuild serviceEnvVars from saved params.
-			serviceEnvVars = envMapToSlice(params.ServiceEnvVars)
+			serviceEnvVars = envMapToSlice(saved)
 		}
 		return
 	}
@@ -204,13 +258,13 @@ func applyServiceEnvParams(cmd *cobra.Command, params *serviceParams) {
 		return
 	}
 
-	if len(params.ServiceEnvVars) == 0 {
+	if len(saved) == 0 {
 		return
 	}
 
 	// Merge saved values underneath explicit ones.
-	merged := make(map[string]string, len(params.ServiceEnvVars)+len(explicit))
-	maps.Copy(merged, params.ServiceEnvVars)
+	merged := make(map[string]string, len(saved)+len(explicit))
+	maps.Copy(merged, saved)
 	maps.Copy(merged, explicit) // explicit wins on conflict
 	serviceEnvVars = envMapToSlice(merged)
 }
@@ -231,6 +285,20 @@ var resetParamsCmd = &cobra.Command{
 		cmd.Printf("Removed saved service parameters (%s)\n", path)
 		return nil
 	},
+}
+
+// dropForbiddenServiceEnvVars returns the saved entries that may still be
+// registered on the service, reporting every one it leaves behind.
+func dropForbiddenServiceEnvVars(cmd *cobra.Command, saved map[string]string) map[string]string {
+	kept := make(map[string]string, len(saved))
+	for key, value := range saved {
+		if isForbiddenServiceEnvVar(key) {
+			cmd.PrintErrf("Warning: ignoring saved service environment variable %s: it decides where the service resolves the executables, libraries or temporary files it uses\n", key)
+			continue
+		}
+		kept[key] = value
+	}
+	return kept
 }
 
 // envMapToSlice converts a map of env vars to a KEY=VALUE slice.

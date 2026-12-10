@@ -9,6 +9,7 @@ type Service struct {
 	Enabled      bool
 	Private      bool
 	Mode         string
+	Domain       string
 	ProxyCluster string
 	AccessGroups []string
 	Targets      []*ServiceTarget
@@ -16,6 +17,7 @@ type Service struct {
 
 // ServiceTarget is the slim twin of service.Target.
 type ServiceTarget struct {
+	ID         uint
 	Enabled    bool
 	Path       string
 	Port       uint16

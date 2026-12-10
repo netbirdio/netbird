@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -65,6 +66,7 @@ type Manager interface {
 	SetFirewall(firewall.Manager) error
 	SetDNSForwarderPort(port uint16)
 	ReconcilePeerAllowedIPs(peerKey string) error
+	RefreshUnderlay() error
 	Stop(stateManager *statemanager.Manager)
 }
 
@@ -92,6 +94,7 @@ type DefaultManager struct {
 	routeSelector        *routeselector.RouteSelector
 	serverRouter         *server.Router
 	sysOps               *systemops.SysOps
+	stopped              bool // guarded by mux
 	statusRecorder       *peer.Status
 	relayMgr             *relayClient.Manager
 	wgInterface          iface.WGIface
@@ -119,7 +122,9 @@ func NewManager(config ManagerConfig) *DefaultManager {
 	notifier := notifier.NewNotifier()
 	sysOps := systemops.New(config.WGInterface, notifier)
 
-	if runtime.GOOS == "windows" && config.WGInterface != nil {
+	// Windows binds sockets away from the VPN interface by name; the underlay
+	// lookups on Windows and macOS skip it by name too.
+	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && config.WGInterface != nil {
 		nbnet.SetVPNInterfaceName(config.WGInterface.Name())
 	}
 
@@ -186,6 +191,13 @@ func (m *DefaultManager) setupRefCounters(useNoop bool) {
 
 	m.allowedIPsRefCounter = refcounter.NewAllowedIPs(
 		func(prefix netip.Prefix, peerKey string) (string, error) {
+			// Same invariant as Engine.filterAllowedIPs: without a v6 overlay address the native
+			// firewall has no v6 rules, so WireGuard must not accept v6 traffic. Routed prefixes
+			// can be chosen by the routing peer (resolved AAAA records of a DNS route).
+			if prefix.Addr().Is6() && !m.wgInterface.Address().HasIPv6() {
+				log.Debugf("Ignoring v6 allowed IP %s for %s: no v6 overlay address", prefix, peerKey)
+				return "", refcounter.ErrIgnore
+			}
 			// save peerKey to use it in the remove function
 			return peerKey, m.wgInterface.AddAllowedIP(peerKey, prefix)
 		},
@@ -319,6 +331,10 @@ func (m *DefaultManager) Stop(stateManager *statemanager.Manager) {
 		}
 	}
 
+	m.mux.Lock()
+	m.stopped = true
+	m.mux.Unlock()
+
 	if !nbnet.CustomRoutingDisabled() && !m.disableClientRoutes {
 		if err := m.sysOps.CleanupRouting(stateManager, nbnet.AdvancedRouting()); err != nil {
 			log.Errorf("Error cleaning up routing: %v", err)
@@ -326,7 +342,7 @@ func (m *DefaultManager) Stop(stateManager *statemanager.Manager) {
 			log.Info("Routing cleanup complete")
 		}
 
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 			nbnet.SetVPNInterfaceName("")
 		}
 	}
@@ -374,6 +390,12 @@ func (m *DefaultManager) updateSystemRoutes(newRoutes route.HAMap) error {
 			}
 		}()
 	}
+
+	// Each AddVPNRoute/RemoveVPNRoute below announces the whole prefix set to the
+	// mobile listener, and on iOS every announcement reconfigures the tunnel. This
+	// batch also ends on error: routes added before a failure are in the system.
+	m.notifier.BeginBatch()
+	defer m.notifier.EndBatch()
 
 	for id, handler := range toRemove {
 		if err := handler.RemoveRoute(); err != nil {
@@ -472,27 +494,13 @@ func (m *DefaultManager) CurrentRouteRange() []string {
 	m.mux.Lock()
 	defer m.mux.Unlock()
 
-	if m.disableClientRoutes {
-		return nil
-	}
-
-	filtered := m.routeSelector.FilterSelectedExitNodes(m.clientRoutes)
-	var nets []string
-	for _, routes := range filtered {
-		for _, r := range routes {
-			if r.IsDynamic() {
-				continue
-			}
-			nets = append(nets, r.NetString())
-		}
-	}
-
-	if m.fakeIPManager != nil {
-		nets = append(nets, m.fakeIPManager.GetFakeIPBlock().String(), m.fakeIPManager.GetFakeIPv6Block().String())
+	nets := m.overlayNetworks()
+	if !m.disableClientRoutes {
+		nets = append(nets, m.clientRouteRange()...)
 	}
 
 	sort.Strings(nets)
-	return nets
+	return slices.Compact(nets)
 }
 
 // GetRouteSelector returns the route selector
@@ -591,12 +599,13 @@ func (m *DefaultManager) TriggerSelection(networks route.HAMap) {
 		}
 
 		config := client.WatcherConfig{
-			Context:          m.ctx,
-			DNSRouteInterval: m.dnsRouteInterval,
-			WGInterface:      m.wgInterface,
-			StatusRecorder:   m.statusRecorder,
-			Route:            routes[0],
-			Handler:          handler,
+			Context:             m.ctx,
+			DNSRouteInterval:    m.dnsRouteInterval,
+			WGInterface:         m.wgInterface,
+			StatusRecorder:      m.statusRecorder,
+			Route:               routes[0],
+			Handler:             handler,
+			ReconcileAllowedIPs: m.ReconcilePeerAllowedIPs,
 		}
 		clientNetworkWatcher := client.NewWatcher(config)
 		m.clientNetworks[id] = clientNetworkWatcher
@@ -641,12 +650,13 @@ func (m *DefaultManager) updateClientNetworks(updateSerial uint64, networks rout
 			}
 
 			config := client.WatcherConfig{
-				Context:          m.ctx,
-				DNSRouteInterval: m.dnsRouteInterval,
-				WGInterface:      m.wgInterface,
-				StatusRecorder:   m.statusRecorder,
-				Route:            routes[0],
-				Handler:          handler,
+				Context:             m.ctx,
+				DNSRouteInterval:    m.dnsRouteInterval,
+				WGInterface:         m.wgInterface,
+				StatusRecorder:      m.statusRecorder,
+				Route:               routes[0],
+				Handler:             handler,
+				ReconcileAllowedIPs: m.ReconcilePeerAllowedIPs,
 			}
 			clientNetworkWatcher = client.NewWatcher(config)
 			m.clientNetworks[id] = clientNetworkWatcher
@@ -698,7 +708,7 @@ func isRouteSupported(route *route.Route) bool {
 	// If prefix is too small, lets assume it is a possible default prefix which is not yet supported
 	// we skip this prefix management
 	if route.Network.Bits() <= vars.MinRangeBits {
-		log.Warnf("This agent version: %s, doesn't support default routes, received %s, skipping this prefix",
+		log.Warnf("This client version: %s, doesn't support default routes, received %s, skipping this prefix",
 			version.NetbirdVersion(), route.Network)
 		return false
 	}
@@ -856,6 +866,42 @@ func (m *DefaultManager) logExitNodeUpdate(info exitNodeInfo, preferred route.Ne
 		len(info.allIDs), preferred, len(info.userSelected), len(info.userDeselected), len(info.selectedByManagement))
 }
 
+// overlayNetworks returns the v4 and v6 overlay networks of the WireGuard interface, each only when it is set.
+func (m *DefaultManager) overlayNetworks() []string {
+	if m.wgInterface == nil {
+		return nil
+	}
+
+	addr := m.wgInterface.Address()
+	var nets []string
+	if addr.Network.IsValid() {
+		nets = append(nets, addr.Network.String())
+	}
+	if addr.IPv6Net.IsValid() {
+		nets = append(nets, addr.IPv6Net.String())
+	}
+	return nets
+}
+
+// clientRouteRange returns the static client route networks of the selected exit nodes together with the fake IP blocks.
+func (m *DefaultManager) clientRouteRange() []string {
+	filtered := m.routeSelector.FilterSelectedExitNodes(m.clientRoutes)
+	var nets []string
+	for _, routes := range filtered {
+		for _, r := range routes {
+			if r.IsDynamic() {
+				continue
+			}
+			nets = append(nets, r.NetString())
+		}
+	}
+
+	if m.fakeIPManager != nil {
+		nets = append(nets, m.fakeIPManager.GetFakeIPBlock().String(), m.fakeIPManager.GetFakeIPv6Block().String())
+	}
+	return nets
+}
+
 // minNetID returns the lexicographically smallest NetID, for a deterministic
 // default pick that stays stable across restarts.
 func minNetID(ids []route.NetID) route.NetID {
@@ -869,4 +915,22 @@ func minNetID(ids []route.NetID) route.NetID {
 		}
 	}
 	return best
+}
+
+// RefreshUnderlay points NetBird's own traffic at the current physical
+// default after the network changed under a running engine.
+func (m *DefaultManager) RefreshUnderlay() error {
+	// Setup and cleanup skip the binding in these modes: there is none to
+	// refresh, and a refresh here would install one nothing ever removes.
+	if nbnet.CustomRoutingDisabled() || m.disableClientRoutes {
+		return nil
+	}
+	m.mux.Lock()
+	defer m.mux.Unlock()
+	// A refresh landing after Stop would bind NetBird's traffic again after
+	// the cleanup removed the binding, and nothing would remove it.
+	if m.stopped {
+		return nil
+	}
+	return m.sysOps.RefreshUnderlay(nbnet.AdvancedRouting())
 }
