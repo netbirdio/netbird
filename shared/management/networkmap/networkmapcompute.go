@@ -1,14 +1,9 @@
 package networkmap
 
 import (
-	"os"
-	"strings"
-
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/types"
 )
-
-var legacyPolicySourcesHandling = legacyResourcePolicySourcesHandlingEnabled()
 
 // authRequirements records the authorization inputs a peer's policies actually
 // need, so the components carry the group-to-user mapping and the allowed-user
@@ -158,7 +153,6 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 		}
 
 		addSourcePeers := false
-		legacyAddSourceGroupPeers := false
 
 		networkRoutingPeers, routerExists := nmd.Routers[resource.NetworkID]
 		if routerExists {
@@ -171,19 +165,14 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			if policy == nil || !policy.Enabled || len(policy.Rules) == 0 || policy.Rules[0] == nil {
 				continue
 			}
-			if addSourcePeers || legacyAddSourceGroupPeers {
+			if addSourcePeers {
 				if _, seen := seenSourcePolicies[policy]; !seen {
 					seenSourcePolicies[policy] = struct{}{}
 					sources := nmd.resourcePolicySources(policy)
 					nmd.mergeSourcePeers(components, sources)
 					sourceFailures = append(sourceFailures, sources.failed)
 				}
-			} else if legacyPolicySourcesHandling {
-				// TODO (dmitri) this path is to support the legacy behaviour, currently enabled by default:
-				// Once one resource policy grants the peer
-				// access, the source peers of the resource's subsequent policies are collected
-				// as if the peer were a router.
-				// This path can be removed once the support for the legacy behaviour is ended.
+			} else {
 				peerInSources := false
 				if policy.Rules[0].SourceResource.Type == string(types.ResourceTypePeer) && policy.Rules[0].SourceResource.ID != "" {
 					peerInSources = policy.Rules[0].SourceResource.ID == peerID
@@ -206,7 +195,6 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 					components.PostureFailedPeers[pname][peer.ID] = struct{}{}
 					continue
 				}
-				legacyAddSourceGroupPeers = true
 			}
 
 			for _, rule := range policy.Rules {
@@ -231,7 +219,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			components.ResourcePoliciesMap[resource.ID] = policies
 		}
 
-		if addSourcePeers || legacyAddSourceGroupPeers {
+		if addSourcePeers {
 			components.RoutersMap[resource.NetworkID] = networkRoutingPeers
 			for peerIDKey := range networkRoutingPeers {
 				p := nmd.Peers[peerIDKey]
@@ -827,12 +815,4 @@ func filterGroupIDToUserIDs(fullMap map[string][]string, neededGroupIDs map[stri
 		}
 	}
 	return filtered
-}
-
-func legacyResourcePolicySourcesHandlingEnabled() bool {
-	env := os.Getenv("NB_LEGACY_RESOURCE_POLICY_SOURCES_HANDLING_ENABLED")
-	if strings.EqualFold(env, "false") {
-		return false
-	}
-	return true
 }
