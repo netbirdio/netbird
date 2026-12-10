@@ -172,15 +172,9 @@ The desktop UI client (`client/ui`) is built with [Wails v3](https://v3.wails.io
 
 - Go ≥ 1.26
 - Node ≥ 20 and **pnpm** (`corepack enable && corepack prepare pnpm@latest --activate`)
-- The `wails3` CLI, installed with the matching Wails version as described below
+- The `wails3` CLI, installed from this checkout during [local setup](#local-netbird-setup)
 - The `task` runner: `go install github.com/go-task/task/v3/cmd/task@latest`
 - Linux only: `libwebkitgtk-6.0-dev`, `libgtk-4-dev`, `libsoup-3.0-dev`
-
-Install `wails3` from the repository root after cloning, using the version in `go.mod` so that the binding generator matches the runtime, as in the [UI CI workflow](.github/workflows/frontend-ui.yml):
-
-```shell
-go install github.com/wailsapp/wails/v3/cmd/wails3@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)
-```
 
 All UI build, dev-loop, and cross-compile commands are described in the [UI client](#ui-client) section below.
 
@@ -213,7 +207,7 @@ golangci-lint run
 
 > **IMPORTANT**: All the steps below have to get executed at least once to get the development setup up and running!
 
-Now that everything NetBird requires to run is installed, the actual NetBird code can be checked out and set up:
+After installing the system prerequisites, check out and set up the NetBird code:
 
 1. [Fork](https://guides.github.com/activities/forking/#fork) the NetBird repository
 
@@ -248,7 +242,15 @@ Now that everything NetBird requires to run is installed, the actual NetBird cod
    go mod download
    ```
 
-7. Configure Git hooks for automatic linting:
+7. If you are working on the desktop UI, install `wails3` from this repository root:
+
+   ```shell
+   go install -mod=mod github.com/wailsapp/wails/v3/cmd/wails3
+   ```
+
+   Leave off the `@version` suffix so Go uses this checkout's `go.mod`, including its Wails fork replacement, and the binding generator matches the runtime. `-mod=mod` allows Go to resolve CLI-only dependencies and may update `go.mod` and `go.sum`; keep those tool-only changes out of unrelated contributions.
+
+8. Configure Git hooks for automatic linting:
 
    ```bash
    make setup-hooks
