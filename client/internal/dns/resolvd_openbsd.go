@@ -39,8 +39,21 @@ func (r *resolvdConfigurator) applyDNSConfig(config HostDNSConfig, stateManager 
 	if err := r.fileConfigurator.applyDNSConfig(config, stateManager); err != nil {
 		return err
 	}
+
+	// resolvd rebuilds resolv.conf after every write and orders nameservers by
+	// its own proposals, so the repair watcher would fight it one rewrite per
+	// second whenever the proposal is not in place. resolvd restores the file
+	// after outside writes itself, so the watcher only stays on without it.
+	if resolvdRunning() {
+		r.fileConfigurator.repair.stopWatchFileChanges()
+	}
+
 	r.proposeWithRetry(config.ServerIP)
 	return nil
+}
+
+func resolvdRunning() bool {
+	return exec.Command("pgrep", "-x", "resolvd").Run() == nil
 }
 
 // proposeWithRetry retries transient proposal failures, then logs. The failure

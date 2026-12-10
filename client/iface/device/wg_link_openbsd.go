@@ -54,12 +54,12 @@ func (l *wgLink) assignAddr(address *wgaddr.Address) error {
 		return fmt.Errorf("up: %s: %w", out, err)
 	}
 
-	if err := addInterfaceRoute("-inet", address.Network.String(), address.IP.String()); err != nil {
+	if err := l.addInterfaceRoute("-inet", address.Network.String(), address.IP.String()); err != nil {
 		return err
 	}
 
 	if address.HasIPv6() {
-		if err := addInterfaceRoute("-inet6", address.IPv6Net.String(), address.IPv6.String()); err != nil {
+		if err := l.addInterfaceRoute("-inet6", address.IPv6Net.String(), address.IPv6.String()); err != nil {
 			log.Warnf("failed to add IPv6 network route, continuing v4-only: %v", err)
 			address.ClearIPv6()
 		}
@@ -71,8 +71,10 @@ func (l *wgLink) assignAddr(address *wgaddr.Address) error {
 // addInterfaceRoute routes network through the interface that owns gateway.
 // Address reassignment flushes interface routes, so an existing route is
 // normally this interface's own; verify that instead of assuming it, so a
-// route owned by another interface surfaces as a conflict.
-func addInterfaceRoute(family, network, gateway string) error {
+// route owned by another interface surfaces as a conflict. An existing route
+// means the same destination and mask: the add fails with EEXIST only on an
+// exact match, so only the gateway and interface need checking.
+func (l *wgLink) addInterfaceRoute(family, network, gateway string) error {
 	out, err := exec.Command("route", "-n", "add", family, network, "-iface", gateway).CombinedOutput()
 	if err == nil {
 		return nil
@@ -85,8 +87,26 @@ func addInterfaceRoute(family, network, gateway string) error {
 	if err != nil {
 		return fmt.Errorf("inspect existing route %s: %s: %w", network, get, err)
 	}
-	if !strings.Contains(string(get), gateway) {
-		return fmt.Errorf("route %s exists with a different gateway: %s", network, get)
+	gotGateway, gotInterface := parseRouteGet(get)
+	if gotGateway != gateway || gotInterface != l.name {
+		return fmt.Errorf("route %s exists via %q on %q, expected %q on %q", network, gotGateway, gotInterface, gateway, l.name)
 	}
 	return nil
+}
+
+// parseRouteGet extracts the gateway and interface fields from route(8) get output.
+func parseRouteGet(out []byte) (gateway, iface string) {
+	for _, line := range strings.Split(string(out), "\n") {
+		key, value, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "gateway":
+			gateway = strings.TrimSpace(value)
+		case "interface":
+			iface = strings.TrimSpace(value)
+		}
+	}
+	return gateway, iface
 }
