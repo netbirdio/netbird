@@ -77,7 +77,9 @@ type Anonymizer struct {
 	domainAnonymizer map[string]string
 	// domainOrder caches the keys of domainAnonymizer that AnonymizeString
 	// replaces, sorted longest-first. mapDomain drops it on every write.
-	domainOrder     []string
+	domainOrder []string
+	// domainMatchers caches the case-insensitive matcher of each domain key.
+	domainMatchers  map[string]*regexp.Regexp
 	labelAnonymizer map[string]string
 	labelAnonymized map[string]struct{}
 	labelCounter    uint32
@@ -349,10 +351,17 @@ func (a *Anonymizer) anonymizeDomain(domain string, newZone bool) string {
 		a.mapDomain(baseForLookup, anonymized)
 	}
 
-	// baseForLookup is the tail of baseDomain up to case, so cut by length: a
-	// substring match would rewrite an earlier occurrence and leave the real
-	// zone in place, as with a name whose own label repeats the zone.
-	prefix := baseDomain[:len(baseDomain)-len(baseForLookup)]
+	// baseForLookup is the tail of baseDomain up to case, so cut by label count:
+	// a substring match would rewrite an earlier occurrence and leave the real
+	// zone in place, as with a name whose own label repeats the zone. Lower
+	// casing can change the byte length of a non-ASCII name, so the length of
+	// baseForLookup cannot be used to cut baseDomain.
+	labels := strings.Split(baseDomain, ".")
+	zoneLabels := strings.Count(baseForLookup, ".") + 1
+	prefix := ""
+	if len(labels) > zoneLabels {
+		prefix = strings.Join(labels[:len(labels)-zoneLabels], ".") + "."
+	}
 
 	result := prefix + anonymized
 	if a.level >= LevelStrict && prefix != "" {
@@ -480,7 +489,7 @@ func (a *Anonymizer) AnonymizeString(str string) string {
 	str = ipv6Regex.ReplaceAllStringFunc(str, a.AnonymizeIPString)
 
 	for _, domain := range a.sortedDomains() {
-		str = strings.ReplaceAll(str, domain, a.domainAnonymizer[domain])
+		str = a.domainMatcher(domain).ReplaceAllLiteralString(str, a.domainAnonymizer[domain])
 	}
 
 	str = a.AnonymizeSchemeURI(str)
@@ -497,6 +506,20 @@ func (a *Anonymizer) AnonymizeString(str string) string {
 	}
 
 	return restoreZones(str)
+}
+
+// domainMatcher returns a matcher for domain that ignores case, since DNS names
+// compare case-insensitively and the keys of domainAnonymizer are lower case.
+func (a *Anonymizer) domainMatcher(domain string) *regexp.Regexp {
+	if re, ok := a.domainMatchers[domain]; ok {
+		return re
+	}
+	if a.domainMatchers == nil {
+		a.domainMatchers = make(map[string]*regexp.Regexp)
+	}
+	re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(domain))
+	a.domainMatchers[domain] = re
+	return re
 }
 
 // sortedDomains returns the domain mappings eligible for plain substring

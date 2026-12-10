@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -769,4 +770,28 @@ func TestAnonymizeString_IPAddresses(t *testing.T) {
 			assert.Equal(t, tc.expect, result, "IP addresses should be anonymized correctly")
 		})
 	}
+}
+
+// A name seen in a DNS answer in one case must also be replaced where a log line
+// spells it in another.
+func TestAnonymizeString_DomainMatchesIgnoringCase(t *testing.T) {
+	anonymizer := anonymize.NewAnonymizer(anonymize.DefaultAddresses())
+
+	anon := anonymizer.AnonymizeDomain("router.corp.example")
+	require.NotEqual(t, "router.corp.example", anon, "the domain must be anonymized")
+
+	got := anonymizer.AnonymizeString("peer at Router.CORP.Example is unreachable")
+	assert.NotContains(t, strings.ToLower(got), "corp.example", "a differently cased spelling must be replaced")
+}
+
+// Lower casing a non-ASCII label can change its byte length, which must not shift
+// where the zone is cut off the name.
+func TestAnonymizeDomain_NonASCIIZoneKeepsPrefix(t *testing.T) {
+	anonymizer := anonymize.NewAnonymizer(anonymize.DefaultAddresses())
+
+	got := anonymizer.AnonymizeDomain("app.İzmir.example")
+
+	assert.True(t, utf8.ValidString(got), "the result must stay valid UTF-8, got %q", got)
+	assert.True(t, strings.HasPrefix(got, "app."), "the label in front of the zone must survive intact, got %q", got)
+	assert.NotContains(t, got, "zmir", "the zone must be replaced as a whole, got %q", got)
 }
