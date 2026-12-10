@@ -133,6 +133,26 @@ func TestRegisterRoutingTableName(t *testing.T) {
 		assert.NoFileExists(t, dropIn)
 	})
 
+	t.Run("FailsWhenDropInDirectoryUnreadable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+
+		// The directory can be entered and written to but not listed, so an entry for the
+		// table in another drop-in would stay hidden. Writing our own drop-in would succeed,
+		// which is why the listing error has to be reported rather than read as no files.
+		dir := t.TempDir()
+		dropInDir := dir + "/rt_tables.d"
+		require.NoError(t, os.MkdirAll(dropInDir, 0o755))
+		require.NoError(t, os.Chmod(dropInDir, 0o300))
+		t.Cleanup(func() { _ = os.Chmod(dropInDir, 0o755) })
+
+		err := registerRoutingTableName(dir+"/rt_tables", dropInDir+"/netbird.conf")
+
+		assert.Error(t, err, "an unreadable drop-in directory must be reported")
+		assert.NoFileExists(t, dropInDir+"/netbird.conf", "no drop-in is written when the directory cannot be listed")
+	})
+
 	t.Run("SkipsWhenOtherDropInHasEntry", func(t *testing.T) {
 		dir := t.TempDir()
 		dropIn := dir + "/rt_tables.d/netbird.conf"
