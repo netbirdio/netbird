@@ -897,7 +897,7 @@
     },
     "settings.security.rosenpass.label": {
         "message": "啟用 Rosenpass",
-        "description": "Toggle label: enable quantum-resistance."
+        "description": "Toggle label: enable Rosenpass (post-quantum key exchange). 'Rosenpass' is a product name, do not translate."
     },
     "settings.security.rosenpass.help": {
         "message": "透過 Rosenpass 在 WireGuard® 之上加入後量子金鑰交換。",
