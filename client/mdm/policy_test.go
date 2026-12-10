@@ -191,8 +191,8 @@ func TestJSONLoader_KeysAreCaseInsensitive(t *testing.T) {
 	assert.False(t, p.HasKey("notAKey"), "unknown keys should be dropped")
 }
 
-// When both spellings are present the canonical one wins, so the result does
-// not depend on map iteration order.
+// When several spellings of one key are present the canonical one wins, then
+// the lowest name, so the result does not depend on map iteration order.
 func TestJSONLoader_CanonicalSpellingWins(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		p := NewJSONLoader(func() string {
@@ -201,6 +201,13 @@ func TestJSONLoader_CanonicalSpellingWins(t *testing.T) {
 		url, ok := p.GetString(KeyManagementURL)
 		require.True(t, ok)
 		assert.Equal(t, "https://right.example.com", url, "canonical spelling should win")
+
+		p = NewJSONLoader(func() string {
+			return `{"managementUrl":"https://second.example.com","ManagementURL":"https://first.example.com"}`
+		}).Load()
+		url, ok = p.GetString(KeyManagementURL)
+		require.True(t, ok)
+		assert.Equal(t, "https://first.example.com", url, "lowest non-canonical spelling should win")
 	}
 }
 
