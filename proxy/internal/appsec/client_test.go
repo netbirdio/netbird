@@ -153,6 +153,9 @@ func TestInspect_MapsActionsToVerdicts(t *testing.T) {
 		{"unreadable body is unavailable", http.StatusForbidden, `not json`, restrict.DenyAppSecUnavailable, true},
 		// A misdirected URL answering 404 with HTML must not read as a ban.
 		{"non-appsec endpoint is unavailable", http.StatusNotFound, `<html>404</html>`, restrict.DenyAppSecUnavailable, true},
+		// A verdict followed by more data is not the one JSON document the engine sends.
+		{"trailing data is unavailable", http.StatusOK, `{"action":"allow"} {"action":"ban"}`, restrict.DenyAppSecUnavailable, true},
+		{"oversize response is unavailable", http.StatusOK, `{"action":"allow","pad":"` + strings.Repeat("a", int(maxResponseBytes)) + `"}`, restrict.DenyAppSecUnavailable, true},
 		{"bad api key is unavailable", http.StatusUnauthorized, "", restrict.DenyAppSecUnavailable, true},
 		{"engine error is unavailable", http.StatusInternalServerError, "", restrict.DenyAppSecUnavailable, true},
 	}
@@ -175,6 +178,25 @@ func TestInspect_MapsActionsToVerdicts(t *testing.T) {
 			assert.Equal(t, tt.want, res.Verdict)
 		})
 	}
+}
+
+// A caller's Accept-Encoding left on the engine request would stop net/http from
+// decompressing a gzip verdict, which then fails to parse and blocks the request.
+func TestInspect_DoesNotForwardAcceptEncoding(t *testing.T) {
+	eng := &engine{status: http.StatusOK, body: `{"action":"allow"}`}
+	srv := eng.start(t)
+	client := newClient(t, srv.URL)
+
+	r := inbound(http.MethodGet, "http://svc.example.com/", "")
+	r.Header.Set("Accept-Encoding", "br")
+
+	res, err := client.Inspect(context.Background(), Request{
+		HTTP:     r,
+		ClientIP: netip.MustParseAddr("203.0.113.7"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, restrict.Allow, res.Verdict)
+	assert.NotEqual(t, "br", eng.gotHeader.Get("Accept-Encoding"), "the caller's Accept-Encoding must not reach the engine")
 }
 
 func TestInspect_ForwardsBodyAndRestoresIt(t *testing.T) {

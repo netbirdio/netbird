@@ -465,7 +465,16 @@ func (c *Client) verdict(resp *http.Response) (restrict.Verdict, error) {
 	var decoded struct {
 		Action string `json:"action"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&decoded); err != nil {
+	// The whole body has to fit the limit and be one JSON document, so a
+	// truncated or padded response is not read as a verdict.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err == nil && int64(len(raw)) > maxResponseBytes {
+		err = fmt.Errorf("response exceeds %d bytes", maxResponseBytes)
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &decoded)
+	}
+	if err != nil {
 		// Every remediation carries a decodable action, so a response without
 		// one is not a verdict: most often the URL points at something that is
 		// not the AppSec endpoint, which answers 404 with HTML. Reported as
@@ -514,6 +523,10 @@ func copyInspectableHeaders(dst, src http.Header) {
 	// sets it from the body we actually attach. Content-Type is kept either way
 	// so rules matching on it still fire when the body was not forwarded.
 	dst.Del("Content-Length")
+	// With the client's Accept-Encoding set, net/http hands back the engine's
+	// response undecoded, and a compressed verdict would not parse. Leaving it
+	// unset lets the transport negotiate gzip itself and decompress.
+	dst.Del("Accept-Encoding")
 }
 
 // redactSecrets replaces the credential values the proxy withholds from
