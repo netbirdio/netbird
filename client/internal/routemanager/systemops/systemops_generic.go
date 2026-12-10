@@ -230,7 +230,7 @@ func (r *SysOps) genericAddVPNRoute(prefix netip.Prefix, intf *net.Interface) er
 		// as a separate route that the dedicated handler adds.
 		// Soft-fail: v6 blackhole is best-effort, don't abort v4 routing on failure.
 		if !r.wgInterface.Address().HasIPv6() {
-			if err := r.addV6SplitDefault(nextHop); err != nil {
+			if err := r.addV6Blackhole(nextHop); err != nil {
 				log.Warnf("failed to add v6 split-default blackhole: %s", err)
 			}
 		}
@@ -259,7 +259,9 @@ func (r *SysOps) genericRemoveVPNRoute(prefix netip.Prefix, intf *net.Interface)
 		}
 
 		if !r.wgInterface.Address().HasIPv6() {
-			result = multierror.Append(result, r.removeV6SplitDefault(nextHop))
+			if err := r.removeV6Blackhole(nextHop); err != nil {
+				result = multierror.Append(result, err)
+			}
 		}
 
 		return nberrors.FormatErrorOrNil(result)
