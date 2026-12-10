@@ -27,18 +27,19 @@ type wgClient interface {
 }
 
 type KernelConfigurer struct {
-	deviceName  string
-	statsCache  *statsCache
-	allowedIPs  *allowedIPStore
-	newWgctrlFn func() (wgClient, error)
+	deviceName    string
+	statsCache    *statsCache
+	allowedIPs    *allowedIPStore
+	presharedKeys *presharedKeyStore
+	newWgctrlFn   func() (wgClient, error)
 
 	clientMu sync.Mutex
 	client   wgClient
 	closed   bool
 }
 
-// NewKernelConfigurer creates a configurer with an empty allowed IP mirror
-// and a statistics cache for the named kernel device.
+// NewKernelConfigurer creates a configurer with empty allowed IP and preshared key
+// mirrors and a statistics cache for the named kernel device.
 func NewKernelConfigurer(deviceName string) *KernelConfigurer {
 	return newKernelConfigurer(deviceName, func() (wgClient, error) {
 		return wgctrl.New()
@@ -47,16 +48,18 @@ func NewKernelConfigurer(deviceName string) *KernelConfigurer {
 
 func newKernelConfigurer(deviceName string, newWgctrlFn func() (wgClient, error)) *KernelConfigurer {
 	c := &KernelConfigurer{
-		deviceName:  deviceName,
-		allowedIPs:  newAllowedIPStore(),
-		newWgctrlFn: newWgctrlFn,
+		deviceName:    deviceName,
+		allowedIPs:    newAllowedIPStore(),
+		presharedKeys: newPresharedKeyStore(),
+		newWgctrlFn:   newWgctrlFn,
 	}
 	c.statsCache = newStatsCache(statsCacheTTL, c.fetchStats)
 	return c
 }
 
 // ConfigureInterface sets the device key, port and firewall mark, replacing all peers.
-// The allowed IP mirror is reset only after the device accepts the configuration.
+// The allowed IP and preshared key mirrors are reset only after the device accepts the
+// configuration.
 func (c *KernelConfigurer) ConfigureInterface(privateKey string, port int) error {
 	log.Debugf("adding Wireguard private key")
 	key, err := wgtypes.ParseKey(privateKey)
@@ -77,6 +80,7 @@ func (c *KernelConfigurer) ConfigureInterface(privateKey string, port int) error
 	}
 
 	c.allowedIPs.reset()
+	c.presharedKeys.reset()
 	return nil
 }
 
@@ -94,10 +98,14 @@ func (c *KernelConfigurer) SetPresharedKey(peerKey string, psk wgtypes.Key, upda
 	}
 
 	// Without updateOnly this creates the peer when it is absent, so the store has to
-	// know about it even though no allowed IP was configured.
+	// know about it even though no allowed IP was configured. With updateOnly the device
+	// ignores an absent peer, so the key is recorded only for a peer the store knows.
 	if !updateOnly {
 		c.allowedIPs.ensure(parsedPeerKey)
+	} else if _, known := c.allowedIPs.get(parsedPeerKey); !known {
+		return nil
 	}
+	c.presharedKeys.set(parsedPeerKey, psk)
 	return nil
 }
 
@@ -127,13 +135,16 @@ func (c *KernelConfigurer) UpdatePeer(peerKey string, allowedIps []netip.Prefix,
 	}
 
 	c.allowedIPs.add(peerKeyParsed, allowedIps)
+	if preSharedKey != nil {
+		c.presharedKeys.set(peerKeyParsed, *preSharedKey)
+	}
 	return nil
 }
 
 // RemoveEndpointAddress clears the endpoint of a peer while keeping it configured.
 // The netlink API cannot clear an endpoint in place, so the peer is removed and re-added
-// with the allowed IPs it already had and with psk. A nil psk re-adds it without a key,
-// which accepts a classical handshake until the connection is configured again.
+// with the allowed IPs and preshared key it already had. A non-nil psk replaces that key
+// on the re-added peer, matching a backend that clears the endpoint in place.
 func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string, psk *wgtypes.Key) error {
 	peerKeyParsed, err := wgtypes.ParseKey(peerKey)
 	if err != nil {
@@ -143,6 +154,12 @@ func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string, psk *wgtypes.Ke
 	allowedIPs, err := c.peerAllowedIPs(peerKeyParsed)
 	if err != nil {
 		return err
+	}
+
+	if psk == nil {
+		if current, ok := c.presharedKeys.get(peerKeyParsed); ok {
+			psk = &current
+		}
 	}
 
 	removePeerCfg := wgtypes.PeerConfig{
@@ -163,16 +180,21 @@ func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string, psk *wgtypes.Ke
 
 	if err := c.configure(wgtypes.Config{Peers: []wgtypes.PeerConfig{reAddPeerCfg}}); err != nil {
 		c.allowedIPs.forget(peerKeyParsed)
+		c.presharedKeys.forget(peerKeyParsed)
 		return fmt.Errorf(
 			"re-add peer %s to interface %s with allowed IPs %v: %w",
 			peerKey, c.deviceName, allowedIPs, err,
 		)
 	}
 
+	if psk != nil {
+		c.presharedKeys.set(peerKeyParsed, *psk)
+	}
 	return nil
 }
 
-// RemovePeer removes a peer and forgets its allowed IPs after a successful device write.
+// RemovePeer removes a peer and forgets its allowed IPs and preshared key after a
+// successful device write.
 func (c *KernelConfigurer) RemovePeer(peerKey string) error {
 	peerKeyParsed, err := wgtypes.ParseKey(peerKey)
 	if err != nil {
@@ -193,6 +215,7 @@ func (c *KernelConfigurer) RemovePeer(peerKey string) error {
 	}
 
 	c.allowedIPs.forget(peerKeyParsed)
+	c.presharedKeys.forget(peerKeyParsed)
 	return nil
 }
 
@@ -261,6 +284,7 @@ func (c *KernelConfigurer) RemoveAllowedIP(peerKey string, allowedIP netip.Prefi
 // peerAllowedIPs returns the allowed IPs configured for a peer, reading them from the device
 // only for a peer the store has not seen. Dumping the device costs a netlink round trip
 // proportional to the whole network map, and this runs on every relay and ICE transition.
+// A peer read from the device has its preshared key recorded too.
 func (c *KernelConfigurer) peerAllowedIPs(peerKey wgtypes.Key) ([]netip.Prefix, error) {
 	if prefixes, ok := c.allowedIPs.get(peerKey); ok {
 		return prefixes, nil
@@ -273,6 +297,7 @@ func (c *KernelConfigurer) peerAllowedIPs(peerKey wgtypes.Key) ([]netip.Prefix, 
 
 	prefixes := ipNetsToPrefixes(existingPeer.AllowedIPs)
 	c.allowedIPs.set(peerKey, prefixes)
+	c.presharedKeys.set(peerKey, existingPeer.PresharedKey)
 	return prefixes, nil
 }
 

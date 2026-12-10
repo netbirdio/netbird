@@ -18,11 +18,33 @@ restrict_env_file() {
     return 0
 }
 
+# The service install step creates the state and log directories as the installing
+# process, so relabel them to what the SELinux policy, when loaded, assigns.
+# The routing table name drop-in lives in a directory that stock iproute2 may not ship.
+# The package creates it so the confined daemon only has to create its own file in it.
+ensure_rt_tables_dir() {
+    if ! mkdir -p /etc/iproute2/rt_tables.d; then
+      printf "\033[33m Could not create /etc/iproute2/rt_tables.d\033[0m\n"
+    fi
+}
+
+restore_selinux_contexts() {
+    command -v selinuxenabled >/dev/null 2>&1 || return 0
+    selinuxenabled || return 0
+    command -v restorecon >/dev/null 2>&1 || return 0
+    if ! restorecon -iR /var/lib/netbird /var/log/netbird /etc/netbird; then
+      printf "\033[33m Could not restore SELinux contexts on the netbird directories\033[0m\n"
+    fi
+    return 0
+}
+
 cleanInstall() {
     printf "\033[32m Post Install of a clean install\033[0m\n"
     restrict_env_file
+    ensure_rt_tables_dir
     # Step 3 (clean install), enable the service in the proper way for this platform
     /usr/bin/netbird service install
+    restore_selinux_contexts
     /usr/bin/netbird service start
 }
 
@@ -31,6 +53,7 @@ cleanInstall() {
 upgrade() {
     printf "\033[32m Post Install of an upgrade\033[0m\n"
     restrict_env_file
+    ensure_rt_tables_dir
 
     was_enabled="True"
     was_active="True"
@@ -66,6 +89,7 @@ upgrade() {
     # does not leave a running service stopped; the failure is still reported.
     install_rc=0
     /usr/bin/netbird service install || install_rc=$?
+    restore_selinux_contexts
 
     if [ "${use_systemctl}" = "True" ] && [ "${was_enabled}" = "False" ]; then
       printf "\033[32m Service was disabled before the upgrade, keeping it disabled\033[0m\n"

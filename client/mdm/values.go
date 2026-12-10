@@ -25,7 +25,7 @@ var utunNameRe = regexp.MustCompile(`^utun\d+$`)
 var boolKeys = []string{
 	KeyDisableUpdateSettings, KeyDisableProfiles, KeyDisableNetworks, KeyDisableAdvancedView,
 	KeyDisableClientRoutes, KeyDisableServerRoutes, KeyBlockInbound, KeyDisableMetricsCollection,
-	KeyAllowServerSSH, KeyDisableAutoConnect, KeyDisableAutostart, KeyRosenpassEnabled,
+	KeyAllowServerSSH, KeyDisableAutoConnect, KeyDisableAutostart, KeyDisableUpdateNotifications, KeyRosenpassEnabled,
 	KeyRosenpassPermissive, KeyEnableLocalMetrics, KeyLazyConnection, KeyRemoteJobsAllowed,
 	KeyDisableDNS, KeyDisableIPv6, KeyDisableFirewall, KeyBlockLANAccess, KeyDisableNotifications,
 	KeyNetworkMonitor, KeyDisableIPv6Discovery, KeyForceRelay, KeyEnableSSHRoot, KeyEnableSSHSFTP,

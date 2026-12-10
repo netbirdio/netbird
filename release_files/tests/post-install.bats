@@ -52,11 +52,21 @@ case "$2" in
 esac
 exit 0
 EOF
-  chmod +x "$tmp/bin/systemctl" "$tmp/bin/netbird"
+  # SELinux is reported enabled only when the test creates $STATE/selinux.
+  cat > "$tmp/bin/selinuxenabled" <<'EOF'
+#!/bin/sh
+[ -e "$STATE/selinux" ]
+EOF
+  cat > "$tmp/bin/restorecon" <<'EOF'
+#!/bin/sh
+echo "restorecon $*" >> "$STATE/calls"
+EOF
+  chmod +x "$tmp/bin/systemctl" "$tmp/bin/netbird" "$tmp/bin/selinuxenabled" "$tmp/bin/restorecon"
 
   sed -e "s|/usr/bin/netbird|$tmp/bin/netbird|g" \
       -e "s|/lib/systemd/system|$tmp/lib/systemd/system|g" \
       -e "s|/etc/sysconfig|$tmp/etc/sysconfig|g" \
+      -e "s|/etc/iproute2|$tmp/etc/iproute2|g" \
       "${BATS_TEST_DIRNAME}/../post_install.sh" > "$tmp/post_install.sh"
 
   export STATE="$tmp"
@@ -185,6 +195,14 @@ installed() { grep -q '^netbird service install' "$tmp/calls"; }
   [ "$status" -ne 0 ]
   [ "$(cat "$tmp/enabled")" = "disabled" ]
   not start_issued
+}
+
+@test "upgrade relabels the netbird directories after the reinstall when SELinux is enabled" {
+  before_upgrade enabled inactive
+  touch "$tmp/selinux"
+  upgrade
+  [ "$status" -eq 0 ]
+  grep -q '^restorecon ' "$tmp/calls"
 }
 
 @test "fresh install installs and starts the service" {

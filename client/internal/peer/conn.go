@@ -1300,7 +1300,8 @@ func (conn *Conn) reapplyPQPSK(programmed *wgtypes.Key) {
 // resetPresharedKey is the preshared key a peer gets when clearing its endpoint makes the
 // backend recreate it. In ML-KEM strict mode that is the strict sentinel, so the
 // recreated peer accepts no classical handshake before the connection is configured
-// again. It runs under conn.mu, so it does not look up the PQ PSK in the manager.
+// again. Otherwise it is nil, which keeps the peer's current key. It runs under conn.mu,
+// so it does not look up the PQ PSK in the manager.
 func (conn *Conn) resetPresharedKey() *wgtypes.Key {
 	if conn.config.PQ == nil || !conn.config.PQStrict {
 		return nil
@@ -1309,18 +1310,25 @@ func (conn *Conn) resetPresharedKey() *wgtypes.Key {
 }
 
 // IdlePresharedKey is the preshared key an idle (lazy) WireGuard peer is installed with.
-// An idle peer accepts a handshake the remote initiates directly, so in ML-KEM strict
-// mode it must already carry the PQ PSK, or the strict sentinel until one exists;
-// installed without a key, a fresh peer would accept a classical session before any
-// exchange. Outside strict mode it returns nil and leaves the idle peer's key unchanged.
+// An idle peer is always freshly created and accepts a handshake the remote initiates
+// directly, so it must carry the key an active connection would use: the PQ PSK once
+// derived, the strict sentinel until then in ML-KEM strict mode, and otherwise the
+// configured preshared key. With ML-KEM and no key at all it programs the zero key
+// explicitly, as presharedKey does, so a dropped PQ PSK cannot carry over.
 func (conn *Conn) IdlePresharedKey() *wgtypes.Key {
-	if conn.config.PQ == nil || !conn.config.PQStrict {
-		return nil
+	if conn.config.PQ == nil {
+		return conn.config.WgConfig.PreSharedKey
 	}
 	if psk, ok := conn.pqPSK(); ok {
 		return psk
 	}
-	return conn.pqStrictSentinelKey
+	if conn.config.PQStrict {
+		return conn.pqStrictSentinelKey
+	}
+	if conn.config.WgConfig.PreSharedKey != nil {
+		return conn.config.WgConfig.PreSharedKey
+	}
+	return &wgtypes.Key{}
 }
 
 // presharedKey resolves the WireGuard preshared key for the peer. pqPSK is the
