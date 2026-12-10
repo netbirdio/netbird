@@ -429,7 +429,7 @@ func (s *Service) ToProtoMapping(operation Operation, authToken string, oidcConf
 }
 
 // buildPathMappings constructs PathMapping entries from targets.
-// For HTTP/HTTPS, each target becomes a path-based route with a full URL.
+// For HTTP services, each target becomes a path-based route with a full URL.
 // For L4/TLS, a single target maps to a host:port address.
 func (s *Service) buildPathMappings() []*proto.PathMapping {
 	pathMappings := make([]*proto.PathMapping, 0, len(s.Targets))
@@ -450,7 +450,6 @@ func (s *Service) buildPathMappings() []*proto.PathMapping {
 			continue
 		}
 
-		// HTTP/HTTPS: build full URL
 		hostNoBrackets := strings.TrimSuffix(strings.TrimPrefix(target.Host, "["), "]")
 		targetURL := url.URL{
 			Scheme: target.Protocol,
@@ -504,9 +503,10 @@ func operationToProtoType(op Operation) proto.ProxyMappingUpdateType {
 }
 
 // isDefaultPort reports whether port is the standard default for the given scheme
-// (443 for https, 80 for http).
+// (443 for https, 80 for http and h2c).
 func isDefaultPort(scheme string, port uint16) bool {
-	return (scheme == TargetProtoHTTPS && port == 443) || (scheme == TargetProtoHTTP && port == 80)
+	return (scheme == TargetProtoHTTPS && port == 443) ||
+		((scheme == TargetProtoHTTP || scheme == TargetProtoH2C) && port == 80)
 }
 
 // PathRewriteMode controls how the request path is rewritten before forwarding.
@@ -995,6 +995,11 @@ func (s *Service) validateHTTPTarget(idx int, target *Target) error {
 	if target == nil {
 		return fmt.Errorf("target %d is nil", idx)
 	}
+	switch target.Protocol {
+	case "", TargetProtoHTTP, TargetProtoHTTPS, TargetProtoH2C:
+	default:
+		return fmt.Errorf("target %d: unsupported HTTP target protocol %q", idx, target.Protocol)
+	}
 	if err := validateTargetAccessAction(idx, target, s.Private); err != nil {
 		return err
 	}
@@ -1105,6 +1110,9 @@ func (s *Service) validateL4Target(target *Target) error {
 	if target == nil {
 		return errors.New("target 0 is nil")
 	}
+	if target.Protocol == TargetProtoH2C {
+		return errors.New("h2c is only supported for HTTP services")
+	}
 	// L4 services have a single target; per-target disable is meaningless
 	// (use the service-level Enabled flag instead). Force it on so that
 	// buildPathMappings always includes the target in the proto.
@@ -1175,6 +1183,7 @@ const (
 const (
 	TargetProtoHTTP  = "http"
 	TargetProtoHTTPS = "https"
+	TargetProtoH2C   = "h2c"
 	TargetProtoTCP   = "tcp"
 	TargetProtoUDP   = "udp"
 )
@@ -1548,7 +1557,7 @@ type ExposeServiceRequest struct {
 	Port       uint16
 	Mode       string
 	// TargetProtocol is the protocol used to connect to the peer backend.
-	// For HTTP mode: "http" (default) or "https". For L4 modes: "tcp" or "udp".
+	// For HTTP mode: "http" (default), "https", or "h2c". For L4 modes: "tcp" or "udp".
 	TargetProtocol string
 	Domain         string
 	Pin            string

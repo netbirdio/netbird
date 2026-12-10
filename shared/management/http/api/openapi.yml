@@ -3117,8 +3117,8 @@ components:
           example: "inherit"
         protocol:
           type: string
-          description: Protocol to use when connecting to the backend
-          enum: [http, https, tcp, udp]
+          description: Protocol to use when connecting to the backend. Use h2c for HTTP/2 without TLS.
+          enum: [http, https, h2c, tcp, udp]
           example: "http"
         host:
           type: string
