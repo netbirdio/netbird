@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"testing"
 	"time"
 
@@ -230,6 +231,54 @@ func TestConn_ServerAllowsNoStream(t *testing.T) {
 	requireSessionClosed(t, session)
 }
 
+// The network drops every packet for a moment while both sides send a control
+// message. On the control stream both messages arrive once the network is back.
+// As datagrams they are lost.
+func TestConn_ControlMessageSurvivesPacketLoss(t *testing.T) {
+	const outage = 200 * time.Millisecond
+
+	peers := []messages.PeerID{messages.HashID("bob")}
+	subscribe, err := messages.MarshalSubPeerStateMsg(peers, nbRelay.QUICMaxDatagramSize)
+	require.NoError(t, err)
+	wentOffline, err := messages.MarshalPeersWentOffline(peers, nbRelay.QUICMaxDatagramSize)
+	require.NoError(t, err)
+
+	t.Run("control stream", func(t *testing.T) {
+		conn, session, network := dialTestConnThroughProxy(t, quictls.NBalpnCtrl, quictls.NBalpn)
+		stream := handshake(t, conn, session)
+
+		network.drop.Store(true)
+		_, err := conn.Write(subscribe[0])
+		require.NoError(t, err)
+		writeStreamFrame(t, stream, wentOffline[0])
+		time.Sleep(outage)
+		network.drop.Store(false)
+
+		assert.Equal(t, subscribe[0], readStreamFrame(t, stream), "the relay must still get the subscription")
+		assert.Equal(t, wentOffline[0], readConn(t, conn), "the client must still learn that the peer went offline")
+	})
+
+	t.Run("datagrams only", func(t *testing.T) {
+		conn, session, network := dialTestConnThroughProxy(t, quictls.NBalpn)
+
+		network.drop.Store(true)
+		_, err := conn.Write(subscribe[0])
+		require.NoError(t, err)
+		require.NoError(t, session.SendDatagram(wentOffline[0]))
+		time.Sleep(outage)
+		network.drop.Store(false)
+
+		// A message sent after the outage arrives, and it is the first one:
+		// nothing sends the lost messages again.
+		transport := testTransportMsg(t)
+		_, err = conn.Write(transport)
+		require.NoError(t, err)
+		assert.Equal(t, transport, receiveDatagram(t, session), "the subscription sent during the outage must be lost")
+		require.NoError(t, session.SendDatagram(transport))
+		assert.Equal(t, transport, readConn(t, conn), "the peer state sent during the outage must be lost")
+	})
+}
+
 // Only the client opens a stream. The relay has no way to open one towards it.
 func TestConn_ServerCannotOpenStreams(t *testing.T) {
 	_, session := dialTestConn(t, quictls.NBalpnCtrl, quictls.NBalpn)
@@ -300,6 +349,22 @@ func dialTestConn(t *testing.T, alpns ...string) (*Conn, *quic.Conn) {
 
 func dialTestConnWithStreams(t *testing.T, maxStreams int64, alpns ...string) (*Conn, *quic.Conn) {
 	t.Helper()
+	ln := listenTestServer(t, maxStreams, alpns...)
+	return dialTestServer(t, ln, ln.Addr())
+}
+
+// dialTestConnThroughProxy returns both ends of a connection whose packets
+// pass a proxy that can drop them.
+func dialTestConnThroughProxy(t *testing.T, alpns ...string) (*Conn, *quic.Conn, *udpBlackhole) {
+	t.Helper()
+	ln := listenTestServer(t, 1, alpns...)
+	proxy := startUDPBlackhole(t, ln.Addr())
+	conn, session := dialTestServer(t, ln, proxy.front.LocalAddr())
+	return conn, session, proxy
+}
+
+func listenTestServer(t *testing.T, maxStreams int64, alpns ...string) *quic.Listener {
+	t.Helper()
 
 	tlsConf, err := quictls.ServerQUICTLSConfig(nil)
 	require.NoError(t, err)
@@ -312,6 +377,13 @@ func dialTestConnWithStreams(t *testing.T, maxStreams int64, alpns ...string) (*
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
+	return ln
+}
+
+// dialTestServer dials the server at addr, which is the server itself or a
+// proxy in front of it.
+func dialTestServer(t *testing.T, ln *quic.Listener, addr net.Addr) (*Conn, *quic.Conn) {
+	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
@@ -325,7 +397,7 @@ func dialTestConnWithStreams(t *testing.T, maxStreams int64, alpns ...string) (*
 		accepted <- session
 	}()
 
-	conn, err := (Dialer{}).Dial(ctx, "rel://"+ln.Addr().String(), "")
+	conn, err := (Dialer{}).Dial(ctx, "rel://"+addr.String(), "")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
