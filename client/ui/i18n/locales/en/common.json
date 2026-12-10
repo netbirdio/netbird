@@ -904,8 +904,8 @@
         "description": "Helper text for blocking LAN access."
     },
     "settings.security.rosenpass.label": {
-        "message": "Enable Quantum-Resistance",
-        "description": "Toggle label: enable quantum-resistance."
+        "message": "Enable Rosenpass",
+        "description": "Toggle label: enable Rosenpass (post-quantum key exchange). 'Rosenpass' is a product name, do not translate."
     },
     "settings.security.rosenpass.help": {
         "message": "Add a post-quantum key exchange via Rosenpass on top of WireGuard®.",
