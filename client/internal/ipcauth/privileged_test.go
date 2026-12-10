@@ -134,6 +134,7 @@ func TestMayDelegate(t *testing.T) {
 		{name: "root", self: Identity{known: true, UID: 0}, want: false},
 		{name: "unprivileged windows user", self: Identity{known: true, SID: "S-1-5-21-1-2-3-1001"}, want: true},
 		{name: "elevated windows administrator", self: Identity{known: true, SID: "S-1-5-21-1-2-3-1001", Elevated: true, Groups: []string{sidAdministrators}}, want: false},
+		{name: "elevated service account", self: Identity{known: true, SID: "S-1-5-21-1-2-3-1002", Elevated: true}, want: false},
 		{name: "local system", self: Identity{known: true, SID: sidLocalSystem}, want: false},
 		{name: "local service", self: Identity{known: true, SID: sidLocalService}, want: false},
 		{name: "network service", self: Identity{known: true, SID: sidNetworkService}, want: false},
