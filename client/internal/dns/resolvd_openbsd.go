@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -89,7 +90,23 @@ func (r *resolvdConfigurator) restoreUncleanShutdownDNS(storedDNSAddress netip.A
 			log.Debugf("withdraw nameserver proposal from resolvd: %v", err)
 		}
 	}
-	return r.fileConfigurator.restoreUncleanShutdownDNS(storedDNSAddress)
+
+	resolvConf, err := parseDefaultResolvConf()
+	if err != nil {
+		return fmt.Errorf("parse current resolv.conf: %w", err)
+	}
+
+	// resolvd reorders the file after a crash, so netbird's nameserver is no
+	// longer first while its stale block is still present. Restore whenever
+	// the stored nameserver appears at all; resolvd rebuilds on top of the
+	// restored file right away. A file without it was rewritten by someone
+	// else entirely and is left alone.
+	if len(resolvConf.nameServers) == 0 || slices.Contains(resolvConf.nameServers, storedDNSAddress) {
+		return restoreResolvConfFile()
+	}
+
+	log.Infof("restoring unclean shutdown: stored nameserver %s not present in current resolv.conf, not restoring", storedDNSAddress)
+	return nil
 }
 
 // propose announces ip as the interface's nameserver over the routing socket.
