@@ -31,7 +31,8 @@ EOF
 #!/bin/sh
 echo "netbird $*" >> "$STATE/calls"
 case "$2" in
-  uninstall) rm -f "$STATE/enabled" ;;
+  # uninstall-fails leaves the old unit in place, like a uninstall that errors out.
+  uninstall) [ -e "$STATE/uninstall-fails" ] || rm -f "$STATE/enabled" ;;
   install)
     # install-fails-late enables the unit and then fails, like a failing final daemon-reload.
     [ -e "$STATE/install-fails-late" ] && echo enabled > "$STATE/enabled"
@@ -39,7 +40,11 @@ case "$2" in
     [ -e "$STATE/install-fails-late" ] && exit 1
     echo enabled > "$STATE/enabled"
     ;;
-  start) echo active > "$STATE/active" ;;
+  # A unit that does not exist cannot be started.
+  start)
+    [ -e "$STATE/enabled" ] || exit 1
+    echo active > "$STATE/active"
+    ;;
 esac
 exit 0
 EOF
@@ -72,11 +77,12 @@ upgrade() {
 # not fails the test when the command succeeds. A bare "! cmd" is ignored by errexit.
 not() { if "$@"; then return 1; fi; }
 
+start_issued() { grep -q '^netbird service start' "$tmp/calls"; }
+running() { [ "$(cat "$tmp/active")" = "active" ]; }
+
 # The service must end up running, not just have had a start issued: a start before
 # the stop would leave it stopped.
-started() {
-  grep -q '^netbird service start' "$tmp/calls" && [ "$(cat "$tmp/active")" = "active" ]
-}
+started() { start_issued && running; }
 installed() { grep -q '^netbird service install' "$tmp/calls"; }
 
 @test "upgrade keeps a disabled stopped service disabled and stopped" {
@@ -85,7 +91,7 @@ installed() { grep -q '^netbird service install' "$tmp/calls"; }
   [ "$status" -eq 0 ]
   [ "$(cat "$tmp/enabled")" = "disabled" ]
   [ "$(cat "$tmp/active")" = "inactive" ]
-  not started
+  not start_issued
 }
 
 @test "upgrade keeps a disabled running service disabled and running" {
@@ -101,7 +107,7 @@ installed() { grep -q '^netbird service install' "$tmp/calls"; }
   upgrade
   [ "$status" -eq 0 ]
   [ "$(cat "$tmp/enabled")" = "enabled" ]
-  not started
+  not start_issued
 }
 
 @test "upgrade restarts an enabled running service" {
@@ -139,7 +145,7 @@ installed() { grep -q '^netbird service install' "$tmp/calls"; }
   [ "$status" -eq 0 ]
   [ "$(cat "$tmp/enabled")" = "masked" ]
   not installed
-  not started
+  not start_issued
 }
 
 @test "upgrade fails when the service cannot be reinstalled, even if it was stopped" {
@@ -147,15 +153,25 @@ installed() { grep -q '^netbird service install' "$tmp/calls"; }
   touch "$tmp/install-fails"
   upgrade
   [ "$status" -ne 0 ]
-  not started
+  not start_issued
 }
 
-@test "upgrade restarts a running service even when the reinstall fails, and reports it" {
+# The old unit survives a failed uninstall, so the service can be brought back up.
+@test "upgrade restarts a running service when uninstall and reinstall fail, and reports it" {
+  before_upgrade enabled active
+  touch "$tmp/uninstall-fails" "$tmp/install-fails"
+  upgrade
+  [ "$status" -ne 0 ]
+  started
+}
+
+# With the unit gone there is nothing to start: the failure is reported, not hidden.
+@test "upgrade reports a reinstall failure that leaves no unit to start" {
   before_upgrade enabled active
   touch "$tmp/install-fails"
   upgrade
   [ "$status" -ne 0 ]
-  started
+  not running
 }
 
 @test "upgrade restores the disabled state when the reinstall fails after enabling the unit" {
@@ -164,7 +180,7 @@ installed() { grep -q '^netbird service install' "$tmp/calls"; }
   upgrade
   [ "$status" -ne 0 ]
   [ "$(cat "$tmp/enabled")" = "disabled" ]
-  not started
+  not start_issued
 }
 
 @test "fresh install installs and starts the service" {
