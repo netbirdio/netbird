@@ -252,7 +252,15 @@ func TestForcedDeviceFlowHasNoFallback(t *testing.T) {
 		_, err := oauthFlowWithFallback(a, nil, forced, "", stubAuthFactory(a))
 		require.Error(t, err)
 		assert.True(t, IsSSOUnavailable(err), "the caller must see that SSO is unavailable here")
+		assert.NotContains(t, err.Error(), "pkce", "the message must not name a flow that was never attempted")
 	})
+}
+
+func TestUnavailableFlows(t *testing.T) {
+	assert.Equal(t, "the device code flow is not available", unavailableFlows([]string{"device code flow"}))
+	assert.Equal(t,
+		"neither the pkce authorization flow nor the device code flow is available",
+		unavailableFlows([]string{"pkce authorization flow", "device code flow"}))
 }
 
 // TestFallbackFlowSetLoginHint covers the Android SDK's pattern: it sets the login hint after the

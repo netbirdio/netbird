@@ -327,12 +327,14 @@ func oauthFlowWithFallback(a *Auth, client *mgm.GrpcClient, flows []oauthFlowIni
 // after it, which are still untried.
 func initFirstAvailableFlow(a *Auth, client *mgm.GrpcClient, flows []oauthFlowInit, hint string) (OAuthFlow, []oauthFlowInit, error) {
 	var errs []error
+	var tried []string
 	for i, f := range flows {
 		flow, err := f.init(a, client, hint)
 		if err == nil {
 			return flow, flows[i+1:], nil
 		}
 
+		tried = append(tried, f.name)
 		errs = append(errs, fmt.Errorf("%s: %w", f.name, err))
 
 		// only a flow this deployment does not offer is worth replacing with another one
@@ -344,14 +346,14 @@ func initFirstAvailableFlow(a *Auth, client *mgm.GrpcClient, flows []oauthFlowIn
 		}
 	}
 
-	return nil, nil, flowInitError(a.mgmURL, errs)
+	return nil, nil, flowInitError(a.mgmURL, errs, tried)
 }
 
 // flowInitError turns the per-flow initialization errors into a single actionable error. The
 // message stays neutral about what to do instead: SSO is also how a peer extends its session and
 // authenticates SSH, where a setup key is no alternative. Callers that are enrolling a device add
 // that advice themselves, see IsSSOUnavailable.
-func flowInitError(mgmURL *url.URL, errs []error) error {
+func flowInitError(mgmURL *url.URL, errs []error, tried []string) error {
 	if allMatch(errs, isFlowUnimplemented) {
 		return &ssoUnavailableError{msg: fmt.Sprintf("the management server, %s, does not support SSO providers, "+
 			"please update your server", mgmURL)}
@@ -359,10 +361,19 @@ func flowInitError(mgmURL *url.URL, errs []error) error {
 
 	if allMatch(errs, isFlowUnavailable) {
 		return &ssoUnavailableError{msg: "the management server has no SSO provider configured: " +
-			"neither the pkce authorization flow nor the device code flow is available"}
+			unavailableFlows(tried)}
 	}
 
 	return fmt.Errorf("initialize authorization flow: %w", errors.Join(errs...))
+}
+
+// unavailableFlows names the flows that were attempted, so the message matches what was tried:
+// a device that only offers the device code flow does not mention the pkce flow.
+func unavailableFlows(tried []string) string {
+	if len(tried) == 1 {
+		return fmt.Sprintf("the %s is not available", tried[0])
+	}
+	return fmt.Sprintf("neither the %s is available", strings.Join(tried, " nor the "))
 }
 
 // IsSSOUnavailable reports whether err means the management server offers no usable SSO flow, so
