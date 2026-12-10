@@ -303,7 +303,7 @@ func addrToRouteAddr(addr netip.Addr) (route.Addr, error) {
 		}
 		zone = iface.Index
 	}
-	return &route.Inet6Addr{IP: addr.As16(), ZoneID: zone}, nil
+	return inet6AddrWithZone(addr.As16(), zone), nil
 }
 
 func prefixToRouteNetmask(prefix netip.Prefix) (route.Addr, error) {
