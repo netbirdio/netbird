@@ -784,6 +784,29 @@ func TestAnonymizeString_DomainMatchesIgnoringCase(t *testing.T) {
 	assert.NotContains(t, strings.ToLower(got), "corp.example", "a differently cased spelling must be replaced")
 }
 
+// A name whose lower-cased form is not its case-folded form, such as one with "İ", must still be
+// replaced where a log line spells it the way it was seen.
+func TestAnonymizeString_NonASCIIDomainKeepsOriginalSpelling(t *testing.T) {
+	anonymizer := anonymize.NewAnonymizer(anonymize.DefaultAddresses())
+
+	anonymizer.AnonymizeDomain("app.İzmir.example")
+
+	got := anonymizer.AnonymizeString("peer app.İzmir.example unavailable")
+	assert.NotContains(t, got, "zmir", "the original spelling must be replaced, got %q", got)
+}
+
+// At strict level the labels in front of a zone are numbered, and two spellings of one name must
+// share a number, since DNS compares them equal and free text is matched ignoring case.
+func TestAnonymizeDomain_StrictLevelSharesLabelAcrossCase(t *testing.T) {
+	anonymizer := anonymize.NewAnonymizer(anonymize.DefaultAddresses())
+	anonymizer.SetLevel(anonymize.LevelStrict)
+
+	upper := anonymizer.AnonymizeDomain("Router.corp.example")
+	lower := anonymizer.AnonymizeDomain("router.corp.example")
+
+	assert.Equal(t, upper, lower, "two spellings of one name must get one anonymized name")
+}
+
 // Lower casing a non-ASCII label can change its byte length, which must not shift
 // where the zone is cut off the name.
 func TestAnonymizeDomain_NonASCIIZoneKeepsPrefix(t *testing.T) {

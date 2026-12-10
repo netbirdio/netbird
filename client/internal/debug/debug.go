@@ -1688,6 +1688,10 @@ func anonymizeNATExternalIPs(ips []string, anonymizer *anonymize.Anonymizer) []s
 }
 
 func anonymizeNetworkMap(networkMap *mgmProto.NetworkMap, anonymizer *anonymize.Anonymizer) error {
+	// A name under a single-label custom zone gets its identity from the zone, so the zones are
+	// established before any route or record that sits under one.
+	seedCustomZones(networkMap.DNSConfig, anonymizer)
+
 	if networkMap.PeerConfig != nil {
 		anonymizePeerConfig(networkMap.PeerConfig, anonymizer)
 	}
@@ -1895,6 +1899,17 @@ func anonymizeBundleGenerators(servers []*mgmProto.NameServer, anonymizer *anony
 func anonymizeDomains(domains []string, anonymizer *anonymize.Anonymizer) {
 	for i, domain := range domains {
 		domains[i] = anonymizer.AnonymizeDomainName(domain)
+	}
+}
+
+// seedCustomZones records each custom zone with the anonymizer without rewriting it. The zone
+// is rewritten later by anonymizeCustomZones, which then finds the mapping made here.
+func seedCustomZones(config *mgmProto.DNSConfig, anonymizer *anonymize.Anonymizer) {
+	if config == nil {
+		return
+	}
+	for _, zone := range config.CustomZones {
+		_ = anonymizer.AnonymizeDomainName(zone.Domain)
 	}
 }
 

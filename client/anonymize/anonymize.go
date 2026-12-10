@@ -363,6 +363,13 @@ func (a *Anonymizer) anonymizeDomain(domain string, newZone bool) string {
 		prefix = strings.Join(labels[:len(labels)-zoneLabels], ".") + "."
 	}
 
+	// The original spelling of the zone is recorded too. Matching ignores case by simple
+	// folding, which does not equate every name with its lower-cased key ("İ" and "i"), so
+	// free text that carries the original spelling would otherwise keep the zone.
+	if zoneTail := strings.Join(labels[len(labels)-zoneLabels:], "."); zoneTail != baseForLookup && strings.Contains(zoneTail, ".") {
+		a.mapDomain(zoneTail, anonymized)
+	}
+
 	result := prefix + anonymized
 	if a.level >= LevelStrict && prefix != "" {
 		result = a.anonymizeLabels(strings.TrimSuffix(prefix, "."), "host") + "." + anonymized
@@ -387,8 +394,8 @@ func (a *Anonymizer) mapDomain(key, anonymized string) {
 
 // baseForLookup returns the key under which baseDomain's anonymized base is
 // stored, or empty to leave baseDomain alone. The key is lower case, since DNS
-// labels compare case-insensitively, and is always the tail of baseDomain so a
-// caller can cut it off by length.
+// labels compare case-insensitively, and is always the last labels of baseDomain so a
+// caller can cut it off by label count.
 //
 // The key is normally the last two labels, so every name under a domain shares
 // one anonymized base. A single-label zone is its own key: names under it then
@@ -438,11 +445,14 @@ func (a *Anonymizer) anonymizeLabels(prefix, placeholder string) string {
 		if _, ok := a.labelAnonymized[label]; ok {
 			continue
 		}
-		anon, ok := a.labelAnonymizer[label]
+		// DNS labels compare case-insensitively, and free text is matched ignoring case, so
+		// two spellings of a name share one placeholder.
+		key := strings.ToLower(label)
+		anon, ok := a.labelAnonymizer[key]
 		if !ok {
 			a.labelCounter++
 			anon = fmt.Sprintf("%s-%d", placeholder, a.labelCounter)
-			a.labelAnonymizer[label] = anon
+			a.labelAnonymizer[key] = anon
 			a.labelAnonymized[anon] = struct{}{}
 		}
 		labels[i] = anon

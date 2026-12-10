@@ -470,12 +470,15 @@ func TestAnonymizeNetworkMap_SingleLabelZone(t *testing.T) {
 					Records: []*mgmProto.SimpleRecord{
 						{Name: "test.corp.", Type: 1, RData: "203.0.113.10"},
 						{Name: "app.corp.", Type: 1, RData: "203.0.113.10"},
+						{Name: "host.corp.", Type: 1, RData: "203.0.113.11"},
 					},
 				},
 			},
 		},
+		// The route names a host under the zone and is anonymized before the zone is
+		// reached, so the zone has to be established first for both to agree.
 		Routes: []*mgmProto.Route{
-			{Network: "203.0.113.0/24", Domains: []string{"corp"}, NetID: "net-1"},
+			{Network: "203.0.113.0/24", Domains: []string{"host.corp"}, NetID: "net-1"},
 		},
 	}
 
@@ -495,6 +498,16 @@ func TestAnonymizeNetworkMap_SingleLabelZone(t *testing.T) {
 	assert.NotContains(t, networkMap.DNSConfig.NameServerGroups[0].Domains[0], "example",
 		"the nameserver match domain should not survive")
 	assert.NotContains(t, networkMap.Routes[0].Domains[0], "corp", "a route domain should not survive")
+
+	var hostRecord string
+	for _, record := range zone.Records {
+		// The default level keeps the labels in front of the zone.
+		if strings.HasPrefix(record.Name, "host.") {
+			hostRecord = record.Name
+		}
+	}
+	assert.Equal(t, strings.TrimSuffix(hostRecord, "."), networkMap.Routes[0].Domains[0],
+		"a route and a record for the same name must get the same anonymized name")
 }
 
 func TestIsSensitiveEnvVar(t *testing.T) {
