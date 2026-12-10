@@ -62,19 +62,23 @@ upgrade() {
     fi
     # will trow an error until everyone upgrade
     /usr/bin/netbird service uninstall 2> /dev/null || true
-    if ! /usr/bin/netbird service install; then
-      return 1
-    fi
+    # The previous state is restored even when the install fails, so a failed upgrade
+    # does not leave a running service stopped; the failure is still reported.
+    install_rc=0
+    /usr/bin/netbird service install || install_rc=$?
 
     if [ "${use_systemctl}" = "True" ] && [ "${was_enabled}" = "False" ]; then
       printf "\033[32m Service was disabled before the upgrade, keeping it disabled\033[0m\n"
       systemctl disable netbird 2> /dev/null || true
     fi
+    start_rc=0
     if [ "${was_active}" = "True" ]; then
-      /usr/bin/netbird service start
-      return $?
+      /usr/bin/netbird service start || start_rc=$?
     fi
-    return 0
+    if [ "${install_rc}" -ne 0 ]; then
+      return "${install_rc}"
+    fi
+    return "${start_rc}"
 }
 
 # Check if this is a clean install or an upgrade
