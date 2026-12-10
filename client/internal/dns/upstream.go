@@ -13,9 +13,10 @@
 //	        └── []netip.AddrPort           // primary, fallback, ...
 //
 // Each source nameserver group contributes one upstreamRace. Within a race
-// upstreams are tried in order: the next is used only on failure (timeout,
-// SERVFAIL, REFUSED, no response). NXDOMAIN is a valid answer and stops
-// the walk. When more than one race exists, ServeDNS fans out one
+// upstreams are started in order: the next starts on failure (SERVFAIL,
+// REFUSED, no response, error) or when the previous one's share of the race
+// budget passes, while slower queries keep waiting. NXDOMAIN is a valid answer
+// and stops the walk. When more than one race exists, ServeDNS fans out one
 // goroutine per race and returns the first valid answer, cancelling the
 // rest. A handler with a single race skips the fan-out.
 //
@@ -30,6 +31,7 @@
 package dns
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -59,8 +61,10 @@ var currentMTU uint16 = iface.DefaultMTU
 
 // nonRetryableEDECodes lists EDE info codes (RFC 8914) for which a SERVFAIL
 // from one upstream means another upstream would return the same answer:
-// DNSSEC validation outcomes and policy-based blocks. Transient errors
-// (network, cached, not ready) are not included.
+// DNSSEC validation outcomes and policy blocks on the name. Transient errors
+// (network, cached, not ready) are not included. Prohibited is left out: it
+// refuses the client, not the name (RFC 8914 section 4.19), so another
+// upstream may still answer.
 var nonRetryableEDECodes = map[uint16]struct{}{
 	dns.ExtendedErrorCodeUnsupportedDNSKEYAlgorithm: {},
 	dns.ExtendedErrorCodeUnsupportedDSDigestType:    {},
@@ -75,7 +79,6 @@ var nonRetryableEDECodes = map[uint16]struct{}{
 	dns.ExtendedErrorCodeBlocked:                    {},
 	dns.ExtendedErrorCodeCensored:                   {},
 	dns.ExtendedErrorCodeFiltered:                   {},
-	dns.ExtendedErrorCodeProhibited:                 {},
 }
 
 // privateClientIface is the subset of the WireGuard interface needed by GetClientPrivate.
@@ -98,11 +101,10 @@ const (
 	// payload from the tunnel MTU.
 	ipUDPHeaderSize = 60 + 8
 
-	// raceMaxTotalTimeout caps the combined time spent walking all upstreams
-	// within one race, so a slow primary can't eat the whole race budget.
+	// raceMaxTotalTimeout caps the time spent on all upstreams within one race.
 	raceMaxTotalTimeout = 5 * time.Second
 	// raceMinPerUpstreamTimeout is the floor applied when dividing
-	// raceMaxTotalTimeout across upstreams within a race.
+	// raceMaxTotalTimeout into the delay before the next upstream starts.
 	raceMinPerUpstreamTimeout = 2 * time.Second
 )
 
@@ -132,9 +134,11 @@ type UpstreamResolver interface {
 
 // upstreamRace is an ordered list of upstreams derived from one configured
 // nameserver group. Order matters: the first upstream is tried first, the
-// second only on failure, and so on. Multiple upstreamRace values coexist
-// inside one resolver when overlapping nameserver groups target the same
-// domain; those races run in parallel and the first valid answer wins.
+// second only on failure, and so on. An upstream that proves bad while
+// another one answers is tried last from then on. Multiple upstreamRace
+// values coexist inside one resolver when overlapping nameserver groups
+// target the same domain; those races run in parallel and the first valid
+// answer wins.
 type upstreamRace []netip.AddrPort
 
 // UpstreamHealth is the last query-path outcome for a single upstream,
@@ -156,6 +160,10 @@ type upstreamResolverBase struct {
 	healthMu sync.RWMutex
 	health   map[netip.AddrPort]*UpstreamHealth
 
+	demotedMu  sync.Mutex
+	demoted    map[netip.AddrPort]uint64
+	demotedSeq uint64
+
 	statusRecorder *peer.Status
 	// selectedRoutes returns the current set of client routes the admin
 	// has enabled. Called lazily from the query hot path when an upstream
@@ -166,6 +174,7 @@ type upstreamResolverBase struct {
 type upstreamFailure struct {
 	upstream netip.AddrPort
 	reason   string
+	demote   bool
 }
 
 type raceResult struct {
@@ -174,6 +183,12 @@ type raceResult struct {
 	protocol string
 	ede      string
 	failures []upstreamFailure
+}
+
+type upstreamAttempt struct {
+	idx     int
+	res     raceResult
+	failure *upstreamFailure
 }
 
 // contextWithDNSProtocol stores the inbound DNS protocol ("udp" or "tcp") in context.
@@ -374,16 +389,8 @@ func (u *upstreamResolverBase) raceAll(ctx context.Context, w dns.ResponseWriter
 }
 
 func (u *upstreamResolverBase) tryRace(ctx context.Context, r *dns.Msg, group upstreamRace) raceResult {
-	timeout := u.upstreamTimeout
 	if len(group) > 1 {
-		// Cap the whole walk at raceMaxTotalTimeout: per-upstream timeouts
-		// still honor raceMinPerUpstreamTimeout as a floor for correctness
-		// on slow links, but the outer context ensures the combined walk
-		// cannot exceed the cap regardless of group size.
-		timeout = max(raceMaxTotalTimeout/time.Duration(len(group)), raceMinPerUpstreamTimeout)
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, raceMaxTotalTimeout)
-		defer cancel()
+		return u.tryRaceStaggered(ctx, r, u.raceOrder(group))
 	}
 
 	var failures []upstreamFailure
@@ -392,10 +399,8 @@ func (u *upstreamResolverBase) tryRace(ctx context.Context, r *dns.Msg, group up
 			return raceResult{failures: failures}
 		}
 		// Clone the request per attempt: the exchange path mutates EDNS0
-		// options in-place, so reusing the same *dns.Msg across sequential
-		// upstreams would carry those mutations (e.g. a reduced UDP size)
-		// into the next attempt.
-		res, failure := u.queryUpstream(ctx, r.Copy(), upstream, timeout)
+		// options in-place.
+		res, failure := u.queryUpstream(ctx, r.Copy(), upstream, u.upstreamTimeout)
 		if failure != nil {
 			failures = append(failures, *failure)
 			continue
@@ -404,6 +409,110 @@ func (u *upstreamResolverBase) tryRace(ctx context.Context, r *dns.Msg, group up
 		return res
 	}
 	return raceResult{failures: failures}
+}
+
+// tryRaceStaggered queries the upstreams of a group in order, starting the
+// next one when the previous fails or its share of raceMaxTotalTimeout passes.
+// Earlier queries keep waiting until the race deadline, so on a link whose RTT
+// exceeds the per-upstream share a late reply is still used. The first valid
+// answer wins and the remaining queries are cancelled.
+func (u *upstreamResolverBase) tryRaceStaggered(ctx context.Context, r *dns.Msg, group upstreamRace) raceResult {
+	ctx, cancel := context.WithTimeout(ctx, raceMaxTotalTimeout)
+	defer cancel()
+	stagger := max(raceMaxTotalTimeout/time.Duration(len(group)), raceMinPerUpstreamTimeout)
+
+	// Buffered so queries cancelled after a win never block on send.
+	attempts := make(chan upstreamAttempt, len(group))
+	timer := time.NewTimer(stagger)
+	defer timer.Stop()
+
+	started := make([]time.Time, 0, len(group))
+	answered := make([]bool, len(group))
+	next, inFlight := 0, 0
+	startNext := func() {
+		if next >= len(group) || ctx.Err() != nil {
+			return
+		}
+		idx, upstream := next, group[next]
+		// Clone before launching: the exchange path mutates EDNS0 options
+		// in-place and r is shared with sibling goroutines.
+		msg := r.Copy()
+		started = append(started, time.Now())
+		go func() {
+			res, failure := u.queryUpstream(ctx, msg, upstream, raceMaxTotalTimeout)
+			attempts <- upstreamAttempt{idx: idx, res: res, failure: failure}
+		}()
+		next++
+		inFlight++
+		timer.Reset(stagger)
+	}
+
+	startNext()
+	var failures []upstreamFailure
+	for inFlight > 0 {
+		select {
+		case a := <-attempts:
+			inFlight--
+			answered[a.idx] = true
+			if a.failure == nil {
+				failures = append(failures, u.unansweredFailures(group, started, answered, stagger)...)
+				u.demoteFailed(failures)
+				a.res.failures = failures
+				return a.res
+			}
+			failures = append(failures, *a.failure)
+			startNext()
+		case <-timer.C:
+			startNext()
+		}
+	}
+	return raceResult{failures: failures}
+}
+
+// unansweredFailures reports the upstreams still waiting when another one wins.
+// Their queries end as canceled and are never read, so without this a dead
+// primary leaves no trace in the log.
+func (u *upstreamResolverBase) unansweredFailures(group upstreamRace, started []time.Time, answered []bool, stagger time.Duration) []upstreamFailure {
+	var failures []upstreamFailure
+	for idx, start := range started {
+		elapsed := time.Since(start)
+		if answered[idx] || elapsed < stagger {
+			continue
+		}
+		reason := fmt.Sprintf("no reply after %v", elapsed.Truncate(time.Millisecond))
+		failures = append(failures, upstreamFailure{upstream: group[idx], reason: reason, demote: true})
+	}
+	return failures
+}
+
+func (u *upstreamResolverBase) raceOrder(group upstreamRace) upstreamRace {
+	u.demotedMu.Lock()
+	defer u.demotedMu.Unlock()
+
+	if len(u.demoted) == 0 {
+		return group
+	}
+	order := slices.Clone(group)
+	slices.SortStableFunc(order, func(a, b netip.AddrPort) int {
+		return cmp.Compare(u.demoted[a], u.demoted[b])
+	})
+	return order
+}
+
+func (u *upstreamResolverBase) demoteFailed(failures []upstreamFailure) {
+	u.demotedMu.Lock()
+	defer u.demotedMu.Unlock()
+
+	for _, failure := range failures {
+		if !failure.demote {
+			continue
+		}
+		if u.demoted == nil {
+			u.demoted = make(map[netip.AddrPort]uint64)
+		}
+		u.demotedSeq++
+		u.demoted[failure.upstream] = u.demotedSeq
+	}
 }
 
 func (u *upstreamResolverBase) queryUpstream(parentCtx context.Context, r *dns.Msg, upstream netip.AddrPort, timeout time.Duration) (raceResult, *upstreamFailure) {
@@ -440,7 +549,7 @@ func (u *upstreamResolverBase) queryUpstream(parentCtx context.Context, r *dns.M
 
 	if rm == nil || !rm.Response {
 		u.markUpstreamFail(upstream, "no response")
-		return raceResult{}, &upstreamFailure{upstream: upstream, reason: "no response"}
+		return raceResult{}, &upstreamFailure{upstream: upstream, reason: "no response", demote: true}
 	}
 
 	// A valid response means the upstream is reachable, whatever the Rcode.
@@ -462,7 +571,8 @@ func (u *upstreamResolverBase) queryUpstream(parentCtx context.Context, r *dns.M
 			return raceResult{msg: rm, upstream: upstream, protocol: proto, ede: edeName(code)}, nil
 		}
 		reason := dns.RcodeToString[rm.Rcode]
-		return raceResult{}, &upstreamFailure{upstream: upstream, reason: reason}
+		prohibited := hasEDECode(rm, dns.ExtendedErrorCodeProhibited)
+		return raceResult{}, &upstreamFailure{upstream: upstream, reason: reason, demote: prohibited}
 	}
 
 	if !hadEdns {
@@ -525,7 +635,7 @@ func upstreamUDPSize() uint16 {
 
 func (u *upstreamResolverBase) handleUpstreamError(err error, upstream netip.AddrPort, startTime time.Time) *upstreamFailure {
 	if !errors.Is(err, context.DeadlineExceeded) && !isTimeout(err) {
-		return &upstreamFailure{upstream: upstream, reason: err.Error()}
+		return &upstreamFailure{upstream: upstream, reason: err.Error(), demote: true}
 	}
 
 	elapsed := time.Since(startTime)
@@ -533,7 +643,7 @@ func (u *upstreamResolverBase) handleUpstreamError(err error, upstream netip.Add
 	if peerInfo := u.debugUpstreamTimeout(upstream); peerInfo != "" {
 		reason += " " + peerInfo
 	}
-	return &upstreamFailure{upstream: upstream, reason: reason}
+	return &upstreamFailure{upstream: upstream, reason: reason, demote: true}
 }
 
 func (u *upstreamResolverBase) debugUpstreamTimeout(upstream netip.AddrPort) string {
@@ -885,4 +995,15 @@ func haMapContains(hm route.HAMap, ip netip.Addr) (matched, haveDynamic bool) {
 		}
 	}
 	return false, haveDynamic
+}
+
+func hasEDECode(rm *dns.Msg, code uint16) bool {
+	opt := rm.IsEdns0()
+	if opt == nil {
+		return false
+	}
+	return slices.ContainsFunc(opt.Option, func(o dns.EDNS0) bool {
+		ede, ok := o.(*dns.EDNS0_EDE)
+		return ok && ede.InfoCode == code
+	})
 }

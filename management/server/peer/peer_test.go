@@ -1,8 +1,10 @@
 package peer
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -136,6 +138,18 @@ func TestFlags_IsEqual(t *testing.T) {
 			f2:     Flags{RosenpassEnabled: false},
 			expect: false,
 		},
+		{
+			name:   "shouldn't be equal when ML-KEM enabled differs",
+			f1:     Flags{PQMLKEMEnabled: true},
+			f2:     Flags{},
+			expect: false,
+		},
+		{
+			name:   "shouldn't be equal when ML-KEM strict differs",
+			f1:     Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true},
+			f2:     Flags{PQMLKEMEnabled: true},
+			expect: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -199,4 +213,57 @@ func TestPeerStatus_ApplyConnection(t *testing.T) {
 			assert.True(t, tt.wantLastSeen.Equal(status.LastSeen), "LastSeen = %v, want %v", status.LastSeen, tt.wantLastSeen)
 		})
 	}
+}
+
+func TestPeer_EventMeta(t *testing.T) {
+	p := &Peer{
+		Name:     "laptop",
+		DNSLabel: "laptop",
+		UserID:   "user-1",
+		Meta: PeerSystemMeta{
+			Hostname:           "laptop.local",
+			OS:                 "Fedora Linux",
+			OSVersion:          "41",
+			SystemSerialNumber: "SN-1234",
+		},
+	}
+
+	meta := p.EventMeta("netbird.cloud")
+
+	assert.Equal(t, "SN-1234", meta["serial_number"], "serial number should come from the system meta")
+	assert.Equal(t, "Fedora Linux", meta["os"], "os should come from the system meta")
+	assert.Equal(t, "41", meta["os_version"], "os version should come from the system meta")
+	assert.Equal(t, "laptop.local", meta["hostname"], "hostname should come from the system meta")
+	assert.Equal(t, "user-1", meta["user_id"], "user id should be the peer owner")
+	assert.Equal(t, "laptop.netbird.cloud", meta["fqdn"], "existing keys should be kept")
+}
+
+func TestPeer_EventMeta_NoUser(t *testing.T) {
+	// Peers added with a setup key have no owner, so the key is left out rather than empty.
+	p := &Peer{Name: "server", DNSLabel: "server"}
+
+	meta := p.EventMeta("netbird.cloud")
+
+	_, ok := meta["user_id"]
+	assert.False(t, ok, "user_id should be omitted for peers without a user")
+}
+
+func TestPeer_UpdateMetaIfNew_LocationOnlyChange(t *testing.T) {
+	// A geo database update can resolve a country for an IP that had none, with
+	// the IP, city and system meta all unchanged.
+	ip := net.ParseIP("203.0.113.10")
+	meta := PeerSystemMeta{Hostname: "laptop", GoOS: "linux", WtVersion: "0.83.0"}
+	p := &Peer{
+		ID:       "p1",
+		Meta:     meta,
+		Location: Location{ConnectionIP: ip},
+	}
+
+	diff := p.UpdateMetaIfNew(context.Background(), meta, &Location{ConnectionIP: ip, CountryCode: "IN"})
+
+	assert.True(t, diff.Updated(), "a location-only change should mark the peer as updated")
+	assert.Equal(t, "IN", p.Location.CountryCode, "the new country should be applied to the peer")
+	require.Len(t, diff.Changed, 1, "only the location should be reported as changed")
+	assert.Contains(t, diff.Changed[0], "location:", "the change should be labelled as a location change")
+	assert.Contains(t, diff.Changed[0], "CountryCode:IN", "the change should show the new country")
 }
