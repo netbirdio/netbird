@@ -1,6 +1,8 @@
 package networkmap
 
 import (
+	log "github.com/sirupsen/logrus"
+
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/types"
 )
@@ -120,6 +122,8 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 	}
 
 	components.Peers = relevantPeers
+	log.Info("num of relevant peers ", len(relevantPeers))
+
 	components.Groups = relevantGroups
 	components.Policies = relevantPolicies
 	components.Routes = relevantRoutes
@@ -171,6 +175,9 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 					seenSourcePolicies[policy] = struct{}{}
 					sources := nmd.resourcePolicySources(policy)
 					nmd.mergeSourcePeers(components, sources)
+
+					log.Info("adding source group peers ", len(sources.peers))
+
 					sourceFailures = append(sourceFailures, sources.failed)
 				}
 			} else {
@@ -244,10 +251,16 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			}
 			components.NetworkResources = append(components.NetworkResources, resource)
 		}
+
+		log.Info("going over resources, num of relevant peers ", len(components.Peers))
 	}
+
+	log.Info("almost done, num of relevant peers ", len(components.Peers))
 
 	filterGroupPeers(&components.Groups, components.Peers)
 	nmd.collectPostureFailedPeers(components, sourceFailures)
+
+	log.Info("done, num of relevant peers ", len(components.Peers))
 
 	return components
 }
