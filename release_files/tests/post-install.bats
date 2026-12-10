@@ -31,8 +31,12 @@ EOF
 #!/bin/sh
 echo "netbird $*" >> "$STATE/calls"
 case "$2" in
-  # uninstall-fails leaves the old unit in place, like a uninstall that errors out.
-  uninstall) [ -e "$STATE/uninstall-fails" ] || rm -f "$STATE/enabled" ;;
+  # uninstall-fails leaves the old unit in place and exits non-zero, like an uninstall
+  # that errors out.
+  uninstall)
+    [ -e "$STATE/uninstall-fails" ] && exit 1
+    rm -f "$STATE/enabled"
+    ;;
   install)
     # install-fails-late enables the unit and then fails, like a failing final daemon-reload.
     [ -e "$STATE/install-fails-late" ] && echo enabled > "$STATE/enabled"
