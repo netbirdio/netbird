@@ -631,23 +631,12 @@ func (mw *Middleware) validateTunnelPeer(ctx context.Context, req *proto.Validat
 	return mw.sessionValidator.ValidateTunnelPeer(ctx, req)
 }
 
-// cgnatPrefix covers RFC 6598 100.64.0.0/10, the CGNAT block NetBird
-// allocates tunnel addresses from by default. IsPrivate() doesn't include
-// it, so we check it explicitly.
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
-
-// isTunnelSourceIP reports whether ip falls within an address range typical
-// of NetBird tunnels: RFC1918 private space, IPv6 ULA, or CGNAT 100.64/10
-// (NetBird's default range). Loopback and link-local are excluded — the
-// fast-path is meant for peer-to-peer mesh traffic, not localhost.
+// isTunnelSourceIP reports whether ip can be a tunnel source. An account can
+// pick any overlay range, so the per-account roster lookup decides membership;
+// this only drops addresses that are never a peer: invalid, loopback,
+// link-local and unspecified.
 func isTunnelSourceIP(ip netip.Addr) bool {
-	if !ip.IsValid() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-		return false
-	}
-	if ip.IsPrivate() {
-		return true
-	}
-	return cgnatPrefix.Contains(ip)
+	return ip.IsValid() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified()
 }
 
 // forwardWithHeaderAuth checks for a Header auth scheme. If the header validates,
