@@ -38,7 +38,7 @@ type probeCase struct {
 }
 
 func main() {
-	fmt.Printf("uid=%d HTTP_PROXY=%q HTTPS_PROXY=%q NO_PROXY=%q\n",
+	fmt.Fprintf(os.Stdout, "uid=%d HTTP_PROXY=%q HTTPS_PROXY=%q NO_PROXY=%q\n",
 		os.Geteuid(), os.Getenv("HTTP_PROXY"), os.Getenv("HTTPS_PROXY"), os.Getenv("NO_PROXY"))
 
 	cases := []probeCase{
@@ -90,7 +90,7 @@ func main() {
 			verdict = "FAILED   "
 			detail = " :: " + oneLine(err)
 		}
-		fmt.Printf("[%s] %-70s (%s)%s\n", verdict, c.name, time.Since(start).Round(time.Millisecond), detail)
+		fmt.Fprintf(os.Stdout, "[%s] %-70s (%s)%s\n", verdict, c.name, time.Since(start).Round(time.Millisecond), detail)
 	}
 }
 
@@ -172,6 +172,6 @@ func relayExchange(ctx context.Context) error {
 	if string(buf[:n]) != string(payload) {
 		return fmt.Errorf("payload mismatch: %q", buf[:n])
 	}
-	fmt.Printf("    relay payload received by bob: %q\n", buf[:n])
+	fmt.Fprintf(os.Stdout, "    relay payload received by bob: %q\n", buf[:n])
 	return nil
 }

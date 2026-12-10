@@ -52,12 +52,9 @@ func Configured() bool {
 	return configured()
 }
 
-// URLFor returns the proxy to use for the host:port target, or nil when the
+// proxyFor returns the proxy to use for the host:port target, or nil when the
 // target should be dialed directly.
-func URLFor(target string) (*url.URL, error) {
-	if !Configured() {
-		return nil, nil
-	}
+func proxyFor(target string) (*url.URL, error) {
 	// Tunnels are always CONNECT, so look the target up as an https URL to
 	// pick HTTPS_PROXY regardless of what the tunnel carries.
 	return proxyFunc()(&url.URL{Scheme: "https", Host: target})
@@ -66,7 +63,10 @@ func URLFor(target string) (*url.URL, error) {
 // DialContext connects to target, through the configured proxy when one
 // applies, using dial for the first hop.
 func DialContext(ctx context.Context, dial DialFunc, network, target string) (net.Conn, error) {
-	proxyURL, err := URLFor(target)
+	if !Configured() {
+		return dial(ctx, network, target)
+	}
+	proxyURL, err := proxyFor(target)
 	if err != nil {
 		return nil, fmt.Errorf("proxy for %s: %w", target, err)
 	}

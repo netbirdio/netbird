@@ -127,7 +127,7 @@ func generateCerts(dir string) (tls.Certificate, error) {
 	}
 
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
-	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), caPEM, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), caPEM, 0o644); err != nil { //nolint:gosec // public CA cert, read by the non-root lab client
 		return tls.Certificate{}, err
 	}
 
