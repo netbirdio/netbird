@@ -675,7 +675,7 @@
         "message": "Запрещать пирам доступ к вашей локальной сети и её устройствам, когда это устройство маршрутизирует их трафик."
     },
     "settings.security.rosenpass.label": {
-        "message": "Включить квантовую устойчивость"
+        "message": "Включить Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "Добавить постквантовый обмен ключами через Rosenpass поверх WireGuard®."
