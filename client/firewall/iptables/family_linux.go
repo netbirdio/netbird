@@ -24,6 +24,7 @@ const (
 	tableFilter = "filter"
 	tableNat    = "nat"
 	tableMangle = "mangle"
+	tableRaw    = "raw"
 
 	// chainACLInput is the peer ACL chain that holds installed
 	// peer-filtering rules.
@@ -34,6 +35,7 @@ const (
 	mangleForwardKey chainKey = "MANGLE-FORWARD"
 
 	chainInput       = "INPUT"
+	chainOutput      = "OUTPUT"
 	chainPostrouting = "POSTROUTING"
 	chainPrerouting  = "PREROUTING"
 	chainForward     = "FORWARD"
@@ -53,10 +55,6 @@ const (
 	markManglePre  = "mark-mangle-pre"
 	markManglePost = "mark-mangle-post"
 	matchSet       = "--match-set"
-
-	dnatSuffix firewall.RuleID = "_dnat"
-	snatSuffix firewall.RuleID = "_snat"
-	fwdSuffix  firewall.RuleID = "_fwd"
 
 	// ipv4TCPHeaderSize is the minimum IPv4 (20) + TCP (20) header size for MSS calculation.
 	ipv4TCPHeaderSize = 40
@@ -103,6 +101,10 @@ type family struct {
 	iptablesClient *iptables.IPTables
 	wgIface        iFaceMapper
 	v6             bool
+
+	// filterOnly limits the family to the filter table: it carries the default deny only, so
+	// there is nothing to route or NAT and no need for the nat and mangle tables.
+	filterOnly bool
 
 	// Peer ACL chain bookkeeping.
 	entries         aclEntries
@@ -169,8 +171,10 @@ func (r *family) init(stateManager *statemanager.Manager) error {
 		return fmt.Errorf("create containers: %w", err)
 	}
 
-	if err := r.setupDataPlaneMark(); err != nil {
-		log.Errorf("failed to set up data plane mark: %v", err)
+	if !r.filterOnly {
+		if err := r.setupDataPlaneMark(); err != nil {
+			log.Errorf("failed to set up data plane mark: %v", err)
+		}
 	}
 
 	r.seedInitialEntries()
