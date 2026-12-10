@@ -153,7 +153,7 @@ func TestWithSessionKeysFormatsFutureDeadlineLocally(t *testing.T) {
 	})
 
 	assert.Equal(t, string(proto.UserMsgSessionExpiresIn), got.MessageKey)
-	assert.NotEqual(t, "daemon-text", got.MessageArgs[proto.ArgRemaining], "the countdown must be formatted by the tray")
+	assert.Contains(t, got.MessageArgs[proto.ArgRemaining], "30", "the countdown must be the tray's formatting of the 30 minutes left")
 }
 
 func TestShouldSkipSystemEvent(t *testing.T) {
