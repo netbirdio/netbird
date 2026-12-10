@@ -512,6 +512,46 @@ func TestStream_FinishStopsWaitingWithItsContext(t *testing.T) {
 	assert.Less(t, time.Since(start), GracefulCloseTimeout, "a cancelled context must end the wait")
 }
 
+// A write that arrives while Finish waits for the peer is refused. The wait goes
+// on, so the peer can still read what was sent before.
+func TestStream_WriteAfterFinishKeepsConnectionOpen(t *testing.T) {
+	s, _, peerStream := startedTestStream(t)
+
+	closeMsg := messages.MarshalCloseMsg()
+	_, err := s.Write(closeMsg, testWait)
+	require.NoError(t, err)
+
+	finished := make(chan struct{})
+	go func() {
+		s.Finish(context.Background())
+		close(finished)
+	}()
+
+	// The peer sees the end of the stream once Finish has closed the write side.
+	require.Equal(t, closeMsg, readPeerStreamMsg(t, peerStream), "the close message must reach the peer")
+	require.NoError(t, peerStream.SetReadDeadline(time.Now().Add(testWait)))
+	_, err = peerStream.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF, "the write side of the stream must be closed")
+
+	late := []byte{byte(messages.CurrentProtocolVersion), byte(messages.MsgTypeSubscribePeerState)}
+	_, err = s.Write(late, testWait)
+	assert.ErrorIs(t, err, net.ErrClosed, "a write after Finish must be refused")
+	assert.NoError(t, s.session.Context().Err(), "a refused write must not close the connection")
+
+	select {
+	case <-finished:
+		t.Fatal("Finish must keep waiting for the peer after a refused write")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	require.NoError(t, peerStream.Close())
+	select {
+	case <-finished:
+	case <-time.After(testWait):
+		t.Fatal("Finish did not return after the peer closed its side")
+	}
+}
+
 // testSessions returns the client and the server end of a QUIC connection. The
 // client may open maxStreams streams.
 func testSessions(t *testing.T, maxStreams int64) (*quic.Conn, *quic.Conn) {

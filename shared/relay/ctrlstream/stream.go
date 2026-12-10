@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -55,6 +56,8 @@ type Stream struct {
 	cancelDatagramRead atomic.Value
 
 	writeMu sync.Mutex
+	// finished is set by Finish. writeMu guards it.
+	finished bool
 }
 
 // Accept returns the control stream of a connection whose peer opens the
@@ -269,7 +272,7 @@ func (s *Stream) interruptDatagramRead() {
 }
 
 // Write sends one message on the stream. A write that takes longer than the
-// timeout closes the connection.
+// timeout closes the connection. A write after Finish fails with net.ErrClosed.
 func (s *Stream) Write(b []byte, timeout time.Duration) (int, error) {
 	stream := s.stream.Load()
 	if stream == nil {
@@ -283,6 +286,11 @@ func (s *Stream) Write(b []byte, timeout time.Duration) (int, error) {
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+
+	// The connection stays open, so Finish can go on waiting for the peer.
+	if s.finished {
+		return 0, net.ErrClosed
+	}
 
 	timer := time.AfterFunc(timeout, func() { s.closeSession("write timeout") })
 	_, err = stream.Write(out)
@@ -308,6 +316,7 @@ func (s *Stream) Finish(ctx context.Context) {
 	}
 
 	s.writeMu.Lock()
+	s.finished = true
 	err := stream.Close()
 	s.writeMu.Unlock()
 	if err != nil {
