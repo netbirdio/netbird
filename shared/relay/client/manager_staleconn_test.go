@@ -79,9 +79,11 @@ func TestOpenConn_ClosesStaleConnOnOtherRelay(t *testing.T) {
 	assert.True(t, isClosed(viaR1), "the connection to the peer on the previous relay must be closed")
 	assert.False(t, isClosed(viaR2), "the new connection must stay open")
 	assert.False(t, isClosed(carolConn), "an unrelated peer's connection on the same relay must be untouched")
-	alice.relayClient.mu.Lock()
-	_, tracked := alice.relayClient.conns[messages.HashID("bob")]
-	alice.relayClient.mu.Unlock()
+	session := alice.relayClient.CurrentSession()
+	require.NotNil(t, session, "the home client must have a session")
+	session.mu.Lock()
+	_, tracked := session.conns[messages.HashID("bob")]
+	session.mu.Unlock()
 	assert.False(t, tracked, "the home client must no longer track the peer")
 }
 
