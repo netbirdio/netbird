@@ -896,7 +896,7 @@
         "description": "Helper text for blocking LAN access."
     },
     "settings.security.rosenpass.label": {
-        "message": "啟用抗量子加密",
+        "message": "啟用 Rosenpass",
         "description": "Toggle label: enable quantum-resistance."
     },
     "settings.security.rosenpass.help": {
