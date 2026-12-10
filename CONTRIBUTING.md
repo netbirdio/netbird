@@ -172,9 +172,15 @@ The desktop UI client (`client/ui`) is built with [Wails v3](https://v3.wails.io
 
 - Go ≥ 1.26
 - Node ≥ 20 and **pnpm** (`corepack enable && corepack prepare pnpm@latest --activate`)
-- The `wails3` CLI: `go install github.com/wailsapp/wails/v3/cmd/wails3@latest`
+- The `wails3` CLI, installed with the matching Wails version as described below
 - The `task` runner: `go install github.com/go-task/task/v3/cmd/task@latest`
 - Linux only: `libwebkitgtk-6.0-dev`, `libgtk-4-dev`, `libsoup-3.0-dev`
+
+Install `wails3` from the repository root after cloning, using the version in `go.mod` so that the binding generator matches the runtime, as in the [UI CI workflow](.github/workflows/frontend-ui.yml):
+
+```shell
+go install github.com/wailsapp/wails/v3/cmd/wails3@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)
+```
 
 All UI build, dev-loop, and cross-compile commands are described in the [UI client](#ui-client) section below.
 
