@@ -69,7 +69,7 @@ func NewConn(session *quic.Conn) net.Conn {
 // once the first message is written. A connection that cannot open the stream
 // is closed, so every Read and Write on it fails.
 func (c *Conn) openCtrlStream() {
-	ctrl, err := ctrlstream.Open(c.session, c.MaxMessageSize(), messages.MsgTypeAuthResponse)
+	ctrl, err := ctrlstream.Open(c.session, nbRelay.QUICMaxStreamMsgSize, messages.MsgTypeAuthResponse)
 	if err != nil {
 		log.Warnf("failed to open the control stream to the relay: %v", err)
 		if closeErr := c.session.CloseWithError(0, "no control stream"); closeErr != nil {
@@ -139,7 +139,8 @@ func (c *Conn) Protocol() string {
 	return Network
 }
 
-// MaxMessageSize returns the largest message a single Write carries.
+// MaxMessageSize returns the largest message a datagram carries. A message on
+// the control stream can be up to QUICMaxStreamMsgSize.
 func (c *Conn) MaxMessageSize() int {
 	return nbRelay.QUICMaxDatagramSize
 }

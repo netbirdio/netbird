@@ -85,6 +85,24 @@ func TestConn_RoutesMessagesBetweenStreamAndDatagrams(t *testing.T) {
 	assert.Equal(t, transport, readConn(t, conn), "a client datagram must reach Read")
 }
 
+// A control message can be larger than a datagram, up to the stream limit.
+func TestConn_StreamCarriesMessagesLargerThanADatagram(t *testing.T) {
+	conn, session := acceptTestConn(t, quictls.NBalpnCtrl, quictls.NBalpn)
+
+	auth, err := messages.MarshalAuthMsg(messages.HashID("alice"), make([]byte, 6400))
+	require.NoError(t, err)
+	require.Greater(t, len(auth), conn.MaxMessageSize(), "the auth message must not fit a datagram")
+	stream := openCtrlStream(t, session, auth)
+	assert.Equal(t, auth, readConn(t, conn), "the auth message must arrive whole")
+
+	authResp := make([]byte, nbRelay.QUICMaxStreamMsgSize)
+	authResp[0] = byte(messages.CurrentProtocolVersion)
+	authResp[1] = byte(messages.MsgTypeAuthResponse)
+	_, err = conn.Write(context.Background(), authResp)
+	require.NoError(t, err, "a message of the stream limit must be sent")
+	assert.Equal(t, authResp, readClientStreamMsg(t, stream), "the message must arrive whole")
+}
+
 func TestConn_ClientOpensNoStream(t *testing.T) {
 	conn, _ := acceptTestConn(t, quictls.NBalpnCtrl, quictls.NBalpn)
 
@@ -113,7 +131,7 @@ func TestConn_FirstStreamMessageMustBeAuth(t *testing.T) {
 	version := byte(messages.CurrentProtocolVersion)
 	subscribe, err := messages.MarshalSubPeerStateMsg([]messages.PeerID{messages.HashID("bob")}, nbRelay.QUICMaxDatagramSize)
 	require.NoError(t, err)
-	lateAuth, err := nbRelay.MarshalStreamMsg(testAuthMsg(t), nbRelay.QUICMaxDatagramSize)
+	lateAuth, err := nbRelay.MarshalStreamMsg(testAuthMsg(t), nbRelay.QUICMaxStreamMsgSize)
 	require.NoError(t, err)
 
 	cases := []struct {
@@ -130,7 +148,7 @@ func TestConn_FirstStreamMessageMustBeAuth(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, session := acceptTestConn(t, quictls.NBalpnCtrl, quictls.NBalpn)
 
-			first, err := nbRelay.MarshalStreamMsg(tc.msg, nbRelay.QUICMaxDatagramSize)
+			first, err := nbRelay.MarshalStreamMsg(tc.msg, nbRelay.QUICMaxStreamMsgSize)
 			require.NoError(t, err)
 			stream, err := session.OpenStream()
 			require.NoError(t, err)
@@ -295,7 +313,7 @@ func openCtrlStream(t testing.TB, session *quic.Conn, first []byte) *quic.Stream
 
 func writeStreamMsg(t testing.TB, stream *quic.Stream, msg []byte) {
 	t.Helper()
-	out, err := nbRelay.MarshalStreamMsg(msg, nbRelay.QUICMaxDatagramSize)
+	out, err := nbRelay.MarshalStreamMsg(msg, nbRelay.QUICMaxStreamMsgSize)
 	require.NoError(t, err)
 	_, err = stream.Write(out)
 	require.NoError(t, err)
@@ -309,7 +327,7 @@ func readClientStreamMsg(t *testing.T, stream *quic.Stream) []byte {
 	header := make([]byte, nbRelay.StreamMsgHeaderSize)
 	_, err := io.ReadFull(stream, header)
 	require.NoError(t, err)
-	length, err := nbRelay.UnmarshalStreamMsgHeader(header, nbRelay.QUICMaxDatagramSize)
+	length, err := nbRelay.UnmarshalStreamMsgHeader(header, nbRelay.QUICMaxStreamMsgSize)
 	require.NoError(t, err)
 
 	msg := make([]byte, length)

@@ -107,6 +107,25 @@ func TestConn_RoutesMessagesBetweenStreamAndDatagrams(t *testing.T) {
 	assert.Equal(t, transport, readConn(t, conn), "transport must arrive from a datagram")
 }
 
+// A control message can be larger than a datagram, up to the stream limit.
+func TestConn_StreamCarriesMessagesLargerThanADatagram(t *testing.T) {
+	conn, session := dialTestConn(t, quictls.NBalpnCtrl, quictls.NBalpn)
+
+	auth, err := messages.MarshalAuthMsg(messages.HashID("alice"), make([]byte, 6400))
+	require.NoError(t, err)
+	require.Greater(t, len(auth), conn.MaxMessageSize(), "the auth message must not fit a datagram")
+	_, err = conn.Write(auth)
+	require.NoError(t, err, "the auth message must be sent on the stream")
+	stream := acceptStream(t, session)
+	assert.Equal(t, auth, readStreamFrame(t, stream), "the auth message must arrive whole")
+
+	authResp := make([]byte, nbRelay.QUICMaxStreamMsgSize)
+	authResp[0] = byte(messages.CurrentProtocolVersion)
+	authResp[1] = byte(messages.MsgTypeAuthResponse)
+	writeStreamFrame(t, stream, authResp)
+	assert.Equal(t, authResp, readConn(t, conn), "a message of the stream limit must arrive whole")
+}
+
 // The relay can forward a transport message as soon as it has authenticated the
 // client. That datagram can overtake the auth response on the stream, and the
 // handshake must still see the auth response first.
@@ -147,7 +166,7 @@ func TestConn_FirstStreamMessageMustBeAuthResponse(t *testing.T) {
 	version := byte(messages.CurrentProtocolVersion)
 	peersOnline, err := messages.MarshalPeersOnline([]messages.PeerID{messages.HashID("bob")}, nbRelay.QUICMaxDatagramSize)
 	require.NoError(t, err)
-	lateAuthResp, err := nbRelay.MarshalStreamMsg(testAuthResponse(t), nbRelay.QUICMaxDatagramSize)
+	lateAuthResp, err := nbRelay.MarshalStreamMsg(testAuthResponse(t), nbRelay.QUICMaxStreamMsgSize)
 	require.NoError(t, err)
 
 	cases := []struct {
@@ -165,7 +184,7 @@ func TestConn_FirstStreamMessageMustBeAuthResponse(t *testing.T) {
 			conn, session := dialTestConn(t, quictls.NBalpnCtrl, quictls.NBalpn)
 			stream := openStream(t, conn, session)
 
-			first, err := nbRelay.MarshalStreamMsg(tc.msg, nbRelay.QUICMaxDatagramSize)
+			first, err := nbRelay.MarshalStreamMsg(tc.msg, nbRelay.QUICMaxStreamMsgSize)
 			require.NoError(t, err)
 			// Both messages go out in one write, so the auth response is on its way
 			// before the client reacts to the first one.
@@ -356,7 +375,7 @@ func acceptStream(t *testing.T, session *quic.Conn) *quic.Stream {
 
 func writeStreamFrame(t *testing.T, stream *quic.Stream, msg []byte) {
 	t.Helper()
-	out, err := nbRelay.MarshalStreamMsg(msg, nbRelay.QUICMaxDatagramSize)
+	out, err := nbRelay.MarshalStreamMsg(msg, nbRelay.QUICMaxStreamMsgSize)
 	require.NoError(t, err)
 	_, err = stream.Write(out)
 	require.NoError(t, err)
@@ -370,7 +389,7 @@ func readStreamFrame(t *testing.T, stream *quic.Stream) []byte {
 	header := make([]byte, nbRelay.StreamMsgHeaderSize)
 	_, err := io.ReadFull(stream, header)
 	require.NoError(t, err)
-	length, err := nbRelay.UnmarshalStreamMsgHeader(header, nbRelay.QUICMaxDatagramSize)
+	length, err := nbRelay.UnmarshalStreamMsgHeader(header, nbRelay.QUICMaxStreamMsgSize)
 	require.NoError(t, err)
 
 	msg := make([]byte, length)

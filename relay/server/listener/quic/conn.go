@@ -41,7 +41,7 @@ func NewConn(session *quic.Conn) *Conn {
 	c.writeTimer.Stop()
 
 	if session.ConnectionState().TLS.NegotiatedProtocol == quictls.NBalpnCtrl {
-		c.ctrl = ctrlstream.Accept(session, c.MaxMessageSize(), messages.MsgTypeAuth)
+		c.ctrl = ctrlstream.Accept(session, nbRelay.QUICMaxStreamMsgSize, messages.MsgTypeAuth)
 		go c.ctrl.Run()
 	}
 	return c
@@ -113,7 +113,8 @@ func (c *Conn) Protocol() string {
 	return "quic"
 }
 
-// MaxMessageSize returns the largest message a single Write carries.
+// MaxMessageSize returns the largest message a datagram carries. A message on
+// the control stream can be up to QUICMaxStreamMsgSize.
 func (c *Conn) MaxMessageSize() int {
 	return nbRelay.QUICMaxDatagramSize
 }

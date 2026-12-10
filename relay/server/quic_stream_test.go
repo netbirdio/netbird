@@ -111,7 +111,7 @@ func dialRelayQUIC(t *testing.T, ctx context.Context, addr string, alpns ...stri
 
 func writeStreamFrame(t *testing.T, stream *quic.Stream, msg []byte) {
 	t.Helper()
-	out, err := relay.MarshalStreamMsg(msg, relay.QUICMaxDatagramSize)
+	out, err := relay.MarshalStreamMsg(msg, relay.QUICMaxStreamMsgSize)
 	require.NoError(t, err)
 	_, err = stream.Write(out)
 	require.NoError(t, err)
@@ -124,7 +124,7 @@ func readStreamFrame(t *testing.T, stream *quic.Stream) []byte {
 	header := make([]byte, relay.StreamMsgHeaderSize)
 	_, err := io.ReadFull(stream, header)
 	require.NoError(t, err)
-	length, err := relay.UnmarshalStreamMsgHeader(header, relay.QUICMaxDatagramSize)
+	length, err := relay.UnmarshalStreamMsgHeader(header, relay.QUICMaxStreamMsgSize)
 	require.NoError(t, err)
 
 	msg := make([]byte, length)

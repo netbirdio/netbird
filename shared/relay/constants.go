@@ -17,6 +17,10 @@ const (
 	QUICMaxDatagramSize = QUICInitialPacketSize - quicShortHeaderTypeSize - quicMaxConnectionIDSize -
 		quicMaxPacketNumberSize - quicDatagramFrameHeaderSize - quicAEADTagSize
 
+	// QUICMaxStreamMsgSize is the largest message the control stream carries. It
+	// is the handshake size, so every auth message the relay accepts fits.
+	QUICMaxStreamMsgSize = 8192
+
 	quicShortHeaderTypeSize     = 1
 	quicMaxConnectionIDSize     = 20
 	quicMaxPacketNumberSize     = 4

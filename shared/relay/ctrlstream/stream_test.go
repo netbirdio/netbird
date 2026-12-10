@@ -25,7 +25,7 @@ import (
 
 const (
 	testWait       = 5 * time.Second
-	testMaxMsgSize = nbRelay.QUICMaxDatagramSize
+	testMaxMsgSize = nbRelay.QUICMaxStreamMsgSize
 	testALPN       = "ctrlstream-test"
 )
 
@@ -81,6 +81,40 @@ func TestStream_OpenAndAcceptExchangeMessages(t *testing.T) {
 	case <-time.After(testWait):
 		t.Fatal("Finish did not return")
 	}
+}
+
+// An auth message can be several times the size of a datagram. The stream must
+// carry every auth message the relay accepts, and the relay reads it with a
+// buffer of the handshake size.
+func TestStream_CarriesTheLargestAuthMessage(t *testing.T) {
+	clientSession, serverSession := testSessions(t, 1)
+
+	client, err := Open(clientSession, testMaxMsgSize, messages.MsgTypeAuthResponse)
+	require.NoError(t, err)
+	go client.Run()
+	server := Accept(serverSession, testMaxMsgSize, messages.MsgTypeAuth)
+	go server.Run()
+
+	id := messages.HashID("alice")
+	empty, err := messages.MarshalAuthMsg(id, nil)
+	require.NoError(t, err)
+	payload := make([]byte, messages.MaxHandshakeSize-len(empty))
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	auth, err := messages.MarshalAuthMsg(id, payload)
+	require.NoError(t, err)
+	require.Len(t, auth, messages.MaxHandshakeSize, "the auth message must be as large as the relay accepts")
+
+	_, err = client.Write(auth, testWait)
+	require.NoError(t, err, "the largest auth message must fit the stream")
+
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
+	defer cancel()
+	buf := make([]byte, messages.MaxHandshakeSize)
+	n, err := server.Read(ctx, buf)
+	require.NoError(t, err)
+	assert.Equal(t, auth, buf[:n], "the auth message must arrive whole")
 }
 
 func TestStream_HoldsDatagramsUntilFirstMessage(t *testing.T) {

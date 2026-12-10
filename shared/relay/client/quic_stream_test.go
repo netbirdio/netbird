@@ -4,8 +4,10 @@ package client
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/relay/server"
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/auth/hmac"
 	"github.com/netbirdio/netbird/shared/relay/ctrlstream"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 	quictls "github.com/netbirdio/netbird/shared/relay/tls"
@@ -70,6 +73,29 @@ func TestClient_QUICWithAndWithoutControlStream(t *testing.T) {
 			assert.Less(t, time.Since(start), ctrlstream.GracefulCloseTimeout, "the relay must answer a graceful close at once")
 		})
 	}
+}
+
+// A client whose auth message is several times what a datagram holds connects
+// to a relay over QUIC, with the auth message on the control stream.
+func TestClient_AuthLargerThanADatagramOverControlStream(t *testing.T) {
+	t.Setenv(EnvRelayTransport, string(TransportModeQUIC))
+	t.Setenv(quictls.EnvDisableQUICCtrlStream, "false")
+	relayURL := startTestRelay(t, "127.0.0.1:52503")
+
+	store := &hmac.TokenStore{}
+	require.NoError(t, store.UpdateToken(&hmac.Token{
+		Payload:   strings.Repeat("p", 6300),
+		Signature: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+	}))
+
+	alice := NewClient(relayURL, store, "alice", iface.DefaultMTU)
+	auth, _, err := alice.authMsg()
+	require.NoError(t, err)
+	require.Greater(t, len(auth), nbRelay.QUICMaxDatagramSize, "the auth message must not fit a datagram")
+
+	require.NoError(t, alice.Connect(context.Background()), "the relay must accept the auth message from the stream")
+	t.Cleanup(func() { _ = alice.Close() })
+	assert.Equal(t, "quic", alice.CurrentSession().transport, "the connection must use QUIC")
 }
 
 // A client that leaves tells the relay with a close message. The relay must be
@@ -128,7 +154,7 @@ func TestClient_CloseDeliversCloseMessageOnControlStream(t *testing.T) {
 			view.endErr = err
 			return
 		}
-		out, err := nbRelay.MarshalStreamMsg(authResp, nbRelay.QUICMaxDatagramSize)
+		out, err := nbRelay.MarshalStreamMsg(authResp, nbRelay.QUICMaxStreamMsgSize)
 		if err != nil {
 			view.endErr = err
 			return
@@ -195,7 +221,7 @@ func readRelayStreamMsg(stream *quic.Stream) ([]byte, error) {
 	if _, err := io.ReadFull(stream, header); err != nil {
 		return nil, err
 	}
-	length, err := nbRelay.UnmarshalStreamMsgHeader(header, nbRelay.QUICMaxDatagramSize)
+	length, err := nbRelay.UnmarshalStreamMsgHeader(header, nbRelay.QUICMaxStreamMsgSize)
 	if err != nil {
 		return nil, err
 	}
