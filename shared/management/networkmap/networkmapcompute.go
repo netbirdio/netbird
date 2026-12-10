@@ -3,7 +3,6 @@ package networkmap
 import (
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/types"
-	log "github.com/sirupsen/logrus"
 )
 
 // authRequirements records the authorization inputs a peer's policies actually
@@ -144,8 +143,6 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 	seenSourcePolicies := make(map[*nmdata.Policy]struct{})
 	var sourceFailures []map[string]map[string]struct{}
 	for _, resource := range nmd.NetworkResources {
-		log.Info("GetPeerNetworkMapComponents: network resource", resource.ID, resource.Name)
-
 		if resource == nil || !resource.Enabled {
 			continue
 		}
@@ -155,13 +152,12 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			continue
 		}
 
+		shipResource := false
 		addSourcePeers := false
 
 		networkRoutingPeers, routerExists := nmd.Routers[resource.NetworkID]
-		log.Info("GetPeerNetworkMapComponents: routerExists", routerExists)
 		if routerExists {
 			if _, ok := networkRoutingPeers[peerID]; ok {
-				log.Info("GetPeerNetworkMapComponents: routing peer", peerID, networkRoutingPeers[peerID].PublicID)
 				addSourcePeers = true
 			}
 		}
@@ -172,14 +168,12 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			}
 			if addSourcePeers {
 				if _, seen := seenSourcePolicies[policy]; !seen {
-					log.Info("GetPeerNetworkMapComponents: addSourcePeers", policy.PublicID, len(peerGroups))
 					seenSourcePolicies[policy] = struct{}{}
 					sources := nmd.resourcePolicySources(policy)
 					nmd.mergeSourcePeers(components, sources)
 					sourceFailures = append(sourceFailures, sources.failed)
 				}
 			} else {
-				log.Info("GetPeerNetworkMapComponents: !addSourcePeers")
 				peerInSources := false
 				if policy.Rules[0].SourceResource.Type == string(types.ResourceTypePeer) && policy.Rules[0].SourceResource.ID != "" {
 					peerInSources = policy.Rules[0].SourceResource.ID == peerID
@@ -202,6 +196,8 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 					components.PostureFailedPeers[pname][peer.ID] = struct{}{}
 					continue
 				}
+
+				shipResource = true
 			}
 
 			for _, rule := range policy.Rules {
@@ -226,7 +222,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			components.ResourcePoliciesMap[resource.ID] = policies
 		}
 
-		if addSourcePeers {
+		if addSourcePeers || shipResource {
 			components.RoutersMap[resource.NetworkID] = networkRoutingPeers
 			for peerIDKey := range networkRoutingPeers {
 				p := nmd.Peers[peerIDKey]
