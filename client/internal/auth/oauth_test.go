@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"runtime"
 	"testing"
@@ -181,7 +182,7 @@ func TestFallbackFlowRequestAuthInfo(t *testing.T) {
 		assert.Equal(t, "pkce", activeStub(t, flow).name, "the fallback flow must stay active for WaitToken")
 	})
 
-	t.Run("keeps the original error when nothing else is configured", func(t *testing.T) {
+	t.Run("reports no SSO provider and keeps the IdP error when nothing else is configured", func(t *testing.T) {
 		flows := []oauthFlowInit{
 			stubInitFlow("device", nil, idpRejects),
 			stubInit("pkce", status.Error(codes.NotFound, "no pkce authorization flow information available")),
@@ -192,7 +193,8 @@ func TestFallbackFlowRequestAuthInfo(t *testing.T) {
 
 		_, err = flow.RequestAuthInfo(context.Background())
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "status 404")
+		assert.Contains(t, err.Error(), "status 404", "the IdP error must survive")
+		assert.True(t, IsSSOUnavailable(err), "no flow left is final, callers must not retry")
 	})
 
 	t.Run("keeps the original error when the fallback cannot reach management", func(t *testing.T) {
@@ -253,6 +255,62 @@ func TestForcedDeviceFlowHasNoFallback(t *testing.T) {
 		require.Error(t, err)
 		assert.True(t, IsSSOUnavailable(err), "the caller must see that SSO is unavailable here")
 		assert.NotContains(t, err.Error(), "pkce", "the message must not name a flow that was never attempted")
+	})
+}
+
+// The fallback only starts for answers that mean the IdP does not serve the device grant, so
+// the status and OAuth error code combinations are what decide whether a login falls back.
+func TestDeviceGrantUnsupported(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{"endpoint not routed", http.StatusNotFound, "", true},
+		{"method not allowed", http.StatusMethodNotAllowed, "", true},
+		{"not implemented", http.StatusNotImplemented, "", true},
+		{"grant disabled for the client", http.StatusBadRequest, `{"error":"unauthorized_client"}`, true},
+		{"grant type unsupported", http.StatusBadRequest, `{"error":"unsupported_grant_type"}`, true},
+		{"unauthorized with an unsupported grant", http.StatusUnauthorized, `{"error":"unsupported_grant_type"}`, true},
+		{"request-specific failure", http.StatusBadRequest, `{"error":"invalid_request"}`, false},
+		{"unparseable body", http.StatusBadRequest, `<html>bad request</html>`, false},
+		{"empty body", http.StatusForbidden, "", false},
+		{"transient server error", http.StatusInternalServerError, `{"error":"unsupported_grant_type"}`, false},
+		{"rate limited", http.StatusTooManyRequests, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, deviceGrantUnsupported(tt.status, []byte(tt.body)))
+		})
+	}
+}
+
+// promptForcerStub is a stub flow that, like the PKCE flow, can be told to prompt for the account.
+type promptForcerStub struct {
+	*stubFlow
+	forced bool
+}
+
+func (p *promptForcerStub) ForceAccountPrompt() { p.forced = true }
+
+// Wrapping the PKCE flow in the fallback must not hide that it can force the account prompt:
+// the retry for a wrong-account answer depends on it.
+func TestRetryFlowForAccountThroughFallback(t *testing.T) {
+	t.Run("forwards to a flow that can ask and keeps the wrapper", func(t *testing.T) {
+		pkce := &promptForcerStub{stubFlow: &stubFlow{name: "pkce"}}
+		wrapped := &fallbackFlow{active: pkce, remaining: []oauthFlowInit{stubInit("device", nil)}}
+
+		retry := RetryFlowForAccount(wrapped)
+
+		assert.Same(t, wrapped, retry, "the retry must stay behind the wrapper so it can still fall back")
+		assert.True(t, pkce.forced, "the active flow must be asked to prompt for the account")
+	})
+
+	t.Run("returns nil when the active flow cannot ask", func(t *testing.T) {
+		wrapped := &fallbackFlow{active: &stubFlow{name: "device"}}
+
+		assert.Nil(t, RetryFlowForAccount(wrapped), "a flow without a prompt parameter cannot retry")
 	})
 }
 

@@ -143,6 +143,11 @@ func (f *fallbackFlow) RequestAuthInfo(ctx context.Context) (AuthFlowInfo, error
 	next, nextErr := f.initNext(ctx)
 	if nextErr != nil {
 		log.Debugf("failed to fall back to another authorization flow: %v", nextErr)
+		// No flow left on this deployment is final, callers must not retry or ask for another
+		// login. Any other failure keeps the original error, which says why this flow failed.
+		if IsSSOUnavailable(nextErr) {
+			return AuthFlowInfo{}, &ssoUnavailableError{msg: fmt.Sprintf("%v (%v)", nextErr, err)}
+		}
 		return AuthFlowInfo{}, err
 	}
 
@@ -169,6 +174,21 @@ func (f *fallbackFlow) SetLoginHint(hint string) {
 	if setter, ok := f.active.(loginHintSetter); ok {
 		setter.SetLoginHint(hint)
 	}
+}
+
+// retryForAccount asks the active flow to prompt for the account, and returns the wrapper so
+// the retry can still fall back. It returns nil when the active flow cannot ask, as
+// RetryFlowForAccount does for a flow that is not wrapped.
+func (f *fallbackFlow) retryForAccount() OAuthFlow {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	forcer, ok := f.active.(accountPromptForcer)
+	if !ok {
+		return nil
+	}
+	forcer.ForceAccountPrompt()
+	return f
 }
 
 func (f *fallbackFlow) current() OAuthFlow {
@@ -443,6 +463,10 @@ func hasStatusCode(err error, code codes.Code) bool {
 // chance to be corrected; the server still rejects a token that does not own
 // the peer.
 func RetryFlowForAccount(flow OAuthFlow) OAuthFlow {
+	if fallback, ok := flow.(*fallbackFlow); ok {
+		return fallback.retryForAccount()
+	}
+
 	forcer, ok := flow.(accountPromptForcer)
 	if !ok {
 		return nil
