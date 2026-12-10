@@ -26,10 +26,31 @@ cleanInstall() {
     /usr/bin/netbird service start
 }
 
+# Reinstalling the unit enables it, so the state the admin chose before the upgrade
+# (disabled, stopped, masked) is captured first and put back afterwards.
 upgrade() {
     printf "\033[32m Post Install of an upgrade\033[0m\n"
     restrict_env_file
+
+    was_enabled="True"
+    was_active="True"
     if [ "${use_systemctl}" = "True" ]; then
+      unit_state=$(systemctl is-enabled netbird 2> /dev/null || true)
+      case "${unit_state}" in
+        "masked" | "masked-runtime")
+          printf "\033[32m Service is masked, leaving it untouched\033[0m\n"
+          return 0
+          ;;
+        "disabled")
+          was_enabled="False"
+          ;;
+      esac
+      # A service that is still starting or restarting after a crash counts as running.
+      case "$(systemctl is-active netbird 2> /dev/null || true)" in
+        "active" | "activating" | "reloading") ;;
+        *) was_active="False" ;;
+      esac
+
       printf "\033[32m Stopping the service\033[0m\n"
       systemctl stop netbird 2> /dev/null || true
     fi
@@ -40,7 +61,14 @@ upgrade() {
     # will trow an error until everyone upgrade
     /usr/bin/netbird service uninstall 2> /dev/null || true
     /usr/bin/netbird service install
-    /usr/bin/netbird service start
+
+    if [ "${use_systemctl}" = "True" ] && [ "${was_enabled}" = "False" ]; then
+      printf "\033[32m Service was disabled before the upgrade, keeping it disabled\033[0m\n"
+      systemctl disable netbird 2> /dev/null || true
+    fi
+    if [ "${was_active}" = "True" ]; then
+      /usr/bin/netbird service start
+    fi
 }
 
 # Check if this is a clean install or an upgrade
