@@ -112,6 +112,15 @@ type GrpcClient struct {
 	auth authCredentials
 	// cancelStream closes the current stream, guarded by mux.
 	cancelStream context.CancelFunc
+
+	// boot is stamped on every sent body; zero stamps neither boot nor seq.
+	boot uint64
+	// seqs holds the last seq sent to each remote peer, guarded by seqMu. It is per
+	// peer so concurrent sends to many peers cannot push a delayed retry out of one
+	// receiver's window. Entries are never removed: a peer that leaves and comes back
+	// within this boot must continue its seq, or the receiver drops it as a replay.
+	seqs  map[string]uint64
+	seqMu sync.Mutex
 }
 
 // Option configures optional GrpcClient behavior.
@@ -125,6 +134,13 @@ func WithNetEvents(events *netevents.Manager) Option {
 // WithAuthKey sets the key that signs the proof presented with the auth token.
 func WithAuthKey(key ed25519.PrivateKey) Option {
 	return func(c *GrpcClient) { c.auth.key = key }
+}
+
+// WithBoot stamps boot and a per-peer sequence number on every sent body. boot
+// must grow on every start of this peer, so receivers can tell its new bodies
+// from recorded ones.
+func WithBoot(boot uint64) Option {
+	return func(c *GrpcClient) { c.boot = boot }
 }
 
 // NewClient creates a new Signal client
@@ -566,6 +582,11 @@ func (c *GrpcClient) encryptMessage(msg *proto.Message) (*proto.EncryptedMessage
 		body = gproto.Clone(msg.GetBody()).(*proto.Body)
 	}
 	body.SenderKey = c.publicKey[:]
+	if c.boot != 0 {
+		boot, seq := c.boot, c.nextSeq(msg.GetRemoteKey())
+		body.Boot = &boot
+		body.Seq = &seq
+	}
 
 	encryptedBody, err := c.sharedKeys.EncryptMessage(remoteKey, body)
 	if err != nil {
@@ -577,6 +598,19 @@ func (c *GrpcClient) encryptMessage(msg *proto.Message) (*proto.EncryptedMessage
 		RemoteKey: msg.GetRemoteKey(),
 		Body:      encryptedBody,
 	}, nil
+}
+
+// nextSeq returns the next sequence number for remoteKey. A send retry reuses the
+// encrypted message, so a body Signal delivers twice reaches the receiver as a
+// duplicate it can drop.
+func (c *GrpcClient) nextSeq(remoteKey string) uint64 {
+	c.seqMu.Lock()
+	defer c.seqMu.Unlock()
+	if c.seqs == nil {
+		c.seqs = make(map[string]uint64)
+	}
+	c.seqs[remoteKey]++
+	return c.seqs[remoteKey]
 }
 
 // Send sends a message to the remote Peer through the Signal Exchange.
