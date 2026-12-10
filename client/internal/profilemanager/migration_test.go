@@ -82,6 +82,7 @@ func TestMigrate_RekeysDuplicateIDsAndKeepsTheActiveOne(t *testing.T) {
 		writeLegacyProfile(t, configDir, dir, "work", nil)
 		writeLegacyProfile(t, configDir, "someone-else", "work", nil)
 		require.NoError(t, os.WriteFile(filepath.Join(configDir, dir, "work"+stateFileSuffix), []byte("{}"), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, dir, "work"+SignalBootFileSuffix), []byte("{}"), 0600))
 		require.NoError(t, sm.SetActiveProfileState(&ActiveProfileState{ID: "work", Username: username}))
 
 		require.NoError(t, sm.MigrateLegacyProfiles())
@@ -111,6 +112,8 @@ func TestMigrate_RekeysDuplicateIDsAndKeepsTheActiveOne(t *testing.T) {
 		assert.Equal(t, []string{principal}, readOwners(t, active))
 		assert.FileExists(t, filepath.Join(configDir, dir, state.ID.String()+stateFileSuffix),
 			"the state file follows the profile it belongs to")
+		assert.FileExists(t, filepath.Join(configDir, dir, state.ID.String()+SignalBootFileSuffix),
+			"the Signal boot follows the profile, or the next start goes back to the clock")
 	})
 }
 

@@ -515,6 +515,10 @@ func (s *ServiceManager) RemoveProfile(id ID) error {
 		log.Warnf("failed to remove profile state file %s: %v", stateFile, err)
 	}
 
+	if err := os.Remove(signalBootPath(target.Path)); err != nil && !os.IsNotExist(err) {
+		log.Warnf("failed to remove profile Signal boot file: %v", err)
+	}
+
 	prefsFile := filepath.Join(filepath.Dir(target.Path), id.String()+prefsFileSuffix)
 	if err := removePrefsFile(prefsFile); err != nil && !os.IsNotExist(err) {
 		log.Warnf("failed to remove profile prefs file %s: %v", prefsFile, err)

@@ -87,6 +87,12 @@ type ConnectClient struct {
 
 	profileOwner        string
 	profileOwnerUnknown bool
+
+	// signalBoot is the boot of the last engine start, read and written only by run.
+	signalBoot uint64
+	// signalBootStoreWarned keeps a failing store to one Warn per client, read and
+	// written only by run.
+	signalBootStoreWarned bool
 }
 
 // ConnectClientOption configures optional ConnectClient behavior.
@@ -440,7 +446,7 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 		}()
 
 		// with the global Netbird config in hand connect (just a connection, no stream yet) Signal
-		signalClient, err := connectToSignal(engineCtx, loginResp.GetNetbirdConfig(), myPrivateKey, c.authKey(), c.netMgr)
+		signalClient, err := connectToSignal(engineCtx, loginResp.GetNetbirdConfig(), myPrivateKey, c.authKey(), c.netMgr, c.nextSignalBoot())
 		if err != nil {
 			log.Error(err)
 			return wrapErr(err)
@@ -597,6 +603,22 @@ func (c *ConnectClient) authKey() ed25519.PrivateKey {
 		return nil
 	}
 	return key
+}
+
+// nextSignalBoot returns the boot stamped on every Signal body of this engine start. It
+// also stays above the previous engine's, for when neither the store nor the clock grew.
+func (c *ConnectClient) nextSignalBoot() uint64 {
+	boot, err := c.config.NextSignalBoot(c.signalBoot + 1)
+	switch {
+	case err == nil:
+	case c.signalBootStoreWarned:
+		log.Debugf("store Signal boot: %v", err)
+	default:
+		c.signalBootStoreWarned = true
+		log.Warnf("store Signal boot: %v", err)
+	}
+	c.signalBoot = boot
+	return boot
 }
 
 func parseRelayInfo(loginResp *mgmProto.LoginResponse) ([]string, *hmac.Token) {
@@ -810,7 +832,7 @@ func selectMTU(localMTU uint16, peerMTU int32) uint16 {
 }
 
 // connectToSignal creates Signal Service client and established a connection
-func connectToSignal(ctx context.Context, wtConfig *mgmProto.NetbirdConfig, ourPrivateKey wgtypes.Key, authKey ed25519.PrivateKey, netMgr *netevents.Manager) (*signal.GrpcClient, error) {
+func connectToSignal(ctx context.Context, wtConfig *mgmProto.NetbirdConfig, ourPrivateKey wgtypes.Key, authKey ed25519.PrivateKey, netMgr *netevents.Manager, boot uint64) (*signal.GrpcClient, error) {
 	var sigTLSEnabled bool
 	if wtConfig.Signal.Protocol == mgmProto.HostConfig_HTTPS {
 		sigTLSEnabled = true
@@ -819,7 +841,7 @@ func connectToSignal(ctx context.Context, wtConfig *mgmProto.NetbirdConfig, ourP
 	}
 
 	signalClient, err := signal.NewClient(ctx, wtConfig.Signal.Uri, ourPrivateKey, sigTLSEnabled,
-		signal.WithNetEvents(netMgr), signal.WithAuthKey(authKey))
+		signal.WithNetEvents(netMgr), signal.WithAuthKey(authKey), signal.WithBoot(boot))
 	if err != nil {
 		log.Errorf("error while connecting to the Signal Exchange Service %s: %s", wtConfig.Signal.Uri, err)
 		return nil, gstatus.Errorf(codes.FailedPrecondition, "failed connecting to Signal Service : %s", err)

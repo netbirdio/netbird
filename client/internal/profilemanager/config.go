@@ -236,6 +236,10 @@ type Config struct {
 
 	MTU uint16
 
+	// path is the file this config was read from or written to; empty for a config
+	// that lives only in memory.
+	path string `json:"-"`
+
 	// probing marks a config that exists only to be compared against and then
 	// thrown away, so apply() can skip the work that feeds no verdict.
 	// Unexported, so it never reaches the JSON.
@@ -1410,6 +1414,7 @@ func UpdateOrCreateConfig(input ConfigInput) (*Config, error) {
 			return nil, err
 		}
 		err = util.WriteJsonWithRestrictedPermission(context.Background(), input.ConfigPath, cfg)
+		cfg.path = input.ConfigPath
 		return cfg, err
 	}
 
@@ -1429,6 +1434,7 @@ func update(input ConfigInput) (*Config, error) {
 	if _, err := util.ReadJson(input.ConfigPath, config); err != nil {
 		return nil, err
 	}
+	config.path = input.ConfigPath
 
 	// apply runs first so the defaults it resolves see the identity that is
 	// stored, not one minted a moment ago.
@@ -1575,6 +1581,7 @@ func readConfig(configPath string, createIfMissing bool) (*Config, error) {
 		if _, err := util.ReadJson(configPath, config); err != nil {
 			return nil, err
 		}
+		config.path = configPath
 		// initialize through apply() without changes
 		if _, err := config.apply(ConfigInput{}); err != nil {
 			return nil, err
@@ -1585,7 +1592,14 @@ func readConfig(configPath string, createIfMissing bool) (*Config, error) {
 		return nil, fmt.Errorf("config file %s does not exist", configPath)
 	}
 
-	return createNewConfig(ConfigInput{ConfigPath: configPath})
+	// The path is kept even though nothing is on disk yet: a caller that provisions
+	// this config writes it there.
+	config, err := createNewConfig(ConfigInput{ConfigPath: configPath})
+	if err != nil {
+		return nil, err
+	}
+	config.path = configPath
+	return config, nil
 }
 
 // WriteOutConfig write put the prepared config to the given path
@@ -1613,6 +1627,7 @@ func DirectUpdateOrCreateConfig(input ConfigInput) (*Config, error) {
 			return nil, err
 		}
 		err = util.DirectWriteJson(context.Background(), input.ConfigPath, cfg)
+		cfg.path = input.ConfigPath
 		return cfg, err
 	}
 
@@ -1634,6 +1649,7 @@ func directUpdate(input ConfigInput) (*Config, error) {
 	if _, err := util.ReadJson(input.ConfigPath, config); err != nil {
 		return nil, err
 	}
+	config.path = input.ConfigPath
 
 	// Same order as update(); see the notes there.
 	updated, err := config.apply(input)

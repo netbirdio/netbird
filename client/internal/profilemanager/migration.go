@@ -170,7 +170,7 @@ func rekeyProfile(p *Profile, fresh ID) ([]movedFile, error) {
 	dir := filepath.Dir(p.Path)
 
 	var moved []movedFile
-	for _, suffix := range []string{stateFileSuffix, prefsFileSuffix} {
+	for _, suffix := range []string{stateFileSuffix, prefsFileSuffix, SignalBootFileSuffix} {
 		src := filepath.Join(dir, p.ID.String()+suffix)
 		if _, err := os.Stat(src); err != nil {
 			continue

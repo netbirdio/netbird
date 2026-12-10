@@ -354,6 +354,24 @@ func TestRemoveProfile_DeletesStateFile(t *testing.T) {
 	})
 }
 
+func TestRemoveProfile_DeletesSignalBootFile(t *testing.T) {
+	withTestSM(t, func(sm *ServiceManager, userID ipcauth.Identity) {
+		created, err := sm.AddProfile("work", &userID)
+		require.NoError(t, err)
+
+		user, err := user.Current()
+		require.NoError(t, err)
+		configDir, err := sm.getConfigDirLegacy(user.Username)
+		require.NoError(t, err)
+		bootPath := signalBootPath(filepath.Join(configDir, created.ID.String()+".json"))
+		require.NoError(t, os.WriteFile(bootPath, []byte(`{"Boot":7}`), 0600))
+
+		require.NoError(t, sm.RemoveProfile(created.ID))
+		_, err = os.Stat(bootPath)
+		assert.True(t, errors.Is(err, os.ErrNotExist), "Signal boot file should be removed")
+	})
+}
+
 // profileIDs is the set of profile IDs in a listing, for membership assertions
 // that do not care about the default profile always being present.
 func profileIDs(profiles []Profile) []string {

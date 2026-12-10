@@ -854,6 +854,7 @@ func TestAddConfig_AllFieldsCovered(t *testing.T) {
 		"Name":                 "non-config: profile name is not needed for debug purposes",
 		"policy":               "non-config: in-memory MDM policy snapshot, surfaced via Config.Policy() / GetConfigResponse.MDMManagedFields",
 		"probing":              "non-config: marks a throwaway copy built to be diffed against; never set on a config anyone runs with",
+		"path":                 "non-config: in-memory location of the profile file, used to find the Signal boot sidecar",
 		"DebugBundleUploadURL": "sensitive: MDM-provided upload URL may carry credentials or query tokens; kept out of the shared bundle",
 		"Owners":               "non-config: owner information is not needed for debug purposes",
 		"CertPKCS11URI":        "deprecated and ignored; sensitive: the URI may carry the token PIN as pin-value",
@@ -1050,6 +1051,7 @@ func TestAddProfiles(t *testing.T) {
 		writeProfileJSON(t, filepath.Join(dir, "bob", "bbbb2222.json"), "home", []string{"uid:1001"})
 		// State files sit next to the profiles and must not be listed as one.
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "alice", "aaaa1111.state.json"), []byte(`{"email":"a@b.c"}`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "alice", "aaaa1111"+profilemanager.SignalBootFileSuffix), []byte(`{"Boot":7}`), 0o600))
 
 		active, err := json.Marshal(map[string]string{"name": "aaaa1111", "username": "alice"})
 		require.NoError(t, err)
@@ -1067,6 +1069,7 @@ func TestAddProfiles(t *testing.T) {
 		assert.Contains(t, profiles, "[bbbb2222]")
 		assert.Contains(t, profiles, "Owners: uid:1001")
 		assert.NotContains(t, profiles, "aaaa1111.state.json", "state files are not profiles")
+		assert.NotContains(t, profiles, "aaaa1111.signalboot", "Signal boot files are not profiles")
 
 		// The default profile carries no owners yet.
 		assert.Contains(t, profiles, "Owners: (none)")
