@@ -94,8 +94,11 @@ func (l *wgLink) addInterfaceRoute(family, network, gateway string) error {
 	return nil
 }
 
-// parseRouteGet extracts the gateway and interface fields from route(8) get output.
+// parseRouteGet extracts the gateway and interface fields from route(8) get
+// output. An interface route prints no "gateway" line, only "if address", so
+// that fills in when the gateway is absent.
 func parseRouteGet(out []byte) (gateway, iface string) {
+	var ifAddress string
 	for _, line := range strings.Split(string(out), "\n") {
 		key, value, found := strings.Cut(line, ":")
 		if !found {
@@ -104,9 +107,14 @@ func parseRouteGet(out []byte) (gateway, iface string) {
 		switch strings.TrimSpace(key) {
 		case "gateway":
 			gateway = strings.TrimSpace(value)
+		case "if address":
+			ifAddress = strings.TrimSpace(value)
 		case "interface":
 			iface = strings.TrimSpace(value)
 		}
+	}
+	if gateway == "" {
+		gateway = ifAddress
 	}
 	return gateway, iface
 }
