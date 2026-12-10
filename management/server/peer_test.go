@@ -2940,6 +2940,82 @@ func TestSyncPeer_PQMLKEMSettingChangePropagates(t *testing.T) {
 	})
 }
 
+func TestSyncPeer_SignalMessageVersionChangePropagates(t *testing.T) {
+	runPeerUpdateTest(t, func(t *testing.T) {
+		manager, updateManager, _, peer1, peer2, _ := setupNetworkMapTest(t)
+
+		updMsg := updateManager.CreateChannel(context.Background(), peer1.ID)
+		t.Cleanup(func() {
+			updateManager.CloseChannel(context.Background(), peer1.ID)
+		})
+		for drained := false; !drained; {
+			select {
+			case <-updMsg:
+			case <-time.After(200 * time.Millisecond):
+				drained = true
+			}
+		}
+
+		upgradedMeta := peer2.Meta
+		upgradedMeta.SignalMessageVersion = 1
+
+		step(t, "a peer reporting a new Signal message version reaches the peers that see it", func(t *testing.T) {
+			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            upgradedMeta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+
+			select {
+			case msg := <-updMsg:
+				require.NotNil(t, msg)
+				var remote *proto.RemotePeerConfig
+				for _, rp := range msg.Update.GetNetworkMap().GetRemotePeers() {
+					if rp.GetWgPubKey() == peer2.Key {
+						remote = rp
+					}
+				}
+				require.NotNil(t, remote, "peer1's network map must list peer2")
+				assert.Equal(t, int32(1), remote.GetSignalMessageVersion())
+			case <-time.After(peerUpdateTimeout):
+				t.Fatal("timed out waiting for the update")
+			}
+		})
+
+		step(t, "no propagation when the Signal message version is unchanged", func(t *testing.T) {
+			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            upgradedMeta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+			peerShouldNotReceiveUpdate(t, updMsg)
+		})
+
+		step(t, "a downgrade back to version 0 reaches the peers that see it", func(t *testing.T) {
+			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            peer2.Meta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+
+			select {
+			case msg := <-updMsg:
+				require.NotNil(t, msg)
+				var remote *proto.RemotePeerConfig
+				for _, rp := range msg.Update.GetNetworkMap().GetRemotePeers() {
+					if rp.GetWgPubKey() == peer2.Key {
+						remote = rp
+					}
+				}
+				require.NotNil(t, remote, "peer1's network map must list peer2")
+				assert.Equal(t, int32(0), remote.GetSignalMessageVersion(), "the downgraded version must reach peer1")
+			case <-time.After(peerUpdateTimeout):
+				t.Fatal("timed out waiting for the update")
+			}
+		})
+	})
+}
+
 func TestUpdatePeer_DnsLabelCollisionWithFQDN(t *testing.T) {
 	manager, _ := createManagerWithNetworkMapStore(t)
 

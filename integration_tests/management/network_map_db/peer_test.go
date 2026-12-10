@@ -64,7 +64,8 @@ func TestGetPeers(t *testing.T) {
 				ServerSSHAllowed: true,
 				DisableIPv6:      false,
 			},
-			SyncMessageVersion: 1,
+			SyncMessageVersion:   1,
+			SignalMessageVersion: 1,
 		},
 		ProxyMeta: nmdata.ProxyMeta{
 			Embedded: true,
