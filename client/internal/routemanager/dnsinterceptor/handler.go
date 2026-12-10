@@ -504,7 +504,7 @@ func (d *DnsInterceptor) updateDomainPrefixes(resolvedDomain, originalDomain dom
 		// Store real IPs for status (user-facing), not fake IPs
 		d.statusRecorder.UpdateResolvedDomainsStates(originalDomain, resolvedDomain, newPrefixes, d.route.GetResourceID())
 
-		d.logPrefixChanges(resolvedDomain, originalDomain, toAdd, removed, logger)
+		d.logPrefixChanges(resolvedDomain, originalDomain, added, removed, logger)
 	}
 
 	return slices.Clone(d.interceptedDomains[resolvedDomain]), nberrors.FormatErrorOrNil(merr)
@@ -515,22 +515,28 @@ func (d *DnsInterceptor) updateDomainPrefixes(resolvedDomain, originalDomain dom
 // of its state, so a later answer or removal still sees the reference the counter holds.
 func (d *DnsInterceptor) removePrefixes(toRemove []netip.Prefix, logger *log.Entry) ([]netip.Prefix, error) {
 	var merr *multierror.Error
-	var removed []netip.Prefix
+	var removed, released []netip.Prefix
 	for _, prefix := range toRemove {
 		// Routes use fake IPs
 		routePrefix := d.transformRealToFakePrefix(prefix)
-		if _, err := d.routeRefCounter.Decrement(routePrefix); err != nil {
+		ref, err := d.routeRefCounter.Decrement(routePrefix)
+		if err != nil {
 			merr = multierror.Append(merr, fmt.Errorf("remove route for IP %s: %v", routePrefix, err))
 			continue
 		}
 		removed = append(removed, prefix)
+		// Decrement returns the reference as it was before the call, so a count above one
+		// means another domain still holds the route and its DNAT mapping.
+		if ref.Count <= 1 {
+			released = append(released, prefix)
+		}
 		// AllowedIPs use real IPs
 		if err := d.removeAllowedIP(prefix); err != nil {
 			merr = multierror.Append(merr, err)
 		}
 	}
 
-	d.removeDNATMappings(removed, logger)
+	d.removeDNATMappings(released, logger)
 	return removed, nberrors.FormatErrorOrNil(merr)
 }
 
