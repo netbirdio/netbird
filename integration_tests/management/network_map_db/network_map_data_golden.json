@@ -13,6 +13,7 @@
       "IPv6": "fdf4:ba80:6aa5:89f1:44d7:8701:8699:4940",
       "RequiresApproval": false,
       "Connected": true,
+      "StatusLoginExpired": false,
       "ExtraDNSLabels": [
         "extra-peer-1"
       ],
@@ -35,13 +36,16 @@
             "ProcessIsRunning": false
           }
         ],
+        "Certificates": null,
         "Capabilities": [
           1,
           2
         ],
         "Flags": {
           "ServerSSHAllowed": true,
-          "DisableIPv6": false
+          "DisableIPv6": false,
+          "PQMLKEMEnabled": false,
+          "PQMLKEMStrict": false
         },
         "SyncMessageVersion": 1
       },
@@ -53,7 +57,8 @@
         "CountryCode": "DE",
         "CityName": "Berlin",
         "ConnectionIP": "46.201.148.187"
-      }
+      },
+      "PQMLKEMMode": 0
     },
     "peer-id-332": {
       "ID": "peer-id-332",
@@ -68,6 +73,7 @@
       "IPv6": "fdf5:ba80:6aa5:89f1:44d7:8701:8699:4940",
       "RequiresApproval": false,
       "Connected": true,
+      "StatusLoginExpired": false,
       "ExtraDNSLabels": [
         "extra-peer-2"
       ],
@@ -90,13 +96,16 @@
             "ProcessIsRunning": false
           }
         ],
+        "Certificates": null,
         "Capabilities": [
           1,
           2
         ],
         "Flags": {
           "ServerSSHAllowed": true,
-          "DisableIPv6": false
+          "DisableIPv6": false,
+          "PQMLKEMEnabled": false,
+          "PQMLKEMStrict": false
         },
         "SyncMessageVersion": 0
       },
@@ -108,7 +117,8 @@
         "CountryCode": "DE",
         "CityName": "Berlin",
         "ConnectionIP": "46.201.149.187"
-      }
+      },
+      "PQMLKEMMode": 0
     },
     "peer-id-333": {
       "ID": "peer-id-333",
@@ -123,6 +133,7 @@
       "IPv6": "fdf6:ba80:6aa5:89f1:44d7:8701:8699:4940",
       "RequiresApproval": false,
       "Connected": true,
+      "StatusLoginExpired": false,
       "ExtraDNSLabels": [
         "extra-peer-3"
       ],
@@ -145,13 +156,16 @@
             "ProcessIsRunning": false
           }
         ],
+        "Certificates": null,
         "Capabilities": [
           1,
           2
         ],
         "Flags": {
           "ServerSSHAllowed": true,
-          "DisableIPv6": false
+          "DisableIPv6": false,
+          "PQMLKEMEnabled": false,
+          "PQMLKEMStrict": false
         },
         "SyncMessageVersion": 1
       },
@@ -163,7 +177,8 @@
         "CountryCode": "DE",
         "CityName": "Berlin",
         "ConnectionIP": "46.201.150.187"
-      }
+      },
+      "PQMLKEMMode": 0
     }
   },
   "Groups": {
@@ -257,7 +272,9 @@
               "user-2"
             ]
           },
-          "AuthorizedUser": "user-3"
+          "AuthorizedUser": "user-3",
+          "SessionPubKey": "",
+          "SessionDisplayName": ""
         }
       ]
     }
@@ -352,7 +369,8 @@
       "Address": "",
       "Domain": "",
       "Prefix": "10.0.0.0/16",
-      "Enabled": true
+      "Enabled": true,
+      "SkipAutoApply": false
     },
     {
       "ID": "net-resource-332",
@@ -365,7 +383,8 @@
       "Address": "",
       "Domain": "test.com",
       "Prefix": "",
-      "Enabled": true
+      "Enabled": true,
+      "SkipAutoApply": false
     }
   ],
   "Network": {
@@ -400,7 +419,8 @@
     "LazyConnectionEnabled": false,
     "AutoUpdateVersion": "disabled",
     "AutoUpdateAlways": false,
-    "MetricsPushEnabled": false
+    "MetricsPushEnabled": false,
+    "PQMLKEMMode": "off"
   },
   "PostureChecks": {
     "posturecheck-331": {
@@ -433,7 +453,8 @@
             "192.168.0.1/24"
           ]
         },
-        "ProcessCheck": null
+        "ProcessCheck": null,
+        "CertificateCheck": null
       }
     }
   },
