@@ -6,6 +6,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/internal/peer"
 	"github.com/netbirdio/netbird/client/mdm"
+	"github.com/netbirdio/netbird/client/net/connectproxy"
 )
 
 // ErrMDMManagedFields marks a config change rejected because it diverges from
@@ -90,6 +91,11 @@ func (config *Config) ForceRelayInEffect() bool {
 	}
 	if forced, set := peer.ForceRelayFromEnv(); set {
 		return forced
+	}
+	// UDP cannot cross an HTTP CONNECT proxy, so direct attempts would only
+	// delay the relay fallback.
+	if connectproxy.Configured() {
+		return true
 	}
 	return config.ForceRelay
 }

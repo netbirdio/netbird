@@ -1,0 +1,48 @@
+name: httpproxy-lab
+
+# lan is internal: the client has no route anywhere except to squid.
+# squid bridges lan and wan; the gRPC server lives only on wan.
+networks:
+  lan:
+    internal: true
+  wan: {}
+
+services:
+  server:
+    image: alpine:3.22
+    command: ["/bin/grpc-server", "-cert-dir", "/certs"]
+    volumes:
+      - ./bin/grpc-server:/bin/grpc-server:ro
+      - ./certs:/certs
+    networks: [wan]
+    healthcheck:
+      test: ["CMD", "test", "-f", "/certs/ca.pem"]
+      interval: 1s
+      retries: 30
+
+  squid:
+    image: ubuntu/squid:latest
+    volumes:
+      - ./squid.conf:/etc/squid/squid.conf:ro
+      - ./logs:/var/log/squid-lab
+    networks: [lan, wan]
+
+  client:
+    image: alpine:3.22
+    profiles: [client]
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      HTTP_PROXY: http://squid:3128
+      HTTPS_PROXY: http://squid:3128
+      http_proxy: http://squid:3128
+      https_proxy: http://squid:3128
+      SSL_CERT_FILE: /certs/ca.pem
+    volumes:
+      - ./bin:/lab:ro
+      - ./certs:/certs:ro
+    networks: [lan]
+    depends_on:
+      server:
+        condition: service_healthy
+      squid:
+        condition: service_started
