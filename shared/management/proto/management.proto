@@ -291,6 +291,10 @@ message PeerSystemMeta {
   int32 syncMessageVersion = 19;
   repeated CertificateProof certificateProofs = 20;
   string sysHardwareUUID = 21;
+  // signalMessageVersion is the version of the peer-to-peer Body this client sends and
+  // accepts through Signal. 0 is the original format. Version 1 carries (boot, seq) for
+  // replay protection and a mandatory senderKey.
+  int32 signalMessageVersion = 22;
 }
 
 message LoginResponse {
@@ -593,6 +597,11 @@ message RemotePeerConfig {
   // role are handled as before. Until an ML-KEM key exists with that remote, the local
   // peer installs no classical key for it, as in strict mode, idle peers included.
   PQMLKEMMode pqMlkemMode = 7;
+
+  // signalMessageVersion is the PeerSystemMeta.signalMessageVersion this remote peer
+  // reports. The local peer enforces that version on the Signal messages it receives
+  // from the remote; 0 means the remote is not known to support any newer version.
+  int32 signalMessageVersion = 8;
 }
 
 // LazyState is the management per-peer override for lazy connections.
@@ -1156,6 +1165,10 @@ message PeerCompact {
   // Mirror of the peer's reported running ML-KEM mode, the value the local peer's
   // Calculate() emits as RemotePeerConfig.pqMlkemMode.
   PQMLKEMMode pq_mlkem_mode = 17;
+
+  // Mirror of types.Peer.Meta.SignalMessageVersion, emitted by Calculate() as
+  // RemotePeerConfig.signalMessageVersion.
+  int32 signal_message_version = 18;
 }
 
 // PolicyCompact is the compact form of a policy rule. Group references use

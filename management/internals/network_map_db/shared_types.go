@@ -305,6 +305,7 @@ type Peer struct {
 	MetaCapabilities           []byte         `nmap:"skip,json"`
 	MetaFlags                  []byte         `nmap:"skip,json"`
 	MetaSyncMessageVersion     sql.NullInt64  `nmap:"skip"`
+	MetaSignalMessageVersion   sql.NullInt64  `nmap:"skip"`
 	LocationCountryCode        sql.NullString `nmap:"skip"`
 	LocationCityName           sql.NullString `nmap:"skip"`
 	LocationConnectionIp       []byte         `nmap:"skip,json"`
@@ -437,6 +438,9 @@ func ConvertToNmdataPeers(peers []Peer) ([]nmdata.Peer, map[string][]*nmdata.Pee
 		}
 		if p.MetaSyncMessageVersion.Valid {
 			dp.Meta.SyncMessageVersion = int(p.MetaSyncMessageVersion.Int64)
+		}
+		if p.MetaSignalMessageVersion.Valid {
+			dp.Meta.SignalMessageVersion = int(p.MetaSignalMessageVersion.Int64)
 		}
 		if p.MetaGoOS.Valid {
 			dp.Meta.GoOS = p.MetaGoOS.String
