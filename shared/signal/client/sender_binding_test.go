@@ -1,6 +1,7 @@
 package client
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -72,4 +73,28 @@ func TestSenderKey_LegacyMessageAccepted(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, got.GetBody().SenderKey, "a legacy body carries no sender key")
 	assert.Equal(t, "ufrag:pwd", got.GetBody().GetPayload(), "a legacy message must be delivered")
+}
+
+// The receiver looks peers up by the decrypted message's key, so a non-canonical base64
+// spelling of a sender's key in the envelope must come out in its canonical form, or it
+// would slip past the per-peer checks as an unknown peer.
+func TestDecryptMessage_CanonicalSenderKey(t *testing.T) {
+	a, b := newBindingClient(t), newBindingClient(t)
+	sealed, err := a.encryptMessage(offerFrom(a, b))
+	require.NoError(t, err)
+
+	canonical := a.key.PublicKey().String()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	// The last data character of a 32-byte key carries two unused bits; flipping one
+	// spells the same key differently.
+	last := strings.IndexByte(alphabet, canonical[42])
+	alias := canonical[:42] + string(alphabet[last^1]) + canonical[43:]
+	aliasKey, err := wgtypes.ParseKey(alias)
+	require.NoError(t, err)
+	require.Equal(t, canonical, aliasKey.String(), "the alias must decode to the same key")
+	sealed.Key = alias
+
+	got, err := b.decryptMessage(sealed)
+	require.NoError(t, err)
+	assert.Equal(t, canonical, got.GetKey(), "the decrypted message must carry the canonical sender key")
 }

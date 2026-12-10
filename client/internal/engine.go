@@ -59,6 +59,7 @@ import (
 	"github.com/netbirdio/netbird/client/internal/relay"
 	"github.com/netbirdio/netbird/client/internal/rosenpass"
 	"github.com/netbirdio/netbird/client/internal/routemanager"
+	"github.com/netbirdio/netbird/client/internal/signalguard"
 	"github.com/netbirdio/netbird/client/internal/statemanager"
 	"github.com/netbirdio/netbird/client/internal/stdnet"
 	"github.com/netbirdio/netbird/client/internal/syncstore"
@@ -221,6 +222,8 @@ type Engine struct {
 	// signal is a Signal Service client
 	signal   signal.Client
 	signaler *peer.Signaler
+	// signalGuard drops Signal messages that break the remote peer's Signal message version.
+	signalGuard signalguard.Guard
 	// mgmClient is a Management Service client
 	mgmClient mgm.Client
 	// peerConns is a map that holds all the peers that are known to this peer
@@ -1906,6 +1909,7 @@ func (e *Engine) reconcilePeers(networkMap *mgmProto.NetworkMap) ([]*mgmProto.Re
 			remotePeers = append(remotePeers, p)
 		}
 	}
+	e.signalGuard.SetPeerVersions(remotePeers, pqkem.Mode(e.pqRunning.Load()).Enabled())
 
 	// VNC auth: always sync, including nil so cleared auth on the management
 	// side is applied locally, and so it isn't skipped on the RemotePeersIsEmpty
@@ -2280,6 +2284,10 @@ func (e *Engine) receiveSignalEvents() error {
 			// round-trips this through the server to confirm the receive stream
 			// is delivering. Liveness is already recorded before this handler.
 			if msg.GetBody().GetType() == sProto.Body_HEARTBEAT {
+				return nil
+			}
+
+			if !e.signalGuard.Accept(msg) {
 				return nil
 			}
 

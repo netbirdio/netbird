@@ -29,6 +29,7 @@ import (
 	"github.com/netbirdio/netbird/client/internal/peer"
 	"github.com/netbirdio/netbird/client/internal/peer/guard"
 	icemaker "github.com/netbirdio/netbird/client/internal/peer/ice"
+	"github.com/netbirdio/netbird/client/internal/pqkem"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/internal/routemanager"
 	"github.com/netbirdio/netbird/client/system"
@@ -40,6 +41,7 @@ import (
 	"github.com/netbirdio/netbird/shared/netiputil"
 	relayClient "github.com/netbirdio/netbird/shared/relay/client"
 	signal "github.com/netbirdio/netbird/shared/signal/client"
+	sProto "github.com/netbirdio/netbird/shared/signal/proto"
 	"github.com/netbirdio/netbird/util"
 )
 
@@ -675,6 +677,32 @@ func TestEngine_UpdateNetworkMap(t *testing.T) {
 			}
 		})
 	}
+
+	// The network map is where the Signal guard learns each peer's message version, and
+	// the version is enforced only when both sides run ML-KEM.
+	t.Run("signal message version reaches the guard", func(t *testing.T) {
+		upgraded := &mgmtProto.RemotePeerConfig{
+			WgPubKey:             peer2.GetWgPubKey(),
+			AllowedIps:           peer2.GetAllowedIps(),
+			SignalMessageVersion: int32(sProto.MessageVersion1),
+		}
+		legacy := &sProto.Message{Key: upgraded.GetWgPubKey(), Body: &sProto.Body{Type: sProto.Body_OFFER}}
+
+		require.NoError(t, engine.updateNetworkMap(&mgmtProto.NetworkMap{
+			Serial:      6,
+			RemotePeers: []*mgmtProto.RemotePeerConfig{upgraded},
+		}))
+		assert.True(t, engine.signalGuard.Accept(legacy), "without ML-KEM the version must not be enforced")
+
+		engine.pqRunning.Store(int32(pqkem.ModePermissive))
+		t.Cleanup(func() { engine.pqRunning.Store(int32(pqkem.ModeOff)) })
+		upgraded.PqMlkemMode = mgmtProto.PQMLKEMMode_PQMLKEMModePermissive
+		require.NoError(t, engine.updateNetworkMap(&mgmtProto.NetworkMap{
+			Serial:      7,
+			RemotePeers: []*mgmtProto.RemotePeerConfig{upgraded},
+		}))
+		assert.False(t, engine.signalGuard.Accept(legacy), "a legacy body from an ML-KEM peer at version 1 must be dropped")
+	})
 }
 
 func TestEngine_UpdateNetworkMapWithRoutes(t *testing.T) {
