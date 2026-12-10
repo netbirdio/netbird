@@ -1,0 +1,151 @@
+#!/usr/bin/env bats
+#
+# Tests for release_files/post_install.sh -- the deb/rpm post-install hook. An upgrade
+# must put the service back in the state the admin had before it: a disabled unit
+# stays disabled, a stopped one stays stopped, a masked one is left alone.
+#
+# The script is run from a copy whose absolute paths point into a temp directory, with
+# stub systemctl and netbird binaries that keep their state in files there.
+#
+# Run with:  bats release_files/tests/
+
+setup() {
+  tmp="$(mktemp -d)"
+  mkdir -p "$tmp/bin" "$tmp/lib/systemd/system" "$tmp/etc/sysconfig"
+
+  # Mirrors the unit life cycle of the real tools: uninstall removes the unit,
+  # install creates it enabled, only start/stop change the running state.
+  cat > "$tmp/bin/systemctl" <<'EOF'
+#!/bin/sh
+echo "systemctl $*" >> "$STATE/calls"
+case "$1" in
+  --version) echo "systemd 245" ;;
+  is-enabled) cat "$STATE/enabled" 2> /dev/null ;;
+  is-active) cat "$STATE/active" 2> /dev/null ;;
+  stop) echo inactive > "$STATE/active" ;;
+  disable) echo disabled > "$STATE/enabled" ;;
+esac
+exit 0
+EOF
+  cat > "$tmp/bin/netbird" <<'EOF'
+#!/bin/sh
+echo "netbird $*" >> "$STATE/calls"
+case "$2" in
+  uninstall) rm -f "$STATE/enabled" ;;
+  install)
+    [ -e "$STATE/install-fails" ] && exit 1
+    echo enabled > "$STATE/enabled"
+    ;;
+  start) echo active > "$STATE/active" ;;
+esac
+exit 0
+EOF
+  chmod +x "$tmp/bin/systemctl" "$tmp/bin/netbird"
+
+  sed -e "s|/usr/bin/netbird|$tmp/bin/netbird|g" \
+      -e "s|/lib/systemd/system|$tmp/lib/systemd/system|g" \
+      -e "s|/etc/sysconfig|$tmp/etc/sysconfig|g" \
+      "${BATS_TEST_DIRNAME}/../post_install.sh" > "$tmp/post_install.sh"
+
+  export STATE="$tmp"
+  export PATH="$tmp/bin:$PATH"
+}
+
+teardown() {
+  [ -n "${tmp:-}" ] && rm -rf "$tmp"
+}
+
+# before_upgrade <is-enabled output> <is-active output>; an empty value makes the
+# stub print nothing, like systemctl does when it cannot reach the service manager.
+before_upgrade() {
+  printf '%s' "$1" > "$tmp/enabled"
+  printf '%s' "$2" > "$tmp/active"
+}
+
+upgrade() {
+  run sh "$tmp/post_install.sh" 2
+}
+
+# not fails the test when the command succeeds. A bare "! cmd" is ignored by errexit.
+not() { if "$@"; then return 1; fi; }
+
+started() { grep -q '^netbird service start' "$tmp/calls"; }
+installed() { grep -q '^netbird service install' "$tmp/calls"; }
+
+@test "upgrade keeps a disabled stopped service disabled and stopped" {
+  before_upgrade disabled inactive
+  upgrade
+  [ "$status" -eq 0 ]
+  [ "$(cat "$tmp/enabled")" = "disabled" ]
+  [ "$(cat "$tmp/active")" = "inactive" ]
+  not started
+}
+
+@test "upgrade keeps a disabled running service disabled and running" {
+  before_upgrade disabled active
+  upgrade
+  [ "$status" -eq 0 ]
+  [ "$(cat "$tmp/enabled")" = "disabled" ]
+  started
+}
+
+@test "upgrade leaves an enabled stopped service stopped" {
+  before_upgrade enabled inactive
+  upgrade
+  [ "$status" -eq 0 ]
+  [ "$(cat "$tmp/enabled")" = "enabled" ]
+  not started
+}
+
+@test "upgrade restarts an enabled running service" {
+  before_upgrade enabled active
+  upgrade
+  [ "$status" -eq 0 ]
+  [ "$(cat "$tmp/enabled")" = "enabled" ]
+  started
+}
+
+@test "upgrade restarts a service that is still activating" {
+  before_upgrade enabled activating
+  upgrade
+  [ "$status" -eq 0 ]
+  started
+}
+
+@test "upgrade restarts a failed service" {
+  before_upgrade enabled failed
+  upgrade
+  [ "$status" -eq 0 ]
+  started
+}
+
+@test "upgrade does not read an unqueryable state as stopped" {
+  before_upgrade enabled ""
+  upgrade
+  [ "$status" -eq 0 ]
+  started
+}
+
+@test "upgrade leaves a masked service untouched" {
+  before_upgrade masked inactive
+  upgrade
+  [ "$status" -eq 0 ]
+  [ "$(cat "$tmp/enabled")" = "masked" ]
+  not installed
+  not started
+}
+
+@test "upgrade fails when the service cannot be reinstalled, even if it was stopped" {
+  before_upgrade enabled inactive
+  touch "$tmp/install-fails"
+  upgrade
+  [ "$status" -ne 0 ]
+  not started
+}
+
+@test "fresh install installs and starts the service" {
+  run sh "$tmp/post_install.sh" 1
+  [ "$status" -eq 0 ]
+  installed
+  started
+}

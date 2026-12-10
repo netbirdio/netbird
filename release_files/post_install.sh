@@ -45,11 +45,11 @@ upgrade() {
           was_enabled="False"
           ;;
       esac
-      # A service that is still starting or restarting after a crash counts as running.
-      case "$(systemctl is-active netbird 2> /dev/null || true)" in
-        "active" | "activating" | "reloading") ;;
-        *) was_active="False" ;;
-      esac
+      # Only an explicit inactive state skips the start: a unit that is starting, failed,
+      # or whose state could not be queried is started as before.
+      if [ "$(systemctl is-active netbird 2> /dev/null || true)" = "inactive" ]; then
+        was_active="False"
+      fi
 
       printf "\033[32m Stopping the service\033[0m\n"
       systemctl stop netbird 2> /dev/null || true
@@ -60,7 +60,9 @@ upgrade() {
     fi
     # will trow an error until everyone upgrade
     /usr/bin/netbird service uninstall 2> /dev/null || true
-    /usr/bin/netbird service install
+    if ! /usr/bin/netbird service install; then
+      return 1
+    fi
 
     if [ "${use_systemctl}" = "True" ] && [ "${was_enabled}" = "False" ]; then
       printf "\033[32m Service was disabled before the upgrade, keeping it disabled\033[0m\n"
@@ -68,7 +70,9 @@ upgrade() {
     fi
     if [ "${was_active}" = "True" ]; then
       /usr/bin/netbird service start
+      return $?
     fi
+    return 0
 }
 
 # Check if this is a clean install or an upgrade
