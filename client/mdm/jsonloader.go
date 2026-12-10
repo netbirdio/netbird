@@ -2,6 +2,7 @@ package mdm
 
 import (
 	"encoding/json"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -25,10 +26,30 @@ func (f *jsonPolicyFetcher) Fetch() map[string]any {
 	if raw == "" {
 		return nil
 	}
-	var out map[string]any
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
 		log.Warnf("MDM mobile fetcher: invalid JSON payload from native: %v", err)
 		return nil
+	}
+	return canonicalizeKeys(decoded)
+}
+
+// canonicalizeKeys resolves key names case-insensitively, as the desktop
+// loaders do, so a policy written with ADMX-style names ("ManagementURL")
+// applies on mobile too. When two spellings of one key are present, the
+// canonical spelling wins.
+func canonicalizeKeys(decoded map[string]any) map[string]any {
+	out := make(map[string]any, len(decoded))
+	for name, val := range decoded {
+		canonical, known := canonicalKey[strings.ToLower(name)]
+		if !known {
+			log.Warnf("MDM ignoring unknown managed configuration key: %s", name)
+			continue
+		}
+		if _, exists := out[canonical]; exists && name != canonical {
+			continue
+		}
+		out[canonical] = val
 	}
 	return out
 }
