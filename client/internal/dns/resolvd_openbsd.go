@@ -49,9 +49,12 @@ func (r *resolvdConfigurator) applyDNSConfig(config HostDNSConfig, stateManager 
 // another resolver first.
 func (r *resolvdConfigurator) proposeWithRetry(ip netip.Addr) {
 	var err error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; ; attempt++ {
 		if err = r.propose(ip); err == nil {
 			return
+		}
+		if attempt == 2 {
+			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

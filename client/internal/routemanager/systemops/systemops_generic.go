@@ -140,8 +140,10 @@ func (r *SysOps) addRouteToNonVPNIntf(prefix netip.Prefix, vpnIntf wgIface, init
 
 	vpnAddr := vpnIntf.Address().IP
 
-	// if next hop is the VPN address or the interface is the VPN interface, we should use the initial values
-	if exitNextHop.IP == vpnAddr || exitNextHop.Intf != nil && exitNextHop.Intf.Name == vpnIntf.Name() {
+	// if next hop is the VPN address or the interface is the VPN interface, we should use the initial values.
+	// A loopback next hop means the lookup hit a blackhole; pinning the endpoint
+	// at it would null-route traffic that has a real path via the initial hop.
+	if exitNextHop.IP == vpnAddr || exitNextHop.IP.IsLoopback() || exitNextHop.Intf != nil && exitNextHop.Intf.Name == vpnIntf.Name() {
 		log.Debugf("Route for prefix %s is pointing to the VPN interface, using initial next hop %v", prefix, initialNextHop)
 		exitNextHop = initialNextHop
 	}
