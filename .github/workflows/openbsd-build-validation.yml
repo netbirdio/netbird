@@ -36,3 +36,11 @@ jobs:
           GOOS: openbsd
           GOARCH: ${{ matrix.arch }}
           CGO_ENABLED: 0
+      # vet compiles the OpenBSD test files too, which the build alone never sees.
+      # client/cmd is left out: its test dependencies need the CGO sqlite driver.
+      - name: Vet client packages
+        run: go vet ./client/iface/... ./client/internal/... ./client/system/... ./client/vnc/...
+        env:
+          GOOS: openbsd
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: 0
