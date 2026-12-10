@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"runtime"
@@ -27,6 +28,7 @@ import (
 	"github.com/netbirdio/netbird/client/internal/rosenpass"
 	"github.com/netbirdio/netbird/client/internal/stdnet"
 	"github.com/netbirdio/netbird/client/netevents"
+	"github.com/netbirdio/netbird/monotime"
 	"github.com/netbirdio/netbird/route"
 	relayClient "github.com/netbirdio/netbird/shared/relay/client"
 )
@@ -75,6 +77,48 @@ type RosenpassConfig struct {
 	PermissiveMode bool
 }
 
+// PQHandshaker attaches post-quantum ML-KEM material to signalling offers/answers and
+// feeds received material back. It is implemented by the engine over the pqkem
+// manager and is nil when the PQ exchange is disabled. remoteKey is the peer's
+// WireGuard public key.
+type PQHandshaker interface {
+	// OfferPayload returns the KEM offer to embed in an outgoing offer (nil if this
+	// peer is not the KEM initiator) and the local PQ data-path port to announce.
+	OfferPayload(remoteKey string) (payload []byte, port uint16)
+	// ShouldSendBootstrapOffer reports whether, as the controller, we should reply to a
+	// received responder offer with our own KEM offer (true unless an exchange of ours is
+	// already in flight, so we kick the KEM once and ignore further offers meanwhile).
+	ShouldSendBootstrapOffer(remoteKey string) bool
+	// SignalOfferInFlight reports whether, as the controller, our KEM offer over
+	// signalling is still waiting for its answer, so a crossing responder offer is a glare.
+	SignalOfferInFlight(remoteKey string) bool
+	// AnswerPayload processes a received KEM offer (nil if absent) and the PQ port the
+	// peer announced with it, and returns the KEM answer to embed in the outgoing answer
+	// (nil if none) and the local PQ port.
+	AnswerPayload(remoteKey string, recvOffer []byte, remotePort uint16) (payload []byte, port uint16)
+	// OnAnswer feeds a received KEM answer (nil if absent) and the PQ port the peer
+	// announced with it.
+	OnAnswer(remoteKey string, recvAnswer []byte, remotePort uint16)
+	// PSK returns the peer's latest derived post-quantum PSK to program at WG
+	// peer-config time (the pull path). ok is false until one has been derived.
+	PSK(remoteKey string) (wgtypes.Key, bool)
+	// ReapplyPSK runs after the conn configured WireGuard with programmed, a PSK it read
+	// beforehand. A rotation committed in between was overwritten by that stale value, so
+	// the latest PSK is programmed again when it differs.
+	ReapplyPSK(remoteKey string, programmed *wgtypes.Key)
+	// SetRemoteAddr registers the peer's data-path endpoint learned from signalling:
+	// its WG overlay IP with the announced pq UDP port (port 0 means the peer omitted
+	// it and is on the default port).
+	SetRemoteAddr(remoteKey string, addr netip.AddrPort)
+	// OnDataPathRekeyed signals a fresh WireGuard handshake for the peer; it clocks the
+	// next chained PSK rotation pushed over the data path. sinceActivity is how long
+	// ago the peer last exchanged real user data, so the rotation can be skipped for
+	// idle tunnels.
+	OnDataPathRekeyed(remoteKey string, sinceActivity time.Duration, handshake time.Time)
+	// OnDataPathDown signals the peer's tunnel went down.
+	OnDataPathDown(remoteKey string)
+}
+
 // ConnConfig is a peer Connection configuration
 type ConnConfig struct {
 	// Key is a public key of a remote peer
@@ -92,12 +136,25 @@ type ConnConfig struct {
 
 	RosenpassConfig RosenpassConfig
 
+	// PQ carries post-quantum ML-KEM material on offers/answers; nil when disabled.
+	PQ PQHandshaker
+	// PQStrict fails closed: block peer traffic until the ML-KEM PSK is established,
+	// instead of letting the tunnel come up classically and upgrading to PQ later.
+	PQStrict bool
+	// PQRemoteRunsMLKEM is set when Management reports that the remote peer runs ML-KEM.
+	// A Signal message cannot then prove the peer stopped running it, and no classical
+	// key is installed until the PQ PSK exists.
+	PQRemoteRunsMLKEM bool
+
 	// ICEConfig ICE protocol configuration
 	ICEConfig icemaker.Config
 
 	// NetMgr gates the reconnection guard on OS-reported network
 	// availability; nil disables gating.
 	NetMgr *netevents.Manager
+
+	// ForceRelay skips the direct connection attempt and always uses a relay.
+	ForceRelay bool
 }
 
 type Conn struct {
@@ -165,6 +222,10 @@ type Conn struct {
 	// transport is up.
 	pendingFirstPacket []byte
 
+	// pqStrictSentinelKey is a per-conn random sentinel PSK used in PQ strict mode to
+	// fail closed: it is programmed until the real ML-KEM PSK is derived, so no session
+	// can form on a non-PQ key. Per-conn random so two strict peers never match by chance.
+	pqStrictSentinelKey *wgtypes.Key
 	// iceActiveGen counts the times ICE became the active path, so an underlay
 	// mark can tell the lost P2P path from one negotiated after the change.
 	// Both fields are guarded by mu.
@@ -236,6 +297,16 @@ func NewConn(config ConnConfig, services ServiceDependencies) (*Conn, error) {
 		metricsRecorder:    services.MetricsRecorder,
 	}
 
+	if config.PQ != nil && config.PQStrict {
+		// The sentinel is what makes strict mode fail closed; if we cannot generate it we
+		// must not fall back to a usable key, so fail creating the conn instead.
+		k, err := wgtypes.GenerateKey()
+		if err != nil {
+			return nil, fmt.Errorf("generate pqkem strict-mode sentinel key: %w", err)
+		}
+		conn.pqStrictSentinelKey = &k
+	}
+
 	return conn, nil
 }
 
@@ -267,8 +338,7 @@ func (conn *Conn) open(engineCtx context.Context, firstPacket []byte) error {
 
 	conn.workerRelay = NewWorkerRelay(conn.ctx, conn.Log, isController(conn.config), conn.config, conn, conn.relayManager)
 
-	forceRelay := IsForceRelayed()
-	if !forceRelay {
+	if !conn.config.ForceRelay {
 		relayIsSupportedLocally := conn.workerRelay.RelayIsSupportedLocally()
 		workerICE, err := NewWorkerICE(conn.ctx, conn.Log, conn.config, conn, conn.signaler, conn.iFaceDiscover, conn.statusRecorder, relayIsSupportedLocally)
 		if err != nil {
@@ -280,7 +350,7 @@ func (conn *Conn) open(engineCtx context.Context, firstPacket []byte) error {
 	conn.handshaker = NewHandshaker(conn.Log, conn.config, conn.signaler, conn.workerICE, conn.workerRelay, conn.metricsStages)
 
 	conn.handshaker.AddRelayListener(conn.workerRelay.OnNewOffer)
-	if !forceRelay {
+	if !conn.config.ForceRelay {
 		conn.handshaker.AddICEListener(conn.workerICE.OnNewOffer)
 	}
 
@@ -435,6 +505,9 @@ func (conn *Conn) ConnID() id.ConnID {
 
 // configureConnection starts proxying traffic from/to local Wireguard and sets connection status to StatusConnected
 func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConnInfo ICEConnInfo) {
+	// Read the PQ PSK before conn.mu to keep the lock order conn.mu -> manager.
+	pqPSK, _ := conn.pqPSK()
+
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 
@@ -495,12 +568,13 @@ func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConn
 	updateTime := time.Now()
 	conn.enableWgWatcherIfNeeded(updateTime)
 
-	presharedKey := conn.presharedKey(iceConnInfo.RosenpassPubKey)
+	presharedKey := conn.presharedKey(iceConnInfo.RosenpassPubKey, pqPSK)
 	if err = conn.endpointUpdater.ConfigureWGEndpoint(ep, presharedKey); err != nil {
 		conn.handleConfigurationFailure(err, wgProxy)
 		return
 	}
 	wgConfigWorkaround()
+	conn.reapplyPQPSK(presharedKey)
 
 	if conn.wgProxyRelay != nil {
 		conn.Log.Debugf("redirect packets from relayed conn to WireGuard")
@@ -517,6 +591,9 @@ func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConn
 }
 
 func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
+	// Read the PQ PSK before conn.mu to keep the lock order conn.mu -> manager.
+	pqPSK, _ := conn.pqPSK()
+
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 
@@ -544,18 +621,19 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 		conn.wgProxyRelay.Work()
 
 		conn.enableWgWatcherIfNeeded(time.Now())
-		presharedKey := conn.presharedKey(conn.rosenpassRemoteKey)
+		presharedKey := conn.presharedKey(conn.rosenpassRemoteKey, pqPSK)
 		if err := conn.endpointUpdater.SwitchWGEndpoint(conn.wgProxyRelay.EndpointAddr(), presharedKey); err != nil {
 			conn.Log.Errorf("failed to switch to relay conn: %v", err)
 		} else {
 			conn.relayEndpointSetAt = time.Now()
+			conn.reapplyPQPSK(presharedKey)
 		}
 
 		conn.currentConnPriority = conntype.Relay
 	} else {
 		conn.Log.Infof("ICE disconnected, do not switch to Relay. Reset priority to: %s", conntype.None.String())
 		conn.currentConnPriority = conntype.None
-		if err := conn.config.WgConfig.WgInterface.RemoveEndpointAddress(conn.config.WgConfig.RemoteKey); err != nil {
+		if err := conn.endpointUpdater.RemoveEndpointAddress(conn.resetPresharedKey()); err != nil {
 			conn.Log.Errorf("failed to remove wg endpoint: %v", err)
 		}
 	}
@@ -584,6 +662,9 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 }
 
 func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
+	// Read the PQ PSK before conn.mu to keep the lock order conn.mu -> manager.
+	pqPSK, _ := conn.pqPSK()
+
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 
@@ -628,7 +709,8 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 	}
 	updateTime := time.Now()
 	conn.enableWgWatcherIfNeeded(updateTime)
-	if err := conn.endpointUpdater.ConfigureWGEndpoint(wgProxy.EndpointAddr(), conn.presharedKey(rci.rosenpassPubKey)); err != nil {
+	presharedKey := conn.presharedKey(rci.rosenpassPubKey, pqPSK)
+	if err := conn.endpointUpdater.ConfigureWGEndpoint(wgProxy.EndpointAddr(), presharedKey); err != nil {
 		if err := wgProxy.CloseConn(); err != nil {
 			conn.Log.Warnf("Failed to close relay connection: %v", err)
 		}
@@ -640,6 +722,7 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 	}
 
 	wgConfigWorkaround()
+	conn.reapplyPQPSK(presharedKey)
 
 	conn.injectPendingFirstPacket(wgProxy, nil)
 
@@ -650,7 +733,7 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 	conn.setRelayedProxy(wgProxy, rci.relayedConn)
 	conn.updateRelayStatus(rci.relayedConn.RemoteAddr().String(), rci.rosenpassPubKey, updateTime)
 	if reregisteredEarly {
-		conn.restartRelayHandshakeLocked(reregisteredEarlyAt)
+		conn.restartRelayHandshakeLocked(reregisteredEarlyAt, pqPSK)
 	}
 	conn.Log.Infof("start to communicate with peer via relay")
 	conn.doOnConnected(rci.rosenpassPubKey, rci.rosenpassAddr, updateTime)
@@ -684,6 +767,9 @@ func (conn *Conn) onRelayDisconnected(relayedConn *relayClient.Conn) {
 // rekey timeout.
 func (conn *Conn) onRelayPeerReregistered(relayedConn *relayClient.Conn) {
 	notifiedAt := time.Now()
+	// Read the PQ PSK before conn.mu to keep the lock order conn.mu -> manager.
+	pqPSK, _ := conn.pqPSK()
+
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 
@@ -702,7 +788,7 @@ func (conn *Conn) onRelayPeerReregistered(relayedConn *relayClient.Conn) {
 		conn.Log.Debugf("ignoring a relay re-registration of a torn down connection")
 		return
 	}
-	conn.restartRelayHandshakeLocked(notifiedAt)
+	conn.restartRelayHandshakeLocked(notifiedAt, pqPSK)
 }
 
 // takeEarlyRelayReregistrationLocked reports whether the remote registered on the relay
@@ -722,8 +808,8 @@ func (conn *Conn) takeEarlyRelayReregistrationLocked(relayedConn *relayClient.Co
 // after the remote's re-registration was reported at notifiedAt. A handshake from before
 // belongs to the remote's previous registration, so it does not count even when it is
 // newer than the endpoint. A healthy session is only re-keyed by the reset.
-// Caller must hold conn.mu.
-func (conn *Conn) restartRelayHandshakeLocked(notifiedAt time.Time) {
+// pqPSK is the post-quantum PSK read before taking conn.mu. Caller must hold conn.mu.
+func (conn *Conn) restartRelayHandshakeLocked(notifiedAt time.Time, pqPSK *wgtypes.Key) {
 	if conn.wgProxyRelay == nil || conn.currentConnPriority != conntype.Relay || !isController(conn.config) {
 		conn.Log.Debugf("remote peer registered on the relay again, not restarting the handshake: relayed endpoint in use=%t, controller=%t",
 			conn.wgProxyRelay != nil && conn.currentConnPriority == conntype.Relay, isController(conn.config))
@@ -743,15 +829,16 @@ func (conn *Conn) restartRelayHandshakeLocked(notifiedAt time.Time) {
 	conn.Log.Infof("remote peer registered on the relay again and no handshake completed since, restarting the handshake")
 	// The handshake timeout of the watcher keeps running, so a remote that keeps
 	// registering again without ever completing a handshake is still torn down.
-	if err := conn.endpointUpdater.RemoveEndpointAddress(); err != nil {
+	presharedKey := conn.presharedKey(conn.rosenpassRemoteKey, pqPSK)
+	if err := conn.endpointUpdater.RemoveEndpointAddress(presharedKey); err != nil {
 		conn.Log.Warnf("failed to remove endpoint address before restarting the handshake: %v", err)
 	}
-	presharedKey := conn.presharedKey(conn.rosenpassRemoteKey)
 	if err := conn.endpointUpdater.SwitchWGEndpoint(conn.wgProxyRelay.EndpointAddr(), presharedKey); err != nil {
 		conn.Log.Errorf("failed to restore the relayed endpoint: %v", err)
 		return
 	}
 	conn.relayEndpointSetAt = time.Now()
+	conn.reapplyPQPSK(presharedKey)
 }
 
 // handleRelayDisconnectedLocked handles relay disconnection. Caller must hold conn.mu.
@@ -765,7 +852,7 @@ func (conn *Conn) handleRelayDisconnectedLocked() {
 	if conn.currentConnPriority == conntype.Relay {
 		conn.Log.Debugf("clean up WireGuard config")
 		conn.currentConnPriority = conntype.None
-		if err := conn.config.WgConfig.WgInterface.RemoveEndpointAddress(conn.config.WgConfig.RemoteKey); err != nil {
+		if err := conn.endpointUpdater.RemoveEndpointAddress(conn.resetPresharedKey()); err != nil {
 			conn.Log.Errorf("failed to remove wg endpoint: %v", err)
 		}
 	}
@@ -803,6 +890,30 @@ func (conn *Conn) onGuardEvent() {
 	conn.dumpState.SendOffer()
 	if err := conn.handshaker.SendOffer(); err != nil {
 		conn.Log.Errorf("failed to send offer: %v", err)
+	}
+}
+
+// RecoverPQKeyOverSignal re-runs the post-quantum bootstrap over Signal after the ML-KEM
+// exchange failed (the initial exchange, or repeated rotation failures): a fresh
+// signalling offer starts a new exchange that overwrites the stalled PSK on both sides.
+// It is not part of normal key rotation, which runs over the data path. No-op if the
+// connection is not open yet, or if the peer is not connected: then the reconnect guard
+// already retries it with backoff, and each of its offers starts a fresh exchange.
+func (conn *Conn) RecoverPQKeyOverSignal() {
+	conn.mu.Lock()
+	h := conn.handshaker
+	connected := conn.evalStatus() == StatusConnected
+	conn.mu.Unlock()
+	if h == nil {
+		return
+	}
+	if !connected {
+		conn.Log.Debugf("pqkem: peer not connected, leaving the KEM re-bootstrap to the reconnect guard")
+		return
+	}
+	conn.Log.Warnf("pqkem: post-quantum key exchange failed with a connected peer, re-bootstrapping over signal")
+	if err := h.SendOffer(); err != nil {
+		conn.Log.Debugf("pqkem: PQ key recovery over signal failed: %v", err)
 	}
 }
 
@@ -900,10 +1011,10 @@ func (m underlayMark) verdict(iceActiveGen uint64, priority conntype.ConnPriorit
 
 func (conn *Conn) onWGDisconnected(watcherCtx context.Context) {
 	conn.mu.Lock()
-	defer conn.mu.Unlock()
 
 	// watcherCtx guards against a stale watcher tearing down a connection that already superseded it.
 	if conn.ctx.Err() != nil || watcherCtx.Err() != nil {
+		conn.mu.Unlock()
 		return
 	}
 
@@ -922,6 +1033,15 @@ func (conn *Conn) onWGDisconnected(watcherCtx context.Context) {
 
 	conn.dropWgWatcher()
 	conn.escalateWGTimeoutLocked()
+	pq := conn.config.PQ
+	key := conn.config.Key
+	conn.mu.Unlock()
+
+	// Signal the PQ manager outside conn.mu: it may re-enter Conn (PQ key recovery) under
+	// conn.mu, so calling it while holding the lock would invert the lock order.
+	if pq != nil {
+		pq.OnDataPathDown(key)
+	}
 }
 
 // escalateWGTimeoutLocked resets the peer's rosenpass state after repeated
@@ -952,7 +1072,7 @@ func (conn *Conn) updateRelayStatus(relayServerAddr string, rosenpassPubKey []by
 		ConnStatus:         conn.evalStatus(),
 		Relayed:            conn.isRelayed(),
 		RelayServerAddress: relayServerAddr,
-		RosenpassEnabled:   isRosenpassEnabled(rosenpassPubKey),
+		RosenpassEnabled:   conn.quantumResistant(rosenpassPubKey),
 	}
 
 	err := conn.statusRecorder.UpdatePeerRelayedState(peerState)
@@ -971,7 +1091,7 @@ func (conn *Conn) updateIceState(iceConnInfo ICEConnInfo, updateTime time.Time) 
 		RemoteIceCandidateType:     iceConnInfo.RemoteIceCandidateType,
 		LocalIceCandidateEndpoint:  iceConnInfo.LocalIceCandidateEndpoint,
 		RemoteIceCandidateEndpoint: iceConnInfo.RemoteIceCandidateEndpoint,
-		RosenpassEnabled:           isRosenpassEnabled(iceConnInfo.RosenpassPubKey),
+		RosenpassEnabled:           conn.quantumResistant(iceConnInfo.RosenpassPubKey),
 	}
 
 	err := conn.statusRecorder.UpdatePeerICEState(peerState)
@@ -1053,7 +1173,7 @@ func (conn *Conn) isConnectedOnAllWay() (status guard.ConnStatus) {
 	}
 
 	return evalConnStatus(connStatusInputs{
-		forceRelay:              IsForceRelayed(),
+		forceRelay:              conn.config.ForceRelay,
 		peerUsesRelay:           conn.workerRelay.IsRelayConnectionSupportedWithPeer(),
 		relayConnected:          conn.statusRelay.Get() == worker.StatusConnected,
 		relayTransportConnected: conn.workerRelay.IsTransportConnected(),
@@ -1128,7 +1248,7 @@ func (conn *Conn) resetEndpoint() {
 	if conn.wgWatcher != nil {
 		conn.wgWatcher.Reset()
 	}
-	if err := conn.endpointUpdater.RemoveEndpointAddress(); err != nil {
+	if err := conn.endpointUpdater.RemoveEndpointAddress(conn.resetPresharedKey()); err != nil {
 		conn.Log.Warnf("failed to remove endpoint address before update: %v", err)
 	}
 }
@@ -1180,10 +1300,39 @@ func (conn *Conn) onWGHandshakeSuccess(when time.Time) {
 // onWGCheckSuccess is called for every watcher check that observed a fresh
 // handshake, including handshakes of connections that were already up when
 // the watcher started.
-func (conn *Conn) onWGCheckSuccess() {
+func (conn *Conn) onWGCheckSuccess(handshake time.Time) {
 	conn.mu.Lock()
 	conn.wgTimeouts = 0
 	conn.mu.Unlock()
+
+	// A fresh WireGuard handshake clocks the post-quantum PSK rotation. Pass how long
+	// ago the peer last exchanged real user data (keepalives excluded) so the pqkem
+	// manager can skip rotation on idle tunnels — rotating then would push data-path
+	// traffic that keeps the lazy connection artificially active.
+	if conn.config.PQ != nil {
+		conn.config.PQ.OnDataPathRekeyed(conn.config.Key, conn.dataActivityAge(), handshake)
+	}
+}
+
+// dataActivityAge returns how long ago the peer last exchanged real user data
+// (WireGuard keepalives excluded), per the same LastActivities signal the
+// lazy-connection inactivity monitor uses. It reports a very large duration when no
+// activity has ever been recorded, so the peer is treated as idle.
+//
+// In kernel mode there is no per-peer data-activity signal (LastActivities is
+// userspace-only), so we cannot tell active from idle. We report zero — always
+// "active" — so PSK rotation is not disabled in kernel mode. Lazy back-to-idle is
+// already limited there; the eBPF WG-activity detection (future) will supply a real
+// signal that excludes handshake/pqkem traffic.
+func (conn *Conn) dataActivityAge() time.Duration {
+	if !conn.config.WgConfig.WgInterface.IsUserspaceBind() {
+		return 0
+	}
+	last, ok := conn.config.WgConfig.WgInterface.LastActivities()[conn.config.WgConfig.RemoteKey]
+	if !ok {
+		return time.Duration(math.MaxInt64)
+	}
+	return monotime.Since(last)
 }
 
 // recordConnectionMetrics records connection stage timestamps as metrics
@@ -1221,7 +1370,97 @@ func (conn *Conn) AgentVersionString() string {
 	return conn.config.AgentVersion
 }
 
-func (conn *Conn) presharedKey(remoteRosenpassKey []byte) *wgtypes.Key {
+// PQRemoteRunsMLKEM reports whether the conn was created knowing the remote runs ML-KEM.
+func (conn *Conn) PQRemoteRunsMLKEM() bool {
+	return conn.config.PQRemoteRunsMLKEM
+}
+
+// pqPSK returns the post-quantum PSK derived for this peer, if the ML-KEM exchange has
+// produced one. It reads the manager WITHOUT conn.mu, so callers fetch it before taking
+// conn.mu: the lock order is always conn.mu -> manager, never the reverse (the manager's
+// PQ key recovery callback re-enters Conn under conn.mu).
+func (conn *Conn) pqPSK() (*wgtypes.Key, bool) {
+	if conn.config.PQ == nil {
+		return nil, false
+	}
+	psk, ok := conn.config.PQ.PSK(conn.config.Key)
+	if !ok {
+		return nil, false
+	}
+	return &psk, true
+}
+
+// reapplyPQPSK restores the latest PQ PSK after a WireGuard configure that used
+// programmed. It runs under conn.mu; the lock order conn.mu -> PSK apply -> manager holds,
+// since neither of the other two calls back into Conn while locked.
+func (conn *Conn) reapplyPQPSK(programmed *wgtypes.Key) {
+	if conn.config.PQ == nil {
+		return
+	}
+	conn.config.PQ.ReapplyPSK(conn.config.Key, programmed)
+}
+
+// resetPresharedKey is the preshared key a peer gets when clearing its endpoint makes the
+// backend recreate it. In ML-KEM strict mode that is the strict sentinel, so the
+// recreated peer accepts no classical handshake before the connection is configured
+// again. Otherwise it is nil, which keeps the peer's current key. It runs under conn.mu,
+// so it does not look up the PQ PSK in the manager.
+func (conn *Conn) resetPresharedKey() *wgtypes.Key {
+	if conn.config.PQ == nil || !conn.config.PQStrict {
+		return nil
+	}
+	return conn.pqStrictSentinelKey
+}
+
+// IdlePresharedKey is the preshared key an idle (lazy) WireGuard peer is installed with.
+// An idle peer is always freshly created and accepts a handshake the remote initiates
+// directly, so it must carry the key an active connection would use: the PQ PSK once
+// derived, the strict sentinel until then in ML-KEM strict mode, and otherwise the
+// configured preshared key. With ML-KEM and no key at all it programs the zero key
+// explicitly, as presharedKey does, so a dropped PQ PSK cannot carry over.
+func (conn *Conn) IdlePresharedKey() *wgtypes.Key {
+	if conn.config.PQ == nil {
+		return conn.config.WgConfig.PreSharedKey
+	}
+	if psk, ok := conn.pqPSK(); ok {
+		return psk
+	}
+	if conn.config.PQStrict {
+		return conn.pqStrictSentinelKey
+	}
+	if conn.config.WgConfig.PreSharedKey != nil {
+		return conn.config.WgConfig.PreSharedKey
+	}
+	return &wgtypes.Key{}
+}
+
+// presharedKey resolves the WireGuard preshared key for the peer. pqPSK is the
+// post-quantum PSK looked up out of band via pqPSK (nil when none is derived yet), passed
+// in so the manager lock is never taken under conn.mu.
+func (conn *Conn) presharedKey(remoteRosenpassKey []byte, pqPSK *wgtypes.Key) *wgtypes.Key {
+	// Post-quantum: once the ML-KEM exchange has derived a PSK for this peer, program
+	// it here so the peer's next WireGuard handshake adopts it. Applied at peer-config
+	// time (bootstrap / reconnect); steady-state rotation is pushed separately.
+	if conn.config.PQ != nil {
+		if pqPSK != nil {
+			return pqPSK
+		}
+		if conn.config.PQStrict && conn.pqStrictSentinelKey != nil {
+			// Fail closed: program a non-matching sentinel so no session forms on a
+			// non-PQ key until the ML-KEM exchange derives the real PSK (pushed via
+			// SetPresharedKey once it converges). "pending" — turns into a "stuck"
+			// warning from the manager if the exchange keeps failing (see raiseFailure).
+			conn.Log.Debugf("pqkem: strict mode — no PQ PSK yet, blocking peer traffic until the ML-KEM exchange converges")
+			return conn.pqStrictSentinelKey
+		}
+		// A nil key keeps the one WireGuard has, which after a downgrade is the dropped PQ
+		// PSK. Program the classical key explicitly; zero is WireGuard's "no PSK".
+		if conn.config.WgConfig.PreSharedKey != nil {
+			return conn.config.WgConfig.PreSharedKey
+		}
+		return &wgtypes.Key{}
+	}
+
 	if conn.config.RosenpassConfig.PubKey == nil {
 		return conn.config.WgConfig.PreSharedKey
 	}
@@ -1259,6 +1498,18 @@ func isController(config ConnConfig) bool {
 
 func isRosenpassEnabled(remoteRosenpassPubKey []byte) bool {
 	return remoteRosenpassPubKey != nil
+}
+
+// quantumResistant reports whether Rosenpass protects the peer's tunnel, for the status
+// "Quantum resistance" field. The ML-KEM side is not decided here: the status records it
+// once a WireGuard handshake completes under the ML-KEM PSK (see pqHandshaker).
+func (conn *Conn) quantumResistant(remoteRosenpassPubKey []byte) bool {
+	// Rosenpass protects the tunnel only when both sides run it: the local peer has a
+	// Rosenpass key AND the remote advertised one. Checking only the remote key would
+	// report a plain (or blocked) tunnel as quantum-resistant when the local side does
+	// not run Rosenpass — e.g. against a peer that merely advertises it in a mixed
+	// deployment. A homogeneous Rosenpass deployment (both sides on) is unaffected.
+	return conn.config.RosenpassConfig.PubKey != nil && isRosenpassEnabled(remoteRosenpassPubKey)
 }
 
 func evalConnStatus(in connStatusInputs) guard.ConnStatus {

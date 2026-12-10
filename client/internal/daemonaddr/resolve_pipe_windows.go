@@ -3,11 +3,11 @@
 package daemonaddr
 
 import (
+	"context"
 	"net"
 	"strings"
 	"time"
 
-	"github.com/Microsoft/go-winio"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -53,9 +53,14 @@ func ResolveDaemonAddr(addr string) string {
 	return addr
 }
 
+// pipeAvailable reports whether a daemon is serving the pipe at path. It dials
+// through dialPipe, which requests the same access a real client does. A plain
+// winio.DialPipe would ask for the create-instance right the pipe no longer
+// grants ordinary callers, and be denied even while the daemon serves.
 func pipeAvailable(path string) bool {
-	timeout := probeTimeout
-	conn, err := winio.DialPipe(path, &timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	conn, err := dialPipe(ctx, path)
 	if err != nil {
 		return false
 	}

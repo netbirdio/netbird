@@ -109,6 +109,18 @@ type LocalPeer struct {
 	Networks []string `json:"networks"`
 }
 
+// VNCSession describes one VNC connection currently attached to this machine.
+// Surfaced so the UI can warn before an action ends a session that may be the
+// one the person is using: input injected by the VNC agent is indistinguishable
+// from local input, so the UI cannot tell whether it is being driven remotely.
+type VNCSession struct {
+	RemoteAddress string `json:"remoteAddress"`
+	Mode          string `json:"mode"`
+	// Initiator is the display name of the dashboard user who started the
+	// session, when known.
+	Initiator string `json:"initiator"`
+}
+
 // Status is the snapshot the frontend renders on the dashboard.
 type Status struct {
 	Status        string        `json:"status"`
@@ -125,6 +137,33 @@ type Status struct {
 	// SessionExpiresAt is the absolute UTC instant the SSO session expires; nil
 	// when the peer is not SSO-tracked or login expiration is disabled.
 	SessionExpiresAt *time.Time `json:"sessionExpiresAt,omitempty"`
+	// VNCSessions lists the VNC connections currently attached to this machine.
+	VNCSessions          []VNCSession   `json:"vncSessions,omitempty"`
+	ClientRoutesDisabled *bool          `json:"clientRoutesDisabled,omitempty"`
+	RunningConfig        *RunningConfig `json:"runningConfig,omitempty"`
+}
+
+type RunningConfig struct {
+	InterfaceName                 string `json:"interfaceName"`
+	WireguardPort                 int64  `json:"wireguardPort"`
+	MTU                           int64  `json:"mtu"`
+	NetworkMonitor                bool   `json:"networkMonitor"`
+	DisableDNS                    bool   `json:"disableDns"`
+	DisableClientRoutes           bool   `json:"disableClientRoutes"`
+	DisableServerRoutes           bool   `json:"disableServerRoutes"`
+	DisableIPv6                   bool   `json:"disableIpv6"`
+	BlockInbound                  bool   `json:"blockInbound"`
+	BlockLANAccess                bool   `json:"blockLanAccess"`
+	RosenpassEnabled              bool   `json:"rosenpassEnabled"`
+	RosenpassPermissive           bool   `json:"rosenpassPermissive"`
+	ServerSSHAllowed              bool   `json:"serverSshAllowed"`
+	EnableSSHRoot                 bool   `json:"enableSshRoot"`
+	EnableSSHSFTP                 bool   `json:"enableSshSftp"`
+	EnableSSHLocalPortForwarding  bool   `json:"enableSshLocalPortForwarding"`
+	EnableSSHRemotePortForwarding bool   `json:"enableSshRemotePortForwarding"`
+	DisableSSHAuth                bool   `json:"disableSshAuth"`
+	ServerVNCAllowed              bool   `json:"serverVncAllowed"`
+	DisableVNCApproval            bool   `json:"disableVncApproval"`
 }
 
 // DaemonFeed fans the daemon's two long-running gRPC streams (SubscribeStatus,
@@ -529,6 +568,14 @@ func statusFromProto(resp *proto.StatusResponse) Status {
 		},
 	}
 
+	for _, v := range full.GetVncServerState().GetSessions() {
+		st.VNCSessions = append(st.VNCSessions, VNCSession{
+			RemoteAddress: v.GetRemoteAddress(),
+			Mode:          v.GetMode(),
+			Initiator:     v.GetInitiator(),
+		})
+	}
+
 	for _, p := range full.GetPeers() {
 		st.Peers = append(st.Peers, PeerStatus{
 			IP:                         p.GetIP(),
@@ -558,7 +605,40 @@ func statusFromProto(resp *proto.StatusResponse) Status {
 		t := ts.AsTime().UTC()
 		st.SessionExpiresAt = &t
 	}
+	if resp.ClientRoutesDisabled != nil {
+		disabled := resp.GetClientRoutesDisabled()
+		st.ClientRoutesDisabled = &disabled
+	}
+	st.RunningConfig = runningConfigFromProto(resp.GetRunningConfig())
 	return st
+}
+
+func runningConfigFromProto(rc *proto.RunningConfig) *RunningConfig {
+	if rc == nil {
+		return nil
+	}
+	return &RunningConfig{
+		InterfaceName:                 rc.GetInterfaceName(),
+		WireguardPort:                 rc.GetWireguardPort(),
+		MTU:                           rc.GetMtu(),
+		NetworkMonitor:                rc.GetNetworkMonitor(),
+		DisableDNS:                    rc.GetDisableDns(),
+		DisableClientRoutes:           rc.GetDisableClientRoutes(),
+		DisableServerRoutes:           rc.GetDisableServerRoutes(),
+		DisableIPv6:                   rc.GetDisableIpv6(),
+		BlockInbound:                  rc.GetBlockInbound(),
+		BlockLANAccess:                rc.GetBlockLanAccess(),
+		RosenpassEnabled:              rc.GetRosenpassEnabled(),
+		RosenpassPermissive:           rc.GetRosenpassPermissive(),
+		ServerSSHAllowed:              rc.GetServerSSHAllowed(),
+		EnableSSHRoot:                 rc.GetEnableSSHRoot(),
+		EnableSSHSFTP:                 rc.GetEnableSSHSFTP(),
+		EnableSSHLocalPortForwarding:  rc.GetEnableSSHLocalPortForwarding(),
+		EnableSSHRemotePortForwarding: rc.GetEnableSSHRemotePortForwarding(),
+		DisableSSHAuth:                rc.GetDisableSSHAuth(),
+		ServerVNCAllowed:              rc.GetServerVNCAllowed(),
+		DisableVNCApproval:            rc.GetDisableVNCApproval(),
+	}
 }
 
 func systemEventFromProto(e *proto.SystemEvent) SystemEvent {

@@ -79,9 +79,11 @@ func TestOpenConn_ClosesStaleConnOnOtherRelay(t *testing.T) {
 	assert.True(t, isClosed(viaR1), "the connection to the peer on the previous relay must be closed")
 	assert.False(t, isClosed(viaR2), "the new connection must stay open")
 	assert.False(t, isClosed(carolConn), "an unrelated peer's connection on the same relay must be untouched")
-	alice.relayClient.mu.Lock()
-	_, tracked := alice.relayClient.conns[messages.HashID("bob")]
-	alice.relayClient.mu.Unlock()
+	session := alice.relayClient.CurrentSession()
+	require.NotNil(t, session, "the home client must have a session")
+	session.mu.Lock()
+	_, tracked := session.conns[messages.HashID("bob")]
+	session.mu.Unlock()
 	assert.False(t, tracked, "the home client must no longer track the peer")
 }
 
@@ -158,4 +160,37 @@ func TestOpenConn_SameRelayKeepsExistingConn(t *testing.T) {
 	require.True(t, errors.Is(err, ErrConnAlreadyExists), "got %v", err)
 
 	assert.False(t, isClosed(first), "the existing connection must stay open")
+}
+
+// Two opens for the same peer on different relays can overlap. Each connection
+// is stale from the other open's point of view, and cleaning up in both would
+// close both. Only the newest open may clean up, so one connection survives.
+func TestOpenConn_OverlappingOpensKeepNewestConn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	r1 := startStaleTestRelay(t, "localhost:52341")
+	r2 := startStaleTestRelay(t, "localhost:52342")
+
+	alice := serveStaleTestManager(t, ctx, "alice", r1)
+	serveStaleTestManager(t, ctx, "bob", r1)
+	bobOnR2 := serveStaleTestManager(t, ctx, "bob", r2)
+	bobR2Addr, _, err := bobOnR2.RelayInstanceAddress()
+	require.NoError(t, err)
+
+	// Both dials finish before either open reaches its cleanup.
+	viaR1, err := alice.relayClient.OpenConn(ctx, "bob")
+	require.NoError(t, err)
+	viaR2, err := alice.openConnVia(ctx, bobR2Addr, "bob", netip.Addr{})
+	require.NoError(t, err)
+	alice.markOpened("bob", viaR1)
+	alice.markOpened("bob", viaR2)
+
+	alice.closeStaleConns("bob", viaR1)
+	assert.False(t, isClosed(viaR1), "an open that is no longer the newest must not clean up")
+	assert.False(t, isClosed(viaR2), "an older open must not close the newer connection")
+
+	alice.closeStaleConns("bob", viaR2)
+	assert.True(t, isClosed(viaR1), "the newest open closes the older connection")
+	assert.False(t, isClosed(viaR2), "the newest connection must stay open")
 }
