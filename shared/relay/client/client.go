@@ -157,6 +157,12 @@ type sizedConn interface {
 	MaxMessageSize() int
 }
 
+// gracefulCloser is implemented by relay connections that can let the server
+// read the messages already written before they close.
+type gracefulCloser interface {
+	CloseGracefully(ctx context.Context) error
+}
+
 // NetEvents is the OS network event view the relay consumes: availability
 // gating for the reconnect guard and dial registration for the network change
 // sweep.
@@ -374,6 +380,7 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		transport = tc.Protocol()
 	}
 	maxMsgSize := maxMessageSize(conn)
+	graceful, _ := conn.(gracefulCloser)
 
 	conn, err := dial.WrapConn(conn)
 	if err != nil {
@@ -389,7 +396,7 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		return nil, err
 	}
 
-	return newSession(c, conn, instanceURL, transport, messages.NewEncoder(version, maxMsgSize)), nil
+	return newSession(c, conn, graceful, instanceURL, transport, messages.NewEncoder(version, maxMsgSize)), nil
 }
 
 // dialRaceDirect dials c.serverIP, preserving the original FQDN as the TLS ServerName for SNI.

@@ -25,6 +25,11 @@ func serverALPNs() []string {
 	return []string{NBalpnCtrl, NBalpn}
 }
 
+// clientALPNs lists the protocols the client offers. The server picks one of them.
+func clientALPNs() []string {
+	return []string{NBalpnCtrl, NBalpn}
+}
+
 func ctrlStreamDisabledByEnv() bool {
 	val := os.Getenv(EnvDisableQUICCtrlStream)
 	if val == "" {

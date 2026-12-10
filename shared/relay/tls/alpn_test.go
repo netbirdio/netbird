@@ -34,6 +34,14 @@ func TestServerALPNs(t *testing.T) {
 	}
 }
 
+func TestClientQUICTLSConfig_OffersBothALPNs(t *testing.T) {
+	// The server kill switch must not change what the client offers.
+	t.Setenv(EnvDisableQUICCtrlStream, "true")
+
+	cfg := ClientQUICTLSConfig()
+	assert.Equal(t, []string{NBalpnCtrl, NBalpn}, cfg.NextProtos, "an old server must still find the datagram protocol")
+}
+
 func TestServerQUICTLSConfig_OffersServerALPNs(t *testing.T) {
 	origin := &tls.Config{NextProtos: []string{"h2"}}
 

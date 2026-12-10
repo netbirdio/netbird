@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -14,6 +15,9 @@ import (
 
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
+	"github.com/netbirdio/netbird/shared/relay/ctrlstream"
+	"github.com/netbirdio/netbird/shared/relay/messages"
+	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
 const (
@@ -41,6 +45,9 @@ type Conn struct {
 	writeMu      sync.Mutex
 	writeTimeout time.Duration
 	writeTimer   *time.Timer
+
+	// ctrl is nil when the server did not negotiate the control stream.
+	ctrl *ctrlstream.Stream
 }
 
 func NewConn(session *quic.Conn) net.Conn {
@@ -51,10 +58,57 @@ func NewConn(session *quic.Conn) net.Conn {
 	}
 	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
 	c.writeTimer.Stop()
+
+	if session.ConnectionState().TLS.NegotiatedProtocol == quictls.NBalpnCtrl {
+		c.openCtrlStream()
+	}
 	return c
 }
 
-func (c *Conn) Read(b []byte) (n int, err error) {
+// openCtrlStream opens the stream for the control messages. The server sees it
+// once the first message is written. A connection that cannot open the stream
+// is closed, so every Read and Write on it fails.
+func (c *Conn) openCtrlStream() {
+	ctrl, err := ctrlstream.Open(c.session, c.MaxMessageSize(), messages.MsgTypeAuthResponse)
+	if err != nil {
+		log.Warnf("failed to open the control stream to the relay: %v", err)
+		if closeErr := c.session.CloseWithError(0, "no control stream"); closeErr != nil {
+			log.Debugf("failed to close relay quic connection without a control stream: %v", closeErr)
+		}
+		return
+	}
+
+	c.ctrl = ctrl
+	go c.ctrl.Run()
+}
+
+func (c *Conn) Read(b []byte) (int, error) {
+	if c.ctrl == nil {
+		return c.readDatagram(b)
+	}
+
+	n, err := c.ctrl.Read(c.ctx, b)
+	if err != nil {
+		return 0, c.remoteCloseErrHandling(err)
+	}
+	return n, nil
+}
+
+// Write sends transport and health check messages as datagrams. With a control
+// stream every other message goes on the stream.
+func (c *Conn) Write(b []byte) (int, error) {
+	if c.ctrl == nil || messages.IsDatagramMsg(b) {
+		return c.writeDatagram(b)
+	}
+
+	n, err := c.ctrl.Write(b, c.writeTimeout)
+	if err != nil {
+		return 0, c.remoteCloseErrHandling(err)
+	}
+	return n, nil
+}
+
+func (c *Conn) readDatagram(b []byte) (n int, err error) {
 	dgram, err := c.session.ReceiveDatagram(c.ctx)
 	if err != nil {
 		return 0, c.remoteCloseErrHandling(err)
@@ -64,7 +118,7 @@ func (c *Conn) Read(b []byte) (n int, err error) {
 	return n, nil
 }
 
-func (c *Conn) Write(b []byte) (int, error) {
+func (c *Conn) writeDatagram(b []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
@@ -114,10 +168,29 @@ func (c *Conn) SetDeadline(t time.Time) error {
 }
 
 func (c *Conn) Close() error {
-	return c.session.CloseWithError(0, "normal closure")
+	err := c.session.CloseWithError(0, "normal closure")
+	if c.ctrl != nil {
+		<-c.ctrl.Done()
+	}
+	return err
+}
+
+// CloseGracefully closes the connection after the server had the chance to read
+// the messages written to the control stream. Without a control stream it closes
+// at once.
+func (c *Conn) CloseGracefully(ctx context.Context) error {
+	if c.ctrl != nil {
+		c.ctrl.Finish(ctx)
+	}
+	return c.Close()
 }
 
 func (c *Conn) remoteCloseErrHandling(err error) error {
+	// The server closed the control stream.
+	if errors.Is(err, io.EOF) {
+		return netErr.ErrClosedByServer
+	}
+
 	var appErr *quic.ApplicationError
 	if errors.As(err, &appErr) && appErr.ErrorCode == 0x0 && appErr.Remote {
 		return netErr.ErrClosedByServer

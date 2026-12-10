@@ -54,6 +54,9 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn,
 		EnableDatagrams:   true,
 		InitialPacketSize: nbRelay.QUICInitialPacketSize,
 		Tracer:            connectionTracer(quicURL),
+		// Only the client opens a stream.
+		MaxIncomingStreams:    -1,
+		MaxIncomingUniStreams: -1,
 	}
 
 	udpConn, err := nbnet.ListenUDP("udp", &net.UDPAddr{Port: 0})

@@ -25,7 +25,9 @@ type session struct {
 	client *Client
 	log    *log.Entry
 
-	conn        net.Conn
+	conn net.Conn
+	// graceful is nil when the connection has no graceful close.
+	graceful    gracefulCloser
 	instanceURL *RelayAddr
 	transport   string
 	// encoder stamps the protocol version the relay selected for this connection.
@@ -48,11 +50,12 @@ type session struct {
 	done chan struct{}
 }
 
-func newSession(c *Client, conn net.Conn, instanceURL *RelayAddr, transport string, encoder messages.Encoder) *session {
+func newSession(c *Client, conn net.Conn, graceful gracefulCloser, instanceURL *RelayAddr, transport string, encoder messages.Encoder) *session {
 	s := &session{
 		client:            c,
 		log:               c.log.WithField("relay", instanceURL.String()),
 		conn:              conn,
+		graceful:          graceful,
 		instanceURL:       instanceURL,
 		transport:         transport,
 		encoder:           encoder,
@@ -437,8 +440,20 @@ func (s *session) teardown(gracefullyExit bool) error {
 
 	if gracefullyExit {
 		s.writeCloseMsg()
+		s.closeConnGracefully()
 	}
 	return s.conn.Close()
+}
+
+// closeConnGracefully lets the relay read the close message before the
+// connection goes away. The connection bounds the wait itself.
+func (s *session) closeConnGracefully() {
+	if s.graceful == nil {
+		return
+	}
+	if err := s.graceful.CloseGracefully(context.Background()); err != nil {
+		s.log.Debugf("failed to close relay connection gracefully: %s", err)
+	}
 }
 
 func (s *session) writeCloseMsg() {

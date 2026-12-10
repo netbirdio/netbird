@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/ctrlstream"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
@@ -28,7 +30,7 @@ type Conn struct {
 	writeTimer *time.Timer
 
 	// ctrl is nil when the client did not negotiate the control stream.
-	ctrl *ctrlStream
+	ctrl *ctrlstream.Stream
 }
 
 func NewConn(session *quic.Conn) *Conn {
@@ -39,8 +41,8 @@ func NewConn(session *quic.Conn) *Conn {
 	c.writeTimer.Stop()
 
 	if session.ConnectionState().TLS.NegotiatedProtocol == quictls.NBalpnCtrl {
-		c.ctrl = newCtrlStream(session, c.MaxMessageSize(), messages.MsgTypeAuth)
-		go c.ctrl.run()
+		c.ctrl = ctrlstream.Accept(session, c.MaxMessageSize(), messages.MsgTypeAuth)
+		go c.ctrl.Run()
 	}
 	return c
 }
@@ -50,7 +52,7 @@ func (c *Conn) Read(ctx context.Context, b []byte) (int, error) {
 		return c.readDatagram(ctx, b)
 	}
 
-	n, err := c.ctrl.read(ctx, b)
+	n, err := c.ctrl.Read(ctx, b)
 	if err != nil {
 		return 0, c.remoteCloseErrHandling(err)
 	}
@@ -68,7 +70,7 @@ func (c *Conn) Write(ctx context.Context, b []byte) (int, error) {
 		return c.writeDatagram(ctx, b)
 	}
 
-	n, err := c.ctrl.write(ctx, b)
+	n, err := c.ctrl.Write(b, writeTimeoutFor(ctx))
 	if err != nil {
 		return 0, c.remoteCloseErrHandling(err)
 	}
@@ -127,7 +129,7 @@ func (c *Conn) Close() error {
 
 	sessionErr := c.session.CloseWithError(0, "normal closure")
 	if c.ctrl != nil {
-		<-c.ctrl.done
+		<-c.ctrl.Done()
 	}
 	return sessionErr
 }
@@ -137,7 +139,7 @@ func (c *Conn) Close() error {
 // at once.
 func (c *Conn) CloseGracefully(ctx context.Context) error {
 	if c.ctrl != nil {
-		c.ctrl.finish(ctx)
+		c.ctrl.Finish(ctx)
 	}
 	return c.Close()
 }
@@ -150,6 +152,11 @@ func (c *Conn) isClosed() bool {
 
 func (c *Conn) remoteCloseErrHandling(err error) error {
 	if c.isClosed() {
+		return net.ErrClosed
+	}
+
+	// The client closed the control stream.
+	if errors.Is(err, io.EOF) {
 		return net.ErrClosed
 	}
 

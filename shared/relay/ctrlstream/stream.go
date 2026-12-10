@@ -1,77 +1,94 @@
-package quic
+// Package ctrlstream carries the control messages of a relay QUIC connection on
+// a reliable stream. Both ends of the connection use it.
+package ctrlstream
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/netbirdio/netbird/shared/relay/messages"
 	"github.com/quic-go/quic-go"
 	log "github.com/sirupsen/logrus"
 
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
-// gracefulCloseTimeout bounds the wait for the client to close its side of the stream.
-const gracefulCloseTimeout = time.Second
+// GracefulCloseTimeout bounds the wait for the peer to close its side of the stream.
+const GracefulCloseTimeout = time.Second
 
 var (
-	errStreamNotOpen           = errors.New("control stream is not open")
+	ErrNotOpen             = errors.New("control stream is not open")
+	ErrDatagramMsgOnStream = errors.New("message type must be sent as a datagram")
+	ErrUnexpectedFirstMsg  = errors.New("unexpected first message type")
+
 	errDatagramReadInterrupted = errors.New("datagram read interrupted")
-	errDatagramMsgOnStream     = errors.New("message type must be sent as a datagram")
-	errUnexpectedFirstMsg      = errors.New("unexpected first message type")
 )
 
-// ctrlStream is the reliable stream that carries the control messages of a
+// Stream is the reliable stream that carries the control messages of a
 // connection. It reads the datagrams of the connection as well, so that a stream
 // message can interrupt a datagram read.
-type ctrlStream struct {
+type Stream struct {
 	session    *quic.Conn
 	maxMsgSize int
 	// firstMsgType is the type the first stream message must have.
 	firstMsgType messages.MsgType
 
-	// stream is set by run once the client has opened it.
+	// stream is set by Open, or by Run once the peer has opened it.
 	stream atomic.Pointer[quic.Stream]
-	// msgs hands the stream messages from run to read. It is closed when the
+	// msgs hands the stream messages from Run to Read. It is closed when the
 	// stream ends. err is set before that.
 	msgs chan []byte
 	err  error
-	// done is closed when run has returned.
+	// done is closed when Run has returned.
 	done chan struct{}
-	// started is set once read has returned the first stream message.
+	// started is set once Read has returned the first stream message.
 	started atomic.Bool
 
 	// cancelDatagramRead holds the context.CancelFunc of the datagram read in
-	// progress. read sets it for every datagram read.
+	// progress. Read sets it for every datagram read.
 	cancelDatagramRead atomic.Value
 
-	writeMu    sync.Mutex
-	writeTimer *time.Timer
+	writeMu sync.Mutex
 }
 
-func newCtrlStream(session *quic.Conn, maxMsgSize int, firstMsgType messages.MsgType) *ctrlStream {
-	s := &ctrlStream{
+// Accept returns the control stream of a connection whose peer opens the
+// stream. Run waits for the peer to open it.
+func Accept(session *quic.Conn, maxMsgSize int, firstMsgType messages.MsgType) *Stream {
+	return newStream(session, maxMsgSize, firstMsgType)
+}
+
+// Open opens the control stream on the connection. The peer sees the stream
+// once the first message is written to it.
+func Open(session *quic.Conn, maxMsgSize int, firstMsgType messages.MsgType) (*Stream, error) {
+	stream, err := session.OpenStream()
+	if err != nil {
+		return nil, err
+	}
+
+	s := newStream(session, maxMsgSize, firstMsgType)
+	s.stream.Store(stream)
+	return s, nil
+}
+
+func newStream(session *quic.Conn, maxMsgSize int, firstMsgType messages.MsgType) *Stream {
+	return &Stream{
 		session:      session,
 		maxMsgSize:   maxMsgSize,
 		firstMsgType: firstMsgType,
 		msgs:         make(chan []byte, 1),
 		done:         make(chan struct{}),
 	}
-	s.writeTimer = time.AfterFunc(writeTimeout, func() { s.closeSession("write timeout") })
-	s.writeTimer.Stop()
-	return s
 }
 
-// run hands the messages of the stream to read until the stream ends. The
+// Run hands the messages of the stream to Read until the stream ends. The
 // connection does not outlive the stream.
-func (s *ctrlStream) run() {
+func (s *Stream) Run() {
 	defer close(s.done)
 
 	s.err = streamEndErr(s.pump())
@@ -80,19 +97,20 @@ func (s *ctrlStream) run() {
 	s.closeSession("control stream closed")
 }
 
+// Done is closed when Run has returned.
+func (s *Stream) Done() <-chan struct{} {
+	return s.done
+}
+
 // pump moves the messages of the stream to msgs until the stream or the
 // connection ends.
-func (s *ctrlStream) pump() error {
+func (s *Stream) pump() error {
 	ctx := s.session.Context()
 
-	stream, err := s.session.AcceptStream(ctx)
+	stream, err := s.openedOrAcceptedStream(ctx)
 	if err != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			return cause
-		}
 		return err
 	}
-	s.stream.Store(stream)
 
 	first := true
 	for {
@@ -101,7 +119,7 @@ func (s *ctrlStream) pump() error {
 			return err
 		}
 		if first && !s.isFirstMsgType(msg) {
-			return errUnexpectedFirstMsg
+			return ErrUnexpectedFirstMsg
 		}
 		first = false
 
@@ -114,7 +132,25 @@ func (s *ctrlStream) pump() error {
 	}
 }
 
-func (s *ctrlStream) isFirstMsgType(msg []byte) bool {
+// openedOrAcceptedStream returns the stream this side opened, or else waits for
+// the peer to open it.
+func (s *Stream) openedOrAcceptedStream(ctx context.Context) (*quic.Stream, error) {
+	if stream := s.stream.Load(); stream != nil {
+		return stream, nil
+	}
+
+	stream, err := s.session.AcceptStream(ctx)
+	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
+		return nil, err
+	}
+	s.stream.Store(stream)
+	return stream, nil
+}
+
+func (s *Stream) isFirstMsgType(msg []byte) bool {
 	msgType, err := messages.ReadMsgType(msg)
 	return err == nil && msgType == s.firstMsgType
 }
@@ -142,22 +178,23 @@ func readStreamMsg(stream *quic.Stream, maxSize int) ([]byte, error) {
 	}
 
 	if messages.IsDatagramMsg(buf) {
-		return nil, errDatagramMsgOnStream
+		return nil, ErrDatagramMsgOnStream
 	}
 	return buf, nil
 }
 
-// streamEndErr is the error read returns once the stream has ended. A stream
-// that the client closed between two messages counts as a closed connection.
+// streamEndErr is the error Read returns once the stream has ended. A stream
+// that the peer closed between two messages ends with io.EOF.
 func streamEndErr(err error) error {
 	if errors.Is(err, io.EOF) {
-		return net.ErrClosed
+		return io.EOF
 	}
 	return fmt.Errorf("control stream: %w", err)
 }
 
-// read returns the next stream message or datagram, stream messages first.
-func (s *ctrlStream) read(ctx context.Context, b []byte) (int, error) {
+// Read returns the next stream message or datagram, stream messages first. It
+// returns io.EOF once the peer has closed the stream.
+func (s *Stream) Read(ctx context.Context, b []byte) (int, error) {
 	if !s.started.Load() {
 		return s.readFirstMsg(ctx, b)
 	}
@@ -172,7 +209,7 @@ func (s *ctrlStream) read(ctx context.Context, b []byte) (int, error) {
 
 // readFirstMsg waits for the first stream message. It reads no datagrams, so
 // none is handled before that message.
-func (s *ctrlStream) readFirstMsg(ctx context.Context, b []byte) (int, error) {
+func (s *Stream) readFirstMsg(ctx context.Context, b []byte) (int, error) {
 	select {
 	case msg, ok := <-s.msgs:
 		n, err := s.takeMsg(b, msg, ok)
@@ -188,7 +225,7 @@ func (s *ctrlStream) readFirstMsg(ctx context.Context, b []byte) (int, error) {
 // readMsgOrDatagram returns the stream message that is waiting, or else the next
 // datagram. A stream message that arrives during the datagram read ends it with
 // errDatagramReadInterrupted.
-func (s *ctrlStream) readMsgOrDatagram(ctx context.Context, b []byte) (int, error) {
+func (s *Stream) readMsgOrDatagram(ctx context.Context, b []byte) (int, error) {
 	dgramCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Stored before msgs is checked. A message queued after the check then still
@@ -213,7 +250,7 @@ func (s *ctrlStream) readMsgOrDatagram(ctx context.Context, b []byte) (int, erro
 
 // takeMsg copies a message received from msgs to b. ok is false once the stream
 // has ended.
-func (s *ctrlStream) takeMsg(b, msg []byte, ok bool) (int, error) {
+func (s *Stream) takeMsg(b, msg []byte, ok bool) (int, error) {
 	if !ok {
 		return 0, s.err
 	}
@@ -223,19 +260,20 @@ func (s *ctrlStream) takeMsg(b, msg []byte, ok bool) (int, error) {
 	return copy(b, msg), nil
 }
 
-// interruptDatagramRead ends the datagram read in progress, so that read can
+// interruptDatagramRead ends the datagram read in progress, so that Read can
 // take the stream message that is waiting.
-func (s *ctrlStream) interruptDatagramRead() {
+func (s *Stream) interruptDatagramRead() {
 	if cancel, ok := s.cancelDatagramRead.Load().(context.CancelFunc); ok {
 		cancel()
 	}
 }
 
-// write sends one message on the stream.
-func (s *ctrlStream) write(ctx context.Context, b []byte) (int, error) {
+// Write sends one message on the stream. A write that takes longer than the
+// timeout closes the connection.
+func (s *Stream) Write(b []byte, timeout time.Duration) (int, error) {
 	stream := s.stream.Load()
 	if stream == nil {
-		return 0, errStreamNotOpen
+		return 0, ErrNotOpen
 	}
 
 	out, err := nbRelay.MarshalStreamMsg(b, s.maxMsgSize)
@@ -246,24 +284,24 @@ func (s *ctrlStream) write(ctx context.Context, b []byte) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	timeout := writeTimeoutFor(ctx)
-	s.writeTimer.Reset(timeout)
+	timer := time.AfterFunc(timeout, func() { s.closeSession("write timeout") })
 	_, err = stream.Write(out)
-	timedOut := !s.writeTimer.Stop()
-	if err == nil {
-		return len(b), nil
-	}
-	if timedOut {
+	// The timer is checked first. quic-go can report a blocked write as done
+	// once the timeout has closed the connection.
+	if timedOut := !timer.Stop(); timedOut {
 		return 0, fmt.Errorf("write timed out after %s: %w", timeout, os.ErrDeadlineExceeded)
 	}
-
-	// A failed write may have left part of a message on the stream.
-	s.closeSession("control stream write failed")
-	return 0, err
+	if err != nil {
+		// A failed write may have left part of a message on the stream.
+		s.closeSession("control stream write failed")
+		return 0, err
+	}
+	return len(b), nil
 }
 
-// finish closes the write side of the stream and waits for the client to close its side.
-func (s *ctrlStream) finish(ctx context.Context) {
+// Finish closes the write side of the stream and waits for the peer to close
+// its side.
+func (s *Stream) Finish(ctx context.Context) {
 	stream := s.stream.Load()
 	if stream == nil {
 		return
@@ -277,7 +315,7 @@ func (s *ctrlStream) finish(ctx context.Context) {
 		return
 	}
 
-	timer := time.NewTimer(gracefulCloseTimeout)
+	timer := time.NewTimer(GracefulCloseTimeout)
 	defer timer.Stop()
 
 	select {
@@ -287,7 +325,7 @@ func (s *ctrlStream) finish(ctx context.Context) {
 	}
 }
 
-func (s *ctrlStream) closeSession(reason string) {
+func (s *Stream) closeSession(reason string) {
 	if err := s.session.CloseWithError(0, reason); err != nil {
 		log.Debugf("failed to close quic connection (%s): %v", reason, err)
 	}
