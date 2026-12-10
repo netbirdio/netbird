@@ -515,6 +515,9 @@
     "settings.tabs.ssh": {
         "message": "SSH"
     },
+    "settings.tabs.vnc": {
+        "message": "VNC"
+    },
     "settings.tabs.advanced": {
         "message": "Zaawansowane"
     },
@@ -623,6 +626,9 @@
     "settings.network.section.routingDns": {
         "message": "Routing i DNS"
     },
+    "settings.pendingReconnect": {
+        "message": "Zostanie zastosowane po ponownym połączeniu."
+    },
     "settings.network.monitor.label": {
         "message": "Łącz ponownie po zmianie sieci"
     },
@@ -672,7 +678,7 @@
         "message": "Uniemożliwiaj innym urządzeniom dostęp do sieci lokalnej i jej urządzeń, gdy to urządzenie trasuje ich ruch."
     },
     "settings.security.rosenpass.label": {
-        "message": "Włącz odporność kwantową"
+        "message": "Włącz Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "Dodaj postkwantową wymianę kluczy przez Rosenpass jako warstwę nad WireGuard®."
@@ -739,6 +745,24 @@
     },
     "settings.ssh.jwtTtl.suffix": {
         "message": "sek."
+    },
+    "settings.vnc.section.server": {
+        "message": "Serwer"
+    },
+    "settings.vnc.section.approval": {
+        "message": "Zatwierdzanie"
+    },
+    "settings.vnc.server.label": {
+        "message": "Włącz serwer VNC"
+    },
+    "settings.vnc.server.help": {
+        "message": "Uruchom serwer VNC NetBird na tym hoście, aby uprawnione urządzenia mogły wyświetlać jego ekran lub nim sterować."
+    },
+    "settings.vnc.approval.label": {
+        "message": "Wymagaj zatwierdzenia połączenia"
+    },
+    "settings.vnc.approval.help": {
+        "message": "Wyświetl na tym hoście monit, który trzeba zaakceptować przed zezwoleniem na przychodzące połączenie VNC."
     },
     "settings.advanced.section.interface": {
         "message": "Interfejs"
@@ -1061,6 +1085,45 @@
     "window.title.sessionExpiration": {
         "message": "Sesja wkrótce wygaśnie"
     },
+    "window.title.approval": {
+        "message": "Żądanie połączenia"
+    },
+    "approval.title.vnc": {
+        "message": "Zezwolić na połączenie VNC?"
+    },
+    "approval.title.ssh": {
+        "message": "Zezwolić na połączenie SSH?"
+    },
+    "approval.title.default": {
+        "message": "Zezwolić na połączenie przychodzące?"
+    },
+    "approval.field.user": {
+        "message": "Od użytkownika"
+    },
+    "approval.field.keyFingerprint": {
+        "message": "Odcisk klucza"
+    },
+    "approval.field.peer": {
+        "message": "Przez urządzenie"
+    },
+    "approval.field.sourceIp": {
+        "message": "Źródłowy adres IP"
+    },
+    "approval.field.osUser": {
+        "message": "Użytkownik systemu"
+    },
+    "approval.countdown": {
+        "message": "Automatyczna odmowa za {seconds} s"
+    },
+    "approval.action.allow": {
+        "message": "Zezwól"
+    },
+    "approval.action.allowViewOnly": {
+        "message": "Zezwól (tylko podgląd)"
+    },
+    "approval.action.deny": {
+        "message": "Odmów"
+    },
     "window.title.updating": {
         "message": "Aktualizowanie"
     },
@@ -1295,6 +1358,18 @@
     "networks.bulk.disableAll": {
         "message": "Wyłącz wszystkie"
     },
+    "networks.clientRoutesDisabled.message": {
+        "message": "Trasy klienckie są wyłączone, dlatego nie można korzystać z zasobów. Włącz opcję „Włącz trasy klienckie” w ustawieniach."
+    },
+    "networks.clientRoutesDisabled.managed": {
+        "message": "Administrator wyłączył trasy klienckie, dlatego nie można korzystać z zasobów."
+    },
+    "networks.clientRoutesDisabled.enablePending": {
+        "message": "Trasy klienckie zostały włączone w ustawieniach. Połącz się ponownie, aby korzystać z zasobów."
+    },
+    "networks.clientRoutesDisabled.disablePending": {
+        "message": "Trasy klienckie zostały wyłączone w ustawieniach. Zasoby pozostaną aktywne do czasu ponownego połączenia."
+    },
     "exitNodes.search.placeholder": {
         "message": "Szukaj węzłów wyjściowych"
     },
@@ -1315,6 +1390,9 @@
     },
     "exitNodes.card.statusInactive": {
         "message": "Nieaktywny"
+    },
+    "exitNodes.card.statusClientRoutesDisabled": {
+        "message": "Trasy klienckie wyłączone"
     },
     "exitNodes.dropdown.noneTitle": {
         "message": "Brak"
@@ -1391,23 +1469,32 @@
     "error.elevation_failed": {
         "message": "Nie udało się zastosować zmiany z podwyższonymi uprawnieniami. Zamiast tego uruchom:"
     },
-    "settings.ssh.privilege.actorRoot": {
+    "settings.privilege.actorRoot": {
         "message": "Uprawnienia użytkownika root"
     },
-    "settings.ssh.privilege.actorAdministrator": {
+    "settings.privilege.actorAdministrator": {
         "message": "Uprawnienia administratora"
     },
-    "settings.ssh.privilege.hint": {
+    "settings.privilege.authorizePending": {
+        "message": "Oczekiwanie na autoryzację…"
+    },
+    "connect.activeSession.badge": {
+        "message": "Ekran jest udostępniany"
+    },
+    "connect.activeSession.tooltip": {
+        "message": "Ekran jest wyświetlany przez VNC. Liczba sesji: {sessionCount}. Rozłączenie zakończy te sesje; jeśli korzystasz z VNC, utracisz dostęp."
+    },
+    "connect.activeSession.tooltipNamed": {
+        "message": "Użytkownicy wyświetlający ekran przez VNC: {who}. Liczba sesji: {sessionCount}. Rozłączenie zakończy te sesje; jeśli korzystasz z VNC, utracisz dostęp."
+    },
+    "settings.privilege.hint": {
         "message": "Wymagane są {actor}. Zamiast tego uruchom:"
     },
-    "settings.ssh.privilege.oneWay": {
+    "settings.privilege.oneWay": {
         "message": "Możesz to wyłączyć, ale do ponownego włączenia potrzebne są {actor}."
     },
-    "settings.ssh.privilege.oneWayInverted": {
+    "settings.privilege.oneWayInverted": {
         "message": "Możesz to włączyć, ale do ponownego wyłączenia potrzebne są {actor}."
-    },
-    "settings.ssh.privilege.authorizePending": {
-        "message": "Oczekiwanie na autoryzację…"
     },
     "profile.ownedByAnother.name": {
         "message": "Inny użytkownik"
