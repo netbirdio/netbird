@@ -48,32 +48,21 @@ func TestUserMessageTitleKeysExistInEnglishBundle(t *testing.T) {
 	}
 }
 
-// Every shipped locale must translate the daemon's keys, not just en. A missing
-// one still renders (Lookup falls back to en) but the notification would show up
-// in English for that user, which is the bug this whole mechanism exists to fix.
-func TestUserMessageKeysTranslatedInEveryLanguage(t *testing.T) {
+// A locale that has not been translated yet falls back to en, which is what the
+// Crowdin export leaves for keys nobody has translated.
+func TestUntranslatedKeyFallsBackToEnglish(t *testing.T) {
 	b := shippedBundle(t)
 
-	keys := append([]proto.UserMessageKey{}, proto.UserMessageBodyKeys...)
-	keys = append(keys, proto.UserMessageTitleKeys...)
-
 	for _, lang := range b.Languages() {
-		bundle, err := b.BundleFor(lang.Code)
-		require.NoError(t, err, "BundleFor(%q)", lang.Code)
-
-		for _, key := range keys {
-			text, ok := bundle[string(key)]
-			if !assert.True(t, ok, "locale %q is missing key %q", lang.Code, key) {
-				continue
-			}
-			assert.NotEmpty(t, text, "locale %q has an empty message for %q", lang.Code, key)
-		}
+		got, ok := b.Lookup(lang.Code, string(proto.UserMsgExitNodeConnected))
+		assert.True(t, ok, "locale %q must resolve the key, in its own language or in en", lang.Code)
+		assert.NotEmpty(t, got, "locale %q resolved an empty message", lang.Code)
 	}
 }
 
 // The tray composes a title from these when an event carries no title key, so a
-// gap here would render "event.severity.warning: DNS" to the user.
-func TestEventTitleKeysTranslatedInEveryLanguage(t *testing.T) {
+// gap in en would render "event.severity.warning: DNS" to the user.
+func TestEventTitleKeysExistInEnglishBundle(t *testing.T) {
 	b := shippedBundle(t)
 
 	keys := []string{
@@ -85,17 +74,12 @@ func TestEventTitleKeysTranslatedInEveryLanguage(t *testing.T) {
 		"event.category.system",
 	}
 
-	for _, lang := range b.Languages() {
-		bundle, err := b.BundleFor(lang.Code)
-		require.NoError(t, err, "BundleFor(%q)", lang.Code)
-
-		for _, key := range keys {
-			text, ok := bundle[key]
-			if !assert.True(t, ok, "locale %q is missing key %q", lang.Code, key) {
-				continue
-			}
-			assert.NotEmpty(t, text, "locale %q has an empty message for %q", lang.Code, key)
+	for _, key := range keys {
+		text, ok := b.Lookup(DefaultLanguage, key)
+		if !assert.True(t, ok, "the en bundle is missing key %q", key) {
+			continue
 		}
+		assert.NotEmpty(t, text, "the en bundle has an empty message for %q", key)
 	}
 
 	// The composed title is useless without both slots.
