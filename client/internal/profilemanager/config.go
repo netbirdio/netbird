@@ -2,7 +2,10 @@ package profilemanager
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -67,6 +70,8 @@ type ConfigInput struct {
 	PreSharedKey                  *string
 	ServerSSHAllowed              *bool
 	RemoteJobsAllowed             *bool
+	ServerVNCAllowed              *bool
+	DisableVNCApproval            *bool
 	EnableSSHRoot                 *bool
 	EnableSSHSFTP                 *bool
 	EnableSSHLocalPortForwarding  *bool
@@ -77,6 +82,8 @@ type ConfigInput struct {
 	CustomDNSAddress              []byte
 	RosenpassEnabled              *bool
 	RosenpassPermissive           *bool
+	MLKEMEnabled                  *bool
+	MLKEMStrict                   *bool
 	InterfaceName                 *string
 	WireguardPort                 *int
 	NetworkMonitor                *bool
@@ -93,6 +100,7 @@ type ConfigInput struct {
 	BlockLANAccess      *bool
 	BlockInbound        *bool
 	DisableIPv6         *bool
+	ForceRelay          *bool
 	SyncMessageVersion  *int
 
 	DisableNotifications *bool
@@ -129,6 +137,8 @@ type Config struct {
 	RosenpassPermissive           bool
 	ServerSSHAllowed              *bool
 	RemoteJobsAllowed             *bool
+	ServerVNCAllowed              *bool
+	DisableVNCApproval            *bool
 	EnableSSHRoot                 *bool
 	EnableSSHSFTP                 *bool
 	EnableSSHLocalPortForwarding  *bool
@@ -145,6 +155,16 @@ type Config struct {
 	DisableIPv6         bool
 	SyncMessageVersion  *int
 
+	// ForceRelay skips direct connections and always uses a relay.
+	// NB_FORCE_RELAY in the daemon environment overrides it.
+	ForceRelay bool
+
+	// MLKEMEnabled and MLKEMStrict turn on the ML-KEM post-quantum PSK exchange
+	// and its fail-closed mode. NB_ENABLE_PQ_MLKEM and NB_PQ_MLKEM_STRICT in the
+	// daemon environment override them; read them through MLKEMInEffect.
+	MLKEMEnabled bool
+	MLKEMStrict  bool
+
 	DisableNotifications *bool
 
 	DNSLabels domain.List
@@ -156,6 +176,10 @@ type Config struct {
 
 	// SSHKey is a private SSH key in a PEM format
 	SSHKey string
+
+	// AuthKey is the base64 Ed25519 seed the peer signs its Signal and Relay proofs with.
+	// It is regenerated together with PrivateKey.
+	AuthKey string
 
 	// ExternalIP mappings, if different from the host interface IP
 	//
@@ -237,6 +261,14 @@ func (config *Config) ApplyMDMPolicy(policy *mdm.Policy) {
 		return
 	}
 	config.applyMDMPolicy(policy)
+}
+
+// WithMDMPolicy returns a copy of the Config with the policy applied on top,
+// leaving the receiver as it was read. Nil stays nil.
+func (config *Config) WithMDMPolicy(policy *mdm.Policy) *Config {
+	enforced := config.clone()
+	enforced.ApplyMDMPolicy(policy)
+	return enforced
 }
 
 // Policy returns the MDM policy applied to this Config. Returns a non-nil
@@ -372,6 +404,8 @@ func (config *Config) resolveUnsetDefaults() (updated bool) {
 		// Remote jobs are an explicit opt-in: unlike SSH, a pre-existing config
 		// with no value defaults to disabled rather than being turned on.
 		&config.RemoteJobsAllowed,
+		&config.ServerVNCAllowed,
+		&config.DisableVNCApproval,
 	} {
 		if *field == nil {
 			*field = util.False()
@@ -464,6 +498,17 @@ func (config *Config) EnsureIdentity() (bool, error) {
 	if config.PrivateKey == "" {
 		log.Infof("generated new Wireguard key")
 		config.PrivateKey = generateKey()
+		config.AuthKey = ""
+		generated = true
+	}
+
+	if _, err := config.AuthSigningKey(); err != nil {
+		log.Infof("generated new peer auth key")
+		key, err := generateAuthKey()
+		if err != nil {
+			return generated, err
+		}
+		config.AuthKey = key
 		generated = true
 	}
 
@@ -478,6 +523,33 @@ func (config *Config) EnsureIdentity() (bool, error) {
 	}
 
 	return generated, nil
+}
+
+// AuthSigningKey returns the key the peer signs its Signal and Relay proofs with.
+func (config *Config) AuthSigningKey() (ed25519.PrivateKey, error) {
+	seed, err := base64.StdEncoding.DecodeString(config.AuthKey)
+	if err != nil {
+		return nil, fmt.Errorf("decode auth key: %w", err)
+	}
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("auth key size %d", len(seed))
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// ManagementAuthKeyOption sends the auth public key on login. A profile without a usable auth
+// key logs in without one and keeps the legacy Signal and Relay credentials.
+func (config *Config) ManagementAuthKeyOption() mgm.Option {
+	if config == nil || config.AuthKey == "" {
+		log.Debugf("no peer auth key, logging in without it")
+		return mgm.WithAuthKey(nil)
+	}
+	key, err := config.AuthSigningKey()
+	if err != nil {
+		log.Warnf("peer auth key unusable, logging in without it: %v", err)
+		return mgm.WithAuthKey(nil)
+	}
+	return mgm.WithAuthKey(key.Public().(ed25519.PublicKey))
 }
 
 func (config *Config) apply(input ConfigInput) (updated bool, err error) {
@@ -638,6 +710,26 @@ func (config *Config) apply(input ConfigInput) (updated bool, err error) {
 		updated = true
 	}
 
+	if input.ServerVNCAllowed != nil && *input.ServerVNCAllowed != *config.ServerVNCAllowed {
+		if *input.ServerVNCAllowed {
+			log.Infof("enabling VNC server")
+		} else {
+			log.Infof("disabling VNC server")
+		}
+		config.ServerVNCAllowed = input.ServerVNCAllowed
+		updated = true
+	}
+
+	if input.DisableVNCApproval != nil && *input.DisableVNCApproval != *config.DisableVNCApproval {
+		if *input.DisableVNCApproval {
+			log.Infof("disabling VNC connection approval prompt")
+		} else {
+			log.Infof("enabling VNC connection approval prompt")
+		}
+		config.DisableVNCApproval = input.DisableVNCApproval
+		updated = true
+	}
+
 	if input.RemoteJobsAllowed != nil && *input.RemoteJobsAllowed != *config.RemoteJobsAllowed {
 		if *input.RemoteJobsAllowed {
 			log.Infof("enabling remote jobs")
@@ -781,6 +873,16 @@ func (config *Config) apply(input ConfigInput) (updated bool, err error) {
 		updated = true
 	}
 
+	if input.ForceRelay != nil && *input.ForceRelay != config.ForceRelay {
+		log.Infof("setting force relay=%v", *input.ForceRelay)
+		config.ForceRelay = *input.ForceRelay
+		updated = true
+	}
+
+	if config.applyMLKEMInput(input) {
+		updated = true
+	}
+
 	// Assigning the pointer, not writing through it: a config that carries no
 	// version yet would otherwise be a nil dereference, and a panic inside a
 	// request handler is not a way to fail.
@@ -881,22 +983,12 @@ func (config *Config) applyMDMPolicy(policy *mdm.Policy) {
 		return
 	}
 
-	// Helper: log the application of a single MDM-managed key. Values for
-	// keys in mdm.SecretKeys are redacted.
-	logApplied := func(key string, displayValue any) {
-		if _, secret := mdm.SecretKeys[key]; secret {
-			log.Infof("MDM override %s = ********** (secret)", key)
-			return
-		}
-		log.Infof("MDM override %s = %v", key, displayValue)
-	}
-
 	if v, ok := policy.GetString(mdm.KeyManagementURL); ok {
 		if u, err := parseURL("Management URL", v); err != nil {
 			log.Warnf("MDM management URL %q invalid: %v; keeping previous value", v, err)
 		} else {
 			config.ManagementURL = u
-			logApplied(mdm.KeyManagementURL, u.String())
+			logMDMApplied(mdm.KeyManagementURL, u.String())
 		}
 	}
 
@@ -905,49 +997,32 @@ func (config *Config) applyMDMPolicy(policy *mdm.Policy) {
 		// through a manifest by mistake.
 		if !isPreSharedKeyHidden(&v) {
 			config.PreSharedKey = v
-			logApplied(mdm.KeyPreSharedKey, "")
+			logMDMApplied(mdm.KeyPreSharedKey, "")
 		}
 	}
 
-	// applyBool collapses the per-key "read + set + log" boilerplate
-	// for every plain bool MDM key into a single helper. Keeps the
-	// outer function's cognitive complexity below SonarCube's
-	// threshold; functional behaviour is identical to the inlined
-	// branches it replaces.
-	applyBool := func(key string, setter func(bool)) {
-		v, ok := policy.GetBool(key)
-		if !ok {
-			return
-		}
-		setter(v)
-		logApplied(key, v)
-	}
-
-	applyBool(mdm.KeyAllowServerSSH, func(v bool) { bv := v; config.ServerSSHAllowed = &bv })
-	applyBool(mdm.KeyRemoteJobsAllowed, func(v bool) { bv := v; config.RemoteJobsAllowed = &bv })
-	applyBool(mdm.KeyDisableClientRoutes, func(v bool) { config.DisableClientRoutes = v })
-	applyBool(mdm.KeyDisableServerRoutes, func(v bool) { config.DisableServerRoutes = v })
-	applyBool(mdm.KeyBlockInbound, func(v bool) { config.BlockInbound = v })
-	applyBool(mdm.KeyDisableAutoConnect, func(v bool) { config.DisableAutoConnect = v })
-	applyBool(mdm.KeyRosenpassEnabled, func(v bool) { config.RosenpassEnabled = v })
-	applyBool(mdm.KeyRosenpassPermissive, func(v bool) { config.RosenpassPermissive = v })
-	applyBool(mdm.KeyEnableLocalMetrics, func(v bool) { config.LocalMetricsEnabled = v })
+	applyMDMBool(policy, mdm.KeyAllowServerSSH, func(v bool) { bv := v; config.ServerSSHAllowed = &bv })
+	applyMDMBool(policy, mdm.KeyRemoteJobsAllowed, func(v bool) { bv := v; config.RemoteJobsAllowed = &bv })
+	applyMDMBool(policy, mdm.KeyAllowServerVNC, func(v bool) { bv := v; config.ServerVNCAllowed = &bv })
+	applyMDMBool(policy, mdm.KeyDisableVNCApproval, func(v bool) { bv := v; config.DisableVNCApproval = &bv })
+	applyMDMBool(policy, mdm.KeyDisableClientRoutes, func(v bool) { config.DisableClientRoutes = v })
+	applyMDMBool(policy, mdm.KeyDisableServerRoutes, func(v bool) { config.DisableServerRoutes = v })
+	applyMDMBool(policy, mdm.KeyBlockInbound, func(v bool) { config.BlockInbound = v })
+	applyMDMBool(policy, mdm.KeyDisableAutoConnect, func(v bool) { config.DisableAutoConnect = v })
+	applyMDMBool(policy, mdm.KeyRosenpassEnabled, func(v bool) { config.RosenpassEnabled = v })
+	applyMDMBool(policy, mdm.KeyRosenpassPermissive, func(v bool) { config.RosenpassPermissive = v })
+	applyMDMBool(policy, mdm.KeyMLKEMEnabled, func(v bool) { config.MLKEMEnabled = v })
+	applyMDMBool(policy, mdm.KeyMLKEMStrict, func(v bool) { config.MLKEMStrict = v })
+	applyMDMBool(policy, mdm.KeyEnableLocalMetrics, func(v bool) { config.LocalMetricsEnabled = v })
 
 	if v, ok := policy.GetString(mdm.KeyLocalMetricsAddress); ok {
 		config.LocalMetricsAddress = v
-		logApplied(mdm.KeyLocalMetricsAddress, v)
+		logMDMApplied(mdm.KeyLocalMetricsAddress, v)
 	}
 
 	if v, ok := policy.GetInt(mdm.KeyWireguardPort); ok {
-		// REG_DWORD is 32-bit; UDP port range is 1-65535. Clamp at the
-		// upper bound and reject obviously-invalid values to avoid the
-		// engine binding to an unusable port if the admin pushes garbage.
-		if v >= 1 && v <= 65535 {
-			config.WgPort = int(v)
-			logApplied(mdm.KeyWireguardPort, v)
-		} else {
-			log.Warnf("MDM wireguard port %d out of range [1,65535]; keeping previous value", v)
-		}
+		config.WgPort = int(v)
+		logMDMApplied(mdm.KeyWireguardPort, v)
 	}
 
 	if v, ok := policy.GetBool(mdm.KeyLazyConnection); ok {
@@ -956,9 +1031,139 @@ func (config *Config) applyMDMPolicy(policy *mdm.Policy) {
 			state = "on"
 		}
 		config.LazyConnection = state
-		logApplied(mdm.KeyLazyConnection, state)
+		logMDMApplied(mdm.KeyLazyConnection, state)
 	}
 
+	config.applyMDMExtraIFaceBlackList(policy)
+	config.applyMDMNetworkOverrides(policy)
+	config.applyMDMSSHOverrides(policy)
+}
+
+// applyMDMNetworkOverrides applies the network and daemon override keys.
+func (config *Config) applyMDMNetworkOverrides(policy *mdm.Policy) {
+	applyMDMBool(policy, mdm.KeyDisableDNS, func(v bool) { config.DisableDNS = v })
+	applyMDMBool(policy, mdm.KeyDisableIPv6, func(v bool) { config.DisableIPv6 = v })
+	applyMDMBool(policy, mdm.KeyDisableFirewall, func(v bool) { config.DisableFirewall = v })
+	applyMDMBool(policy, mdm.KeyBlockLANAccess, func(v bool) { config.BlockLANAccess = v })
+	applyMDMBool(policy, mdm.KeyDisableNotifications, func(v bool) { config.DisableNotifications = &v })
+	applyMDMBool(policy, mdm.KeyNetworkMonitor, func(v bool) { config.NetworkMonitor = &v })
+	applyMDMBool(policy, mdm.KeyDisableIPv6Discovery, func(v bool) { config.DisableIPv6Discovery = v })
+	applyMDMBool(policy, mdm.KeyForceRelay, func(v bool) { config.ForceRelay = v })
+
+	config.applyMDMInterfaceName(policy)
+	config.applyMDMMTU(policy)
+	config.applyMDMDNSRouteInterval(policy)
+	config.applyMDMNATExternalIPs(policy)
+}
+
+// applyMDMSSHOverrides applies the keys that shape the NetBird SSH server.
+func (config *Config) applyMDMSSHOverrides(policy *mdm.Policy) {
+	applyMDMBool(policy, mdm.KeyEnableSSHRoot, func(v bool) { config.EnableSSHRoot = &v })
+	applyMDMBool(policy, mdm.KeyEnableSSHSFTP, func(v bool) { config.EnableSSHSFTP = &v })
+	applyMDMBool(policy, mdm.KeyEnableSSHLocalPortForwarding, func(v bool) { config.EnableSSHLocalPortForwarding = &v })
+	applyMDMBool(policy, mdm.KeyEnableSSHRemotePortForwarding, func(v bool) { config.EnableSSHRemotePortForwarding = &v })
+	applyMDMBool(policy, mdm.KeyDisableSSHAuth, func(v bool) {
+		config.DisableSSHAuth = &v
+		if v {
+			log.Warnf("MDM %s is on: the SSH server lets in any peer the access policy allows, with no user login", mdm.KeyDisableSSHAuth)
+		}
+	})
+	config.applyMDMSSHJWTCacheTTL(policy)
+}
+
+func (config *Config) applyMDMSSHJWTCacheTTL(policy *mdm.Policy) {
+	v, ok := policy.GetInt(mdm.KeySSHJWTCacheTTL)
+	if !ok {
+		return
+	}
+	ttl := int(v)
+	config.SSHJWTCacheTTL = &ttl
+	logMDMApplied(mdm.KeySSHJWTCacheTTL, ttl)
+}
+
+func (config *Config) applyMDMInterfaceName(policy *mdm.Policy) {
+	v, ok := policy.GetString(mdm.KeyInterfaceName)
+	if !ok {
+		return
+	}
+	config.WgIface = v
+	logMDMApplied(mdm.KeyInterfaceName, v)
+}
+
+func (config *Config) applyMDMMTU(policy *mdm.Policy) {
+	v, ok := policy.GetInt(mdm.KeyMTU)
+	if !ok {
+		return
+	}
+	config.MTU = uint16(v)
+	logMDMApplied(mdm.KeyMTU, v)
+}
+
+func (config *Config) applyMDMDNSRouteInterval(policy *mdm.Policy) {
+	v, ok := policy.GetDuration(mdm.KeyDNSRouteInterval)
+	if !ok {
+		return
+	}
+	config.DNSRouteInterval = v
+	logMDMApplied(mdm.KeyDNSRouteInterval, v)
+}
+
+// applyMDMNATExternalIPs replaces the mappings. A list with a malformed entry
+// never gets here: the policy drops it when it loads.
+func (config *Config) applyMDMNATExternalIPs(policy *mdm.Policy) {
+	values, ok := policy.GetStringSlice(mdm.KeyNATExternalIPs)
+	if !ok {
+		return
+	}
+	config.NATExternalIPs = mdm.SplitList(values)
+	log.Infof("MDM override %s = %d mapping(s)", mdm.KeyNATExternalIPs, len(config.NATExternalIPs))
+	log.Debugf("MDM %s mappings: %v", mdm.KeyNATExternalIPs, config.NATExternalIPs)
+}
+
+// logMDMApplied logs the application of a single MDM-managed key. Values for
+// keys in mdm.SecretKeys are redacted.
+func logMDMApplied(key string, displayValue any) {
+	if _, secret := mdm.SecretKeys[key]; secret {
+		log.Infof("MDM override %s = ********** (secret)", key)
+		return
+	}
+	log.Infof("MDM override %s = %v", key, displayValue)
+}
+
+// applyMDMBool collapses the per-key "read + set + log" boilerplate for a
+// plain bool MDM key, keeping the appliers below Sonar's complexity threshold.
+func applyMDMBool(policy *mdm.Policy, key string, setter func(bool)) {
+	v, ok := policy.GetBool(key)
+	if !ok {
+		return
+	}
+	setter(v)
+	logMDMApplied(key, v)
+}
+
+// applyMDMExtraIFaceBlackList appends the MDM interface prefixes missing from
+// the resolved blacklist. It runs after every write of the profile file, so the
+// MDM entries stay in memory only and vanish once the policy drops them.
+func (config *Config) applyMDMExtraIFaceBlackList(policy *mdm.Policy) {
+	if !policy.HasKey(mdm.KeyExtraIFaceBlackList) {
+		return
+	}
+
+	values, ok := policy.GetStringSlice(mdm.KeyExtraIFaceBlackList)
+	if !ok {
+		log.Warnf("MDM %s is not a list of interface names; ignoring it", mdm.KeyExtraIFaceBlackList)
+		return
+	}
+
+	entries := mdm.SplitList(values)
+	added := util.SliceDiff(entries, config.IFaceBlackList)
+	// Clip so the append never writes into a backing array shared with the
+	// slice the policy was applied to.
+	config.IFaceBlackList = append(slices.Clip(config.IFaceBlackList), added...)
+
+	log.Infof("MDM override %s = [ %s ] (added [ %s ])",
+		mdm.KeyExtraIFaceBlackList, strings.Join(entries, " "), strings.Join(added, " "))
+	log.Debugf("interface blacklist with MDM entries: [ %s ]", strings.Join(config.IFaceBlackList, " "))
 }
 
 // ValidateBundleUploadURL sanity-checks a debug-bundle upload URL. An empty
@@ -1075,6 +1280,14 @@ func generateKey() string {
 		panic(err)
 	}
 	return key.String()
+}
+
+func generateAuthKey() (string, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(priv.Seed()), nil
 }
 
 // don't overwrite pre-shared key if we receive asterisks from UI

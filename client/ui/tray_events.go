@@ -29,6 +29,13 @@ func (t *Tray) onSystemEvent(ev *application.CustomEvent) {
 		go t.loadConfig()
 		return
 	}
+	// Inbound-connection approval prompts open a dedicated dialog instead of a
+	// toast. Handle before the message gate: the daemon auto-denies on its
+	// deadline, so a missing WindowManager fails closed.
+	if se.Category == "approval" {
+		t.openApproval(se)
+		return
+	}
 	se = t.withSessionKeys(se)
 	if se.MessageKey == "" && se.UserMessage == "" {
 		return
@@ -38,10 +45,7 @@ func (t *Tray) onSystemEvent(ev *application.CustomEvent) {
 	}
 
 	critical := strings.EqualFold(se.Severity, services.SeverityCritical)
-	t.profileMu.Lock()
-	enabled := t.notificationsEnabled
-	t.profileMu.Unlock()
-	if !enabled && !critical {
+	if !t.isNotificationsEnabled() && !critical {
 		return
 	}
 
@@ -69,6 +73,30 @@ func (t *Tray) onSystemEvent(ev *application.CustomEvent) {
 		id = notifyIDMDMPolicy
 	}
 	t.notify(t.eventTitle(se), body, id)
+}
+
+// openApproval opens the inbound-connection approval dialog from an APPROVAL
+// SystemEvent. request_id is daemon-issued; without it the prompt can't be
+// answered, so it's dropped and the daemon auto-denies on its deadline.
+func (t *Tray) openApproval(se services.SystemEvent) {
+	if t.svc.WindowManager == nil {
+		return
+	}
+	requestID := se.Metadata["request_id"]
+	if requestID == "" {
+		log.Warnf("approval event missing request_id: %v", se.Metadata)
+		return
+	}
+	t.svc.WindowManager.OpenApproval(services.ApprovalRequest{
+		RequestID:  requestID,
+		Kind:       se.Metadata["kind"],
+		Initiator:  se.Metadata["initiator"],
+		PeerName:   se.Metadata["peer_name"],
+		SourceIP:   se.Metadata["source_ip"],
+		Username:   se.Metadata["username"],
+		PeerPubKey: se.Metadata["peer_pubkey"],
+		ExpiresAt:  se.Metadata["expires_at"],
+	})
 }
 
 // withSessionKeys completes the message of a session warning or deadline

@@ -384,6 +384,12 @@ components:
           description: When enabled, registering or renaming a peer to a hostname already used by another peer in the account fails instead of receiving an IP-based suffix. Applies to ephemeral peers as well.
           type: boolean
           example: false
+        pq_mlkem_mode:
+          x-experimental: true
+          description: Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
+          type: string
+          enum: ["off", "permissive", "strict"]
+          example: "permissive"
         agent_network_only:
           description: Limits the dashboard to the Agent Network surface for this account. Set for accounts created via netbird.ai signups and can be disabled later. Enabling this requires dashboard_features.agent_network to be true in the same request.
           type: boolean
@@ -451,6 +457,10 @@ components:
           description: Enables or disables network traffic packet counter. If enabled, network packets and their size will be counted and reported. (This can have an slight impact on performance)
           type: boolean
           example: true
+        user_email_mapping_enabled:
+          description: (Cloud only) Enables resolving user IDs to email addresses in streamed activity and network traffic events.
+          type: boolean
+          example: false
       required:
         - peer_approval_enabled
         - user_approval_required
@@ -1008,6 +1018,10 @@ components:
           description: Indicates whether the peer has opted into management-requested remote jobs (e.g. debug bundles)
           type: boolean
           example: true
+        server_vnc_allowed:
+          description: Indicates whether the embedded VNC server is enabled on this peer
+          type: boolean
+          example: false
         disable_client_routes:
           description: Indicates whether client routes are disabled on this peer or not
           type: boolean
@@ -1036,6 +1050,14 @@ components:
           description: Indicates whether lazy connection is enabled on this peer
           type: boolean
           example: false
+        pq_mlkem_enabled:
+          description: Indicates whether ML-KEM post-quantum key exchange is enabled in this peer's local settings, before the account's minimum mode is applied
+          type: boolean
+          example: false
+        pq_mlkem_strict:
+          description: Indicates whether ML-KEM post-quantum key exchange is in strict mode in this peer's local settings, before the account's minimum mode is applied
+          type: boolean
+          example: false
     PeerTemporaryAccessRequest:
       type: object
       properties:
@@ -1053,6 +1075,10 @@ components:
           items:
             type: string
             example: "tcp/80"
+        session_pub_key:
+          description: Ephemeral base64-encoded X25519 public key used with Noise_IK to bind the VNC session. Required for VNC rules; ignored for SSH and L4.
+          type: string
+          example: "n0r3pL4c3h0ld3rK3y=="
       required:
         - name
         - wg_pub_key
@@ -1074,10 +1100,15 @@ components:
           items:
             type: string
             example: "tcp/80"
+        target_pub_key:
+          description: Identity public key of the destination peer the temporary access was requested for. Used by the requester to verify the destination daemon's identity before transmitting credentials.
+          type: string
+          example: "n0r3pL4c3h0ld3rK3y=="
       required:
         - name
         - id
         - rules
+        - target_pub_key
     AccessiblePeer:
       allOf:
         - $ref: '#/components/schemas/PeerMinimum'
@@ -3966,6 +3997,16 @@ components:
           description: How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
           minimum: 1
           maximum: 1440
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
+          minimum: 0
+          maximum: 240
+          default: 0
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+          default: false
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -3985,6 +4026,8 @@ components:
         - groups
         - last_synced_interval
         - sync_interval
+        - stale_grace_minutes
+        - stale_grace_new_peers
         - enabled
       properties:
         id:
@@ -4034,6 +4077,12 @@ components:
         sync_interval:
           type: integer
           description: How often devices are synced from the integration, in minutes.
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -4061,6 +4110,16 @@ components:
           description: How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
           minimum: 1
           maximum: 1440
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
+          minimum: 0
+          maximum: 240
+          default: 0
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+          default: false
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -4088,6 +4147,8 @@ components:
         - last_synced_interval
         - match_attributes
         - sync_interval
+        - stale_grace_minutes
+        - stale_grace_new_peers
         - enabled
       properties:
         id:
@@ -4133,6 +4194,12 @@ components:
         sync_interval:
           type: integer
           description: How often devices are synced from the integration, in minutes.
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -4192,11 +4259,25 @@ components:
           minimum: 0
           maximum: 100
           example: 75
+        last_synced_interval:
+          type: integer
+          description: The devices last seen requirement interval in hours. Minimum value is 24 hours.
+          minimum: 24
         sync_interval:
           type: integer
           description: How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
           minimum: 1
           maximum: 1440
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
+          minimum: 0
+          maximum: 240
+          default: 0
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+          default: false
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -4207,6 +4288,7 @@ components:
         - cloud_id
         - groups
         - zta_score_threshold
+        - last_synced_interval
     EDRFalconResponse:
       type: object
       description: Represents a Falcon EDR integration
@@ -4221,6 +4303,9 @@ components:
         - groups
         - zta_score_threshold
         - sync_interval
+        - stale_grace_minutes
+        - stale_grace_new_peers
+        - last_synced_interval
         - enabled
       properties:
         id:
@@ -4261,9 +4346,18 @@ components:
         zta_score_threshold:
           type: integer
           description: The minimum Zero Trust Assessment score required for agent approval (0-100)
+        last_synced_interval:
+          type: integer
+          description: The devices last seen requirement interval in hours.
         sync_interval:
           type: integer
           description: How often devices are synced from the integration, in minutes.
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -4292,6 +4386,16 @@ components:
           description: How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
           minimum: 1
           maximum: 1440
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
+          minimum: 0
+          maximum: 240
+          default: 0
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+          default: false
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -4318,6 +4422,8 @@ components:
         - last_synced_interval
         - match_attributes
         - sync_interval
+        - stale_grace_minutes
+        - stale_grace_new_peers
         - enabled
       properties:
         id:
@@ -4358,6 +4464,12 @@ components:
         sync_interval:
           type: integer
           description: How often devices are synced from the integration, in minutes.
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -4411,6 +4523,16 @@ components:
           description: How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
           minimum: 1
           maximum: 1440
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
+          minimum: 0
+          maximum: 240
+          default: 0
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+          default: false
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -4438,6 +4560,8 @@ components:
         - last_synced_interval
         - match_attributes
         - sync_interval
+        - stale_grace_minutes
+        - stale_grace_new_peers
         - enabled
       properties:
         id:
@@ -4481,6 +4605,12 @@ components:
         sync_interval:
           type: integer
           description: How often devices are synced from the integration, in minutes.
+        stale_grace_minutes:
+          type: integer
+          description: Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
+        stale_grace_new_peers:
+          type: boolean
+          description: Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
         enabled:
           type: boolean
           description: Indicates whether the integration is enabled
@@ -5856,6 +5986,16 @@ components:
         deny_reason:
           type: string
           description: Raw deny reason code when the request was blocked (e.g. llm_policy.token_cap_exceeded).
+        blocked_by:
+          type: string
+          description: ID of the policy (llm_policy.* deny reasons) or account budget rule (llm_account.* deny reasons) whose cap blocked the request.
+        error_source:
+          type: string
+          enum: [provider, proxy, policy, auth]
+          description: Who produced a failed (status >= 400) response. provider is the upstream LLM API, proxy is the NetBird reverse proxy failing to reach it, policy is a NetBird policy or guardrail denial, auth is a proxy authentication rejection. Empty for successful requests.
+        error_detail:
+          type: string
+          description: Admin-facing explanation of the failure, such as the proxy's transport error or which cap was exhausted and by how much. Returned only to callers with the account-wide agent network logs permission; callers limited to their own requests never receive it.
         input_tokens:
           type: integer
           format: int64

@@ -79,7 +79,7 @@ func (r *fakeRecorder) PublishEvent(
 	message string,
 	userMessage *cProto.UserMessage,
 	metadata map[string]string,
-) {
+) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, event{
@@ -92,6 +92,7 @@ func (r *fakeRecorder) PublishEvent(
 		msgArgs:  userMessage.Args(),
 		meta:     metadata,
 	})
+	return true
 }
 
 func (r *fakeRecorder) snapshot() []event {
@@ -886,13 +887,13 @@ func (r *blockingRecorder) PublishEvent(
 	message string,
 	userMessage *cProto.UserMessage,
 	metadata map[string]string,
-) {
+) bool {
 	select {
 	case r.entered <- struct{}{}:
 	default:
 	}
 	<-r.release
-	r.fakeRecorder.PublishEvent(severity, category, message, userMessage, metadata)
+	return r.fakeRecorder.PublishEvent(severity, category, message, userMessage, metadata)
 }
 
 // TestConcurrentCloseWaitsForTheLoop pins the contract for the caller that

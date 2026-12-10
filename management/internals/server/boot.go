@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"net/http"
 	"net/netip"
 	"os"
@@ -49,6 +48,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/types"
 	mgmtProto "github.com/netbirdio/netbird/shared/management/proto"
 	"github.com/netbirdio/netbird/shared/ratelimit"
+	"github.com/netbirdio/netbird/trustedproxy"
 	"github.com/netbirdio/netbird/util/crypt"
 )
 
@@ -127,19 +127,25 @@ func (s *BaseServer) Store() store.Store {
 // this way we don't need to spread defensive checks throughout the codebase
 func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 	return Create(s, func() *networkmapdb.NetworkMapDBStoreImpl {
+		nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+			WithKind(s.DBConn().Engine()).
+			WithSqliteDataDir(s.Config.Datadir).
+			WithPostgresDSNFromEnv().
+			Finish()
+		if err != nil {
+			log.Fatalf("failed to create network map store config: %v", err)
+		}
+
 		store, err := networkmapdbfactory.NewNetworkMapDBStore(
 			context.Background(),
-			s.Config.StoreConfig.Engine,
-			s.Config.Datadir,
+			nmapStoreConfig,
 			s.IntegratedValidator(),
 			s.SettingsManager(),
 			s.NetworkMapReplicaPool(),
 			s.Metrics().GetMeter(),
 		)
-		// networkmap db store supports postgres and sqlite backends only
-		// for other backends a fallback is used, so NotSupportedStoreEngineError
-		// is not a fatal error
-		if err != nil && !errors.Is(err, networkmapdbfactory.ErrNotSupportedStoreEngine) {
+
+		if err != nil {
 			log.Fatalf("failed to create network map store: %v", err)
 		}
 		return store
@@ -152,7 +158,7 @@ func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 func (s *BaseServer) NetworkMapReplicaPool() *pgxpool.Pool {
 	return CreateNamed(s, "NetworkMapReplica", func() *pgxpool.Pool {
 		dsn := os.Getenv(networkmapdbfactory.ReplicaDsnEnv)
-		if dsn == "" || s.Config.StoreConfig.Engine != types.PostgresStoreEngine {
+		if dsn == "" || s.DBConn().Engine() != types.PostgresStoreEngine {
 			return nil
 		}
 		pool, err := db.OpenPgxPool(context.Background(), dsn, db.DefaultPoolConfig)
@@ -241,7 +247,8 @@ func (s *BaseServer) IDPHandler() http.Handler {
 func (s *BaseServer) Router() *mux.Router {
 	return Create(s, func() *mux.Router {
 		router := mux.NewRouter()
-		chain := middleware.BuildMiddleware(s.RateLimiter(), s.AuthManager(), s.AccountManager(), s.Metrics())
+		chain := middleware.BuildMiddleware(s.RateLimiter(), s.AuthManager(), s.AccountManager(), s.Metrics(),
+			trustedproxy.FromPrefixes(s.Config.ReverseProxy.TrustedHTTPProxies))
 		if broker := s.MCPBroker(); broker != nil {
 			router.Use(broker.ChallengeMiddleware())
 			// BuildMiddleware ends with the auth middleware. The MCP server tests fail if that
