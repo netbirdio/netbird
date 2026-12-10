@@ -24,10 +24,10 @@ func withClientPeriod(t *testing.T, period time.Duration, ok bool) {
 
 func TestKeepaliveTime(t *testing.T) {
 	withClientPeriod(t, 0, false)
-	assert.Equal(t, stockKeepaliveTime, keepaliveTime(), "a client that does not ask keeps the stock time")
+	assert.Equal(t, stockKeepaliveTime, KeepaliveTime(), "a client that does not ask keeps the stock time")
 
 	withClientPeriod(t, alignedhb.DefaultPeriod, true)
-	assert.Equal(t, alignedhb.ReceiveTimeout(alignedhb.DefaultPeriod), keepaliveTime(),
+	assert.Equal(t, alignedhb.ReceiveTimeout(alignedhb.DefaultPeriod), KeepaliveTime(),
 		"a client that asks pings after the receive timeout")
 }
 
