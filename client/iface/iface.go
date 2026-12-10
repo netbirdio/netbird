@@ -153,9 +153,9 @@ func (w *WGIface) UpdatePeer(peerKey string, allowedIps []netip.Prefix, keepAliv
 	return w.configurer.UpdatePeer(peerKey, allowedIps, keepAlive, endpoint, preSharedKey)
 }
 
-// RemoveEndpointAddress clears the endpoint of a peer while keeping it configured. A
-// backend that has to recreate the peer to do so gives it psk, or no key when psk is nil;
-// one that clears the endpoint in place keeps the peer's current key.
+// RemoveEndpointAddress clears the endpoint of a peer while keeping it configured with
+// its current preshared key. A backend that has to recreate the peer to do so gives it
+// psk instead when psk is non-nil.
 func (w *WGIface) RemoveEndpointAddress(peerKey string, psk *wgtypes.Key) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
