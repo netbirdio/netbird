@@ -70,7 +70,7 @@
       "domains": [
         "app.internal"
       ],
-      "PolicyID": "cHJveHktYWNjZXNzLXN2Yy0xLXByb3h5LXBlZXIt",
+      "PolicyID": "cHJveHktYWNjZXNzLXN2Yy0xLXByb3h5LXBlZXItMS1yZXMtZG9tYWluLTQ0My0=",
       "RouteID": "res-domain:router-peer"
     }
   ],
