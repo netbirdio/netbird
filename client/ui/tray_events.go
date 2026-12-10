@@ -69,8 +69,12 @@ func (t *Tray) onSystemEvent(ev *application.CustomEvent) {
 		body += fmt.Sprintf(" ID: %s", id)
 	}
 	id := notifyIDEvent + se.ID
-	if se.Metadata[proto.MetadataTypeKey] == proto.MetadataTypePolicyApplied {
+	switch {
+	case se.Metadata[proto.MetadataTypeKey] == proto.MetadataTypePolicyApplied:
 		id = notifyIDMDMPolicy
+	case se.Metadata[authsession.MetaDeadlineRejected] != "":
+		// Replaces a session-expired toast still on screen, as both ask for a new sign-in.
+		id = notifyIDSessionExpired
 	}
 	t.notify(t.eventTitle(se), body, id)
 }
@@ -99,13 +103,19 @@ func (t *Tray) openApproval(se services.SystemEvent) {
 	})
 }
 
-// withSessionKeys completes the message of a session warning or deadline
-// rejection. A daemon that predates messageKey sent only metadata and left the
-// text to the UI, so such an event is given its keys here instead of being
-// dropped by the message gate. For a warning that carries a deadline, the
+// withSessionKeys completes the message of a session warning, a deadline
+// rejection or an applied MDM policy. A daemon that predates messageKey sent
+// only metadata, or only English text, and left the localization to the UI, so
+// such an event is given its keys here instead of being dropped by the message
+// gate or shown in English. For a warning that carries a deadline, the
 // countdown is always formatted here in the active locale rather than taken
 // from the daemon, which has no locale.
 func (t *Tray) withSessionKeys(se services.SystemEvent) services.SystemEvent {
+	if se.MessageKey == "" && se.Metadata[proto.MetadataTypeKey] == proto.MetadataTypePolicyApplied {
+		se.MessageKey = string(proto.UserMsgMDMPolicyApplied)
+		se.TitleKey = string(proto.TitleMDMPolicyApplied)
+		return se
+	}
 	if se.MessageKey == "" && se.Metadata[authsession.MetaDeadlineRejected] != "" {
 		se.MessageKey = string(proto.UserMsgSessionDeadlineReject)
 		se.TitleKey = string(proto.TitleSessionDeadlineReject)
@@ -119,12 +129,19 @@ func (t *Tray) withSessionKeys(se services.SystemEvent) services.SystemEvent {
 		se.TitleKey = string(proto.TitleSessionWarning)
 	}
 	deadline, err := authsession.ParseExpiresAt(se.Metadata[authsession.MetaExpiresAt])
-	if err != nil || time.Until(deadline) <= 0 {
+	if err != nil {
+		return se
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		// A countdown the daemon computed would be stale by now.
+		se.MessageKey = string(proto.UserMsgSessionExpiresSoon)
+		se.MessageArgs = nil
 		return se
 	}
 	se.MessageKey = string(proto.UserMsgSessionExpiresIn)
 	se.MessageArgs = map[string]string{
-		proto.ArgRemaining: t.formatSessionRemaining(time.Until(deadline)),
+		proto.ArgRemaining: t.formatSessionRemaining(remaining),
 	}
 	return se
 }

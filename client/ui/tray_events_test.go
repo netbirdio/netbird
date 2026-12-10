@@ -5,11 +5,14 @@ package main
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/client/internal/auth/sessionwatch"
 	"github.com/netbirdio/netbird/client/proto"
+	"github.com/netbirdio/netbird/client/ui/authsession"
 	"github.com/netbirdio/netbird/client/ui/i18n"
 	"github.com/netbirdio/netbird/client/ui/services"
 )
@@ -103,6 +106,54 @@ func TestEventTitleComposesFromSeverityAndCategory(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// A daemon that predates messageKey publishes policy_applied with only its
+// English text, which must not replace the localized body and title.
+func TestWithSessionKeysLocalizesLegacyPolicyApplied(t *testing.T) {
+	tray := trayWithLocalizer(t)
+
+	got := tray.withSessionKeys(services.SystemEvent{
+		UserMessage: "Your NetBird configuration was updated by your IT policy.",
+		Metadata:    map[string]string{proto.MetadataTypeKey: proto.MetadataTypePolicyApplied},
+	})
+
+	assert.Equal(t, string(proto.UserMsgMDMPolicyApplied), got.MessageKey)
+	assert.Equal(t, string(proto.TitleMDMPolicyApplied), got.TitleKey)
+}
+
+// A warning that arrives after its deadline must not keep the countdown the
+// daemon computed when it published it.
+func TestWithSessionKeysDropsCountdownOfElapsedDeadline(t *testing.T) {
+	tray := trayWithLocalizer(t)
+
+	got := tray.withSessionKeys(services.SystemEvent{
+		MessageKey:  string(proto.UserMsgSessionExpiresIn),
+		MessageArgs: map[string]string{proto.ArgRemaining: "10m"},
+		Metadata: map[string]string{
+			authsession.MetaWarning:   "true",
+			authsession.MetaExpiresAt: sessionwatch.FormatExpiresAt(time.Now().Add(-time.Minute)),
+		},
+	})
+
+	assert.Equal(t, string(proto.UserMsgSessionExpiresSoon), got.MessageKey)
+	assert.Empty(t, got.MessageArgs, "the stale countdown must be cleared")
+}
+
+func TestWithSessionKeysFormatsFutureDeadlineLocally(t *testing.T) {
+	tray := trayWithLocalizer(t)
+
+	got := tray.withSessionKeys(services.SystemEvent{
+		MessageKey:  string(proto.UserMsgSessionExpiresIn),
+		MessageArgs: map[string]string{proto.ArgRemaining: "daemon-text"},
+		Metadata: map[string]string{
+			authsession.MetaWarning:   "true",
+			authsession.MetaExpiresAt: sessionwatch.FormatExpiresAt(time.Now().Add(30 * time.Minute)),
+		},
+	})
+
+	assert.Equal(t, string(proto.UserMsgSessionExpiresIn), got.MessageKey)
+	assert.NotEqual(t, "daemon-text", got.MessageArgs[proto.ArgRemaining], "the countdown must be formatted by the tray")
 }
 
 func TestShouldSkipSystemEvent(t *testing.T) {
