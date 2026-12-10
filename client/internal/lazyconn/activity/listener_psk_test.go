@@ -55,11 +55,11 @@ func closeListener(t *testing.T, l idleListener) {
 	}
 }
 
-// TestListeners_InstallIdlePeerWithItsPresharedKey covers ML-KEM strict mode with lazy
-// connections. An idle peer is installed in WireGuard so a handshake the remote initiates
-// directly is accepted; installed without a key, a fresh peer accepted a classical session
-// before any post-quantum exchange, breaking strict mode's promise. Both listeners must
-// install the key the peer config provides, and leave it unchanged when there is none.
+// TestListeners_InstallIdlePeerWithItsPresharedKey covers the key an idle peer is installed
+// with. An idle peer is installed in WireGuard so a handshake the remote initiates directly
+// is accepted; installed without the key an active connection would use, a fresh peer
+// accepts a session without it. Both listeners must install the key the peer config
+// provides, and install none when there is none.
 func TestListeners_InstallIdlePeerWithItsPresharedKey(t *testing.T) {
 	sentinel := wgtypes.Key{1, 2, 3}
 	newCfg := func(psk func() *wgtypes.Key) lazyconn.PeerConfig {
@@ -100,7 +100,7 @@ func TestListeners_InstallIdlePeerWithItsPresharedKey(t *testing.T) {
 
 			installed := iface.installed()
 			require.Len(t, installed, 1, "the idle peer must be installed once")
-			assert.Nil(t, installed[0], "without a key the idle peer's key must be left unchanged")
+			assert.Nil(t, installed[0], "without a key the idle peer must be installed with none")
 		})
 	}
 }
