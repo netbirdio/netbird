@@ -102,6 +102,7 @@ func TestClient_AuthLargerThanADatagramOverControlStream(t *testing.T) {
 // able to read it from the control stream before the connection goes away.
 func TestClient_CloseDeliversCloseMessageOnControlStream(t *testing.T) {
 	t.Setenv(EnvRelayTransport, string(TransportModeQUIC))
+	t.Setenv(quictls.EnvDisableQUICCtrlStream, "false")
 
 	tlsConf, err := quictls.ServerQUICTLSConfig(nil)
 	require.NoError(t, err)
@@ -165,7 +166,12 @@ func TestClient_CloseDeliversCloseMessageOnControlStream(t *testing.T) {
 		}
 
 		// A busy relay: it gets to the stream only after the client has left.
-		<-authenticated
+		select {
+		case <-authenticated:
+		case <-ctx.Done():
+			view.endErr = ctx.Err()
+			return
+		}
 		time.Sleep(200 * time.Millisecond)
 		for {
 			msg, err := readRelayStreamMsg(stream)

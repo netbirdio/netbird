@@ -20,6 +20,7 @@ import (
 // control messages reach the first on its stream, transport stays on datagrams
 // for both, and a shutdown delivers the close message before the connection ends.
 func TestServer_ControlStreamOverQUIC(t *testing.T) {
+	t.Setenv(quictls.EnvDisableQUICCtrlStream, "false")
 	addr := freeAddress(t)
 	srv := newTestServer(t, addr)
 	tlsCfg := testTLSConfig(t)

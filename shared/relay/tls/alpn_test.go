@@ -43,6 +43,7 @@ func TestClientQUICTLSConfig_OffersBothALPNs(t *testing.T) {
 }
 
 func TestServerQUICTLSConfig_OffersServerALPNs(t *testing.T) {
+	t.Setenv(EnvDisableQUICCtrlStream, "false")
 	origin := &tls.Config{NextProtos: []string{"h2"}}
 
 	cfg, err := ServerQUICTLSConfig(origin)
