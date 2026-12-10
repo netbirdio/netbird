@@ -85,16 +85,17 @@ const (
 	AppSecObserve AppSecMode = "observe"
 )
 
-// ParseAppSecMode maps a wire value to an AppSecMode. Unrecognized values map
-// to AppSecOff so a typo never turns inspection into an unintended block.
+// ParseAppSecMode maps a wire value to an AppSecMode. Only the empty value and
+// "off" disable inspection. An unrecognized value maps to AppSecEnforce, so a
+// mode this build does not know never leaves a service uninspected.
 func ParseAppSecMode(s string) AppSecMode {
 	switch AppSecMode(s) {
-	case AppSecEnforce:
-		return AppSecEnforce
+	case AppSecOff, "off":
+		return AppSecOff
 	case AppSecObserve:
 		return AppSecObserve
 	default:
-		return AppSecOff
+		return AppSecEnforce
 	}
 }
 

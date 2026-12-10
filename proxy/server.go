@@ -2059,12 +2059,11 @@ func appSecEndpointForLog(raw string) string {
 func (s *Server) appSecMode(mapping *proto.ProxyMapping) restrict.AppSecMode {
 	raw := mapping.GetAccessRestrictions().GetAppsecMode()
 	mode := restrict.ParseAppSecMode(raw)
-	// An unrecognized value disables inspection, which is the safe default but a
-	// silent one: with a newer management and an older proxy, a mode this build
-	// does not know would look identical to "off" on a service the operator set
-	// to enforce. Say so rather than leaving it to be discovered.
-	if mode == restrict.AppSecOff && raw != "" && raw != "off" {
-		s.Logger.Warnf("service %s requests unrecognized AppSec mode %q; this build supports %q and %q, so inspection is disabled",
+	// An unrecognized value is enforced rather than ignored: with a newer
+	// management and an older proxy, a mode this build does not know must not
+	// leave a service the operator asked to inspect uninspected.
+	if raw != "" && raw != "off" && raw != string(restrict.AppSecEnforce) && raw != string(restrict.AppSecObserve) {
+		s.Logger.Warnf("service %s requests unrecognized AppSec mode %q; this build supports %q and %q, so it is enforced",
 			mapping.GetId(), raw, restrict.AppSecEnforce, restrict.AppSecObserve)
 	}
 	if mode.Enabled() && s.appsecClient == nil {
