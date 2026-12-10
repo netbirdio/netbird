@@ -44,6 +44,8 @@ upgrade() {
         "disabled")
           was_enabled="False"
           ;;
+        *)
+          ;;
       esac
       # Only an explicit inactive state skips the start: a unit that is starting, failed,
       # or whose state could not be queried is started as before.
