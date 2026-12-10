@@ -284,6 +284,44 @@ func TestCleanupSchedulingBehaviorIsBatched(t *testing.T) {
 	assert.Equal(t, ephemeralPeers, mockAM.GetDeletePeerCalls(), "should have deleted all peers")
 }
 
+func TestCleanupOutlivesTrackingContext(t *testing.T) {
+	mockStore := &MockStore{}
+	account := newAccountWithId(context.Background(), "account", "", "", false)
+	mockStore.account = account
+
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	deleted := make(chan error, 1)
+	peersManager.EXPECT().
+		DeletePeers(gomock.Any(), account.Id, []string{"peer-0"}, gomock.Any(), true).
+		DoAndReturn(func(ctx context.Context, _ string, _ []string, _ string, _ bool) error {
+			deleted <- ctx.Err()
+			return ctx.Err()
+		}).
+		Times(1)
+
+	mgr := NewEphemeralManager(mockStore, peersManager)
+	mgr.lifeTime = 50 * time.Millisecond
+	mgr.cleanupWindow = 10 * time.Millisecond
+	t.Cleanup(mgr.Stop)
+
+	// A peer is tracked from a request, its login, whose context is
+	// cancelled as soon as the request is answered: long before the
+	// cleanup runs.
+	requestCtx, cancel := context.WithCancel(context.Background())
+	p := &nbpeer.Peer{ID: "peer-0", AccountID: account.Id, Ephemeral: true}
+	mgr.OnPeerDisconnected(requestCtx, p)
+	cancel()
+
+	select {
+	case err := <-deleted:
+		assert.NoError(t, err, "the cleanup should not run on the tracking request's context")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cleanup did not run")
+	}
+}
+
 func seedPeers(store *MockStore, numberOfPeers int, numberOfEphemeralPeers int) {
 	store.account = newAccountWithId(context.Background(), "my account", "", "", false)
 
