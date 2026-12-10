@@ -15,7 +15,8 @@ jobs:
     name: Send to Discord
     # Releases published with GITHUB_TOKEN do not trigger release workflows.
     if: >-
-      (github.event_name == 'release' && github.event.release.prerelease == false) ||
+      (github.event_name == 'release' && github.event.release.prerelease == false &&
+      !contains(github.event.release.tag_name, '-')) ||
       (github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.conclusion == 'success' &&
@@ -52,7 +53,10 @@ jobs:
             fi
           fi
 
-          if ! jq -e '.draft == false and .prerelease == false' <<<"$release" >/dev/null; then
+          # The tag check repeats the trigger condition because the release
+          # event payload is a snapshot: a canary published with the
+          # prerelease box unchecked still reads prerelease == false here.
+          if ! jq -e '.draft == false and .prerelease == false and (.tag_name | contains("-") | not)' <<<"$release" >/dev/null; then
             exit 0
           fi
 

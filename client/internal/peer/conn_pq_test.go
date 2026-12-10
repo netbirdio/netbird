@@ -109,35 +109,53 @@ func TestConn_presharedKey_PQ(t *testing.T) {
 	})
 }
 
-// TestConn_IdlePresharedKey covers the key an idle (lazy) peer is installed with. Strict
-// mode must never leave an idle peer without a key, since the remote can complete a
-// classical handshake with it directly; everything else leaves the idle key unchanged.
+// TestConn_IdlePresharedKey covers the key an idle (lazy) peer is installed with. The idle
+// peer is created fresh and the remote can complete a handshake with it directly, so it
+// must carry the key an active connection would use rather than no key at all.
 func TestConn_IdlePresharedKey(t *testing.T) {
 	derivedPSK, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
 	sentinel, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
+	staticPSK, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
 
-	newConn := func(pq PQHandshaker, strict bool) *Conn {
+	newConn := func(pq PQHandshaker, strict bool, psk *wgtypes.Key) *Conn {
 		c := &Conn{Log: log.WithField("peer", "pq-idle-test")}
 		c.config.PQ = pq
 		c.config.PQStrict = strict
+		c.config.WgConfig.PreSharedKey = psk
 		if strict {
 			c.pqStrictSentinelKey = &sentinel
 		}
 		return c
 	}
 
-	got := newConn(fakePQ{ok: false}, true).IdlePresharedKey()
-	require.NotNil(t, got, "strict mode must install a key on an idle peer")
-	assert.Equal(t, sentinel, *got, "before a PQ PSK exists strict mode installs the sentinel")
-
-	got = newConn(fakePQ{psk: derivedPSK, ok: true}, true).IdlePresharedKey()
-	require.NotNil(t, got, "strict mode must install a key on an idle peer")
-	assert.Equal(t, derivedPSK, *got, "once derived, strict mode installs the PQ PSK")
-
-	assert.Nil(t, newConn(fakePQ{ok: false}, false).IdlePresharedKey(), "non-strict mode leaves the idle key unchanged")
-	assert.Nil(t, newConn(nil, false).IdlePresharedKey(), "without ML-KEM the idle key is left unchanged")
+	tests := []struct {
+		name string
+		conn *Conn
+		want *wgtypes.Key
+	}{
+		{"strict before a PQ PSK installs the sentinel", newConn(fakePQ{ok: false}, true, nil), &sentinel},
+		{"strict ignores the static key until a PQ PSK exists", newConn(fakePQ{ok: false}, true, &staticPSK), &sentinel},
+		{"strict installs the derived PQ PSK", newConn(fakePQ{psk: derivedPSK, ok: true}, true, &staticPSK), &derivedPSK},
+		{"permissive installs the derived PQ PSK", newConn(fakePQ{psk: derivedPSK, ok: true}, false, &staticPSK), &derivedPSK},
+		{"permissive before a PQ PSK installs the static key", newConn(fakePQ{ok: false}, false, &staticPSK), &staticPSK},
+		{"without ML-KEM installs the static key", newConn(nil, false, &staticPSK), &staticPSK},
+		{"permissive without any key installs the zero key", newConn(fakePQ{ok: false}, false, nil), &wgtypes.Key{}},
+		{"without ML-KEM or a static key installs none", newConn(nil, false, nil), nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.conn.IdlePresharedKey()
+			if tc.want == nil {
+				assert.Nil(t, got, "no key should be installed on the idle peer")
+				return
+			}
+			require.NotNil(t, got, "a key should be installed on the idle peer")
+			assert.Equal(t, *tc.want, *got, "the idle peer should carry the key an active connection would use")
+		})
+	}
 }
 
 // TestConn_RecoverPQKeyOverSignalOnlyWhenConnected covers the PQ recovery path. A failed KEM
