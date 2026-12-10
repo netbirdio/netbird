@@ -578,7 +578,6 @@ func (s *ProxyServiceServer) registerProxyConnection(ctx context.Context, params
 	}
 
 	sessionID := uuid.NewString()
-	s.supersedePriorConnection(params.proxyID, sessionID)
 
 	connCtx, cancel := context.WithCancel(ctx)
 	connSeed.proxyID = params.proxyID
@@ -604,12 +603,17 @@ func (s *ProxyServiceServer) registerProxyConnection(ctx context.Context, params
 	proxyRecord, err := s.proxyManager.Connect(ctx, params.proxyID, sessionID, params.address, peerInfo, params.version, accountID, caps)
 	if err != nil {
 		cancel()
+		if s, ok := nbstatus.FromError(err); ok && s.Type() == nbstatus.PermissionDenied {
+			return nil, nil, status.Errorf(codes.PermissionDenied, "failed to register proxy, permission denied: %v", err)
+		}
 		if accountID != nil {
 			return nil, nil, status.Errorf(codes.Internal, "failed to register BYOP proxy: %v", err)
 		}
 		log.WithContext(ctx).Warnf("failed to register proxy %s in database: %v", params.proxyID, err)
 		return nil, nil, status.Errorf(codes.Internal, "register proxy in database: %v", err)
 	}
+
+	s.supersedePriorConnection(params.proxyID, sessionID)
 
 	s.connectedProxies.Store(params.proxyID, connSeed)
 	if err := s.proxyController.RegisterProxyToCluster(ctx, params.address, params.proxyID); err != nil {
@@ -1473,7 +1477,14 @@ func (s *ProxyServiceServer) SendStatusUpdate(ctx context.Context, req *proto.Se
 	}
 
 	if certificateIssued {
-		if err := s.serviceManager.SetCertificateIssuedAt(ctx, accountID, serviceID); err != nil {
+		var issuedAt time.Time
+		if req.GetCertificateIssuedAt() != nil {
+			issuedAt = req.GetCertificateIssuedAt().AsTime()
+		}
+		if err := s.serviceManager.SetCertificateIssuedAt(ctx, accountID, serviceID, issuedAt); err != nil {
+			if sErr, ok := nbstatus.FromError(err); ok && sErr.Type() == nbstatus.NotFound {
+				return nil, status.Errorf(codes.NotFound, "service %s not found", serviceID)
+			}
 			log.WithContext(ctx).WithError(err).Error("failed to set certificate issued timestamp")
 			return nil, status.Errorf(codes.Internal, "update certificate timestamp: %v", err)
 		}
@@ -2225,12 +2236,13 @@ func (s *ProxyServiceServer) ValidateTunnelPeer(ctx context.Context, req *proto.
 		log.WithFields(log.Fields{"domain": domain, "peer_id": peer.ID, "error": err.Error()}).Debug("ValidateTunnelPeer: access denied")
 		//nolint:nilerr
 		return &proto.ValidateTunnelPeerResponse{
-			Valid:          false,
-			UserId:         principalID,
-			UserEmail:      displayIdentity,
-			DeniedReason:   "not_in_group",
-			PeerGroupIds:   groupIDs,
-			PeerGroupNames: groupNames,
+			Valid:            false,
+			UserId:           principalID,
+			UserEmail:        displayIdentity,
+			DeniedReason:     "not_in_group",
+			PeerGroupIds:     groupIDs,
+			PeerGroupNames:   groupNames,
+			HasPrivateAccess: s.hasOtherPrivateAccess(ctx, service, groupIDs),
 		}, nil
 	}
 
@@ -2256,6 +2268,26 @@ func (s *ProxyServiceServer) ValidateTunnelPeer(ctx context.Context, req *proto.
 		PeerGroupIds:   groupIDs,
 		PeerGroupNames: groupNames,
 	}, nil
+}
+
+// hasOtherPrivateAccess reports whether the peer's groups reach any other
+// enabled private service in the account. The proxy uses it only to choose the
+// status of a refusal, so a failed lookup reads as no access.
+func (s *ProxyServiceServer) hasOtherPrivateAccess(ctx context.Context, denied *rpservice.Service, peerGroupIDs []string) bool {
+	services, err := s.serviceManager.GetAccountServices(ctx, denied.AccountID)
+	if err != nil {
+		log.WithContext(ctx).Debugf("ValidateTunnelPeer: list services of account %s: %v", denied.AccountID, err)
+		return false
+	}
+	for _, svc := range services {
+		if svc.ID == denied.ID || !svc.Enabled || !svc.Private {
+			continue
+		}
+		if checkPeerGroupAccess(svc, peerGroupIDs) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // recordPeerSeen hands the mesh request to the activity manager. The RPC must

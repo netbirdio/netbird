@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/netbirdio/netbird/client/system"
 	"github.com/netbirdio/netbird/shared/management/certposture"
@@ -96,6 +98,18 @@ func TestMaxRecvMsgSizeIntegration(t *testing.T) {
 	})
 }
 
+// A connection can leave Ready after dialing but before a login attempt.
+// The auth layer must see a retryable transport status rather than Unknown.
+func TestLoginDisconnectedTransport(t *testing.T) {
+	conn, err := grpc.NewClient("passthrough:///127.0.0.1:1", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	client := &GrpcClient{conn: conn}
+	_, err = client.login(&mgmtProto.LoginRequest{})
+	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err), "disconnected login must be retryable")
+}
+
 // TestInfoToMetaData_CarriesCertificateProofs: management verifies the proofs it receives
 // in the peer meta, so a field dropped by the mapping fails the certificate check without
 // any error on either side.
@@ -116,4 +130,31 @@ func TestInfoToMetaData_CarriesCertificateProofs(t *testing.T) {
 	assert.Equal(t, "rsa-pss-sha256", meta.GetCertificateProofs()[1].GetSigAlg())
 
 	assert.Empty(t, infoToMetaData(&system.Info{}).GetCertificateProofs(), "a device without proofs sends none")
+}
+
+// Management reads the ML-KEM mode a peer runs from its Flags and the capability to decide
+// whether to send it a floor, so both must reach the meta.
+func TestInfoToMetaData_CarriesPQMLKEM(t *testing.T) {
+	info := &system.Info{}
+	info.SetPQMLKEM(true, true)
+
+	meta := infoToMetaData(info)
+
+	assert.True(t, meta.GetFlags().GetPqMlkemEnabled(), "running ML-KEM must be reported")
+	assert.True(t, meta.GetFlags().GetPqMlkemStrict(), "running strict must be reported")
+	assert.Contains(t, meta.GetCapabilities(), mgmtProto.PeerCapability_PeerCapabilityPQMLKEM,
+		"the capability is advertised so Management sends the floor")
+
+	off := infoToMetaData(&system.Info{})
+	assert.False(t, off.GetFlags().GetPqMlkemEnabled(), "a client not running ML-KEM reports it off")
+	assert.Contains(t, off.GetCapabilities(), mgmtProto.PeerCapability_PeerCapabilityPQMLKEM,
+		"the capability is advertised whether or not ML-KEM runs locally")
+}
+
+// Strict without enabled is not a mode a client can run, so it is never reported.
+func TestSetPQMLKEM_StrictOnlyWithEnabled(t *testing.T) {
+	info := &system.Info{}
+	info.SetPQMLKEM(false, true)
+
+	assert.False(t, infoToMetaData(info).GetFlags().GetPqMlkemStrict(), "strict must not be reported without enabled")
 }

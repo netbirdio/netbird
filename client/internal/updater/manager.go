@@ -41,6 +41,8 @@ func (u UpdateState) Name() string {
 }
 
 type Manager struct {
+	// ctx is the daemon lifetime context a forced directive starts the loop with.
+	ctx            context.Context
 	statusRecorder *peer.Status
 	stateManager   *statemanager.Manager
 
@@ -74,11 +76,16 @@ type Manager struct {
 	mu sync.Mutex
 
 	autoUpdateSupported func() bool
+
+	// notificationsDisabled reports whether new-version announcements are
+	// suppressed. Guarded by updateMutex; never call it with the lock held.
+	notificationsDisabled func() bool
 }
 
 // NewManager creates a new update manager. The manager is single-use: once Stop() is called, it cannot be restarted.
-func NewManager(statusRecorder *peer.Status, stateManager *statemanager.Manager) *Manager {
+func NewManager(ctx context.Context, statusRecorder *peer.Status, stateManager *statemanager.Manager) *Manager {
 	manager := &Manager{
+		ctx:                 ctx,
 		statusRecorder:      statusRecorder,
 		stateManager:        stateManager,
 		mgmUpdateChan:       make(chan struct{}, 1),
@@ -157,6 +164,15 @@ func (m *Manager) Start(ctx context.Context) {
 	}()
 }
 
+// SetNotificationsDisabled installs a predicate consulted every time the manager
+// would announce a new version. While it returns true the announcement is
+// dropped, but update detection and any pending install are left untouched.
+func (m *Manager) SetNotificationsDisabled(disabled func() bool) {
+	m.updateMutex.Lock()
+	m.notificationsDisabled = disabled
+	m.updateMutex.Unlock()
+}
+
 func (m *Manager) SetDownloadOnly() {
 	m.updateMutex.Lock()
 	m.setModeLocked(modeDownloadOnly)
@@ -177,13 +193,23 @@ func (m *Manager) SetVersion(expectedVersion string, forceUpdate bool) {
 		return
 	}
 
+	if m.applyDirective(expectedVersion, forceUpdate) && forceUpdate {
+		// A forced update installs without user interaction, so it must not wait
+		// for a UI to subscribe to daemon events, the only other caller of Start.
+		m.Start(m.ctx)
+	}
+}
+
+// applyDirective records a management directive and reports whether it put the
+// manager into a new managed state.
+func (m *Manager) applyDirective(expectedVersion string, forceUpdate bool) bool {
 	m.updateMutex.Lock()
 	defer m.updateMutex.Unlock()
 
 	if expectedVersion == "" {
 		log.Errorf("empty expected version provided")
 		m.setModeLocked(modeDownloadOnly)
-		return
+		return false
 	}
 
 	var expectedSemVer *v.Version
@@ -196,13 +222,13 @@ func (m *Manager) SetVersion(expectedVersion string, forceUpdate bool) {
 			case m.mgmUpdateChan <- struct{}{}:
 			default:
 			}
-			return
+			return false
 		}
 		expectedSemVer = parsed
 	}
 
 	if m.sameDirectiveLocked(expectedSemVer, forceUpdate) {
-		return
+		return false
 	}
 
 	m.setModeLocked(modeManaged)
@@ -214,6 +240,7 @@ func (m *Manager) SetVersion(expectedVersion string, forceUpdate bool) {
 	case m.mgmUpdateChan <- struct{}{}:
 	default:
 	}
+	return true
 }
 
 func (m *Manager) ResetMode() {
@@ -290,24 +317,12 @@ func (m *Manager) NotifyUI() {
 		if m.modeChanged(gen) {
 			return
 		}
-		m.statusRecorder.PublishEvent(
-			cProto.SystemEvent_INFO,
-			cProto.SystemEvent_SYSTEM,
-			"New version available",
-			"",
-			map[string]string{"new_version_available": latestVersion.String()},
-		)
+		m.announceVersion(latestVersion, false)
 		return
 	}
 
 	if pendingVersion != nil && !m.modeChanged(gen) {
-		m.statusRecorder.PublishEvent(
-			cProto.SystemEvent_INFO,
-			cProto.SystemEvent_SYSTEM,
-			"New version available",
-			"",
-			map[string]string{"new_version_available": pendingVersion.String(), "enforced": "true"},
-		)
+		m.announceVersion(pendingVersion, true)
 	}
 }
 
@@ -412,13 +427,7 @@ func (m *Manager) handleUpdate(ctx context.Context) {
 	}
 
 	if mode == modeDownloadOnly {
-		m.statusRecorder.PublishEvent(
-			cProto.SystemEvent_INFO,
-			cProto.SystemEvent_SYSTEM,
-			"New version available",
-			"",
-			map[string]string{"new_version_available": updateVersion.String()},
-		)
+		m.announceVersion(updateVersion, false)
 		return
 	}
 
@@ -429,12 +438,32 @@ func (m *Manager) handleUpdate(ctx context.Context) {
 		return
 	}
 
+	m.announceVersion(updateVersion, true)
+}
+
+// announceVersion publishes the new-version event the UI turns into its update
+// indicator, unless notifications are disabled by policy. enforced marks a
+// management-pinned version the user is asked to install.
+func (m *Manager) announceVersion(version *v.Version, enforced bool) {
+	m.updateMutex.Lock()
+	disabled := m.notificationsDisabled
+	m.updateMutex.Unlock()
+
+	if disabled != nil && disabled() {
+		log.Debugf("new version %s not announced: update notifications are disabled", version)
+		return
+	}
+
+	metadata := map[string]string{"new_version_available": version.String()}
+	if enforced {
+		metadata["enforced"] = "true"
+	}
 	m.statusRecorder.PublishEvent(
 		cProto.SystemEvent_INFO,
 		cProto.SystemEvent_SYSTEM,
 		"New version available",
 		"",
-		map[string]string{"new_version_available": updateVersion.String(), "enforced": "true"},
+		metadata,
 	)
 }
 

@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/hashicorp/go-multierror"
 	log "github.com/sirupsen/logrus"
-	wgdevice "golang.zx2c4.com/wireguard/device"
 
 	nberrors "github.com/netbirdio/netbird/client/errors"
 	"github.com/netbirdio/netbird/client/firewall/firewalld"
@@ -31,6 +30,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface/device"
 	"github.com/netbirdio/netbird/client/iface/netstack"
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
+	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	nbid "github.com/netbirdio/netbird/client/internal/acl/id"
 	nftypes "github.com/netbirdio/netbird/client/internal/netflow/types"
 	"github.com/netbirdio/netbird/client/internal/statemanager"
@@ -121,7 +121,7 @@ type Iface interface {
 	Name() string
 	Address() wgaddr.Address
 	SetFilter(device.PacketFilter) error
-	GetWGDevice() *wgdevice.Device
+	GetWGDevice() *wgbackend.Device
 }
 
 // InterfaceAllower opens the NetBird interface in the host firewall so it
@@ -504,7 +504,7 @@ func (m *Manager) blockInvalidRouted(iface Iface) ([]firewall.Rule, error) {
 		rules = append(rules, v6Rule)
 	}
 
-	// TODO: Block networks that we're a client of
+	// Networks that we're a client of are blocked by the forwarder, which sees the host's routing decision.
 
 	return rules, nil
 }
@@ -1377,9 +1377,9 @@ func (m *Manager) filterTrailingFragment(meta fragmentMeta, srcIP, dstIP netip.A
 // filterFirstFragment runs the verdict part of the inbound pipeline on a first
 // fragment with its transport header decoded. It mirrors filterInboundDecoded
 // but skips DNAT (port rewriting on fragments is unsupported) and forwarder
-// injection (fragments are left to the stack to reassemble, not forwarded).
-// Allowed fragments have their verdict recorded so the datagram's trailing
-// fragments inherit it.
+// injection: fragments are left to the native stack to reassemble, so those
+// only the forwarder may carry are dropped. Allowed fragments have their
+// verdict recorded so the datagram's trailing fragments inherit it.
 func (m *Manager) filterFirstFragment(d *decoder, meta fragmentMeta, srcIP, dstIP netip.Addr, size int) bool {
 	if m.stateful && m.isValidTrackedConnection(d, srcIP, dstIP, size) {
 		m.recordFirstFragment(meta)
@@ -1410,8 +1410,6 @@ func (m *Manager) filterFirstFragment(d *decoder, meta fragmentMeta, srcIP, dstI
 		return false
 	}
 
-	// TODO: pass fragments of routed packets to the forwarder; until then
-	// allowed routed fragments go to the native stack.
 	srcPort, dstPort := getPortsFromPacket(d)
 	ruleID, pass := m.routeACLsPass(srcIP, dstIP, d.decoded[1], srcPort, dstPort)
 	if !pass {
@@ -1420,8 +1418,15 @@ func (m *Manager) filterFirstFragment(d *decoder, meta fragmentMeta, srcIP, dstI
 		return true
 	}
 
-	m.recordFirstFragment(meta)
-	return false
+	// TODO: pass fragments of routed packets to the forwarder. Until then drop
+	// them: like whole routed packets they passed only the route ACLs and must
+	// not reach the native stack, which delivers broadcast and multicast
+	// destinations to local sockets that only the peer ACLs may open. No verdict
+	// is recorded, so the trailing fragments are dropped too.
+	if m.logger.Enabled(nblog.LevelTrace) {
+		m.logger.Trace2("Dropping routed fragment (not supported by the forwarder): src=%s dst=%s", srcIP, dstIP)
+	}
+	return true
 }
 
 // recordFirstFragment caches an allowed first fragment's verdict for its

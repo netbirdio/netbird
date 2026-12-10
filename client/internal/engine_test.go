@@ -14,10 +14,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	wgdevice "golang.zx2c4.com/wireguard/device"
-	"golang.zx2c4.com/wireguard/tun/netstack"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	"github.com/netbirdio/netbird/client/internal/stdnet"
 
 	"github.com/netbirdio/netbird/client/iface"
@@ -61,11 +60,11 @@ type MockWGIface struct {
 	SetFilterFunc              func(filter device.PacketFilter) error
 	GetFilterFunc              func() device.PacketFilter
 	GetDeviceFunc              func() *device.FilteredDevice
-	GetWGDeviceFunc            func() *wgdevice.Device
+	GetWGDeviceFunc            func() *wgbackend.Device
 	GetStatsFunc               func() (map[string]configurer.WGStats, error)
 	GetInterfaceGUIDStringFunc func() (string, error)
 	GetProxyFunc               func() wgproxy.Proxy
-	GetNetFunc                 func() *netstack.Net
+	GetNetFunc                 func() *wgbackend.NetstackNet
 	LastActivitiesFunc         func() map[string]monotime.Time
 }
 
@@ -73,7 +72,7 @@ func (m *MockWGIface) RenewTun(_ int) error {
 	return nil
 }
 
-func (m *MockWGIface) RemoveEndpointAddress(_ string) error {
+func (m *MockWGIface) RemoveEndpointAddress(_ string, _ *wgtypes.Key) error {
 	return nil
 }
 
@@ -149,7 +148,7 @@ func (m *MockWGIface) GetDevice() *device.FilteredDevice {
 	return m.GetDeviceFunc()
 }
 
-func (m *MockWGIface) GetWGDevice() *wgdevice.Device {
+func (m *MockWGIface) GetWGDevice() *wgbackend.Device {
 	return m.GetWGDeviceFunc()
 }
 
@@ -161,7 +160,7 @@ func (m *MockWGIface) GetProxy() wgproxy.Proxy {
 	return m.GetProxyFunc()
 }
 
-func (m *MockWGIface) GetNet() *netstack.Net {
+func (m *MockWGIface) GetNet() *wgbackend.NetstackNet {
 	return m.GetNetFunc()
 }
 
@@ -1641,4 +1640,34 @@ func TestEngine_SyncResponsePersistence(t *testing.T) {
 	e.SetSyncResponsePersistence(false)
 	_, err = e.GetLatestSyncResponse()
 	require.Error(t, err)
+}
+
+func TestEngine_UpdateNetbirdConfigHandsAuthTokenToSignal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	key, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+
+	var got [][]byte
+	signalClient := &signal.MockClient{UpdateAuthTokenFunc: func(token []byte) { got = append(got, token) }}
+	engine := NewEngine(ctx, cancel, &EngineConfig{
+		WgIfaceName:  "utun105",
+		WgAddr:       wgaddr.MustParseWGAddress("100.64.0.1/24"),
+		WgPrivateKey: key,
+		WgPort:       33100,
+		MTU:          iface.DefaultMTU,
+	}, EngineServices{
+		SignalClient:   signalClient,
+		MgmClient:      &mgmt.MockClient{},
+		RelayManager:   relayClient.NewManager(ctx, nil, key.PublicKey().String(), iface.DefaultMTU),
+		StatusRecorder: peer.NewRecorder("https://mgm"),
+	}, MobileDependency{})
+
+	require.NoError(t, engine.updateNetbirdConfig(&mgmtProto.NetbirdConfig{AuthToken: []byte("auth token")}))
+	// Management stops issuing the auth token: Signal must stop receiving the stale one.
+	require.NoError(t, engine.updateNetbirdConfig(&mgmtProto.NetbirdConfig{}))
+
+	require.Len(t, got, 2, "every NetbirdConfig must update the Signal auth token")
+	assert.Equal(t, []byte("auth token"), got[0], "Signal must receive the auth token Management sent")
+	assert.Empty(t, got[1], "a NetbirdConfig without auth token must clear it")
 }
