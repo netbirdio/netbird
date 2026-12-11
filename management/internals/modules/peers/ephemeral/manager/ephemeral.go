@@ -157,16 +157,32 @@ func (e *EphemeralManager) OnPeerDisconnected(ctx context.Context, peer *nbpeer.
 	e.startTimer(ctx)
 }
 
+// startTimer schedules a cleanup for the head of the list, if none is pending,
+// on a detached copy of ctx. Use it for contexts from outside the cleanup.
 func (e *EphemeralManager) startTimer(ctx context.Context) {
+	if delay, ok := e.nextCleanupDelay(); ok {
+		e.scheduleCleanup(ctx, delay)
+	}
+}
+
+// startNextTimer is startTimer for the cleanup's own context, which is
+// already detached and is used as it is.
+func (e *EphemeralManager) startNextTimer(ctx context.Context) {
+	if delay, ok := e.nextCleanupDelay(); ok {
+		e.scheduleNextCleanup(ctx, delay)
+	}
+}
+
+func (e *EphemeralManager) nextCleanupDelay() (time.Duration, bool) {
 	if e.stopped || e.timer != nil || e.headPeer == nil {
-		return
+		return 0, false
 	}
 
 	delay := e.headPeer.deadline.Sub(timeNow()) + e.cleanupWindow
 	if delay < 0 {
 		delay = 0
 	}
-	e.scheduleCleanup(ctx, delay)
+	return delay, true
 }
 
 // scheduleCleanup runs the cleanup after delay. The cleanup must not run on
@@ -175,9 +191,15 @@ func (e *EphemeralManager) startTimer(ctx context.Context) {
 // over, which would make every deletion of the cleanup fail. Its values are
 // kept, for the logs.
 func (e *EphemeralManager) scheduleCleanup(ctx context.Context, delay time.Duration) {
-	cleanupCtx := context.WithoutCancel(ctx)
+	e.scheduleNextCleanup(context.WithoutCancel(ctx), delay)
+}
+
+// scheduleNextCleanup runs the cleanup after delay on ctx as it is. A cleanup
+// reschedules itself on its own context, which is already detached: wrapping
+// it again would nest one more layer for every run.
+func (e *EphemeralManager) scheduleNextCleanup(ctx context.Context, delay time.Duration) {
 	e.timer = time.AfterFunc(delay, func() {
-		e.cleanup(cleanupCtx)
+		e.cleanup(ctx)
 	})
 }
 
@@ -220,7 +242,7 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 	}
 
 	e.timer = nil
-	e.startTimer(ctx)
+	e.startNextTimer(ctx)
 
 	e.peersLock.Unlock()
 
@@ -282,7 +304,7 @@ func (e *EphemeralManager) requeuePeers(ctx context.Context, accountID string, p
 		e.addPeer(accountID, id, e.newDeadLine())
 		e.metrics.IncPending()
 	}
-	e.startTimer(ctx)
+	e.startNextTimer(ctx)
 }
 
 func (e *EphemeralManager) addPeer(accountID string, peerID string, deadline time.Time) {
