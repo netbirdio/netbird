@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -10,6 +9,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/shared/peerauth"
 	auth "github.com/netbirdio/netbird/shared/relay/auth/hmac"
 )
 
@@ -32,7 +32,7 @@ type ServerPicker struct {
 	ConnectionTimeout time.Duration
 	TransportFallback *transportFallback
 	NetEvents         NetEvents
-	AuthKey           ed25519.PrivateKey
+	AuthKey           *peerauth.PrivateKey
 }
 
 func (sp *ServerPicker) Pick(parentCtx context.Context) (*session, error) {

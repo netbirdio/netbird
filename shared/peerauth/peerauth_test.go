@@ -1,8 +1,6 @@
 package peerauth
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +12,8 @@ import (
 )
 
 type fixture struct {
-	mgmtPriv ed25519.PrivateKey
-	authPriv ed25519.PrivateKey
+	mgmtPriv *PrivateKey
+	authPriv *PrivateKey
 	wg       wgtypes.Key
 	token    []byte
 	verifier *Verifier
@@ -24,15 +22,15 @@ type fixture struct {
 
 func newFixture(t *testing.T, svc Service) *fixture {
 	t.Helper()
-	mgmtPub, mgmtPriv, err := ed25519.GenerateKey(rand.Reader)
+	mgmtPriv, err := GenerateKey()
 	require.NoError(t, err)
-	authPub, authPriv, err := ed25519.GenerateKey(rand.Reader)
+	authPriv, err := GenerateKey()
 	require.NoError(t, err)
 	wgPriv, err := wgtypes.GeneratePrivateKey()
 	require.NoError(t, err)
 
 	now := time.Unix(1_800_000_000, 0)
-	content := Token{Expiry: now.Add(time.Hour), WGPub: wgPriv.PublicKey(), AuthPub: authPub}
+	content := Token{Expiry: now.Add(time.Hour), WGPub: wgPriv.PublicKey(), AuthPub: authPriv.Public()}
 	f := &fixture{
 		mgmtPriv: mgmtPriv,
 		authPriv: authPriv,
@@ -40,9 +38,9 @@ func newFixture(t *testing.T, svc Service) *fixture {
 		now:      now,
 		verifier: &Verifier{Service: svc, Hostnames: []string{"relay.netbird.io", "eu-1.relay.netbird.io"}, Skew: DefaultSkew},
 	}
-	f.token, err = IssueEd25519Token(mgmtPriv, content)
+	f.token, err = IssueToken(mgmtPriv, content)
 	require.NoError(t, err)
-	f.verifier.Keys, err = NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	f.verifier.Keys, err = NewTokenKeys([]*PublicKey{mgmtPriv.Public()})
 	require.NoError(t, err)
 	return f
 }
@@ -63,7 +61,8 @@ func TestVerify_RelayRoundTrip(t *testing.T) {
 	tok, err := f.verifier.Verify(f.token, got, f.now.Add(30*time.Second))
 	require.NoError(t, err)
 	assert.Equal(t, f.wg, tok.WGPub, "token must carry the WireGuard key it was issued for")
-	assert.Equal(t, Ed25519KeyID(f.mgmtPriv.Public().(ed25519.PublicKey)), tok.KeyID, "token must carry the ID of the signing key")
+	assert.Equal(t, f.mgmtPriv.Public().ID(), tok.KeyID, "token must carry the ID of the signing key")
+	assert.Equal(t, f.authPriv.Public().Bytes(), tok.AuthPub.Bytes(), "token must carry the auth key it was issued for")
 }
 
 func TestVerify_SignalMetadataRoundTrip(t *testing.T) {
@@ -86,17 +85,17 @@ func TestVerify_Rejects(t *testing.T) {
 		require.NoError(t, err)
 		return p
 	}
-	otherPub, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+	otherPriv, err := GenerateKey()
 	require.NoError(t, err)
-	foreign, err := IssueEd25519Token(otherPriv, Token{Expiry: f.now.Add(time.Hour), WGPub: f.wg, AuthPub: otherPub})
+	foreign, err := IssueToken(otherPriv, Token{Expiry: f.now.Add(time.Hour), WGPub: f.wg, AuthPub: otherPriv.Public()})
 	require.NoError(t, err)
 	tampered := append([]byte(nil), f.token...)
 	tampered[len(tampered)-1] ^= 1
 	unknownKey := append([]byte(nil), f.token...)
-	unknownKey[1+ed25519.SignatureSize+3] ^= 1
+	unknownKey[1+SignatureSize+3] ^= 1
 	// A token of another key relabeled with the known key ID: the signature gives it away.
 	relabeled := append([]byte(nil), foreign...)
-	copy(relabeled[1+ed25519.SignatureSize:], f.token[1+ed25519.SignatureSize:1+ed25519.SignatureSize+sizeKeyID])
+	copy(relabeled[1+SignatureSize:], f.token[1+SignatureSize:1+SignatureSize+sizeKeyID])
 
 	tests := []struct {
 		name  string
@@ -204,7 +203,9 @@ func TestNormalizeHostname_LengthCap(t *testing.T) {
 	_, err := NormalizeHostname(longZone)
 	assert.ErrorIs(t, err, ErrMalformedHost, "an IP address with a long zone")
 
-	_, err = SignProof(make(ed25519.PrivateKey, ed25519.PrivateKeySize), ServiceRelay, []byte("token"), longZone, time.Now())
+	priv, err := GenerateKey()
+	require.NoError(t, err)
+	_, err = SignProof(priv, ServiceRelay, []byte("token"), longZone, time.Now())
 	assert.ErrorIs(t, err, ErrMalformedHost, "a proof must not carry a truncated hostname length")
 
 	long := strings.Repeat("a.", 128) + "example"
@@ -212,12 +213,24 @@ func TestNormalizeHostname_LengthCap(t *testing.T) {
 	assert.ErrorIs(t, err, ErrMalformedHost, "a name over 255 bytes")
 }
 
-// A malformed key must be an error, not a panic inside ed25519.Sign.
+// A missing or empty key must be an error, not a panic.
 func TestMalformedKeysAreRefused(t *testing.T) {
-	_, err := SignProof(make(ed25519.PrivateKey, 31), ServiceRelay, []byte("token"), "relay.example.com", time.Now())
-	assert.Error(t, err, "a wrong-size auth key must be refused")
-	_, err = IssueEd25519Token(nil, Token{})
-	assert.Error(t, err, "a missing signing key must be refused")
+	f := newFixture(t, ServiceRelay)
+	for name, priv := range map[string]*PrivateKey{"nil": nil, "empty": {}} {
+		_, err := SignProof(priv, ServiceRelay, f.token, "relay.example.com", f.now)
+		assert.Error(t, err, "a proof with a %s auth key must be refused", name)
+		_, err = IssueToken(priv, Token{AuthPub: f.authPriv.Public()})
+		assert.Error(t, err, "a token with a %s signing key must be refused", name)
+	}
+	for name, pub := range map[string]*PublicKey{"nil": nil, "empty": {}} {
+		_, err := IssueToken(f.mgmtPriv, Token{AuthPub: pub})
+		assert.Error(t, err, "a token for a %s auth key must be refused", name)
+
+		p, err := SignProof(f.authPriv, ServiceRelay, f.token, "relay.netbird.io", f.now)
+		require.NoError(t, err)
+		err = VerifyProof(pub, ServiceRelay, f.token, p, nil, f.now, DefaultSkew)
+		assert.ErrorIs(t, err, ErrBadProofSig, "a proof checked with a %s auth key must be refused", name)
+	}
 }
 
 // Without the timestamp check a proof is valid as long as its token, whatever the peer clock;
@@ -297,37 +310,50 @@ func TestVerifyToken_RejectsUnsafeKeys(t *testing.T) {
 	_, err := VerifyToken(ed.token, TokenKeys{}, ed.now)
 	assert.ErrorIs(t, err, ErrKeyConfig, "a verifier without keys must be refused")
 
-	_, err = VerifyToken(ed.token, TokenKeys{Ed25519: map[KeyID]ed25519.PublicKey{7: make([]byte, 31)}}, ed.now)
-	assert.ErrorIs(t, err, ErrKeyConfig, "a wrong-size Ed25519 key must be refused, not panic")
+	pub := ed.mgmtPriv.Public()
+	for name, key := range map[string]*PublicKey{"nil": nil, "empty": {}} {
+		_, err = VerifyToken(ed.token, TokenKeys{ByID: map[KeyID]*PublicKey{pub.ID(): key}}, ed.now)
+		assert.ErrorIs(t, err, ErrKeyConfig, "a %s key must be refused, not panic", name)
+	}
 
-	pub := ed.mgmtPriv.Public().(ed25519.PublicKey)
-	_, err = VerifyToken(ed.token, TokenKeys{Ed25519: map[KeyID]ed25519.PublicKey{Ed25519KeyID(pub) + 1: pub}}, ed.now)
+	_, err = VerifyToken(ed.token, TokenKeys{ByID: map[KeyID]*PublicKey{pub.ID() + 1: pub}}, ed.now)
 	assert.ErrorIs(t, err, ErrKeyConfig, "a key filed under an ID not derived from it must be refused")
 }
 
-func TestNewEd25519Keys(t *testing.T) {
-	oldPub, oldPriv, err := ed25519.GenerateKey(rand.Reader)
+func TestNewTokenKeys(t *testing.T) {
+	oldPriv, err := GenerateKey()
 	require.NoError(t, err)
-	newPub, newPriv, err := ed25519.GenerateKey(rand.Reader)
+	newPriv, err := GenerateKey()
 	require.NoError(t, err)
-	authPub, _, err := ed25519.GenerateKey(rand.Reader)
+	authPriv, err := GenerateKey()
 	require.NoError(t, err)
 	now := time.Unix(1_800_000_000, 0)
 
 	// During a rotation verifiers accept tokens of both keys, each found by its own key ID.
-	keys, err := NewEd25519Keys([]ed25519.PublicKey{oldPub, newPub})
+	keys, err := NewTokenKeys([]*PublicKey{oldPriv.Public(), newPriv.Public()})
 	require.NoError(t, err)
-	for name, priv := range map[string]ed25519.PrivateKey{"old key": oldPriv, "new key": newPriv} {
-		token, err := IssueEd25519Token(priv, Token{Expiry: now.Add(time.Hour), AuthPub: authPub})
+	for name, priv := range map[string]*PrivateKey{"old key": oldPriv, "new key": newPriv} {
+		token, err := IssueToken(priv, Token{Expiry: now.Add(time.Hour), AuthPub: authPriv.Public()})
 		require.NoError(t, err)
 		_, err = VerifyToken(token, keys, now)
 		assert.NoError(t, err, "token of the %s must verify", name)
 	}
 
-	_, err = NewEd25519Keys([]ed25519.PublicKey{oldPub, oldPub})
+	_, err = NewTokenKeys([]*PublicKey{oldPriv.Public(), oldPriv.Public()})
 	assert.ErrorIs(t, err, ErrKeyConfig, "a repeated key must be refused")
-	_, err = NewEd25519Keys([]ed25519.PublicKey{make([]byte, 31)})
-	assert.ErrorIs(t, err, ErrKeyConfig, "a wrong-size key must be refused")
+	_, err = NewTokenKeys([]*PublicKey{nil})
+	assert.ErrorIs(t, err, ErrKeyConfig, "a missing key must be refused")
+}
+
+func TestToken_Size(t *testing.T) {
+	f := newFixture(t, ServiceRelay)
+	assert.Len(t, f.token, 3873, "token size")
+
+	p, err := SignProof(f.authPriv, ServiceRelay, f.token, "relay.netbird.io", f.now)
+	require.NoError(t, err)
+	ext, err := MarshalRelayExtension(p)
+	require.NoError(t, err)
+	assert.Len(t, ext, 3+8+SignatureSize+len("relay.netbird.io"), "relay extension size")
 }
 
 // A valid token relabelled with another algorithm must be refused on the algorithm alone: every
@@ -339,6 +365,20 @@ func TestVerifyToken_HMACTokenRejected(t *testing.T) {
 
 	_, err := VerifyToken(hmacToken, f.verifier.Keys, f.now)
 	assert.ErrorIs(t, err, ErrAlgoNotAccepted, "an HMAC-signed token must be refused")
+}
+
+// Ed25519 tokens, algorithm 2, are no longer accepted, whether of the old layout or relabeled.
+func TestVerifyToken_Ed25519TokenRejected(t *testing.T) {
+	f := newFixture(t, ServiceRelay)
+	relabeled := append([]byte(nil), f.token...)
+	relabeled[0] = 2
+	ed25519Token := make([]byte, 141)
+	ed25519Token[0] = 2
+
+	for name, token := range map[string][]byte{"relabeled": relabeled, "Ed25519 layout": ed25519Token} {
+		_, err := VerifyToken(token, f.verifier.Keys, f.now)
+		assert.ErrorIs(t, err, ErrAlgoNotAccepted, "%s token must be refused", name)
+	}
 }
 
 func TestVerifyToken_LegacyRelayTokenRejected(t *testing.T) {

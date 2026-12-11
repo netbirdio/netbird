@@ -1,7 +1,6 @@
 package peerauth
 
 import (
-	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -39,10 +38,7 @@ type Proof struct {
 }
 
 // SignProof signs the token for one connection to the named verifier.
-func SignProof(priv ed25519.PrivateKey, svc Service, token []byte, hostname string, now time.Time) (Proof, error) {
-	if len(priv) != ed25519.PrivateKeySize {
-		return Proof{}, fmt.Errorf("auth key size %d", len(priv))
-	}
+func SignProof(priv *PrivateKey, svc Service, token []byte, hostname string, now time.Time) (Proof, error) {
 	host, err := NormalizeHostname(hostname)
 	if err != nil {
 		return Proof{}, err
@@ -52,13 +48,17 @@ func SignProof(priv ed25519.PrivateKey, svc Service, token []byte, hostname stri
 	if err != nil {
 		return Proof{}, err
 	}
-	return Proof{Timestamp: ts, Hostname: host, Signature: ed25519.Sign(priv, msg)}, nil
+	sig, err := priv.sign(msg, []byte(proofContext))
+	if err != nil {
+		return Proof{}, err
+	}
+	return Proof{Timestamp: ts, Hostname: host, Signature: sig}, nil
 }
 
 // VerifyProof checks the proof against the signing key from a verified token. An empty
 // hostnames list skips the hostname check, which still leaves the signature bound to the name.
 // A zero skew skips the timestamp check, so the proof is valid as long as its token.
-func VerifyProof(authPub ed25519.PublicKey, svc Service, token []byte, p Proof, hostnames []string, now time.Time, skew time.Duration) error {
+func VerifyProof(authPub *PublicKey, svc Service, token []byte, p Proof, hostnames []string, now time.Time, skew time.Duration) error {
 	if d := now.Sub(p.Timestamp); skew > 0 && (d > skew || d < -skew) {
 		return ErrStaleProof
 	}
@@ -73,7 +73,7 @@ func VerifyProof(authPub ed25519.PublicKey, svc Service, token []byte, p Proof, 
 	if err != nil {
 		return err
 	}
-	if !ed25519.Verify(authPub, msg, p.Signature) {
+	if !authPub.verify(msg, p.Signature, []byte(proofContext)) {
 		return ErrBadProofSig
 	}
 	return nil
@@ -133,8 +133,7 @@ func proofSignedMessage(svc Service, token []byte, ts time.Time, host string) ([
 	if len(token) > math.MaxUint16 {
 		return nil, ErrMalformedToken
 	}
-	msg := make([]byte, 0, len(proofContext)+1+2+len(token)+8+1+len(host))
-	msg = append(msg, proofContext...)
+	msg := make([]byte, 0, 1+2+len(token)+8+1+len(host))
 	msg = append(msg, byte(svc))
 	msg = binary.BigEndian.AppendUint16(msg, uint16(len(token)))
 	msg = append(msg, token...)

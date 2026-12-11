@@ -109,6 +109,9 @@ func (k *PublicKey) ID() KeyID {
 }
 
 func (k *PrivateKey) sign(msg, ctx []byte) ([]byte, error) {
+	if k == nil || k.mldsa == nil {
+		return nil, errors.New("no signing key")
+	}
 	m, err := messageRepresentative(msg, ctx)
 	if err != nil {
 		return nil, err
@@ -121,7 +124,7 @@ func (k *PrivateKey) sign(msg, ctx []byte) ([]byte, error) {
 }
 
 func (k *PublicKey) verify(msg, sig, ctx []byte) bool {
-	if len(sig) != SignatureSize {
+	if k == nil || k.mldsa == nil || len(sig) != SignatureSize {
 		return false
 	}
 	m, err := messageRepresentative(msg, ctx)

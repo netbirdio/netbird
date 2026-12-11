@@ -14,9 +14,11 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/relay/server"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/auth/hmac"
 	"github.com/netbirdio/netbird/shared/relay/ctrlstream"
@@ -118,6 +120,54 @@ func TestClient_AuthLargerThanADatagramWithoutControlStream(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = c.Close() })
 			assert.Equal(t, tc.wantTransport, c.CurrentSession().transport, "transport of the connection")
+		})
+	}
+}
+
+// A peer with a token bound to its ML-DSA-44 + Ed25519 key authenticates to a relay that requires
+// it, over the control stream and over WebSocket.
+func TestClient_BoundTokenHandshake(t *testing.T) {
+	mgmtKey, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
+	require.NoError(t, err)
+	requirePeerAuth := func(cfg *server.Config) {
+		cfg.PeerAuth = server.PeerAuthConfig{Keys: keys, Required: true}
+		cfg.AuthValidator = nil
+	}
+
+	cases := []struct {
+		mode TransportMode
+		addr string
+	}{
+		{TransportModeQUIC, "127.0.0.1:52505"},
+		{TransportModeWS, "127.0.0.1:52506"},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			t.Setenv(EnvRelayTransport, string(tc.mode))
+			t.Setenv(quictls.EnvDisableQUICCtrlStream, "false")
+			relayURL := startTestRelay(t, tc.addr, requirePeerAuth)
+
+			wgKey, err := wgtypes.GenerateKey()
+			require.NoError(t, err)
+			authKey, err := peerauth.GenerateKey()
+			require.NoError(t, err)
+			token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
+				Expiry:  time.Now().Add(time.Hour),
+				WGPub:   wgKey.PublicKey(),
+				AuthPub: authKey.Public(),
+			})
+			require.NoError(t, err)
+			store := &hmac.TokenStore{}
+			require.NoError(t, store.UpdateAuthToken(token))
+
+			c := NewClient(relayURL, store, wgKey.PublicKey().String(), iface.DefaultMTU)
+			c.authKey = authKey
+			require.NoError(t, c.Connect(context.Background()), "the relay must accept the bound token")
+			t.Cleanup(func() { _ = c.Close() })
+			assert.Equal(t, string(tc.mode), c.CurrentSession().transport, "transport of the connection")
+			assert.Equal(t, messages.ProtocolV2, c.CurrentSession().encoder.Version(), "the relay must select v2 for the authenticated client")
 		})
 	}
 }
@@ -236,9 +286,12 @@ func TestClient_CloseDeliversCloseMessageOnControlStream(t *testing.T) {
 	}
 }
 
-func startTestRelay(t *testing.T, addr string) string {
+func startTestRelay(t *testing.T, addr string, opts ...func(*server.Config)) string {
 	t.Helper()
 	cfg := newClientTestServerConfig(addr)
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	srv, err := server.NewServer(cfg)
 	require.NoError(t, err)
 

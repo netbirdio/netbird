@@ -2,8 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"sync"
 	"testing"
 	"time"
@@ -51,7 +49,7 @@ func (s *recordingSignalServer) Send(ctx context.Context, msg *sigProto.Encrypte
 }
 
 func TestAuthCredentials_NoTokenSendsNothing(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	a := authCredentials{key: priv, hostname: "signal.netbird.io"}
 
@@ -61,7 +59,7 @@ func TestAuthCredentials_NoTokenSendsNothing(t *testing.T) {
 }
 
 func TestAuthCredentials_ProofIsReusedWithinTheWindow(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	a := authCredentials{key: priv, hostname: "signal.netbird.io"}
 	a.update([]byte("token-1"))
@@ -94,7 +92,7 @@ func TestAuthCredentials_ProofIsReusedWithinTheWindow(t *testing.T) {
 }
 
 func TestAuthCredentials_EmptyTokenStopsPresenting(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	a := authCredentials{key: priv, hostname: "signal.netbird.io"}
 	a.update([]byte("token"))
@@ -133,8 +131,9 @@ func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
 	recorder := &recordingSignalServer{Server: realServer, sendCount: make(chan struct{}, 8)}
 	addr := serveTestSignalExchange(t, recorder)
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
+	pub := priv.Public()
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
 
@@ -185,9 +184,9 @@ func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
 // A real Signal verifier must accept the credentials the client presents on the stream and on
 // every Send, even when it refuses legacy peers.
 func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
 		Keys:      keys,
@@ -200,12 +199,12 @@ func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   key.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 
@@ -252,9 +251,9 @@ func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
 // stops issuing the token (a rolling change of its signing key) the client must re-register its
 // stream as legacy, or every Send is refused until the stream happens to reconnect.
 func TestClient_WithdrawnTokenReRegistersStream(t *testing.T) {
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
 		Keys:      keys,
@@ -266,12 +265,12 @@ func TestClient_WithdrawnTokenReRegistersStream(t *testing.T) {
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   key.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 
@@ -309,9 +308,9 @@ func TestClient_WithdrawnTokenReRegistersStream(t *testing.T) {
 // the token (a signing key set at runtime) the stream must re-register, or the peer ID stays open
 // to a legacy caller claiming it.
 func TestClient_IssuedTokenReRegistersStream(t *testing.T) {
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
 		Keys:      keys,
@@ -323,12 +322,12 @@ func TestClient_IssuedTokenReRegistersStream(t *testing.T) {
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   key.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 

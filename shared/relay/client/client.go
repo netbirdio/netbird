@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
@@ -182,7 +181,7 @@ type Client struct {
 	authTokenStore *auth.TokenStore
 	hashedID       messages.PeerID
 	// authKey signs the proof presented with the auth token. Shared via the manager.
-	authKey ed25519.PrivateKey
+	authKey *peerauth.PrivateKey
 
 	bufPool *sync.Pool
 

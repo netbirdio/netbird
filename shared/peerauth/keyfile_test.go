@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -14,71 +15,89 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// opensslKeyPEM was written by `openssl genpkey -algorithm ed25519`, the documented way to create
-// Management's signing key.
+// opensslKeyPEM was written by `openssl genpkey -algorithm ed25519`, the signing key format
+// before the ML-DSA-44 + Ed25519 key.
 const opensslKeyPEM = `-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIA5nRdTx3a75pWVM+BenOvuWHyxI7/x3KUAQgz+mvdYG
 -----END PRIVATE KEY-----
 `
 
 func TestParseSigningKeyPEM(t *testing.T) {
-	t.Run("openssl key", func(t *testing.T) {
-		key, err := ParseSigningKeyPEM([]byte(opensslKeyPEM))
+	t.Run("RFC 10073 key", func(t *testing.T) {
+		v := loadRFCVector(t)
+		key, err := ParseSigningKeyPEM(pem.EncodeToMemory(&pem.Block{Type: pemTypePrivateKey, Bytes: v.SKPKCS8}))
 		require.NoError(t, err)
-		assert.Len(t, key, ed25519.PrivateKeySize, "an openssl Ed25519 key must parse")
+		assert.Equal(t, v.PK, key.Public().Bytes(), "public key of the RFC key")
 	})
 
 	t.Run("round trip", func(t *testing.T) {
-		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		priv, err := GenerateKey()
 		require.NoError(t, err)
 		data, err := MarshalSigningKeyPEM(priv)
 		require.NoError(t, err)
 		key, err := ParseSigningKeyPEM(data)
 		require.NoError(t, err)
-		assert.Equal(t, priv, key, "the parsed key must be the encoded key")
+		assert.Equal(t, priv.Seed(), key.Seed(), "the parsed key must be the encoded key")
 	})
 
+	t.Run("openssl Ed25519 key", func(t *testing.T) {
+		_, err := ParseSigningKeyPEM([]byte(opensslKeyPEM))
+		assert.ErrorIs(t, err, ErrEd25519Key, "an Ed25519 key must be refused with the reason")
+	})
+
+	priv, err := GenerateKey()
+	require.NoError(t, err)
+	der, err := priv.marshalPKCS8()
+	require.NoError(t, err)
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	mlKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	require.NoError(t, err)
 
 	for name, data := range map[string][]byte{
 		"not PEM":          []byte("not a key"),
-		"wrong block type": pkcs8PEM(t, "PUBLIC KEY", edKey),
+		"wrong block type": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}),
 		"not PKCS#8":       pem.EncodeToMemory(&pem.Block{Type: pemTypePrivateKey, Bytes: []byte("junk")}),
-		"not Ed25519":      pkcs8PEM(t, pemTypePrivateKey, ecKey),
+		"ECDSA":            pkcs8PEM(t, ecKey),
+		"ML-DSA-44 alone":  pkcs8PEM(t, mlKey),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseSigningKeyPEM(data)
-			assert.Error(t, err, "only a PEM PKCS#8 Ed25519 private key may be accepted")
+			assert.Error(t, err, "only a PEM PKCS#8 ML-DSA-44 + Ed25519 private key may be accepted")
+			assert.NotErrorIs(t, err, ErrEd25519Key, "not an Ed25519 key")
 		})
 	}
 }
 
-func pkcs8PEM(t *testing.T, blockType string, key any) []byte {
+func pkcs8PEM(t *testing.T, key any) []byte {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	require.NoError(t, err)
-	return pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: der})
+	return pem.EncodeToMemory(&pem.Block{Type: pemTypePrivateKey, Bytes: der})
 }
 
 func TestParsePublicKeys(t *testing.T) {
-	oldPub, _, err := ed25519.GenerateKey(rand.Reader)
+	oldPriv, err := GenerateKey()
 	require.NoError(t, err)
-	newPub, _, err := ed25519.GenerateKey(rand.Reader)
+	newPriv, err := GenerateKey()
+	require.NoError(t, err)
+	oldPub, newPub := oldPriv.Public(), newPriv.Public()
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	b64 := base64.StdEncoding.EncodeToString
 
-	keys, err := ParsePublicKeys([]string{b64(oldPub), b64(newPub)})
+	keys, err := ParsePublicKeys([]string{b64(oldPub.Bytes()), b64(newPub.Bytes())})
 	require.NoError(t, err)
-	assert.Equal(t, map[KeyID]ed25519.PublicKey{Ed25519KeyID(oldPub): oldPub, Ed25519KeyID(newPub): newPub}, keys.Ed25519,
-		"both keys of a rotation must be accepted, each under its derived id")
+	assert.ElementsMatch(t, []KeyID{oldPub.ID(), newPub.ID()}, keys.KeyIDs(), "both keys of a rotation must be accepted")
+	assert.NoError(t, keys.Validate(), "each key must be filed under its derived id")
+
+	_, err = ParsePublicKeys([]string{b64(edPub)})
+	assert.ErrorIs(t, err, ErrEd25519Key, "an Ed25519 key must be refused with the reason")
 
 	for name, in := range map[string][]string{
 		"not base64": {"not base64!"},
 		"wrong size": {b64([]byte("short"))},
-		"duplicate":  {b64(oldPub), b64(oldPub)},
+		"duplicate":  {b64(oldPub.Bytes()), b64(oldPub.Bytes())},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParsePublicKeys(in)

@@ -2,8 +2,6 @@ package cmd
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"fmt"
 	"net"
 	"net/netip"
@@ -94,7 +92,7 @@ type ServerConfig struct {
 
 // PeerAuthConfig controls the Signal and Relay tokens bound to the peer keys.
 type PeerAuthConfig struct {
-	// SigningKeyFile is Management's PEM PKCS#8 Ed25519 signing key. Set, peers that send an auth
+	// SigningKeyFile is Management's PEM PKCS#8 ML-DSA-44 + Ed25519 signing key. Set, peers that send an auth
 	// key get the bound token, and the local Relay and Signal verify it with the derived public key.
 	SigningKeyFile string `yaml:"signingKeyFile"`
 	// Hostnames, if set, are the only hostnames the local Relay and Signal accept in proofs. They
@@ -854,7 +852,7 @@ func EnsurePeerAuthSigningKey(ctx context.Context, cfg *CombinedConfig) error {
 		return err
 	}
 
-	_, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := peerauth.GenerateKey()
 	if err != nil {
 		return fmt.Errorf("generate peer auth signing key: %w", err)
 	}

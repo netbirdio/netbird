@@ -279,12 +279,12 @@ func captureLogOutput(t *testing.T) *bytes.Buffer {
 
 func TestToManagementConfigPeerAuth(t *testing.T) {
 	unsetSecretEnvs(t)
-	mgmtPub, mgmtPriv, err := ed25519.GenerateKey(rand.Reader)
+	mgmtPriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	der, err := x509.MarshalPKCS8PrivateKey(mgmtPriv)
+	keyPEM, err := peerauth.MarshalSigningKeyPEM(mgmtPriv)
 	require.NoError(t, err)
 	keyFile := filepath.Join(t.TempDir(), "peer_auth.pem")
-	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(keyFile, keyPEM, 0o600))
 
 	path := writeSecretEnvConfig(t, "relay-secret", "")
 	content, err := os.ReadFile(path)
@@ -302,14 +302,14 @@ func TestToManagementConfigPeerAuth(t *testing.T) {
 
 	keys, err := localPeerAuthKeys(cfg)
 	require.NoError(t, err)
-	assert.Equal(t, map[peerauth.KeyID]ed25519.PublicKey{peerauth.Ed25519KeyID(mgmtPub): mgmtPub}, keys.Ed25519,
+	assert.Equal(t, []peerauth.KeyID{mgmtPriv.Public().ID()}, keys.KeyIDs(),
 		"the local Relay and Signal must verify with the public key of the key Management signs with")
 }
 
 func TestLocalPeerAuthKeys_NoSigningKey(t *testing.T) {
 	keys, err := localPeerAuthKeys(&CombinedConfig{})
 	require.NoError(t, err)
-	assert.Empty(t, keys.Ed25519, "without a signing key no bound token is issued, so none is verified")
+	assert.Empty(t, keys.ByID, "without a signing key no bound token is issued, so none is verified")
 }
 
 func TestEnsurePeerAuthSigningKey(t *testing.T) {
@@ -337,7 +337,7 @@ func TestEnsurePeerAuthSigningKey(t *testing.T) {
 		require.NoError(t, err, "the generated key must load as Management loads it")
 		keys, err := localPeerAuthKeys(cfgWith(path))
 		require.NoError(t, err)
-		assert.Equal(t, []peerauth.KeyID{peerauth.Ed25519KeyID(key.Public().(ed25519.PublicKey))}, keys.KeyIDs(),
+		assert.Equal(t, []peerauth.KeyID{key.Public().ID()}, keys.KeyIDs(),
 			"the local Relay and Signal must verify with the generated key")
 	})
 
@@ -351,6 +351,23 @@ func TestEnsurePeerAuthSigningKey(t *testing.T) {
 		after, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Equal(t, before, after, "an existing key must never be replaced, or every issued token stops verifying")
+	})
+
+	t.Run("existing Ed25519 key is kept and refused", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "peer_auth.pem")
+		_, edKey, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		der, err := x509.MarshalPKCS8PrivateKey(edKey)
+		require.NoError(t, err)
+		before := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+		require.NoError(t, os.WriteFile(path, before, 0o600))
+
+		require.NoError(t, EnsurePeerAuthSigningKey(context.Background(), cfgWith(path)))
+		after, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "an existing key must never be replaced")
+		_, err = localPeerAuthKeys(cfgWith(path))
+		assert.ErrorIs(t, err, peerauth.ErrEd25519Key, "an Ed25519 key must fail startup with the reason")
 	})
 
 	t.Run("parent is not a directory", func(t *testing.T) {

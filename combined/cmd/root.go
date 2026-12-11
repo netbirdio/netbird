@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
@@ -388,7 +387,7 @@ func localPeerAuthKeys(cfg *CombinedConfig) (peerauth.TokenKeys, error) {
 	if err != nil {
 		return peerauth.TokenKeys{}, err
 	}
-	return peerauth.NewEd25519Keys([]ed25519.PublicKey{key.Public().(ed25519.PublicKey)})
+	return peerauth.NewTokenKeys([]*peerauth.PublicKey{key.Public()})
 }
 
 func (s *serverInstances) createHealthcheckServer(cfg *CombinedConfig) error {
