@@ -2,10 +2,11 @@ package encryption
 
 import (
 	"crypto/rand"
-	"crypto/subtle"
 	"fmt"
 
+	"golang.org/x/crypto/curve25519"
 	"golang.org/x/crypto/nacl/box"
+	"golang.org/x/crypto/salsa20/salsa"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
@@ -50,23 +51,18 @@ func Decrypt(encryptedMsg []byte, peerPublicKey wgtypes.Key, privateKey wgtypes.
 	return opened, nil
 }
 
-// lowOrderBoxKey is the box key every low-order peer key produces: X25519 yields all
-// zeros for any private key, so the key is a constant anyone can compute.
-var lowOrderBoxKey = func() [32]byte {
-	var key, zeroPeer, anyPriv [32]byte
-	anyPriv[0] = 1
-	box.Precompute(&key, &zeroPeer, &anyPriv)
-	return key
-}()
-
-// precompute derives the box shared key with box.Precompute and refuses a low-order peer
-// key, whose box key would be independent of our private key.
+// precompute derives the same shared key as box.Precompute (X25519, then HSalsa20) and
+// refuses a low-order peer key, whose shared secret would not depend on our private key.
+// curve25519.X25519 reports that case as an error; box.Precompute returns a constant key
+// before golang.org/x/crypto v0.60.0 and panics from then on, so it can't be used here.
 func precompute(peerPublicKey, privateKey wgtypes.Key) (*[32]byte, error) {
-	shared := new([32]byte)
-	box.Precompute(shared, (*[32]byte)(&peerPublicKey), (*[32]byte)(&privateKey))
-	if subtle.ConstantTimeCompare(shared[:], lowOrderBoxKey[:]) == 1 {
-		return nil, fmt.Errorf("derive shared key with peer %s: low-order public key", peerPublicKey.String())
+	secret, err := curve25519.X25519(privateKey[:], peerPublicKey[:])
+	if err != nil {
+		return nil, fmt.Errorf("derive shared key with peer %s: %w", peerPublicKey.String(), err)
 	}
+	shared := new([32]byte)
+	copy(shared[:], secret)
+	salsa.HSalsa20(shared, &[16]byte{}, shared, &salsa.Sigma)
 	return shared, nil
 }
 
