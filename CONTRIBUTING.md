@@ -250,6 +250,8 @@ After installing the system prerequisites, check out and set up the NetBird code
 
    Leave off the `@version` suffix so Go uses this checkout's `go.mod`, including its Wails fork replacement, and the binding generator matches the runtime. `-mod=mod` allows Go to resolve CLI-only dependencies and may update `go.mod` and `go.sum`; keep those tool-only changes out of unrelated contributions.
 
+   The [frontend UI](.github/workflows/frontend-ui.yml) and [release](.github/workflows/release.yml) workflows install the upstream Wails CLI for binding generation. They pass the `require` version from `go.mod` as an `@version` suffix, so Go resolves that install outside the checkout's module context.
+
 8. Configure Git hooks for automatic linting:
 
    ```bash
