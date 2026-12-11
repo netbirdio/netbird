@@ -1300,7 +1300,8 @@ func (conn *Conn) reapplyPQPSK(programmed *wgtypes.Key) {
 // resetPresharedKey is the preshared key a peer gets when clearing its endpoint makes the
 // backend recreate it. In ML-KEM strict mode that is the strict sentinel, so the
 // recreated peer accepts no classical handshake before the connection is configured
-// again. It runs under conn.mu, so it does not look up the PQ PSK in the manager.
+// again. Otherwise it is nil, which keeps the peer's current key. It runs under conn.mu,
+// so it does not look up the PQ PSK in the manager.
 func (conn *Conn) resetPresharedKey() *wgtypes.Key {
 	if conn.config.PQ == nil || !conn.config.PQStrict {
 		return nil
