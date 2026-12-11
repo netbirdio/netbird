@@ -16,13 +16,13 @@ func NewWGIFace(opts WGIFaceOpts) (*WGIface, error) {
 	if netstack.IsEnabled() {
 		iceBind := bind.NewICEBind(opts.TransportNet, opts.Address, opts.MTU)
 		return &WGIface{
-			tun:            device.NewNetstackDevice(opts.IFaceName, opts.Address, opts.WGPort, opts.WGPrivKey, opts.MTU, iceBind, netstack.ListenAddr()),
+			tun:            device.NewNetstackDevice(opts.IFaceName, opts.Address, opts.WGPort, opts.WGPrivKey, opts.MTU, iceBind, netstack.ListenAddr(), opts.AmneziaConfig),
 			userspaceBind:  true,
 			wgProxyFactory: wgproxy.NewUSPFactory(iceBind, opts.MTU),
 		}, nil
 	}
 
-	if device.WireGuardModuleIsLoaded() {
+	if opts.AmneziaConfig.IsEmpty() && device.WireGuardModuleIsLoaded() {
 		return &WGIface{
 			tun:            device.NewKernelDevice(opts.IFaceName, opts.Address, opts.WGPort, opts.WGPrivKey, opts.MTU, opts.TransportNet),
 			wgProxyFactory: wgproxy.NewKernelFactory(opts.WGPort, opts.MTU),
@@ -32,7 +32,7 @@ func NewWGIFace(opts WGIFaceOpts) (*WGIface, error) {
 	if device.ModuleTunIsLoaded() {
 		iceBind := bind.NewICEBind(opts.TransportNet, opts.Address, opts.MTU)
 		return &WGIface{
-			tun:            device.NewTunDevice(opts.IFaceName, opts.Address, opts.WGPort, opts.WGPrivKey, opts.MTU, iceBind),
+			tun:            device.NewTunDevice(opts.IFaceName, opts.Address, opts.WGPort, opts.WGPrivKey, opts.MTU, iceBind, opts.AmneziaConfig),
 			userspaceBind:  true,
 			wgProxyFactory: wgproxy.NewUSPFactory(iceBind, opts.MTU),
 		}, nil

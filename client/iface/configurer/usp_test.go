@@ -154,7 +154,7 @@ func TestRemoveEndpointAddressKeepsThePeerAndStopsTheKeepalive(t *testing.T) {
 	require.Len(t, stats.Peers, 1, "the peer stays configured")
 	assert.Nil(t, stats.Peers[0].Endpoint.IP, "the endpoint must be gone")
 	assert.Equal(t, []string{"100.64.0.1/32"}, ipNetStrings(stats.Peers[0].AllowedIPs), "allowed IPs survive")
-	assert.Contains(t, uapiPeerBlock(t, c, peerKey), "persistent_keepalive_interval=0",
+	assert.NotContains(t, strings.Join(uapiPeerBlock(t, c, peerKey), "\n"), "persistent_keepalive_interval=",
 		"an endpoint-less peer must not keep sending keepalives")
 
 	require.NoError(t, c.UpdatePeer(peerKey, prefixes, 25*time.Second, endpoint, nil), "restore the endpoint")

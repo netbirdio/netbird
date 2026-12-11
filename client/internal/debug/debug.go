@@ -1218,28 +1218,46 @@ func (g *BundleGenerator) addSyncResponse() error {
 }
 
 func (g *BundleGenerator) maskSecrets() {
-	if g.syncResponse == nil || g.syncResponse.NetbirdConfig == nil {
+	if g.syncResponse == nil {
 		return
 	}
 
-	if g.syncResponse.NetbirdConfig.Flow != nil {
-		g.syncResponse.NetbirdConfig.Flow.TokenPayload = maskedValue
-
-	}
-
-	if g.syncResponse.NetbirdConfig.Relay != nil {
-		g.syncResponse.NetbirdConfig.Relay.TokenPayload = maskedValue
-	}
-
-	// The auth token is a credential and names the peer's keys, so it is masked even without anonymizing.
-	if len(g.syncResponse.NetbirdConfig.AuthToken) > 0 {
-		g.syncResponse.NetbirdConfig.AuthToken = []byte(maskedValue)
-	}
-
-	for i := range g.syncResponse.NetbirdConfig.Turns {
-		if g.syncResponse.NetbirdConfig.Turns[i] != nil {
-			g.syncResponse.NetbirdConfig.Turns[i].Password = maskedValue
+	if g.syncResponse.NetbirdConfig != nil {
+		if g.syncResponse.NetbirdConfig.Flow != nil {
+			g.syncResponse.NetbirdConfig.Flow.TokenPayload = maskedValue
 		}
+
+		if g.syncResponse.NetbirdConfig.Relay != nil {
+			g.syncResponse.NetbirdConfig.Relay.TokenPayload = maskedValue
+		}
+
+		// The auth token is a credential and names the peer's keys, so it is masked even without anonymizing.
+		if len(g.syncResponse.NetbirdConfig.AuthToken) > 0 {
+			g.syncResponse.NetbirdConfig.AuthToken = []byte(maskedValue)
+		}
+
+		for i := range g.syncResponse.NetbirdConfig.Turns {
+			if g.syncResponse.NetbirdConfig.Turns[i] != nil {
+				g.syncResponse.NetbirdConfig.Turns[i].Password = maskedValue
+			}
+		}
+	}
+
+	maskPeerConfigSecrets(g.syncResponse.PeerConfig)
+	if g.syncResponse.NetworkMap != nil {
+		maskPeerConfigSecrets(g.syncResponse.NetworkMap.PeerConfig)
+	}
+	if full := g.syncResponse.GetNetworkMapEnvelope().GetFull(); full != nil {
+		maskPeerConfigSecrets(full.PeerConfig)
+	}
+}
+
+func maskPeerConfigSecrets(peerConfig *mgmProto.PeerConfig) {
+	if peerConfig == nil || peerConfig.AmneziaConfig == nil {
+		return
+	}
+	if len(peerConfig.AmneziaConfig.HeaderProtectionKey) > 0 {
+		peerConfig.AmneziaConfig.HeaderProtectionKey = []byte(maskedValue)
 	}
 }
 
