@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/netbirdio/netbird/client/iface/configurer"
 	"github.com/netbirdio/netbird/client/iface/device"
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
 )
@@ -427,6 +428,6 @@ func TestNormalizePrefix(t *testing.T) {
 		"::ffff:0.0.0.0/96":     "0.0.0.0/0",
 	}
 	for in, want := range cases {
-		assert.Equal(t, netip.MustParsePrefix(want), normalizePrefix(netip.MustParsePrefix(in)), in)
+		assert.Equal(t, netip.MustParsePrefix(want), configurer.NormalizePrefix(netip.MustParsePrefix(in)), in)
 	}
 }

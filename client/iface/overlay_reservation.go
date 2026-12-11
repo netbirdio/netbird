@@ -9,6 +9,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/netbirdio/netbird/client/iface/configurer"
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
 )
 
@@ -49,7 +50,7 @@ func (w *WGIface) reserveOverlay(replace bool) error {
 	w.overlayRange = prefixes
 	w.releaseOverlayRanges(previous, prefixes)
 
-	log.Debugf("reserved overlay range %v on interface %s for a placeholder peer", prefixes, w.tun.DeviceName())
+	log.Infof("reserved overlay range %v on interface %s for a placeholder peer", prefixes, w.tun.DeviceName())
 	return nil
 }
 
@@ -93,21 +94,11 @@ func (w *WGIface) releaseOverlayRanges(old, keep []netip.Prefix) {
 }
 
 func overlayPrefixes(addr wgaddr.Address) []netip.Prefix {
-	prefixes := []netip.Prefix{normalizePrefix(addr.Network)}
+	prefixes := []netip.Prefix{configurer.NormalizePrefix(addr.Network)}
 	if addr.HasIPv6() && addr.IPv6Net.IsValid() {
-		prefixes = append(prefixes, normalizePrefix(addr.IPv6Net))
+		prefixes = append(prefixes, configurer.NormalizePrefix(addr.IPv6Net))
 	}
 	return prefixes
-}
-
-// normalizePrefix returns the form WireGuard stores: masked, and with a v4-mapped v6 prefix such as
-// ::ffff:100.64.0.0/112 turned into the plain v4 prefix.
-func normalizePrefix(p netip.Prefix) netip.Prefix {
-	addr, bits := p.Addr(), p.Bits()
-	if addr.Is4In6() && bits >= 96 {
-		addr, bits = addr.Unmap(), bits-96
-	}
-	return netip.PrefixFrom(addr, bits).Masked()
 }
 
 // checkNotOverlayRange refuses prefixes that would take the overlay range away from the placeholder.
@@ -117,7 +108,7 @@ func normalizePrefix(p netip.Prefix) netip.Prefix {
 // w.mu.
 func (w *WGIface) checkNotOverlayRange(prefixes ...netip.Prefix) error {
 	for _, p := range prefixes {
-		if slices.Contains(w.overlayRange, normalizePrefix(p)) {
+		if slices.Contains(w.overlayRange, configurer.NormalizePrefix(p)) {
 			return fmt.Errorf("%w: %s", ErrOverlayRangeReserved, p)
 		}
 	}
