@@ -46,6 +46,11 @@ const (
 	userDataAcceptForwardRuleOif = "frwacceptoif"
 	userDataAcceptInputRule      = "inputaccept"
 
+	// State bits of the xt conntrack match (XT_CONNTRACK_STATE_BIT in
+	// linux/netfilter/xt_conntrack.h), distinct from the ct expression's bits.
+	xtConntrackStateEstablished = 1 << 1
+	xtConntrackStateRelated     = 1 << 2
+
 	// ipv4TCPHeaderSize is the minimum IPv4 (20) + TCP (20) header size for MSS calculation.
 	ipv4TCPHeaderSize = 40
 	// ipv6TCPHeaderSize is the minimum IPv6 (40) + TCP (20) header size for MSS calculation.

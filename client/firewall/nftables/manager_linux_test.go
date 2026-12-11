@@ -14,6 +14,7 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 
@@ -890,4 +891,45 @@ func compareExprsIgnoringCounters(t *testing.T, got, want []expr.Any) {
 
 		require.Equal(t, got[i], want[i], "expression mismatch at index %d", i)
 	}
+}
+
+// The accept rules NetBird writes into the foreign ip filter table when the
+// iptables binary is missing must stay readable by iptables-nft, otherwise
+// another component managing that table through iptables-nft cannot reconcile it.
+func TestNftablesNativeFilterAcceptRulesCompatibleWithIptables(t *testing.T) {
+	if check() != NFTABLES {
+		t.Skip("nftables not supported on this system")
+	}
+	for _, bin := range []string{"iptables-nft", "iptables-nft-save"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not available on this system: %v", bin, err)
+		}
+	}
+
+	// Seed the iptables-nft filter table and its base chains.
+	require.NoError(t, exec.Command("iptables-nft", "-t", "filter", "-A", "INPUT", "-j", "ACCEPT").Run())
+	require.NoError(t, exec.Command("iptables-nft", "-t", "filter", "-D", "INPUT", "-j", "ACCEPT").Run())
+
+	manager, err := Create(ifaceMock, iface.DefaultMTU)
+	require.NoError(t, err, "failed to create manager")
+	fam := manager.family4
+	require.NotNil(t, fam.filterTable, "ip filter table must exist")
+
+	t.Cleanup(func() {
+		require.NoError(t, fam.removeAcceptRulesFromTable(fam.filterTable), "remove accept rules")
+	})
+
+	require.NoError(t, fam.acceptFilterRulesNftables(fam.filterTable, true), "add native accept rules")
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command("iptables-nft-save")
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	require.NoError(t, cmd.Run(), "iptables-nft-save failed: %s", stderr.String())
+
+	assert.NotContains(t, stdout.String()+stderr.String(), "incompatible",
+		"iptables-nft cannot read the filter table")
+	assert.Contains(t, stdout.String(), "-A INPUT -i wg-test -j ACCEPT", "input accept rule missing")
+	assert.Contains(t, stdout.String(), "-A FORWARD -i wg-test -j ACCEPT", "forward iif accept rule missing")
+	assert.Contains(t, stdout.String(), "-A FORWARD -o wg-test -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+		"forward oif established rule missing")
 }
