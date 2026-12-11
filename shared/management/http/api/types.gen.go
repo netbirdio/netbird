@@ -788,6 +788,27 @@ func (e PeerNetworkRangeCheckAction) Valid() bool {
 	}
 }
 
+// Defines values for PeerPQMLKEMMode.
+const (
+	PeerPQMLKEMModeOff        PeerPQMLKEMMode = "off"
+	PeerPQMLKEMModePermissive PeerPQMLKEMMode = "permissive"
+	PeerPQMLKEMModeStrict     PeerPQMLKEMMode = "strict"
+)
+
+// Valid indicates whether the value is a known member of the PeerPQMLKEMMode enum.
+func (e PeerPQMLKEMMode) Valid() bool {
+	switch e {
+	case PeerPQMLKEMModeOff:
+		return true
+	case PeerPQMLKEMModePermissive:
+		return true
+	case PeerPQMLKEMModeStrict:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PolicyRuleAction.
 const (
 	PolicyRuleActionAccept PolicyRuleAction = "accept"
@@ -4283,11 +4304,20 @@ type Peer struct {
 	// Os Peer's operating system and version
 	Os string `json:"os"`
 
+	// PqMlkemCapable Indicates whether the peer's client version supports ML-KEM post-quantum key exchange
+	PqMlkemCapable bool `json:"pq_mlkem_capable"`
+
+	// PqMlkemMode ML-KEM post-quantum mode the peer runs, the stricter of its local setting and the account's minimum mode. Always "off" for a peer whose client version does not support ML-KEM.
+	PqMlkemMode PeerPQMLKEMMode `json:"pq_mlkem_mode"`
+
 	// SerialNumber System serial number
 	SerialNumber string `json:"serial_number"`
 
 	// SshEnabled Indicates whether SSH server is enabled on this peer
 	SshEnabled bool `json:"ssh_enabled"`
+
+	// SystemHardwareUuid System hardware UUID reported by the peer. Omitted when the peer does not report one.
+	SystemHardwareUuid *string `json:"system_hardware_uuid,omitempty"`
 
 	// UiVersion Peer's desktop UI version
 	UiVersion string `json:"ui_version"`
@@ -4380,11 +4410,20 @@ type PeerBatch struct {
 	// Os Peer's operating system and version
 	Os string `json:"os"`
 
+	// PqMlkemCapable Indicates whether the peer's client version supports ML-KEM post-quantum key exchange
+	PqMlkemCapable bool `json:"pq_mlkem_capable"`
+
+	// PqMlkemMode ML-KEM post-quantum mode the peer runs, the stricter of its local setting and the account's minimum mode. Always "off" for a peer whose client version does not support ML-KEM.
+	PqMlkemMode PeerPQMLKEMMode `json:"pq_mlkem_mode"`
+
 	// SerialNumber System serial number
 	SerialNumber string `json:"serial_number"`
 
 	// SshEnabled Indicates whether SSH server is enabled on this peer
 	SshEnabled bool `json:"ssh_enabled"`
+
+	// SystemHardwareUuid System hardware UUID reported by the peer. Omitted when the peer does not report one.
+	SystemHardwareUuid *string `json:"system_hardware_uuid,omitempty"`
 
 	// UiVersion Peer's desktop UI version
 	UiVersion string `json:"ui_version"`
@@ -4463,6 +4502,9 @@ type PeerNetworkRangeCheck struct {
 
 // PeerNetworkRangeCheckAction Action to take upon policy match
 type PeerNetworkRangeCheckAction string
+
+// PeerPQMLKEMMode ML-KEM post-quantum mode the peer runs, the stricter of its local setting and the account's minimum mode. Always "off" for a peer whose client version does not support ML-KEM.
+type PeerPQMLKEMMode string
 
 // PeerRequest defines model for PeerRequest.
 type PeerRequest struct {

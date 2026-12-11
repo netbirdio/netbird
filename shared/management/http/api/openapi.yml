@@ -961,6 +961,10 @@ components:
               description: System serial number
               type: string
               example: "C02XJ0J0JGH7"
+            system_hardware_uuid:
+              description: System hardware UUID reported by the peer. Omitted when the peer does not report one.
+              type: string
+              example: "8B2F2E4A-6C1D-5E3F-9A7B-1C2D3E4F5A6B"
             extra_dns_labels:
               description: Extra DNS labels added to the peer
               type: array
@@ -973,6 +977,13 @@ components:
               example: false
             local_flags:
               $ref: '#/components/schemas/PeerLocalFlags'
+            pq_mlkem_capable:
+              x-experimental: true
+              description: Indicates whether the peer's client version supports ML-KEM post-quantum key exchange
+              type: boolean
+              example: true
+            pq_mlkem_mode:
+              $ref: '#/components/schemas/PeerPQMLKEMMode'
           required:
             - city_name
             - connected
@@ -999,6 +1010,14 @@ components:
             - serial_number
             - extra_dns_labels
             - ephemeral
+            - pq_mlkem_capable
+            - pq_mlkem_mode
+    PeerPQMLKEMMode:
+      x-experimental: true
+      description: ML-KEM post-quantum mode the peer runs, the stricter of its local setting and the account's minimum mode. Always "off" for a peer whose client version does not support ML-KEM.
+      type: string
+      enum: ["off", "permissive", "strict"]
+      example: "permissive"
     PeerLocalFlags:
       type: object
       properties:

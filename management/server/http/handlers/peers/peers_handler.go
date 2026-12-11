@@ -24,6 +24,7 @@ import (
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/http/util"
+	"github.com/netbirdio/netbird/shared/management/proto"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
 
@@ -181,7 +182,7 @@ func (h *Handler) getPeer(ctx context.Context, accountID, peerID, userID string,
 	_, valid := validPeers[peer.ID]
 	reason := invalidPeers[peer.ID]
 
-	util.WriteJSONObject(ctx, w, toSinglePeerResponse(peer, grpsInfoMap[peerID], dnsDomain, valid, reason))
+	util.WriteJSONObject(ctx, w, toSinglePeerResponse(peer, grpsInfoMap[peerID], dnsDomain, accountPQMLKEMMode(settings), valid, reason))
 }
 
 func (h *Handler) updatePeer(ctx context.Context, accountID, userID, peerID string, w http.ResponseWriter, r *http.Request) {
@@ -264,7 +265,7 @@ func (h *Handler) updatePeer(ctx context.Context, accountID, userID, peerID stri
 	_, valid := validPeers[peer.ID]
 	reason := invalidPeers[peer.ID]
 
-	util.WriteJSONObject(r.Context(), w, toSinglePeerResponse(peer, grpsInfoMap[peerID], dnsDomain, valid, reason))
+	util.WriteJSONObject(r.Context(), w, toSinglePeerResponse(peer, grpsInfoMap[peerID], dnsDomain, accountPQMLKEMMode(settings), valid, reason))
 }
 
 func (h *Handler) deletePeer(ctx context.Context, accountID, userID string, peerID string, w http.ResponseWriter) {
@@ -334,6 +335,7 @@ func (h *Handler) GetAllPeers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dnsDomain := h.networkMapController.GetDNSDomain(settings)
+	pqMode := accountPQMLKEMMode(settings)
 
 	grps, _ := h.accountManager.GetAllGroups(r.Context(), accountID, userID)
 
@@ -343,7 +345,7 @@ func (h *Handler) GetAllPeers(w http.ResponseWriter, r *http.Request) {
 		if peer.ProxyMeta.Embedded {
 			continue
 		}
-		respBody = append(respBody, toPeerListItemResponse(peer, grpsInfoMap[peer.ID], dnsDomain, 0))
+		respBody = append(respBody, toPeerListItemResponse(peer, grpsInfoMap[peer.ID], dnsDomain, pqMode, 0))
 	}
 
 	validPeersMap, invalidPeersMap, err := h.accountManager.GetValidatedPeers(r.Context(), accountID)
@@ -675,7 +677,7 @@ func toNetworkAddresses(addrs []nbpeer.NetworkAddress) *[]api.NetworkAddress {
 	return &out
 }
 
-func toSinglePeerResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dnsDomain string, approved bool, reason string) *api.Peer {
+func toSinglePeerResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dnsDomain string, pqMode types.PQMLKEMMode, approved bool, reason string) *api.Peer {
 	osVersion := peer.Meta.OSVersion
 	if osVersion == "" {
 		osVersion = peer.Meta.Core
@@ -709,8 +711,11 @@ func toSinglePeerResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dnsD
 		CountryCode:                 peer.Location.CountryCode,
 		CityName:                    peer.Location.CityName,
 		SerialNumber:                peer.Meta.SystemSerialNumber,
+		SystemHardwareUuid:          systemHardwareUUID(peer),
 		InactivityExpirationEnabled: peer.InactivityExpirationEnabled,
 		Ephemeral:                   peer.Ephemeral,
+		PqMlkemCapable:              peer.HasCapability(nbpeer.PeerCapabilityPQMLKEM),
+		PqMlkemMode:                 peerPQMLKEMMode(peer, pqMode),
 		LocalFlags: &api.PeerLocalFlags{
 			BlockInbound:          &peer.Meta.Flags.BlockInbound,
 			BlockLanAccess:        &peer.Meta.Flags.BlockLANAccess,
@@ -736,7 +741,7 @@ func toSinglePeerResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dnsD
 	return apiPeer
 }
 
-func toPeerListItemResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dnsDomain string, accessiblePeersCount int) *api.PeerBatch {
+func toPeerListItemResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dnsDomain string, pqMode types.PQMLKEMMode, accessiblePeersCount int) *api.PeerBatch {
 	osVersion := peer.Meta.OSVersion
 	if osVersion == "" {
 		osVersion = peer.Meta.Core
@@ -769,8 +774,11 @@ func toPeerListItemResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dn
 		CountryCode:                 peer.Location.CountryCode,
 		CityName:                    peer.Location.CityName,
 		SerialNumber:                peer.Meta.SystemSerialNumber,
+		SystemHardwareUuid:          systemHardwareUUID(peer),
 		InactivityExpirationEnabled: peer.InactivityExpirationEnabled,
 		Ephemeral:                   peer.Ephemeral,
+		PqMlkemCapable:              peer.HasCapability(nbpeer.PeerCapabilityPQMLKEM),
+		PqMlkemMode:                 peerPQMLKEMMode(peer, pqMode),
 		LocalFlags: &api.PeerLocalFlags{
 			BlockInbound:          &peer.Meta.Flags.BlockInbound,
 			BlockLanAccess:        &peer.Meta.Flags.BlockLANAccess,
@@ -788,6 +796,33 @@ func toPeerListItemResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dn
 			PqMlkemStrict:         &peer.Meta.Flags.PQMLKEMStrict,
 		},
 	}
+}
+
+// accountPQMLKEMMode returns the account's minimum ML-KEM mode, treating missing settings as off.
+func accountPQMLKEMMode(settings *types.Settings) types.PQMLKEMMode {
+	if settings == nil {
+		return types.PQMLKEMModeOff
+	}
+	return settings.PQMLKEMMode
+}
+
+// peerPQMLKEMMode returns the ML-KEM mode peer runs under the account's minimum mode.
+func peerPQMLKEMMode(peer *nbpeer.Peer, accountMode types.PQMLKEMMode) api.PeerPQMLKEMMode {
+	switch types.RunningPQMLKEMMode(types.TwinPeer(peer), accountMode) {
+	case proto.PQMLKEMMode_PQMLKEMModeStrict:
+		return api.PeerPQMLKEMModeStrict
+	case proto.PQMLKEMMode_PQMLKEMModePermissive:
+		return api.PeerPQMLKEMModePermissive
+	default:
+		return api.PeerPQMLKEMModeOff
+	}
+}
+
+func systemHardwareUUID(peer *nbpeer.Peer) *string {
+	if peer.Meta.SystemHardwareUUID == "" {
+		return nil
+	}
+	return &peer.Meta.SystemHardwareUUID
 }
 
 func toSingleJobResponse(job *types.Job) (*api.JobResponse, error) {
