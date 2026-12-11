@@ -893,43 +893,73 @@ func compareExprsIgnoringCounters(t *testing.T, got, want []expr.Any) {
 	}
 }
 
-// The accept rules NetBird writes into the foreign ip filter table when the
-// iptables binary is missing must stay readable by iptables-nft, otherwise
-// another component managing that table through iptables-nft cannot reconcile it.
+// The accept rules NetBird writes into the foreign ip and ip6 filter tables when
+// the iptables binary is missing must stay readable by iptables-nft, otherwise
+// another component managing those tables through iptables-nft cannot reconcile them.
 func TestNftablesNativeFilterAcceptRulesCompatibleWithIptables(t *testing.T) {
 	if check() != NFTABLES {
 		t.Skip("nftables not supported on this system")
 	}
-	for _, bin := range []string{"iptables-nft", "iptables-nft-save"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("%s not available on this system: %v", bin, err)
-		}
+
+	ifaceMockDual := &iFaceMock{
+		NameFunc: func() string { return "wt-test" },
+		AddressFunc: func() wgaddr.Address {
+			return wgaddr.Address{
+				IP:      netip.MustParseAddr("100.96.0.1"),
+				Network: netip.MustParsePrefix("100.96.0.0/16"),
+				IPv6:    netip.MustParseAddr("fd00::1"),
+				IPv6Net: netip.MustParsePrefix("fd00::/64"),
+			}
+		},
 	}
 
-	// Seed the iptables-nft filter table and its base chains.
-	require.NoError(t, exec.Command("iptables-nft", "-t", "filter", "-A", "INPUT", "-j", "ACCEPT").Run())
-	require.NoError(t, exec.Command("iptables-nft", "-t", "filter", "-D", "INPUT", "-j", "ACCEPT").Run())
+	tests := []struct {
+		name     string
+		iptables string
+		save     string
+		family   func(m *Manager) *family
+	}{
+		{"ipv4", "iptables-nft", "iptables-nft-save", func(m *Manager) *family { return m.family4 }},
+		{"ipv6", "ip6tables-nft", "ip6tables-nft-save", func(m *Manager) *family { return m.family6 }},
+	}
 
-	manager, err := Create(ifaceMock, iface.DefaultMTU)
-	require.NoError(t, err, "failed to create manager")
-	fam := manager.family4
-	require.NotNil(t, fam.filterTable, "ip filter table must exist")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, bin := range []string{tc.iptables, tc.save} {
+				if _, err := exec.LookPath(bin); err != nil {
+					t.Skipf("%s not available on this system: %v", bin, err)
+				}
+			}
 
-	t.Cleanup(func() {
-		require.NoError(t, fam.removeAcceptRulesFromTable(fam.filterTable), "remove accept rules")
-	})
+			// Seed the iptables-nft filter table and its base chains.
+			require.NoError(t, exec.Command(tc.iptables, "-t", "filter", "-A", "INPUT", "-j", "ACCEPT").Run())
+			require.NoError(t, exec.Command(tc.iptables, "-t", "filter", "-D", "INPUT", "-j", "ACCEPT").Run())
 
-	require.NoError(t, fam.acceptFilterRulesNftables(fam.filterTable, true), "add native accept rules")
+			manager, err := Create(ifaceMockDual, iface.DefaultMTU)
+			require.NoError(t, err, "failed to create manager")
+			fam := tc.family(manager)
+			require.NotNil(t, fam, "family must exist")
+			require.NotNil(t, fam.filterTable, "filter table must exist")
 
-	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("iptables-nft-save")
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	require.NoError(t, cmd.Run(), "iptables-nft-save failed: %s", stderr.String())
+			// The accept rules carry fixed tags, so this also removes any such rule
+			// already present: run it on a host without a NetBird agent.
+			t.Cleanup(func() {
+				require.NoError(t, fam.removeAcceptRulesFromTable(fam.filterTable), "remove accept rules")
+			})
 
-	assert.NotContains(t, stdout.String()+stderr.String(), "incompatible",
-		"iptables-nft cannot read the filter table")
-	assert.Contains(t, stdout.String(), "-A INPUT -i wg-test -j ACCEPT", "input accept rule missing")
-	assert.Contains(t, stdout.String(), "-A FORWARD -i wg-test -j ACCEPT", "forward iif accept rule missing")
-	assert.Contains(t, stdout.String(), "-A FORWARD -o wg-test -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
-		"forward oif established rule missing")
+			require.NoError(t, fam.acceptFilterRulesNftables(fam.filterTable, true), "add native accept rules")
+
+			var stdout, stderr bytes.Buffer
+			cmd := exec.Command(tc.save)
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			require.NoError(t, cmd.Run(), "%s failed: %s", tc.save, stderr.String())
+
+			assert.NotContains(t, stdout.String()+stderr.String(), "incompatible",
+				"iptables-nft cannot read the filter table")
+			assert.Contains(t, stdout.String(), "-A INPUT -i wt-test -j ACCEPT", "input accept rule missing")
+			assert.Contains(t, stdout.String(), "-A FORWARD -i wt-test -j ACCEPT", "forward iif accept rule missing")
+			assert.Contains(t, stdout.String(), "-A FORWARD -o wt-test -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+				"forward oif established rule missing")
+		})
+	}
 }
