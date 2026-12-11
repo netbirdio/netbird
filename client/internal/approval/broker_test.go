@@ -29,7 +29,7 @@ func (p *fakePublisher) PublishEvent(
 	severity proto.SystemEvent_Severity,
 	category proto.SystemEvent_Category,
 	msg string,
-	userMsg string,
+	userMsg *proto.UserMessage,
 	metadata map[string]string,
 ) bool {
 	p.mu.Lock()
@@ -37,7 +37,7 @@ func (p *fakePublisher) PublishEvent(
 		Severity:    severity,
 		Category:    category,
 		Message:     msg,
-		UserMessage: userMsg,
+		UserMessage: userMsg.Text(),
 		Metadata:    metadata,
 	})
 	dropped := p.dropped
