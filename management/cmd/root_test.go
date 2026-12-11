@@ -1,9 +1,15 @@
 package cmd
 
 import (
+	"io"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/netbirdio/netbird/shared/peerauth"
 )
 
 // TestCustomize verifies an embedding binary can extend the command tree: a
@@ -39,4 +45,18 @@ func TestCustomize(t *testing.T) {
 	if found, _, err := rootCmd.Find([]string{"admin", "cluster"}); err != nil || found != nested {
 		t.Fatalf("nested admin subcommand not resolvable: found=%v err=%v", found, err)
 	}
+}
+
+func TestPeerAuthKeygenCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "peer_auth.pem")
+	rootCmd.SetArgs([]string{"peer-auth-keygen", path})
+	rootCmd.SetOut(io.Discard)
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+	})
+
+	require.NoError(t, rootCmd.Execute())
+	_, err := peerauth.LoadSigningKeyFile(path)
+	assert.NoError(t, err, "netbird-mgmt peer-auth-keygen must write a key Management loads")
 }

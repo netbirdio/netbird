@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -376,6 +377,24 @@ func TestEnsurePeerAuthSigningKey(t *testing.T) {
 		path := filepath.Join(notADir, "peer_auth.pem")
 		assert.Error(t, EnsurePeerAuthSigningKey(context.Background(), cfgWith(path)), "a key that cannot be created must fail startup")
 	})
+}
+
+func TestPeerAuthKeygenCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "peer_auth.pem")
+	rootCmd.SetArgs([]string{"--config", "unused.yaml", "peer-auth-keygen", path})
+	rootCmd.SetOut(io.Discard)
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		rootCmd.SetOut(nil)
+		configPath = ""
+		rootCmd.PersistentFlags().Lookup("config").Changed = false
+	})
+
+	require.NoError(t, rootCmd.Execute())
+	cfg := &CombinedConfig{}
+	cfg.Server.PeerAuth.SigningKeyFile = path
+	_, err := localPeerAuthKeys(cfg)
+	assert.NoError(t, err, "netbird-server peer-auth-keygen must write a key the combined server loads")
 }
 
 func TestPeerAuthHostnamesConfig(t *testing.T) {

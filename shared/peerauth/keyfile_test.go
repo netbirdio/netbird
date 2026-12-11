@@ -9,6 +9,9 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,6 +70,39 @@ func TestParseSigningKeyPEM(t *testing.T) {
 			assert.NotErrorIs(t, err, ErrEd25519Key, "not an Ed25519 key")
 		})
 	}
+}
+
+func TestCreateSigningKeyFile(t *testing.T) {
+	t.Run("new file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "keys", "peer_auth.pem")
+		key, err := CreateSigningKeyFile(path)
+		require.NoError(t, err)
+
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the private key must be readable by the owner only")
+		loaded, err := LoadSigningKeyFile(path)
+		require.NoError(t, err, "the key must load as Management loads it")
+		assert.Equal(t, key.Seed(), loaded.Seed(), "the file must hold the returned key")
+	})
+
+	t.Run("existing file is kept", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "peer_auth.pem")
+		require.NoError(t, os.WriteFile(path, []byte("existing"), 0o600))
+
+		_, err := CreateSigningKeyFile(path)
+		assert.ErrorIs(t, err, fs.ErrExist, "an existing file must be refused")
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, "existing", string(data), "an existing file must never be replaced")
+	})
+
+	t.Run("parent is not a directory", func(t *testing.T) {
+		notADir := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(notADir, nil, 0o600))
+		_, err := CreateSigningKeyFile(filepath.Join(notADir, "peer_auth.pem"))
+		assert.Error(t, err)
+	})
 }
 
 func pkcs8PEM(t *testing.T, key any) []byte {

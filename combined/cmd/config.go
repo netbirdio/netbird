@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -848,22 +850,14 @@ func EnsurePeerAuthSigningKey(ctx context.Context, cfg *CombinedConfig) error {
 	if path == "" {
 		return nil
 	}
-	if _, err := os.Stat(path); err == nil || !os.IsNotExist(err) {
-		return err
+	_, err := peerauth.CreateSigningKeyFile(path)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
 	}
-
-	key, err := peerauth.GenerateKey()
-	if err != nil {
-		return fmt.Errorf("generate peer auth signing key: %w", err)
-	}
-	data, err := peerauth.MarshalSigningKeyPEM(key)
 	if err != nil {
 		return err
 	}
-	if err := util.WriteBytesWithRestrictedPermission(ctx, path, data); err != nil {
-		return fmt.Errorf("write peer auth signing key: %w", err)
-	}
-	log.Infof("generated peer auth signing key %s", path)
+	log.WithContext(ctx).Infof("generated peer auth signing key %s", path)
 	return nil
 }
 
