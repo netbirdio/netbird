@@ -163,15 +163,15 @@ func logTLSPolicy(tlsEnabled bool) {
 	if !pq && !tls13 {
 		return
 	}
-	if !tlsEnabled {
-		log.Warnf("relay TLS policy is set but the WS listener serves plain HTTP; enforce it where TLS is terminated")
-		return
-	}
+	name, policy := quictls.EnvForceTLS13, "TLS 1.3"
 	if pq {
-		log.Infof("%s is set, relay listeners require TLS 1.3 with post-quantum key exchange", quictls.EnvForcePQ)
+		name, policy = quictls.EnvForcePQ, "TLS 1.3 with ML-KEM key exchange"
+	}
+	if !tlsEnabled {
+		log.Warnf("%s is set but the WS listener serves plain HTTP; the TLS terminator in front of it must require %s", name, policy)
 		return
 	}
-	log.Infof("%s is set, relay listeners require TLS 1.3", quictls.EnvForceTLS13)
+	log.Infof("%s is set, relay listeners require %s", name, policy)
 }
 
 // wsTLSConfig returns a copy of origin with the relay TLS policy applied,

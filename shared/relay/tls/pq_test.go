@@ -21,7 +21,7 @@ func TestPQEnforced(t *testing.T) {
 		{name: "true", value: "true", want: true},
 		{name: "false", value: "false", want: false},
 		// Setting the variable is a request to enforce, so a typo must not disable it.
-		{name: "garbage", value: "ture", want: true},
+		{name: "unparseable", value: "enable", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

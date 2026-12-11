@@ -35,6 +35,9 @@ func TestTLS13Enforced(t *testing.T) {
 }
 
 func TestApplyPolicy(t *testing.T) {
+	// These cases cover EnvForceTLS13 alone; an inherited EnvForcePQ would also raise MinVersion.
+	t.Setenv(EnvForcePQ, "")
+
 	t.Run("enforced raises the minimum to TLS 1.3", func(t *testing.T) {
 		t.Setenv(EnvForceTLS13, "true")
 		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
