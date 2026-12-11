@@ -42,6 +42,7 @@ type Config struct {
 	TLSSupport     bool
 	AuthValidator  Validator
 	PeerAuth       PeerAuthConfig
+	SendQueue      SendQueueConfig
 
 	instanceURL url.URL
 }
@@ -77,6 +78,12 @@ func (c *Config) validate() error {
 	if c.AuthValidator == nil && !c.PeerAuth.Required {
 		return fmt.Errorf("an auth validator is required unless peer auth is required")
 	}
+	if c.SendQueue.Size < 0 {
+		return fmt.Errorf("send queue size must not be negative")
+	}
+	if c.SendQueue.MaxDelay < 0 {
+		return fmt.Errorf("send queue max delay must not be negative")
+	}
 	return nil
 }
 
@@ -96,6 +103,7 @@ type Relay struct {
 	instanceURL    url.URL
 	exposedAddress string
 	preparedMsg    *preparedMsg
+	sendQueue      SendQueueConfig
 
 	closed  bool
 	closeMu sync.RWMutex
@@ -110,6 +118,7 @@ type Relay struct {
 //	  - ExposedAddress: The external address clients use to reach this relay. Required.
 //	  - TLSSupport: A boolean indicating if the relay uses TLS. Affects the generated instance URL.
 //	  - AuthValidator: A Validator for legacy tokens. Required unless PeerAuth.Required is set.
+//	  - SendQueue: Bounds on the transport messages buffered per destination peer. Zero values keep the defaults.
 //
 // Returns:
 //
@@ -146,6 +155,7 @@ func NewRelay(config Config) (*Relay, error) {
 		exposedAddress: config.ExposedAddress,
 		store:          store.NewStore(),
 		notifier:       store.NewPeerNotifier(),
+		sendQueue:      config.SendQueue,
 	}
 
 	r.preparedMsg, err = newPreparedMsg(r.instanceURL.String())
@@ -205,7 +215,7 @@ func (r *Relay) Accept(conn listener.Conn) {
 	}
 	r.metrics.RecordAuthenticationTime(time.Since(acceptTime))
 
-	peer := NewPeer(r.metrics, *peerID, h.selectedVersion, conn, r.store, r.notifier)
+	peer := NewPeer(r.metrics, *peerID, h.selectedVersion, conn, r.store, r.notifier, r.sendQueue)
 	peer.authenticated = h.authenticated
 	storeTime := time.Now()
 	isReconnection, err := r.store.AddPeer(peer)
