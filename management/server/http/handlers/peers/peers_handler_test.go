@@ -396,8 +396,8 @@ func TestPeerResponseNetworkAddresses(t *testing.T) {
 				Meta:   nbpeer.PeerSystemMeta{NetworkAddresses: tt.addresses},
 			}
 			responses := map[string]any{
-				"single peer": toSinglePeerResponse(peer, nil, "example.com", types.PQMLKEMModeOff, true, ""),
-				"peer list":   toPeerListItemResponse(peer, nil, "example.com", types.PQMLKEMModeOff, 0),
+				"single peer": toSinglePeerResponse(peer, nil, "example.com", true, ""),
+				"peer list":   toPeerListItemResponse(peer, nil, "example.com", 0),
 			}
 			for name, response := range responses {
 				t.Run(name, func(t *testing.T) {
@@ -432,8 +432,8 @@ func TestPeerResponseSystemHardwareUUID(t *testing.T) {
 				Meta:   nbpeer.PeerSystemMeta{SystemHardwareUUID: tt.uuid},
 			}
 			responses := map[string]any{
-				"single peer": toSinglePeerResponse(peer, nil, "example.com", types.PQMLKEMModeOff, true, ""),
-				"peer list":   toPeerListItemResponse(peer, nil, "example.com", types.PQMLKEMModeOff, 0),
+				"single peer": toSinglePeerResponse(peer, nil, "example.com", true, ""),
+				"peer list":   toPeerListItemResponse(peer, nil, "example.com", 0),
 			}
 			for name, response := range responses {
 				t.Run(name, func(t *testing.T) {
@@ -449,50 +449,35 @@ func TestPeerResponseSystemHardwareUUID(t *testing.T) {
 	}
 }
 
-func TestPeerResponsePQMLKEM(t *testing.T) {
-	capable := []int32{nbpeer.PeerCapabilityPQMLKEM}
+func TestPeerResponsePQMLKEMCapable(t *testing.T) {
 	tests := []struct {
-		name        string
-		caps        []int32
-		flags       nbpeer.Flags
-		embedded    bool
-		account     types.PQMLKEMMode
-		wantCapable bool
-		wantMode    api.PeerPQMLKEMMode
+		name  string
+		caps  []int32
+		flags nbpeer.Flags
+		want  bool
 	}{
-		// An old client reports off even when the account demands strict, since it cannot run ML-KEM.
-		{name: "old client under strict account", flags: nbpeer.Flags{PQMLKEMEnabled: true}, account: types.PQMLKEMModeStrict, wantMode: api.PeerPQMLKEMModeOff},
-		{name: "capable, off everywhere", caps: capable, account: types.PQMLKEMModeOff, wantCapable: true, wantMode: api.PeerPQMLKEMModeOff},
-		// The local flags say off, but the account minimum raises the peer to permissive.
-		{name: "account raises a local off peer", caps: capable, account: types.PQMLKEMModePermissive, wantCapable: true, wantMode: api.PeerPQMLKEMModePermissive},
-		{name: "local strict wins over account off", caps: capable, flags: nbpeer.Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true}, account: types.PQMLKEMModeOff, wantCapable: true, wantMode: api.PeerPQMLKEMModeStrict},
-		{name: "empty account mode keeps local permissive", caps: capable, flags: nbpeer.Flags{PQMLKEMEnabled: true}, wantCapable: true, wantMode: api.PeerPQMLKEMModePermissive},
-		{name: "embedded proxy capped at permissive", caps: capable, embedded: true, account: types.PQMLKEMModeStrict, wantCapable: true, wantMode: api.PeerPQMLKEMModePermissive},
+		{name: "old client", want: false},
+		// Local flags say nothing about support: an old client can still report them.
+		{name: "old client with local flags", flags: nbpeer.Flags{PQMLKEMEnabled: true}, want: false},
+		{name: "other capabilities only", caps: []int32{nbpeer.PeerCapabilityIPv6Overlay}, want: false},
+		{name: "capable client", caps: []int32{nbpeer.PeerCapabilitySourcePrefixes, nbpeer.PeerCapabilityPQMLKEM}, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			peer := &nbpeer.Peer{
-				Status:    &nbpeer.PeerStatus{},
-				Meta:      nbpeer.PeerSystemMeta{Capabilities: tt.caps, Flags: tt.flags},
-				ProxyMeta: nbpeer.ProxyMeta{Embedded: tt.embedded},
+				Status: &nbpeer.PeerStatus{},
+				Meta:   nbpeer.PeerSystemMeta{Capabilities: tt.caps, Flags: tt.flags},
 			}
-			single := toSinglePeerResponse(peer, nil, "example.com", tt.account, true, "")
-			assert.Equal(t, tt.wantCapable, single.PqMlkemCapable, "single peer capability")
-			assert.Equal(t, tt.wantMode, single.PqMlkemMode, "single peer running mode")
+			single := toSinglePeerResponse(peer, nil, "example.com", true, "")
+			assert.Equal(t, tt.want, single.PqMlkemCapable, "single peer capability")
 
-			item := toPeerListItemResponse(peer, nil, "example.com", tt.account, 0)
-			assert.Equal(t, tt.wantCapable, item.PqMlkemCapable, "peer list capability")
-			assert.Equal(t, tt.wantMode, item.PqMlkemMode, "peer list running mode")
+			item := toPeerListItemResponse(peer, nil, "example.com", 0)
+			assert.Equal(t, tt.want, item.PqMlkemCapable, "peer list capability")
 
 			fields := marshalFields(t, single)
-			assert.JSONEq(t, fmt.Sprintf("%q", tt.wantMode), string(fields["pq_mlkem_mode"]), "mode should always be serialized")
+			assert.JSONEq(t, fmt.Sprintf("%t", tt.want), string(fields["pq_mlkem_capable"]), "capability should always be serialized")
 		})
 	}
-}
-
-func TestAccountPQMLKEMMode(t *testing.T) {
-	assert.Equal(t, types.PQMLKEMModeOff, accountPQMLKEMMode(nil), "missing settings should mean off")
-	assert.Equal(t, types.PQMLKEMModeStrict, accountPQMLKEMMode(&types.Settings{PQMLKEMMode: types.PQMLKEMModeStrict}), "settings mode should be used")
 }
 
 func marshalFields(t *testing.T, response any) map[string]json.RawMessage {

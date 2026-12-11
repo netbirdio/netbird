@@ -788,27 +788,6 @@ func (e PeerNetworkRangeCheckAction) Valid() bool {
 	}
 }
 
-// Defines values for PeerPQMLKEMMode.
-const (
-	PeerPQMLKEMModeOff        PeerPQMLKEMMode = "off"
-	PeerPQMLKEMModePermissive PeerPQMLKEMMode = "permissive"
-	PeerPQMLKEMModeStrict     PeerPQMLKEMMode = "strict"
-)
-
-// Valid indicates whether the value is a known member of the PeerPQMLKEMMode enum.
-func (e PeerPQMLKEMMode) Valid() bool {
-	switch e {
-	case PeerPQMLKEMModeOff:
-		return true
-	case PeerPQMLKEMModePermissive:
-		return true
-	case PeerPQMLKEMModeStrict:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for PolicyRuleAction.
 const (
 	PolicyRuleActionAccept PolicyRuleAction = "accept"
@@ -4304,11 +4283,8 @@ type Peer struct {
 	// Os Peer's operating system and version
 	Os string `json:"os"`
 
-	// PqMlkemCapable Indicates whether the peer's client version supports ML-KEM post-quantum key exchange
+	// PqMlkemCapable Indicates whether the peer's client version supports ML-KEM post-quantum key exchange. The peer's own ML-KEM setting is in local_flags.
 	PqMlkemCapable bool `json:"pq_mlkem_capable"`
-
-	// PqMlkemMode ML-KEM post-quantum mode the peer runs, the stricter of its local setting and the account's minimum mode. Always "off" for a peer whose client version does not support ML-KEM.
-	PqMlkemMode PeerPQMLKEMMode `json:"pq_mlkem_mode"`
 
 	// SerialNumber System serial number
 	SerialNumber string `json:"serial_number"`
@@ -4410,11 +4386,8 @@ type PeerBatch struct {
 	// Os Peer's operating system and version
 	Os string `json:"os"`
 
-	// PqMlkemCapable Indicates whether the peer's client version supports ML-KEM post-quantum key exchange
+	// PqMlkemCapable Indicates whether the peer's client version supports ML-KEM post-quantum key exchange. The peer's own ML-KEM setting is in local_flags.
 	PqMlkemCapable bool `json:"pq_mlkem_capable"`
-
-	// PqMlkemMode ML-KEM post-quantum mode the peer runs, the stricter of its local setting and the account's minimum mode. Always "off" for a peer whose client version does not support ML-KEM.
-	PqMlkemMode PeerPQMLKEMMode `json:"pq_mlkem_mode"`
 
 	// SerialNumber System serial number
 	SerialNumber string `json:"serial_number"`
@@ -4502,9 +4475,6 @@ type PeerNetworkRangeCheck struct {
 
 // PeerNetworkRangeCheckAction Action to take upon policy match
 type PeerNetworkRangeCheckAction string
-
-// PeerPQMLKEMMode ML-KEM post-quantum mode the peer runs, the stricter of its local setting and the account's minimum mode. Always "off" for a peer whose client version does not support ML-KEM.
-type PeerPQMLKEMMode string
 
 // PeerRequest defines model for PeerRequest.
 type PeerRequest struct {
