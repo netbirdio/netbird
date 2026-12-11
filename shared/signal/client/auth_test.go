@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"encoding/base64"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -245,6 +247,77 @@ func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the message never came back through the authenticated stream")
 	}
+}
+
+// Bound credentials put about 9 KB of headers on every Signal call. They must pass a gRPC server
+// with default limits, which grpc-go plans to lower to 8 KB.
+func TestClient_CredentialsFitDefaultHeaderLimit(t *testing.T) {
+	mgmtKey, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
+	require.NoError(t, err)
+	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
+		Keys:      keys,
+		Hostnames: []string{"127.0.0.1"},
+		Required:  true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(signal.Stop)
+	addr := serveTestSignalExchange(t, signal)
+
+	key, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
+	authKey, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
+		Expiry:  time.Now().Add(time.Hour),
+		WGPub:   key.PublicKey(),
+		AuthPub: authKey.Public(),
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	client, err := NewClient(ctx, addr, key, false, WithAuthKey(authKey))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.UpdateAuthToken(token)
+	pairs, err := client.auth.metadataPairs(time.Now())
+	require.NoError(t, err)
+	size := headerListSize(pairs)
+
+	receiveDone := make(chan struct{})
+	go func() {
+		defer close(receiveDone)
+		_ = client.Receive(ctx, func(*sigProto.Message) error { return nil })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-receiveDone
+	})
+
+	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer waitCancel()
+	client.WaitStreamConnected(waitCtx)
+	assert.True(t, client.StreamConnected(), "Signal must register a stream with %d bytes of credential headers", size)
+
+	self := key.PublicKey().String()
+	err = client.Send(&sigProto.Message{Key: self, RemoteKey: self, Body: &sigProto.Body{Type: sigProto.Body_OFFER}})
+	assert.NoError(t, err, "Signal must accept a Send with %d bytes of credential headers", size)
+}
+
+// headerListSize is the HTTP/2 header list size (RFC 9113 section 6.5.2) of gRPC metadata, with
+// binary values base64 encoded as gRPC sends them.
+func headerListSize(pairs []string) int {
+	size := 0
+	for i := 0; i+1 < len(pairs); i += 2 {
+		value := len(pairs[i+1])
+		if strings.HasSuffix(pairs[i], "-bin") {
+			value = base64.RawStdEncoding.EncodedLen(value)
+		}
+		size += len(pairs[i]) + value + 32
+	}
+	return size
 }
 
 // Signal refuses legacy calls from a peer whose stream registered authenticated, so when Management
