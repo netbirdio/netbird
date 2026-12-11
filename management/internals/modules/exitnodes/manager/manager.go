@@ -4,14 +4,17 @@ package manager
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/rs/xid"
+	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/shared/db"
 	"github.com/netbirdio/netbird/management/server/account"
 	"github.com/netbirdio/netbird/management/server/activity"
+	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/permissions/modules"
 	"github.com/netbirdio/netbird/management/server/permissions/operations"
@@ -81,13 +84,18 @@ func (m *managerImpl) CreateExitNode(ctx context.Context, accountID, userID stri
 	}
 
 	err = m.conn.RunInTx(ctx, func(tx *db.Tx) error {
-		return m.repo.WithTx(tx).Create(ctx, node)
+		repo := m.repo.WithTx(tx)
+		if err := repo.Create(ctx, node); err != nil {
+			return err
+		}
+		return repo.IncrementNetworkSerial(ctx, accountID)
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	m.accountManager.StoreEvent(ctx, userID, string(node.ID), accountID, activity.ExitNodeCreated, node.EventMeta())
+	m.updatePeers(ctx, accountID, node.ID, types.UpdateOperationCreate, node)
 	return node, nil
 }
 
@@ -121,13 +129,17 @@ func (m *managerImpl) UpdateExitNode(ctx context.Context, accountID, userID stri
 		if _, err := repo.Get(ctx, db.LockingStrengthUpdate, accountID, node.ID); err != nil {
 			return err
 		}
-		return repo.Update(ctx, node)
+		if err := repo.Update(ctx, node); err != nil {
+			return err
+		}
+		return repo.IncrementNetworkSerial(ctx, accountID)
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	m.accountManager.StoreEvent(ctx, userID, string(node.ID), accountID, activity.ExitNodeUpdated, node.EventMeta())
+	m.updatePeers(ctx, accountID, node.ID, types.UpdateOperationUpdate, current, node)
 	return node, nil
 }
 
@@ -156,14 +168,55 @@ func (m *managerImpl) DeleteExitNode(ctx context.Context, accountID, userID stri
 	}
 
 	err = m.conn.RunInTx(ctx, func(tx *db.Tx) error {
-		return m.repo.WithTx(tx).Delete(ctx, accountID, exitNodeID)
+		repo := m.repo.WithTx(tx)
+		if err := repo.Delete(ctx, accountID, exitNodeID); err != nil {
+			return err
+		}
+		return repo.IncrementNetworkSerial(ctx, accountID)
 	})
 	if err != nil {
 		return err
 	}
 
 	m.accountManager.StoreEvent(ctx, userID, string(exitNodeID), accountID, activity.ExitNodeDeleted, node.EventMeta())
+	m.updatePeers(ctx, accountID, exitNodeID, types.UpdateOperationDelete, node)
 	return nil
+}
+
+// updatePeers sends a new network map to the peers an exit node write affects: the
+// sources of the policies reaching the exit node, and its routing peers before and after
+// the write, given as versions. The write has committed by now, so a dropped request must
+// not cancel the update.
+func (m *managerImpl) updatePeers(ctx context.Context, accountID string, exitNodeID exitnodes.ID, operation types.UpdateOperation, versions ...*exitnodes.ExitNode) {
+	ctx = context.WithoutCancel(ctx)
+	reason := types.UpdateReason{Resource: types.UpdateResourceExitNode, Operation: operation}
+	change := affectedpeers.Change{
+		ExitNodeIDs:   []string{string(exitNodeID)},
+		OutputPeerIDs: routingPeerIDs(versions...),
+	}
+
+	snap, err := affectedpeers.Load(ctx, m.store, accountID, change)
+	if err != nil {
+		// Without the snapshot the affected peers are unknown. Updating every peer is
+		// slower but leaves none on a stale map.
+		log.WithContext(ctx).Errorf("failed to load affected peers of exit node %s, updating all peers: %v", exitNodeID, err)
+		m.accountManager.UpdateAccountPeers(ctx, accountID, reason)
+		return
+	}
+	m.accountManager.ExpandAndUpdateAffected(ctx, accountID, snap, change, reason)
+}
+
+// routingPeerIDs returns the peers of every given exit node version, without duplicates.
+func routingPeerIDs(versions ...*exitnodes.ExitNode) []string {
+	var ids []string
+	for _, node := range versions {
+		for _, p := range node.Peers {
+			if !slices.Contains(ids, p.PeerID) {
+				ids = append(ids, p.PeerID)
+			}
+		}
+	}
+	return ids
 }
 
 func (m *managerImpl) validatePermission(ctx context.Context, accountID, userID string, operation operations.Operation) (context.Context, error) {
