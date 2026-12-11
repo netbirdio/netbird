@@ -60,6 +60,7 @@ func TestApplyMDMRestrictions_ForcedOn(t *testing.T) {
 		{name: "ML-KEM forced on", resp: &proto.GetConfigResponse{MDMManagedFields: []string{mdm.KeyMLKEMEnabled}, PqMlkemEnabled: true}, wantMLKEM: true},
 		{name: "ML-KEM forced off", resp: &proto.GetConfigResponse{MDMManagedFields: []string{mdm.KeyMLKEMEnabled}}},
 		{name: "Rosenpass forced on", resp: &proto.GetConfigResponse{MDMManagedFields: []string{mdm.KeyRosenpassEnabled}, RosenpassEnabled: true}, wantRosenpass: true},
+		{name: "Rosenpass forced off", resp: &proto.GetConfigResponse{MDMManagedFields: []string{mdm.KeyRosenpassEnabled}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
