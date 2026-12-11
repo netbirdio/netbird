@@ -89,7 +89,8 @@ func (e *EphemeralManager) LoadInitialPeers(ctx context.Context) {
 	e.startTimer(ctx)
 }
 
-// Stop stops the timer and keeps a running cleanup from scheduling another one.
+// Stop stops the timer, drops the tracked peers and keeps a running cleanup from
+// scheduling another one or putting peers back on the list.
 func (e *EphemeralManager) Stop() {
 	e.peersLock.Lock()
 	defer e.peersLock.Unlock()
@@ -97,7 +98,16 @@ func (e *EphemeralManager) Stop() {
 	e.stopped = true
 	if e.timer != nil {
 		e.timer.Stop()
+		e.timer = nil
 	}
+
+	var pending int64
+	for p := e.headPeer; p != nil; p = p.next {
+		pending++
+	}
+	e.headPeer = nil
+	e.tailPeer = nil
+	e.metrics.DecPending(pending)
 }
 
 // OnPeerConnected remove the peer from the linked list of ephemeral peers. Because it has been called when the peer
@@ -135,6 +145,10 @@ func (e *EphemeralManager) OnPeerDisconnected(ctx context.Context, peer *nbpeer.
 	e.peersLock.Lock()
 	defer e.peersLock.Unlock()
 
+	if e.stopped {
+		return
+	}
+
 	// a retried peer may have reconnected while on the list, so its deadline restarts
 	if !e.removePeer(peer.ID) {
 		e.metrics.IncPending()
@@ -168,6 +182,10 @@ func (e *EphemeralManager) scheduleCleanup(ctx context.Context, delay time.Durat
 }
 
 func (e *EphemeralManager) loadEphemeralPeers(ctx context.Context) {
+	if e.stopped {
+		return
+	}
+
 	peers, err := e.store.GetAllEphemeralPeers(ctx, store.LockingStrengthNone)
 	if err != nil {
 		log.WithContext(ctx).Debugf("failed to load ephemeral peers: %s", err)
@@ -247,6 +265,10 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 func (e *EphemeralManager) requeuePeers(ctx context.Context, accountID string, peerIDs []string) {
 	e.peersLock.Lock()
 	defer e.peersLock.Unlock()
+
+	if e.stopped {
+		return
+	}
 
 	listed := make(map[string]struct{})
 	for p := e.headPeer; p != nil; p = p.next {

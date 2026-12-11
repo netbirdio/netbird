@@ -343,6 +343,20 @@ func TestCleanupDoesNotScheduleRetryAfterStop(t *testing.T) {
 	mgr.cleanup(context.Background())
 
 	assert.Nil(t, mgr.timer, "no retry should be scheduled after Stop")
+	assert.Nil(t, mgr.headPeer, "the failed peer should not be put back on the list after Stop")
+}
+
+func TestStopDropsTrackedPeers(t *testing.T) {
+	mgr := NewEphemeralManager(&MockStore{}, peers.NewMockManager(gomock.NewController(t)))
+	mgr.OnPeerDisconnected(context.Background(), &nbpeer.Peer{ID: "peer", AccountID: "account", Ephemeral: true})
+
+	mgr.Stop()
+	assert.Nil(t, mgr.headPeer, "the list should be empty after Stop")
+	assert.Nil(t, mgr.tailPeer, "the list should be empty after Stop")
+	assert.Nil(t, mgr.timer, "the timer should be released after Stop")
+
+	mgr.OnPeerDisconnected(context.Background(), &nbpeer.Peer{ID: "other", AccountID: "account", Ephemeral: true})
+	assert.Nil(t, mgr.headPeer, "no peer should be tracked after Stop")
 }
 
 func TestLoadInitialPeersDoesNotScheduleCleanupAfterStop(t *testing.T) {
@@ -353,7 +367,7 @@ func TestLoadInitialPeersDoesNotScheduleCleanupAfterStop(t *testing.T) {
 	mgr.Stop()
 	mgr.LoadInitialPeers(context.Background())
 
-	assert.NotNil(t, mgr.headPeer, "the peer should be loaded")
+	assert.Nil(t, mgr.headPeer, "no peer should be loaded after Stop")
 	assert.Nil(t, mgr.timer, "no cleanup should be scheduled after Stop")
 }
 
