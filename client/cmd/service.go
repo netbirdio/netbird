@@ -166,10 +166,6 @@ func newSVCConfig() (*service.Config, error) {
 	return config, nil
 }
 
-func newSVC(prg *program, conf *service.Config) (service.Service, error) {
-	return service.New(prg, conf)
-}
-
 func parseServiceEnvVars(envVars []string) (map[string]string, error) {
 	envMap := make(map[string]string)
 

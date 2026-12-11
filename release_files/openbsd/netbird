@@ -1,0 +1,28 @@
+#!/bin/ksh
+#
+# OpenBSD rc.d(8) script for the NetBird client daemon.
+#
+# kardianos/service has no OpenBSD backend, so `netbird service install`
+# is not available here. Install this script instead:
+#
+#   doas install -m 755 netbird /usr/local/bin/netbird
+#   doas install -m 555 rc.d/netbird /etc/rc.d/netbird
+#   doas rcctl enable netbird
+#   doas rcctl start netbird
+#
+# The daemon logs to syslog (daemon facility) and keeps its state under
+# /var/lib/netbird, plus /var/db/netbird for DNS recovery state.
+#
+# `service run` lives in daemon rather than daemon_flags so an operator
+# override (rcctl set netbird flags ...) cannot strip the subcommand.
+
+daemon="/usr/local/bin/netbird service run"
+daemon_flags="--log-file console"
+daemon_logger="daemon.info"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+rc_reload=NO
+
+rc_cmd $1

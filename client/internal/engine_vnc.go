@@ -135,7 +135,7 @@ func (e *Engine) startVNCServer(authConfig *sshauth.Config) error {
 
 	capturer, injector, ok := newPlatformVNC()
 	if !ok {
-		log.Debug("VNC server not supported on this platform")
+		log.Warn("VNC server was requested but is not supported on this platform")
 		return nil
 	}
 
