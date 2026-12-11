@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -319,6 +320,67 @@ func TestCleanupOutlivesTrackingContext(t *testing.T) {
 		assert.NoError(t, err, "the cleanup should not run on the tracking request's context")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the cleanup did not run")
+	}
+}
+
+func TestCleanupKeepsItsContextAcrossRuns(t *testing.T) {
+	mockStore := &MockStore{}
+	account := newAccountWithId(context.Background(), "account", "", "", false)
+	mockStore.account = account
+
+	// Which peers a run deletes is decided by this clock, which the test
+	// moves, not by when the timers fire: each run deletes exactly one peer
+	// and schedules the next, however late it is.
+	var clock atomic.Int64
+	start := time.Now()
+	setClock := func(d time.Duration) { clock.Store(start.Add(d).UnixNano()) }
+	setClock(0)
+	t.Cleanup(func() { timeNow = time.Now })
+	timeNow = func() time.Time { return time.Unix(0, clock.Load()) }
+
+	const lifeTime = 100 * time.Millisecond
+
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	contexts := make(chan context.Context, 3)
+	for i := 0; i < 3; i++ {
+		peersManager.EXPECT().
+			DeletePeers(gomock.Any(), account.Id, []string{fmt.Sprintf("peer-%d", i)}, gomock.Any(), true).
+			DoAndReturn(func(ctx context.Context, _ string, _ []string, _ string, _ bool) error {
+				// Let the next peer expire before the run this one scheduled.
+				setClock(lifeTime + time.Duration(i+1)*50*time.Millisecond)
+				contexts <- ctx
+				return nil
+			})
+	}
+
+	mgr := NewEphemeralManager(mockStore, peersManager)
+	mgr.lifeTime = lifeTime
+	mgr.cleanupWindow = 10 * time.Millisecond
+	t.Cleanup(mgr.Stop)
+
+	// Queue all three peers 50ms apart before any run, then let only the
+	// first expire: every later run is scheduled by the one before it.
+	for i := 0; i < 3; i++ {
+		setClock(time.Duration(i) * 50 * time.Millisecond)
+		p := &nbpeer.Peer{ID: fmt.Sprintf("peer-%d", i), AccountID: account.Id, Ephemeral: true}
+		mgr.OnPeerDisconnected(context.Background(), p)
+	}
+	setClock(lifeTime)
+
+	var first context.Context
+	for i := 0; i < 3; i++ {
+		select {
+		case ctx := <-contexts:
+			if first == nil {
+				first = ctx
+				continue
+			}
+			assert.Equal(t, first, ctx, "run %d should use the first run's context, not wrap it again", i+1)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("cleanup run %d did not happen", i+1)
+		}
 	}
 }
 
