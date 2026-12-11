@@ -13,13 +13,29 @@
 
 set -euo pipefail
 
+# >>> versions.env
+# Default container images for self-hosted NetBird deployments.
+# Canonical copy: infrastructure_files/versions.env. Each installer script
+# embeds this block verbatim so published scripts stay single-file; edit
+# versions.env and run sync-versions.sh to refresh the embedded copies.
+# Every value can be overridden from the environment.
+DASHBOARD_IMAGE=${DASHBOARD_IMAGE:-netbirdio/dashboard:latest}
+NETBIRD_SERVER_IMAGE=${NETBIRD_SERVER_IMAGE:-netbirdio/netbird-server:latest}
+NETBIRD_PROXY_IMAGE=${NETBIRD_PROXY_IMAGE:-netbirdio/reverse-proxy:latest}
+TRAEFIK_IMAGE=${TRAEFIK_IMAGE:-traefik:v3.7.18}
+CROWDSEC_IMAGE=${CROWDSEC_IMAGE:-crowdsecurity/crowdsec:v1.8.1}
+
+# Enterprise images
+NETBIRD_SERVER_CLOUD_IMAGE=${NETBIRD_SERVER_CLOUD_IMAGE:-ghcr.io/netbirdio/netbird-server-cloud:latest}
+NETBIRD_FLOW_ENRICHER_IMAGE=${NETBIRD_FLOW_ENRICHER_IMAGE:-ghcr.io/netbirdio/flow-enricher-cloud:latest}
+NETBIRD_FLOW_RECEIVER_IMAGE=${NETBIRD_FLOW_RECEIVER_IMAGE:-ghcr.io/netbirdio/flow-receiver-cloud:latest}
+# <<< versions.env
+
 ############################################
 # Constants
 ############################################
 
 readonly SCRIPT_VERSION="1.0.0"
-readonly DASHBOARD_IMAGE="netbirdio/dashboard:latest"
-readonly NETBIRD_SERVER_IMAGE="netbirdio/netbird-server:latest"
 readonly SED_STRIP_PADDING='s/=//g'
 readonly MSG_SEPARATOR="=========================================="
 readonly PROXY_TYPE_CADDY="caddy_embedded"
@@ -807,7 +823,31 @@ EOF
   return 0
 }
 
+# Only parseable versions can guarantee that aliasHeadersStrategy and its
+# CVE-2026-88004 fix (v3.7.13) are available in the generated compose.
+check_traefik_image() {
+  local image="${TRAEFIK_IMAGE##*/}" major minor patch
+
+  # A version tag cannot establish which release a digest points to.
+  if [[ "$TRAEFIK_IMAGE" == *@* ||
+    ! "$image" =~ ^[^:@]+:v?([0-9]+)(\.([0-9]+)(\.([0-9]+))?)?$ ]]; then
+    log_error "Cannot verify TRAEFIK_IMAGE=$TRAEFIK_IMAGE."
+    log_error "Use a numeric Traefik version tag (v3.7.13 or newer) without a digest."
+    return 1
+  fi
+  major=$((10#${BASH_REMATCH[1]}))
+  minor=$((10#${BASH_REMATCH[3]:-0}))
+  patch=$((10#${BASH_REMATCH[5]:-0}))
+  if (( major < 3 || (major == 3 && minor < 7) || (major == 3 && minor == 7 && patch < 13) )); then
+    log_error "TRAEFIK_IMAGE=$TRAEFIK_IMAGE is incompatible with this configuration."
+    log_error "Use Traefik v3.7.13 or newer for aliasHeadersStrategy and its header-sanitization fix."
+    return 1
+  fi
+  return 0
+}
+
 generate_docker_compose_traefik() {
+  check_traefik_image || exit 1
   log_info "Generating docker-compose.yml (Traefik)..."
 
   local acme_email="${LETSENCRYPT_EMAIL:-admin@${DOMAIN}}"
@@ -826,7 +866,7 @@ generate_docker_compose_traefik() {
 services:
   # Traefik reverse proxy (automatic TLS via Let's Encrypt)
   traefik:
-    image: traefik:v3.7.18
+    image: \${TRAEFIK_IMAGE:-${TRAEFIK_IMAGE}}
     container_name: netbird-traefik
     restart: unless-stopped
     networks:
@@ -874,7 +914,7 @@ services:
 
   # UI dashboard
   dashboard:
-    image: ${DASHBOARD_IMAGE}
+    image: \${DASHBOARD_IMAGE:-${DASHBOARD_IMAGE}}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: [netbird]
@@ -897,7 +937,7 @@ services:
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: ${NETBIRD_SERVER_IMAGE}
+    image: \${NETBIRD_SERVER_IMAGE:-${NETBIRD_SERVER_IMAGE}}
     container_name: netbird-server
     restart: unless-stopped
     networks: [netbird]
@@ -967,7 +1007,7 @@ generate_docker_compose_exposed_ports() {
 services:
   # UI dashboard
   dashboard:
-    image: ${DASHBOARD_IMAGE}
+    image: \${DASHBOARD_IMAGE:-${DASHBOARD_IMAGE}}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: [netbird]
@@ -983,7 +1023,7 @@ services:
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: ${NETBIRD_SERVER_IMAGE}
+    image: \${NETBIRD_SERVER_IMAGE:-${NETBIRD_SERVER_IMAGE}}
     container_name: netbird-server
     restart: unless-stopped
     networks: [netbird]

@@ -11,6 +11,29 @@ NETBIRD_EULA_URL="https://netbird.io/self-hosted-EULA"
 
 STACK_FILES=(.env docker-compose.yml config.yaml)
 
+# >>> versions.env
+# Default container images for self-hosted NetBird deployments.
+# Canonical copy: infrastructure_files/versions.env. Each installer script
+# embeds this block verbatim so published scripts stay single-file; edit
+# versions.env and run sync-versions.sh to refresh the embedded copies.
+# Every value can be overridden from the environment.
+DASHBOARD_IMAGE=${DASHBOARD_IMAGE:-netbirdio/dashboard:latest}
+NETBIRD_SERVER_IMAGE=${NETBIRD_SERVER_IMAGE:-netbirdio/netbird-server:latest}
+NETBIRD_PROXY_IMAGE=${NETBIRD_PROXY_IMAGE:-netbirdio/reverse-proxy:latest}
+TRAEFIK_IMAGE=${TRAEFIK_IMAGE:-traefik:v3.7.18}
+CROWDSEC_IMAGE=${CROWDSEC_IMAGE:-crowdsecurity/crowdsec:v1.8.1}
+
+# Enterprise images
+NETBIRD_SERVER_CLOUD_IMAGE=${NETBIRD_SERVER_CLOUD_IMAGE:-ghcr.io/netbirdio/netbird-server-cloud:latest}
+NETBIRD_FLOW_ENRICHER_IMAGE=${NETBIRD_FLOW_ENRICHER_IMAGE:-ghcr.io/netbirdio/flow-enricher-cloud:latest}
+NETBIRD_FLOW_RECEIVER_IMAGE=${NETBIRD_FLOW_RECEIVER_IMAGE:-ghcr.io/netbirdio/flow-receiver-cloud:latest}
+# <<< versions.env
+
+# This installer's deployment contract is tag variables (NETBIRD_*_TAG) in the
+# stack's .env; only the pinned version numbers derive from the images above.
+TRAEFIK_DEFAULT_TAG="${TRAEFIK_IMAGE##*:}"
+CROWDSEC_DEFAULT_TAG="${CROWDSEC_IMAGE##*:}"
+
 # Host directory of a custom TLS certificate mounted at /certs, see
 # https://docs.netbird.io/selfhosted/enterprise/getting-started#appendix-using-a-custom-tls-certificate
 CUSTOM_TLS_CERTS=""
@@ -60,20 +83,29 @@ check_openssl() {
 
 # Only parseable versions can guarantee that aliasHeadersStrategy and its
 # CVE-2026-88004 fix (v3.7.13) are available in the fresh-install compose.
+# Both knobs that can select the Traefik version are checked: the derived
+# default (from a TRAEFIK_IMAGE override) and an explicit NETBIRD_TRAEFIK_TAG.
 check_traefik_tag() {
-  local tag="${NETBIRD_TRAEFIK_TAG:-}" ver major minor patch
+  validate_traefik_floor "$TRAEFIK_DEFAULT_TAG" "TRAEFIK_IMAGE=$TRAEFIK_IMAGE" "unset TRAEFIK_IMAGE for the default"
+  local tag="${NETBIRD_TRAEFIK_TAG:-}"
   [[ -n "$tag" ]] || return 0
+  validate_traefik_floor "$tag" "NETBIRD_TRAEFIK_TAG=$tag" "unset NETBIRD_TRAEFIK_TAG for the default ($TRAEFIK_DEFAULT_TAG)"
+  return
+}
+
+validate_traefik_floor() {
+  local tag="$1" source="$2" remedy="$3" ver major minor patch
   ver="${tag#v}"
   if [[ ! "$ver" =~ ^([0-9]+)\.([0-9]+)(\.([0-9]+))?$ ]]; then
-    die "Cannot verify NETBIRD_TRAEFIK_TAG=$tag. Use a numeric version tag such as v3.7.13 or newer, or unset NETBIRD_TRAEFIK_TAG for the default (v3.7.18)."
+    die "Cannot verify $source. Use a numeric version tag such as v3.7.13 or newer, or $remedy."
   fi
   major=$((10#${BASH_REMATCH[1]}))
   minor=$((10#${BASH_REMATCH[2]}))
   patch=$((10#${BASH_REMATCH[4]:-0}))
   if (( major < 3 || (major == 3 && minor < 7) || (major == 3 && minor == 7 && patch < 13) )); then
-    die "NETBIRD_TRAEFIK_TAG=$tag predates aliasHeadersStrategy and its CVE-2026-88004 fix (added in v3.7.12, fixed in v3.7.13), which this installer always enables. Use v3.7.13 or newer, or unset NETBIRD_TRAEFIK_TAG for the default (v3.7.18)."
+    die "$source predates aliasHeadersStrategy and its CVE-2026-88004 fix (added in v3.7.12, fixed in v3.7.13), which this installer always enables. Use v3.7.13 or newer, or $remedy."
   fi
-  return
+  return 0
 }
 
 die() {
@@ -848,7 +880,7 @@ NETBIRD_DOMAIN=${NETBIRD_DOMAIN}
 
 # Reverse proxy (Traefik)
 NETBIRD_LETSENCRYPT_EMAIL=${NETBIRD_LETSENCRYPT_EMAIL}
-NETBIRD_TRAEFIK_TAG=${NETBIRD_TRAEFIK_TAG:-v3.7.18}
+NETBIRD_TRAEFIK_TAG=${NETBIRD_TRAEFIK_TAG:-$TRAEFIK_DEFAULT_TAG}
 NETBIRD_TRAEFIK_IP=${TRAEFIK_IP}
 
 # Image tags. Default to "latest"
@@ -909,7 +941,7 @@ render_env_proxy() {
   echo "NETBIRD_PROXY_TAG=${NETBIRD_PROXY_TAG:-latest}"
   echo "NETBIRD_PROXY_TOKEN="
   if [[ "$NETBIRD_CROWDSEC" == "yes" ]]; then
-    echo "NETBIRD_CROWDSEC_TAG=${NETBIRD_CROWDSEC_TAG:-v1.8.1}"
+    echo "NETBIRD_CROWDSEC_TAG=${NETBIRD_CROWDSEC_TAG:-$CROWDSEC_DEFAULT_TAG}"
     echo "NETBIRD_CROWDSEC_BOUNCER_KEY="
   fi
   return
