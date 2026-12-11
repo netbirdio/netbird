@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
 func TestPrepareURL(t *testing.T) {
@@ -226,4 +229,27 @@ func TestWriteTimesOutWhenPeerStopsReading(t *testing.T) {
 
 	_, err = conn.Write([]byte("x"))
 	assert.ErrorIs(t, err, net.ErrClosed, "the connection must be closed once a write has timed out")
+}
+
+func TestDialRefusesTLS12WhenTLS13Enforced(t *testing.T) {
+	t.Setenv(relaytls.EnvForceTLS13, "true")
+
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := (Dialer{}).Dial(ctx, "rels://"+srv.Listener.Addr().String(), "")
+	require.Error(t, err, "dial must fail against a TLS 1.2-only server")
+	assert.Contains(t, err.Error(), "protocol version", "the handshake must fail on the TLS version, not on the certificate")
+}
+
+func TestHTTPClientTLSMinVersion(t *testing.T) {
+	t.Setenv(relaytls.EnvForceTLS13, "true")
+	transport, ok := httpClientNbDialer("relay.example.com", nil).Transport.(*http.Transport)
+	require.True(t, ok, "the HTTP client must use an *http.Transport")
+	assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MinVersion, "client WS MinVersion")
 }
