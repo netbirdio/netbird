@@ -1172,6 +1172,16 @@ func anonymizeOverview(a *anonymize.Anonymizer, overview *OutputOverview) {
 }
 
 func anonymizeNSServerGroups(a *anonymize.Anonymizer, overview *OutputOverview) {
+	// Single-label match domains are established as zones first, so a multi-label name
+	// under one gets the same anonymized base in every group regardless of group order.
+	for _, nsGroup := range overview.NSServerGroups {
+		for _, domain := range nsGroup.Domains {
+			if !strings.Contains(strings.TrimSuffix(domain, "."), ".") {
+				_ = a.AnonymizeDomainName(domain)
+			}
+		}
+	}
+
 	for i, nsGroup := range overview.NSServerGroups {
 		for j, domain := range nsGroup.Domains {
 			overview.NSServerGroups[i].Domains[j] = a.AnonymizeDomainName(domain)
