@@ -47,6 +47,15 @@ type Manager interface {
 	GetPeerWithGroups(ctx context.Context, accountID, peerID string) (*peer.Peer, []*types.Group, error)
 }
 
+// DeletePeersError is returned by DeletePeers when one or more peers could not be deleted.
+type DeletePeersError struct {
+	PeerIDs []string
+}
+
+func (e *DeletePeersError) Error() string {
+	return fmt.Sprintf("failed to delete peers: %v", e.PeerIDs)
+}
+
 type managerImpl struct {
 	store                   store.Store
 	permissionsManager      permissions.Manager
@@ -153,6 +162,7 @@ func (m *managerImpl) DeletePeers(ctx context.Context, accountID string, peerIDs
 	}
 	dnsDomain := m.networkMapController.GetDNSDomain(settings)
 
+	var failedPeerIDs []string
 	for _, peerID := range peerIDs {
 		var eventsToStore []func()
 		err = m.store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
@@ -222,6 +232,7 @@ func (m *managerImpl) DeletePeers(ctx context.Context, accountID string, peerIDs
 		})
 		if err != nil {
 			log.WithContext(ctx).Errorf("DeletePeers: failed to delete peer %s: %v", peerID, err)
+			failedPeerIDs = append(failedPeerIDs, peerID)
 			continue
 		}
 
@@ -237,6 +248,10 @@ func (m *managerImpl) DeletePeers(ctx context.Context, accountID string, peerIDs
 	}
 
 	m.accountManager.UpdateAccountPeers(ctx, accountID, types.UpdateReason{Resource: types.UpdateResourcePeer, Operation: types.UpdateOperationDelete})
+
+	if len(failedPeerIDs) > 0 {
+		return &DeletePeersError{PeerIDs: failedPeerIDs}
+	}
 
 	return nil
 }

@@ -26,6 +26,9 @@ import (
 
 const defaultDuration = 12 * time.Hour
 
+// minCredentialsTTL rejects TTLs too short for a working refresh interval.
+const minCredentialsTTL = time.Second
+
 // SecretsManager used to manage TURN and relay secrets
 //
 //go:generate go tool mockgen -source=./token_mgr.go -destination=./token_mgr_mock.go -package=grpc
@@ -43,6 +46,8 @@ type TimeBasedAuthSecretsManager struct {
 	mux             sync.Mutex
 	turnCfg         *nbconfig.TURNConfig
 	relayCfg        *nbconfig.Relay
+	turnTTL         time.Duration
+	relayTTL        time.Duration
 	turnHmacToken   *auth.TimedHMAC
 	relayHmacToken  *authv2.Generator
 	updateManager   network_map.PeersUpdateManager
@@ -103,19 +108,21 @@ func NewTimeBasedAuthSecretsManager(updateManager network_map.PeersUpdateManager
 
 	if turnCfg != nil {
 		duration := turnCfg.CredentialsTTL.Duration
-		if turnCfg.CredentialsTTL.Duration <= 0 {
+		if turnCfg.CredentialsTTL.Duration < minCredentialsTTL {
 			log.Warnf("TURN credentials TTL is not set or invalid, using default value %s", defaultDuration)
 			duration = defaultDuration
 		}
+		mgr.turnTTL = duration
 		mgr.turnHmacToken = auth.NewTimedHMAC(turnCfg.Secret, duration)
 	}
 
 	if relayCfg != nil {
 		duration := relayCfg.CredentialsTTL.Duration
-		if relayCfg.CredentialsTTL.Duration <= 0 {
+		if relayCfg.CredentialsTTL.Duration < minCredentialsTTL {
 			log.Warnf("Relay credentials TTL is not set or invalid, using default value %s", defaultDuration)
 			duration = defaultDuration
 		}
+		mgr.relayTTL = duration
 
 		hashedSecret := sha256.Sum256([]byte(relayCfg.Secret))
 		var err error
@@ -225,7 +232,7 @@ func (m *TimeBasedAuthSecretsManager) SetupRefresh(ctx context.Context, accountI
 }
 
 func (m *TimeBasedAuthSecretsManager) refreshTURNTokens(ctx context.Context, accountID, peerID string, keys PeerAuthKeys, cancel chan struct{}) {
-	ticker := time.NewTicker(m.turnCfg.CredentialsTTL.Duration / 4 * 3)
+	ticker := time.NewTicker(m.turnTTL / 4 * 3)
 	defer ticker.Stop()
 
 	for {
@@ -240,7 +247,7 @@ func (m *TimeBasedAuthSecretsManager) refreshTURNTokens(ctx context.Context, acc
 }
 
 func (m *TimeBasedAuthSecretsManager) refreshRelayTokens(ctx context.Context, accountID, peerID string, keys PeerAuthKeys, cancel chan struct{}) {
-	ticker := time.NewTicker(m.relayCfg.CredentialsTTL.Duration / 4 * 3)
+	ticker := time.NewTicker(m.relayTTL / 4 * 3)
 	defer ticker.Stop()
 
 	for {
@@ -404,7 +411,7 @@ func newPeerAuthIssuer(cfg nbconfig.PeerAuth, relayCfg *nbconfig.Relay) (*peerAu
 	log.Infof("peer auth signing key id %d, public key %s", peerauth.Ed25519KeyID(pub), base64.StdEncoding.EncodeToString(pub))
 
 	ttl := defaultDuration
-	if relayCfg != nil && relayCfg.CredentialsTTL.Duration > 0 {
+	if relayCfg != nil && relayCfg.CredentialsTTL.Duration >= minCredentialsTTL {
 		ttl = relayCfg.CredentialsTTL.Duration
 	}
 	return &peerAuthIssuer{signingKey: signingKey, ttl: ttl}, nil

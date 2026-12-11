@@ -240,6 +240,56 @@ func TestTimeBasedAuthSecretsManager_CancelRefresh(t *testing.T) {
 	}
 }
 
+func TestTimeBasedAuthSecretsManager_RefreshWithInvalidCredentialsTTL(t *testing.T) {
+	for _, ttl := range []time.Duration{0, time.Nanosecond} {
+		t.Run(ttl.String(), func(t *testing.T) {
+			testRefreshWithInvalidCredentialsTTL(t, util.Duration{Duration: ttl})
+		})
+	}
+}
+
+func testRefreshWithInvalidCredentialsTTL(t *testing.T, ttl util.Duration) {
+	t.Helper()
+
+	secret := "some_secret"
+	peersManager := update_channel.NewPeersUpdateManager(nil)
+	peer := "some_peer"
+
+	rc := &config.Relay{
+		Addresses:      []string{"localhost:0"},
+		CredentialsTTL: ttl,
+		Secret:         secret,
+	}
+
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+	settingsMockManager := settings.NewMockManager(ctrl)
+	groupsManager := groups.NewManagerMock()
+	keyFile, _ := writePeerAuthSigningKey(t)
+
+	tested, err := NewTimeBasedAuthSecretsManager(peersManager, &config.TURNConfig{
+		CredentialsTTL:       ttl,
+		Secret:               secret,
+		Turns:                []*config.Host{TurnTestHost},
+		TimeBasedCredentials: true,
+	}, rc, settingsMockManager, groupsManager, WithPeerAuth(config.PeerAuth{SigningKeyFile: keyFile}))
+	require.NoError(t, err)
+	assert.Equal(t, defaultDuration, tested.turnTTL, "TURN must use the default TTL")
+	assert.Equal(t, defaultDuration, tested.relayTTL, "relay must use the default TTL")
+	assert.Equal(t, defaultDuration, tested.peerAuth.ttl, "auth token must use the default TTL")
+
+	// already canceled, so the refresh loops return right after creating their ticker
+	cancel := make(chan struct{})
+	close(cancel)
+
+	assert.NotPanics(t, func() {
+		tested.refreshTURNTokens(context.Background(), "someAccountID", peer, PeerAuthKeys{}, cancel)
+	}, "TURN refresh must use the default TTL")
+	assert.NotPanics(t, func() {
+		tested.refreshRelayTokens(context.Background(), "someAccountID", peer, PeerAuthKeys{}, cancel)
+	}, "relay refresh must use the default TTL")
+}
+
 const peerAuthTestSecret = "some_relay_secret"
 
 func newPeerAuthTestManager(t *testing.T, peerAuth config.PeerAuth) (*TimeBasedAuthSecretsManager, *update_channel.PeersUpdateManager) {
