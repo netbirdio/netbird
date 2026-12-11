@@ -10,18 +10,23 @@ import (
 )
 
 // A multi-label match domain under a single-label one must anonymize to the same name
-// whichever nameserver group lists it first.
-func TestAnonymizeNSServerGroups_SingleLabelZoneIndependentOfGroupOrder(t *testing.T) {
-	overview := &OutputOverview{NSServerGroups: []NsServerGroupStateOutput{
-		{Domains: []string{"host.corp"}},
-		{Domains: []string{"corp", "host.corp"}},
-	}}
+// whichever nameserver group lists it first, and whether it is a peer FQDN or a match domain.
+func TestAnonymizeOverview_SingleLabelZoneIsConsistent(t *testing.T) {
+	overview := &OutputOverview{
+		Peers: PeersStateOutput{Details: []PeerStateDetailOutput{{FQDN: "host.corp"}}},
+		NSServerGroups: []NsServerGroupStateOutput{
+			{Domains: []string{"host.corp"}},
+			{Domains: []string{"corp", "host.corp"}},
+		},
+	}
 
-	anonymizeNSServerGroups(anonymize.NewAnonymizer(anonymize.DefaultAddresses()), overview)
+	anonymizeOverview(anonymize.NewAnonymizer(anonymize.DefaultAddresses()), overview)
 
+	peer := overview.Peers.Details[0].FQDN
 	first := overview.NSServerGroups[0].Domains[0]
 	zone := overview.NSServerGroups[1].Domains[0]
 	second := overview.NSServerGroups[1].Domains[1]
 	assert.Equal(t, first, second, "the same DNS name must anonymize identically in both groups")
+	assert.Equal(t, first, peer, "the peer FQDN must match the same name in the match domains")
 	assert.True(t, strings.HasSuffix(first, "."+zone), "name %q must sit under the anonymized zone %q", first, zone)
 }

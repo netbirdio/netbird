@@ -1139,6 +1139,8 @@ func formatVNCSessionLine(sess VNCSessionOutput) string {
 }
 
 func anonymizeOverview(a *anonymize.Anonymizer, overview *OutputOverview) {
+	seedSingleLabelZones(a, overview)
+
 	for i, peer := range overview.Peers.Details {
 		peer := peer
 		anonymizePeerDetail(a, &peer)
@@ -1171,9 +1173,10 @@ func anonymizeOverview(a *anonymize.Anonymizer, overview *OutputOverview) {
 	anonymizeServerSessions(a, overview)
 }
 
-func anonymizeNSServerGroups(a *anonymize.Anonymizer, overview *OutputOverview) {
-	// Single-label match domains are established as zones first, so a multi-label name
-	// under one gets the same anonymized base in every group regardless of group order.
+// seedSingleLabelZones establishes the single-label match domains as zones without rewriting
+// them, so a multi-label name under one gets the same anonymized base wherever it appears,
+// whatever order the overview is converted in.
+func seedSingleLabelZones(a *anonymize.Anonymizer, overview *OutputOverview) {
 	for _, nsGroup := range overview.NSServerGroups {
 		for _, domain := range nsGroup.Domains {
 			if !strings.Contains(strings.TrimSuffix(domain, "."), ".") {
@@ -1181,7 +1184,9 @@ func anonymizeNSServerGroups(a *anonymize.Anonymizer, overview *OutputOverview) 
 			}
 		}
 	}
+}
 
+func anonymizeNSServerGroups(a *anonymize.Anonymizer, overview *OutputOverview) {
 	for i, nsGroup := range overview.NSServerGroups {
 		for j, domain := range nsGroup.Domains {
 			overview.NSServerGroups[i].Domains[j] = a.AnonymizeDomainName(domain)
