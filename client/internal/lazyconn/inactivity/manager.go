@@ -28,8 +28,8 @@ type Manager struct {
 	inactivePeersChan chan map[string]struct{}
 
 	iface WgInterface
-	// interestedPeers is written by AddPeer and RemovePeer from the lazy manager loop and
-	// read by checkStats on the ticker goroutine.
+	// interestedPeers is guarded by interestedPeersMu: AddPeer and RemovePeer may run on any
+	// goroutine, and checkStats reads it on the ticker goroutine.
 	interestedPeers     map[string]*lazyconn.PeerConfig
 	interestedPeersMu   sync.Mutex
 	inactivityThreshold time.Duration
