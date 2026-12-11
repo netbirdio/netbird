@@ -1105,6 +1105,7 @@ func (e ServiceTargetAccessAction) Valid() bool {
 
 // Defines values for ServiceTargetProtocol.
 const (
+	ServiceTargetProtocolH2c   ServiceTargetProtocol = "h2c"
 	ServiceTargetProtocolHttp  ServiceTargetProtocol = "http"
 	ServiceTargetProtocolHttps ServiceTargetProtocol = "https"
 	ServiceTargetProtocolTcp   ServiceTargetProtocol = "tcp"
@@ -1114,6 +1115,8 @@ const (
 // Valid indicates whether the value is a known member of the ServiceTargetProtocol enum.
 func (e ServiceTargetProtocol) Valid() bool {
 	switch e {
+	case ServiceTargetProtocolH2c:
+		return true
 	case ServiceTargetProtocolHttp:
 		return true
 	case ServiceTargetProtocolHttps:
@@ -5330,7 +5333,7 @@ type ServiceTarget struct {
 	// Port Backend port for this target
 	Port int `json:"port"`
 
-	// Protocol Protocol to use when connecting to the backend
+	// Protocol Protocol to use when connecting to the backend. Use h2c for HTTP/2 without TLS.
 	Protocol ServiceTargetProtocol `json:"protocol"`
 
 	// TargetId Target ID
@@ -5343,7 +5346,7 @@ type ServiceTarget struct {
 // ServiceTargetAccessAction Access action applied after this target's HTTP path prefix is selected. "inherit" uses the service authentication configuration, "bypass" skips service authentication, and "block" denies access. HTTP services only.
 type ServiceTargetAccessAction string
 
-// ServiceTargetProtocol Protocol to use when connecting to the backend
+// ServiceTargetProtocol Protocol to use when connecting to the backend. Use h2c for HTTP/2 without TLS.
 type ServiceTargetProtocol string
 
 // ServiceTargetTargetType Target type

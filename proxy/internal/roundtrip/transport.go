@@ -51,8 +51,8 @@ const (
 	upstreamHTTP11 upstreamHTTPVersion = "1.1"
 	// upstreamHTTP2 offers h2 in the TLS handshake and keeps it there:
 	// an upstream that negotiates h2 and then breaks is never moved to
-	// HTTP/1.1. Cleartext upstreams stay on HTTP/1.1 regardless: the
-	// proxy speaks no h2c.
+	// HTTP/1.1. Plain HTTP targets stay on HTTP/1.1; explicit h2c targets
+	// use a separate transport, independent of this setting.
 	upstreamHTTP2 upstreamHTTPVersion = "2"
 )
 

@@ -83,6 +83,7 @@ type Server struct {
 	ctx               context.Context
 	mgmtClient        proto.ProxyServiceClient
 	proxy             *proxy.ReverseProxy
+	upstreamTransport *roundtrip.MultiTransport
 	netbird           *roundtrip.NetBird
 	acme              *acme.Manager
 	staticCertWatcher *certwatch.Watcher
@@ -514,6 +515,10 @@ func (s *Server) releaseRunResources() {
 			s.Logger.Debugf("management connection close: %v", err)
 		}
 	}
+
+	if s.upstreamTransport != nil {
+		s.upstreamTransport.CloseIdleConnections()
+	}
 }
 
 // waitAndStop blocks until ctx is cancelled or a background goroutine
@@ -614,6 +619,7 @@ func (s *Server) initNetBirdClient() error {
 // proxy host's resolver instead of the tunnel's DNS.
 func (s *Server) initReverseProxy() {
 	upstreamRT := roundtrip.NewMultiTransport(s.netbird, s.Logger)
+	s.upstreamTransport = upstreamRT
 	var rpOpts []proxy.Option
 	if s.middlewareManager != nil {
 		rpOpts = append(rpOpts, proxy.WithMiddlewareManager(s.middlewareManager))
@@ -2406,7 +2412,8 @@ func (s *Server) protoToMapping(ctx context.Context, mapping *proto.ProxyMapping
 		if err != nil {
 			return proxy.Mapping{}, fmt.Errorf("parse target URL for location %q: %w", path, err)
 		}
-		if targetURL.Host == "" || (targetURL.Scheme != "http" && targetURL.Scheme != "https") {
+		if targetURL.Host == "" ||
+			(targetURL.Scheme != "http" && targetURL.Scheme != "https" && targetURL.Scheme != "h2c") {
 			return proxy.Mapping{}, fmt.Errorf("invalid HTTP target URL for location %q", path)
 		}
 

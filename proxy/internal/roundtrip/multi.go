@@ -28,6 +28,7 @@ type MultiTransport struct {
 	embedded http.RoundTripper
 	direct   *upstreamTransport
 	insecure *upstreamTransport
+	h2c      *http.Transport
 }
 
 // errNoEmbeddedTransport is returned when a request reaches the
@@ -75,10 +76,16 @@ func NewMultiTransport(embedded http.RoundTripper, logger *log.Logger) *MultiTra
 	insecure := direct.Clone()
 	insecure.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // matches the embedded NetBird transport's per-target opt-in
 
+	h2c := direct.Clone()
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	h2c.Protocols = protocols
+
 	return &MultiTransport{
 		embedded: embedded,
 		direct:   newUpstreamTransport(direct, cfg.upstreamHTTPVersion, logger),
 		insecure: newUpstreamTransport(insecure, cfg.upstreamHTTPVersion, logger),
+		h2c:      h2c,
 	}
 }
 
@@ -107,6 +114,11 @@ func (noEmbeddedRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 // goes through the embedded NetBird roundtripper.
 func (m *MultiTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if DirectUpstreamFromContext(req.Context()) {
+		if req.URL.Scheme == "h2c" {
+			cloned := req.Clone(req.Context())
+			cloned.URL.Scheme = "http"
+			return m.h2c.RoundTrip(cloned)
+		}
 		if skipTLSVerifyFromContext(req.Context()) {
 			return m.insecure.RoundTrip(req)
 		}
@@ -116,4 +128,11 @@ func (m *MultiTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errNoEmbeddedTransport
 	}
 	return m.embedded.RoundTrip(req)
+}
+
+// CloseIdleConnections closes idle connections in the direct transports.
+func (m *MultiTransport) CloseIdleConnections() {
+	m.direct.CloseIdleConnections()
+	m.insecure.CloseIdleConnections()
+	m.h2c.CloseIdleConnections()
 }

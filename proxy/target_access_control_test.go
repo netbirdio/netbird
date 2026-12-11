@@ -113,6 +113,9 @@ func TestModifyHTTPMappingRejectsInvalidReplacement(t *testing.T) {
 		{"missing host", func(m *managementproto.ProxyMapping) {
 			m.Path[0].Target = "http:/backend"
 		}},
+		{"h2c missing host", func(m *managementproto.ProxyMapping) {
+			m.Path[0].Target = "h2c:/backend"
+		}},
 		{"unsupported protocol", func(m *managementproto.ProxyMapping) {
 			m.Path[0].Target = "ftp://backend"
 		}},
