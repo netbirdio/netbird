@@ -39,6 +39,7 @@ import (
 	sharedMetrics "github.com/netbirdio/netbird/shared/metrics"
 	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/relay/auth"
+	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 	"github.com/netbirdio/netbird/shared/signal/proto"
 	signalServer "github.com/netbirdio/netbird/signal/server"
 	"github.com/netbirdio/netbird/stun"
@@ -251,6 +252,7 @@ func (s *serverInstances) createRelayServer(cfg *CombinedConfig, tlsSupport bool
 	if !cfg.Relay.Enabled {
 		return nil
 	}
+	warnRelayTLSPolicyIgnored()
 
 	var err error
 	s.stunListeners, err = createSTUNListeners(cfg)
@@ -506,6 +508,15 @@ func createHealthCheck(hCfg healthcheck.Config, stunListeners []*net.UDPConn) (*
 		return nil, fmt.Errorf("failed to create healthcheck server: %w", err)
 	}
 	return httpHealthcheck, nil
+}
+
+// warnRelayTLSPolicyIgnored flags relay TLS policy variables that have no effect here:
+// the combined server serves relay WebSocket on the management TLS listener.
+func warnRelayTLSPolicyIgnored() {
+	if relaytls.PQEnforced() || relaytls.TLS13Enforced() {
+		log.Warnf("%s and %s do not apply to the combined server, which serves relay WebSocket on the management TLS listener",
+			relaytls.EnvForceTLS13, relaytls.EnvForcePQ)
+	}
 }
 
 func createRelayServer(cfg relayServer.Config, stunListeners []*net.UDPConn) (*relayServer.Server, error) {

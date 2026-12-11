@@ -253,3 +253,19 @@ func TestHTTPClientTLSMinVersion(t *testing.T) {
 	require.True(t, ok, "the HTTP client must use an *http.Transport")
 	assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MinVersion, "client WS MinVersion")
 }
+
+func TestDialRefusesClassicalKeyExchangeWhenPQEnforced(t *testing.T) {
+	t.Setenv(relaytls.EnvForcePQ, "true")
+
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256}}
+	srv.StartTLS()
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := (Dialer{}).Dial(ctx, "rels://"+srv.Listener.Addr().String(), "")
+	require.Error(t, err, "dial must fail against a server without post-quantum key exchange")
+	assert.Contains(t, err.Error(), "handshake failure", "the handshake must fail on key exchange, not on the certificate")
+}
