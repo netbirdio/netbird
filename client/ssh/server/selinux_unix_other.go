@@ -8,7 +8,7 @@ func checkLoginContext(string, []string, error) error {
 }
 
 // sessionExecContext has nothing to resolve on platforms without SELinux.
-func sessionExecContext(string, []string, error) (string, error) {
+func sessionExecContext(string, []uint32) (string, error) {
 	return "", nil
 }
 

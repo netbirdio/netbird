@@ -79,12 +79,14 @@ func failClosedOnGroupError() bool {
 // empty string when there is nothing to set: SELinux is disabled, the host has no policy
 // files (a container on an SELinux host), or the lookup failed while SELinux is permissive,
 // where sshd also lets the login continue. While enforcing, a failed lookup is an error,
-// and so is a group list that could not be resolved, as it may hold a group mapping.
-func sessionExecContext(username string, groups []string, groupsErr error) (string, error) {
+// and so is a group list that could not be resolved, as it may hold a group mapping. The
+// group IDs are only resolved to names when there is a lookup to match them against.
+func sessionExecContext(username string, gids []uint32) (string, error) {
 	l := activeSELinuxLookup()
 	if l == nil {
 		return "", nil
 	}
+	groups, groupsErr := groupNames(gids)
 	return l.resolveSessionContext(username, groups, groupsErr, selinuxEnforcing())
 }
 
@@ -195,8 +197,7 @@ func (pd *PrivilegeDropper) ExecInSessionContext(config ExecutorConfig, argv []s
 	// The exec attribute is per thread; the process is replaced, so the lock is not released.
 	runtime.LockOSThread()
 
-	groups, groupsErr := groupNames(config.Groups)
-	sessionContext, err := sessionExecContext(config.Username, groups, groupsErr)
+	sessionContext, err := sessionExecContext(config.Username, config.Groups)
 	if err != nil {
 		return false, fmt.Errorf("resolve session context: %w", err)
 	}

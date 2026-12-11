@@ -235,8 +235,7 @@ func (pd *PrivilegeDropper) ExecuteWithPrivilegeDrop(ctx context.Context, config
 
 	// The context is resolved while still root, and a failure refuses the session rather
 	// than starting it in the daemon's own domain.
-	groups, groupsErr := groupNames(config.Groups)
-	sessionContext, err := sessionExecContext(config.Username, groups, groupsErr)
+	sessionContext, err := sessionExecContext(config.Username, config.Groups)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "resolve SELinux session context: %v\n", err)
 		os.Exit(ExitCodeSELinuxContextFail)
