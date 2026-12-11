@@ -189,10 +189,19 @@ func (p *Peer) CloseGracefully(ctx context.Context) {
 		p.log.Errorf("failed to send close message to peer: %s", p.String())
 	}
 
-	p.ctxCancel()
-	if err := p.conn.Close(); err != nil {
+	// The context is cancelled last: cancelling it stops Work, which closes the
+	// connection at once.
+	if err := p.closeConnGracefully(ctx); err != nil {
 		p.log.Errorf(errCloseConn, err)
 	}
+	p.ctxCancel()
+}
+
+func (p *Peer) closeConnGracefully(ctx context.Context) error {
+	if gc, ok := p.conn.(listener.GracefulCloser); ok {
+		return gc.CloseGracefully(ctx)
+	}
+	return p.conn.Close()
 }
 
 func (p *Peer) Close() {

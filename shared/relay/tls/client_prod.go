@@ -19,7 +19,7 @@ func ClientQUICTLSConfig() *tls.Config {
 	}
 
 	return &tls.Config{
-		NextProtos: []string{NBalpn},
+		NextProtos: clientALPNs(),
 		RootCAs:    certPool,
 	}
 }

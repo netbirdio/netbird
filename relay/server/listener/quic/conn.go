@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -13,6 +14,9 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/ctrlstream"
+	"github.com/netbirdio/netbird/shared/relay/messages"
+	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
 const writeTimeout = 10 * time.Second
@@ -24,6 +28,9 @@ type Conn struct {
 
 	writeMu    sync.Mutex
 	writeTimer *time.Timer
+
+	// ctrl is nil when the client did not negotiate the control stream.
+	ctrl *ctrlstream.Stream
 }
 
 func NewConn(session *quic.Conn) *Conn {
@@ -32,10 +39,45 @@ func NewConn(session *quic.Conn) *Conn {
 	}
 	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
 	c.writeTimer.Stop()
+
+	if session.ConnectionState().TLS.NegotiatedProtocol == quictls.NBalpnCtrl {
+		c.ctrl = ctrlstream.Accept(session, nbRelay.QUICMaxStreamMsgSize, messages.MsgTypeAuth)
+		go c.ctrl.Run()
+	}
 	return c
 }
 
-func (c *Conn) Read(ctx context.Context, b []byte) (n int, err error) {
+func (c *Conn) Read(ctx context.Context, b []byte) (int, error) {
+	if c.ctrl == nil {
+		return c.readDatagram(ctx, b)
+	}
+
+	n, err := c.ctrl.Read(ctx, b)
+	if err != nil {
+		return 0, c.remoteCloseErrHandling(err)
+	}
+	return n, nil
+}
+
+// Write sends transport and health check messages as datagrams. With a control
+// stream every other message goes on the stream.
+func (c *Conn) Write(ctx context.Context, b []byte) (int, error) {
+	if c.ctrl == nil {
+		return c.writeDatagram(ctx, b)
+	}
+
+	if messages.IsDatagramMsg(b) {
+		return c.writeDatagram(ctx, b)
+	}
+
+	n, err := c.ctrl.Write(b, writeTimeoutFor(ctx))
+	if err != nil {
+		return 0, c.remoteCloseErrHandling(err)
+	}
+	return n, nil
+}
+
+func (c *Conn) readDatagram(ctx context.Context, b []byte) (n int, err error) {
 	dgram, err := c.session.ReceiveDatagram(ctx)
 	if err != nil {
 		return 0, c.remoteCloseErrHandling(err)
@@ -45,15 +87,11 @@ func (c *Conn) Read(ctx context.Context, b []byte) (n int, err error) {
 	return n, nil
 }
 
-func (c *Conn) Write(ctx context.Context, b []byte) (int, error) {
+func (c *Conn) writeDatagram(ctx context.Context, b []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
-	timeout := writeTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		timeout = min(timeout, time.Until(deadline))
-	}
-
+	timeout := writeTimeoutFor(ctx)
 	c.writeTimer.Reset(timeout)
 	err := c.session.SendDatagram(b)
 	timedOut := !c.writeTimer.Stop()
@@ -75,7 +113,8 @@ func (c *Conn) Protocol() string {
 	return "quic"
 }
 
-// MaxMessageSize returns the largest message a single Write carries.
+// MaxMessageSize returns the largest message a datagram carries. A message on
+// the control stream can be up to QUICMaxStreamMsgSize.
 func (c *Conn) MaxMessageSize() int {
 	return nbRelay.QUICMaxDatagramSize
 }
@@ -90,7 +129,20 @@ func (c *Conn) Close() error {
 	c.closedMu.Unlock()
 
 	sessionErr := c.session.CloseWithError(0, "normal closure")
+	if c.ctrl != nil {
+		<-c.ctrl.Done()
+	}
 	return sessionErr
+}
+
+// CloseGracefully closes the connection after the client had the chance to read
+// the messages written to the control stream. Without a control stream it closes
+// at once.
+func (c *Conn) CloseGracefully(ctx context.Context) error {
+	if c.ctrl != nil {
+		c.ctrl.Finish(ctx)
+	}
+	return c.Close()
 }
 
 func (c *Conn) isClosed() bool {
@@ -101,6 +153,11 @@ func (c *Conn) isClosed() bool {
 
 func (c *Conn) remoteCloseErrHandling(err error) error {
 	if c.isClosed() {
+		return net.ErrClosed
+	}
+
+	// The client closed the control stream.
+	if errors.Is(err, io.EOF) {
 		return net.ErrClosed
 	}
 
@@ -117,4 +174,11 @@ func (c *Conn) closeOnWriteTimeout() {
 	if err := c.session.CloseWithError(0, "write timeout"); err != nil {
 		log.Debugf("failed to close quic connection after a write timeout: %v", err)
 	}
+}
+
+func writeTimeoutFor(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return min(writeTimeout, time.Until(deadline))
+	}
+	return writeTimeout
 }

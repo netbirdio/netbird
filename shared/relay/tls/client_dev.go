@@ -19,8 +19,8 @@ func ClientQUICTLSConfig() *tls.Config {
 	}
 
 	return &tls.Config{
-		InsecureSkipVerify: true,             // Debug mode allows insecure connections
-		NextProtos:         []string{NBalpn}, // Ensure this matches the server's ALPN
+		InsecureSkipVerify: true, // Debug mode allows insecure connections
+		NextProtos:         clientALPNs(),
 		RootCAs:            certPool,
 	}
 }
