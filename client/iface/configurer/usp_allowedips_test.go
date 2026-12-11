@@ -22,7 +22,7 @@ func newTestUSPConfigurer(t *testing.T) *WGUSPConfigurer {
 	dev := wgbackend.NewDevice(newIdleTUN(), wgbackend.NewDefaultBind(), wgbackend.NewLogger(wgbackend.LogLevelSilent, ""))
 	t.Cleanup(dev.Close)
 
-	c := NewUSPConfigurerNoUAPI(dev, "wgtest0", bind.NewActivityRecorder())
+	c := NewUSPConfigurerNoUAPI(dev, "wgtest0", bind.NewActivityRecorder(), nil)
 
 	key, err := wgtypes.GeneratePrivateKey()
 	require.NoError(t, err, "generate device private key")

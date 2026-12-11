@@ -1,6 +1,6 @@
 package wgbackend
 
-import "github.com/netbirdio/wireguard-go/tun"
+import "github.com/amnezia-vpn/amneziawg-go/v3/tun"
 
 type NativeTUN = tun.NativeTun
 

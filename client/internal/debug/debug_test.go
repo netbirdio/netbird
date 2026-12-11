@@ -3,6 +3,7 @@ package debug
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1207,6 +1208,80 @@ func TestMaskSecrets_AuthToken(t *testing.T) {
 	}}
 	g.maskSecrets()
 	assert.Equal(t, []byte(maskedValue), g.syncResponse.NetbirdConfig.AuthToken, "the auth token must not reach the bundle")
+}
+
+func TestMaskSecrets_HeaderProtectionKey(t *testing.T) {
+	topKey := bytes.Repeat([]byte{0x11}, 32)
+	nmKey := bytes.Repeat([]byte{0x22}, 32)
+	envKey := bytes.Repeat([]byte{0x33}, 32)
+
+	for _, anonymize := range []bool{false, true} {
+		t.Run(fmt.Sprintf("anonymize=%t", anonymize), func(t *testing.T) {
+			syncResp := &mgmProto.SyncResponse{
+				// NetbirdConfig intentionally nil to ensure PeerConfig masking still runs.
+				PeerConfig: &mgmProto.PeerConfig{
+					AmneziaConfig: &mgmProto.AmneziaConfig{
+						HeaderProtectionKey: append([]byte(nil), topKey...),
+					},
+				},
+				NetworkMap: &mgmProto.NetworkMap{
+					Serial: 1,
+					PeerConfig: &mgmProto.PeerConfig{
+						AmneziaConfig: &mgmProto.AmneziaConfig{
+							HeaderProtectionKey: append([]byte(nil), nmKey...),
+						},
+					},
+				},
+				NetworkMapEnvelope: &mgmProto.NetworkMapEnvelope{
+					Payload: &mgmProto.NetworkMapEnvelope_Full{
+						Full: &mgmProto.NetworkMapComponentsFull{
+							Serial: 1,
+							PeerConfig: &mgmProto.PeerConfig{
+								AmneziaConfig: &mgmProto.AmneziaConfig{
+									HeaderProtectionKey: append([]byte(nil), envKey...),
+								},
+							},
+						},
+					},
+				},
+			}
+
+			g := NewBundleGenerator(GeneratorDependencies{
+				SyncResponse: syncResp,
+				TempDir:      t.TempDir(),
+			}, BundleConfig{Anonymize: anonymize})
+
+			bundlePath, err := g.Generate()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = os.Remove(bundlePath) })
+
+			data, err := os.ReadFile(bundlePath)
+			require.NoError(t, err)
+
+			zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+			require.NoError(t, err)
+
+			var networkMapJSON string
+			for _, f := range zr.File {
+				if f.Name == "network_map.json" {
+					rc, err := f.Open()
+					require.NoError(t, err)
+					raw, err := io.ReadAll(rc)
+					require.NoError(t, rc.Close())
+					require.NoError(t, err)
+					networkMapJSON = string(raw)
+					break
+				}
+			}
+			require.NotEmpty(t, networkMapJSON, "network_map.json must be present in bundle")
+
+			for _, key := range [][]byte{topKey, nmKey, envKey} {
+				assert.NotContains(t, networkMapJSON, string(key), "raw HeaderProtectionKey must not leak")
+				assert.NotContains(t, networkMapJSON, base64.StdEncoding.EncodeToString(key), "base64 HeaderProtectionKey must not leak")
+			}
+			assert.Contains(t, networkMapJSON, base64.StdEncoding.EncodeToString([]byte(maskedValue)), "masked sentinel must replace HeaderProtectionKey")
+		})
+	}
 }
 
 // The profile value alone misleads support when NB_FORCE_RELAY or an MDM

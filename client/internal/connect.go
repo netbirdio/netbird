@@ -27,6 +27,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/client/iface/device"
 	"github.com/netbirdio/netbird/client/iface/netstack"
+	"github.com/netbirdio/netbird/client/internal/amneziawg"
 	"github.com/netbirdio/netbird/client/internal/certproof"
 	"github.com/netbirdio/netbird/client/internal/dns"
 	"github.com/netbirdio/netbird/client/internal/lazyconn"
@@ -418,10 +419,11 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 			c.clientMetrics.UpdatePushFromMgm(c.ctx, metricsConfig.GetEnabled())
 		}
 
+		amneziaCfg := amneziawg.FromProtobuf(loginResp.GetPeerConfig().GetAmneziaConfig())
 		localPeerState := peer.LocalPeerState{
 			IP:              loginResp.GetPeerConfig().GetAddress(),
 			PubKey:          myPrivateKey.PublicKey().String(),
-			KernelInterface: device.WireGuardModuleIsLoaded() && !netstack.IsEnabled(),
+			KernelInterface: amneziaCfg.IsEmpty() && device.WireGuardModuleIsLoaded() && !netstack.IsEnabled(),
 			FQDN:            loginResp.GetPeerConfig().GetFqdn(),
 		}
 		c.statusRecorder.UpdateLocalPeerState(localPeerState)
@@ -757,6 +759,13 @@ func createEngineConfig(key wgtypes.Key, config *profilemanager.Config, peerConf
 		LogPath: logPath,
 
 		ProfileConfig: config,
+		AmneziaConfig: amneziawg.FromProtobuf(peerConfig.GetAmneziaConfig()),
+	}
+
+	if engineConf.AmneziaConfig.IsEmpty() {
+		log.Debugf("no AmneziaWG configuration received, using standard WireGuard")
+	} else {
+		log.Infof("initialized AmneziaWG configuration")
 	}
 
 	if config.PreSharedKey != "" {
