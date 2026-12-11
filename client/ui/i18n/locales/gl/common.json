@@ -672,7 +672,7 @@
         "message": "Evita que os peers acaden a súa rede local ou os seus dispositivos cando este dispositivo encamiñe o seu tráfico."
     },
     "settings.security.rosenpass.label": {
-        "message": "Activar resistencia cuántica"
+        "message": "Activar Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "Engade un intercambio de chaves poscuántico mediante Rosenpass sobre WireGuard®."
