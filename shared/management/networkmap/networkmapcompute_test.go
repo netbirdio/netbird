@@ -1486,6 +1486,31 @@ func TestGetPeerNetworkMapComponents_MultiRulePolicies(t *testing.T) {
 	})
 }
 
+// Verifies that the legacy behaviour is no longer present.
+// Legacy behaviour: once one resource policy grants the peer
+// access, the source peers of the resource's subsequent policies are collected
+// as if the peer were a router.
+func TestGetPeerNetworkMapComponents_NetworkResources_LaterPoliciesDoNotContributeSourcePeers(t *testing.T) {
+	target := newPeer(targetID, 1)
+	otherSrc := newPeer("peer-other-src", 2)
+	router := newPeer("peer-router", 3)
+	nmd := newNMD(target, otherSrc, router)
+	addGroup(nmd, "g-a", targetID)
+	addGroup(nmd, "g-b", otherSrc.ID)
+	addGroup(nmd, "g-resource")
+	res := &nmdata.NetworkResource{ID: "res-1", NetworkID: "net-1", Enabled: true}
+	nmd.NetworkResources = []*nmdata.NetworkResource{res}
+	rpA := newPolicy("rp-a", newRule([]string{"g-a"}, []string{"g-resource"}))
+	rpB := newPolicy("rp-b", newRule([]string{"g-b"}, []string{"g-resource"}))
+	nmd.ResourcePolicies = map[string][]*nmdata.Policy{"res-1": {rpA, rpB}}
+	nmd.Routers = map[string]map[string]*nmdata.NetworkRouter{"net-1": {router.ID: {}}}
+
+	c := compute(nmd, targetID)
+
+	assert.NotContains(t, c.Peers, otherSrc.ID)
+	assert.Contains(t, c.Peers, targetID)
+}
+
 func TestGetPeerNetworkMapComponents_StoreImmutableAndDeterministic(t *testing.T) {
 	zone := nmdata.CustomZone{
 		Domain:  "acme.netbird.cloud.",
