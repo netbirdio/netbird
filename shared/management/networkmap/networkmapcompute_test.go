@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"sync"
 	"testing"
 
+	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	nbtypes "github.com/netbirdio/netbird/shared/management/types"
@@ -914,6 +917,14 @@ func TestGetPeerNetworkMapComponents_SSHRequirements(t *testing.T) {
 				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdSSH)
 				r.AuthorizedUser = "root"
 			},
+			wantAllowed: true,
+		},
+		{
+			name: "drop netbird-ssh needs nothing",
+			mutateRule: func(r *nmdata.PolicyRule) {
+				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdSSH)
+				r.Action = string(nbtypes.PolicyTrafficActionDrop)
+			},
 		},
 		{
 			name: "netbird-ssh default needs allowed users",
@@ -961,6 +972,8 @@ func TestGetPeerNetworkMapComponents_SSHRequirements(t *testing.T) {
 			mutateRule: func(r *nmdata.PolicyRule) { r.Ports = []string{"443"} },
 			sshEnabled: true,
 		},
+		// SSH authorization follows the destination side, so a source-side peer
+		// needs no lookup inputs either way round.
 		{
 			name: "netbird-ssh on a unidirectional rule only counts on the destination side",
 			mutateRule: func(r *nmdata.PolicyRule) {
@@ -978,6 +991,64 @@ func TestGetPeerNetworkMapComponents_SSHRequirements(t *testing.T) {
 			},
 			targetInSrc: true,
 			wantAllowed: true,
+		},
+		{
+			name: "netbird-ssh on the source side of a one-way rule",
+			mutateRule: func(r *nmdata.PolicyRule) {
+				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdSSH)
+				r.Bidirectional = false
+			},
+			targetInSrc: true,
+		},
+		// A drop rule authorizes nobody, so it needs no lookup inputs.
+		{
+			name: "netbird-ssh drop rule needs no inputs",
+			mutateRule: func(r *nmdata.PolicyRule) {
+				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdSSH)
+				r.Action = string(nbtypes.PolicyTrafficActionDrop)
+			},
+		},
+
+		// VNC resolves authorized users exactly the way SSH does, so it needs
+		// the same inputs carried into the components. Leaving it out strips
+		// them and the rule reaches the resolver with nobody authorized.
+		{
+			name: "netbird-vnc with authorized groups",
+			mutateRule: func(r *nmdata.PolicyRule) {
+				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdVNC)
+				r.AuthorizedGroups = map[string][]string{"g-auth": nil}
+			},
+			wantGroupsMap: map[string][]string{"g-auth": {"user-a"}},
+		},
+		{
+			name: "netbird-vnc default needs allowed users",
+			mutateRule: func(r *nmdata.PolicyRule) {
+				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdVNC)
+			},
+			wantAllowed: true,
+		},
+		{
+			name: "netbird-vnc with authorized user carries its own",
+			mutateRule: func(r *nmdata.PolicyRule) {
+				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdVNC)
+				r.AuthorizedUser = "user-1"
+			},
+		},
+		{
+			name: "netbird-vnc on the source side of a bidirectional rule",
+			mutateRule: func(r *nmdata.PolicyRule) {
+				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdVNC)
+			},
+			targetInSrc: true,
+			wantAllowed: true,
+		},
+		{
+			name: "netbird-vnc on the source side of a one-way rule",
+			mutateRule: func(r *nmdata.PolicyRule) {
+				r.Protocol = string(nbtypes.PolicyRuleProtocolNetbirdVNC)
+				r.Bidirectional = false
+			},
+			targetInSrc: true,
 		},
 	}
 
@@ -1672,4 +1743,407 @@ func TestNetworkMapData_GetPeerGroups(t *testing.T) {
 
 	assert.Equal(t, map[string]struct{}{"g-1": {}, "g-2": {}}, nmd.GetPeerGroups(targetID))
 	assert.Empty(t, nmd.GetPeerGroups("missing"))
+}
+
+func TestGetPeerNetworkMapComponents_NetworkResources_SharedPolicyAcrossResourcesAndRouters(t *testing.T) {
+	target := newPeer(targetID, 1)
+	router2 := newPeer("peer-router-2", 2)
+	clientOK := newPeer("peer-client-ok", 3)
+	clientFail := newPeer("peer-client-fail", 4)
+	clientFail.Meta.WtVersion = failingVersion
+	nmd := newNMD(target, router2, clientOK, clientFail)
+	addVersionCheck(nmd, "pc-1", postureMinVersion)
+	addGroup(nmd, "g-clients-a", clientOK.ID)
+	addGroup(nmd, "g-clients-b", clientFail.ID)
+	addGroup(nmd, "g-routers", targetID, router2.ID)
+	rp := newPolicy("rp-1", newRule([]string{"g-clients-a", "g-clients-b"}, []string{"g-resource"}))
+	rp.SourcePostureChecks = []string{"pc-1"}
+	nmd.Policies = []*nmdata.Policy{newPolicy("p-acl", newRule([]string{"g-clients-b"}, []string{"g-routers"}))}
+	nmd.ResourcePolicies = map[string][]*nmdata.Policy{}
+	for i := range 3 {
+		res := &nmdata.NetworkResource{ID: fmt.Sprintf("res-%d", i), NetworkID: "net-1", Enabled: true}
+		nmd.NetworkResources = append(nmd.NetworkResources, res)
+		nmd.ResourcePolicies[res.ID] = []*nmdata.Policy{rp}
+	}
+	nmd.Routers = map[string]map[string]*nmdata.NetworkRouter{"net-1": {targetID: {}, router2.ID: {}}}
+	nmd.PrecomputePostureValidation()
+
+	first := compute(nmd, targetID)
+	first.PostureFailedPeers["pc-1"]["mutated"] = struct{}{}
+	second := compute(nmd, router2.ID)
+
+	for _, c := range []*nbtypes.NetworkMapComponents{first, second} {
+		assert.Contains(t, peerIDSet(c.Peers), clientOK.ID)
+		assert.Len(t, c.ResourcePoliciesMap, 3)
+	}
+	assert.Equal(t, map[string]map[string]struct{}{"pc-1": {clientFail.ID: {}}}, second.PostureFailedPeers,
+		"a component's failure set must not alias the shared per-policy result")
+}
+
+func BenchmarkGetPeerNetworkMapComponents_RouterManyResources(b *testing.B) {
+	const (
+		peerCount     = 2000
+		groupCount    = 4
+		resourceCount = 200
+		routerCount   = 10
+	)
+	peers := make([]*nmdata.Peer, 0, peerCount)
+	for i := range peerCount {
+		p := newPeer(fmt.Sprintf("peer-%d", i), byte(i))
+		if i%3 == 0 {
+			p.Meta.WtVersion = failingVersion
+		}
+		peers = append(peers, p)
+	}
+	nmd := newNMD(peers...)
+	addVersionCheck(nmd, "pc-1", postureMinVersion)
+	sourceGroups := make([]string, 0, groupCount)
+	for g := range groupCount {
+		id := fmt.Sprintf("g-src-%d", g)
+		var members []string
+		for i := g; i < peerCount; i += groupCount {
+			members = append(members, peers[i].ID)
+		}
+		addGroup(nmd, id, members...)
+		sourceGroups = append(sourceGroups, id)
+	}
+	rp := newPolicy("rp-1", newRule(sourceGroups, []string{"g-resource"}))
+	rp.SourcePostureChecks = []string{"pc-1"}
+	nmd.Policies = []*nmdata.Policy{rp}
+	nmd.ResourcePolicies = map[string][]*nmdata.Policy{}
+	for i := range resourceCount {
+		res := &nmdata.NetworkResource{ID: fmt.Sprintf("res-%d", i), NetworkID: "net-1", Enabled: true}
+		nmd.NetworkResources = append(nmd.NetworkResources, res)
+		nmd.ResourcePolicies[res.ID] = []*nmdata.Policy{rp}
+	}
+	routers := make(map[string]*nmdata.NetworkRouter, routerCount)
+	for i := range routerCount {
+		routers[peers[i].ID] = &nmdata.NetworkRouter{}
+	}
+	nmd.Routers = map[string]map[string]*nmdata.NetworkRouter{"net-1": routers}
+	nmd.PrecomputePostureValidation()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		for routerID := range routers {
+			compute(nmd, routerID)
+		}
+	}
+}
+
+// newPolicyFixture builds an account with ACL policies over overlapping groups, the
+// All group, peer resources and posture checks, plus a routed resource policy.
+func newPolicyFixture(peerCount, policyCount int) *networkmap.NetworkMapData {
+	peers := make([]*nmdata.Peer, 0, peerCount)
+	allIDs := make([]string, 0, peerCount)
+	for i := range peerCount {
+		p := newPeer(fmt.Sprintf("peer-%d", i), byte(i))
+		if i%5 == 0 {
+			p.Meta.WtVersion = failingVersion
+		}
+		peers = append(peers, p)
+		allIDs = append(allIDs, p.ID)
+	}
+	nmd := newNMD(peers...)
+	delete(nmd.ValidatedPeers, peers[peerCount-1].ID)
+	addVersionCheck(nmd, "pc-1", postureMinVersion)
+	addVersionCheck(nmd, "pc-2", "0.0.1")
+	addGroup(nmd, "g-all", allIDs...).Name = nmdata.GroupAllName
+	for g := range 8 {
+		var members []string
+		for i := g; i < peerCount; i += 3 + g {
+			members = append(members, peers[i].ID)
+		}
+		addGroup(nmd, fmt.Sprintf("g-%d", g), members...)
+	}
+	for i := range policyCount {
+		rule := newRule([]string{fmt.Sprintf("g-%d", i%8), fmt.Sprintf("g-%d", (i+3)%8)}, []string{fmt.Sprintf("g-%d", (i+1)%8)})
+		switch i % 4 {
+		case 1:
+			rule.Sources = []string{fmt.Sprintf("g-%d", i%8), "g-all"}
+		case 2:
+			rule.SourceResource = nmdata.Resource{ID: peers[i%peerCount].ID, Type: string(nbtypes.ResourceTypePeer)}
+		}
+		policy := newPolicy(fmt.Sprintf("p-%d", i), rule)
+		if i%2 == 0 {
+			policy.SourcePostureChecks = []string{"pc-2", "pc-1"}
+		}
+		nmd.Policies = append(nmd.Policies, policy)
+	}
+	rp := newPolicy("rp-1", newRule([]string{"g-1", "g-2"}, []string{"g-resource"}))
+	rp.SourcePostureChecks = []string{"pc-1"}
+	nmd.Policies = append(nmd.Policies, rp)
+	nmd.NetworkResources = []*nmdata.NetworkResource{{ID: "res-1", NetworkID: "net-1", Enabled: true}}
+	nmd.ResourcePolicies = map[string][]*nmdata.Policy{"res-1": {rp}}
+	nmd.Routers = map[string]map[string]*nmdata.NetworkRouter{"net-1": {peers[0].ID: {}, peers[1].ID: {}}}
+	return nmd
+}
+
+func TestGetPeerNetworkMapComponents_SharedAdmissionsMatchFreshData(t *testing.T) {
+	const peerCount = 60
+	expected := make(map[string]*nbtypes.NetworkMapComponents, peerCount)
+	for i := range peerCount {
+		peerID := fmt.Sprintf("peer-%d", i)
+		expected[peerID] = compute(newPolicyFixture(peerCount, 24), peerID)
+	}
+
+	shared := newPolicyFixture(peerCount, 24)
+	got := make([]*nbtypes.NetworkMapComponents, peerCount)
+	var wg sync.WaitGroup
+	for i := peerCount - 1; i >= 0; i-- {
+		wg.Go(func() {
+			got[i] = compute(shared, fmt.Sprintf("peer-%d", i))
+		})
+	}
+	wg.Wait()
+
+	for i, c := range got {
+		peerID := fmt.Sprintf("peer-%d", i)
+		want := expected[peerID]
+		assert.ElementsMatch(t, peerIDSet(want.Peers), peerIDSet(c.Peers), peerID)
+		assert.ElementsMatch(t, groupIDSet(want.Groups), groupIDSet(c.Groups), peerID)
+		assert.ElementsMatch(t, policyIDs(want.Policies), policyIDs(c.Policies), peerID)
+		assert.Equal(t, want.PostureFailedPeers, c.PostureFailedPeers, peerID)
+	}
+}
+
+func BenchmarkGetPeerNetworkMapComponents_AllPeersPosturePolicies(b *testing.B) {
+	const peerCount = 2000
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		nmd := newPolicyFixture(peerCount, 50)
+		b.StartTimer()
+		for i := range peerCount {
+			compute(nmd, fmt.Sprintf("peer-%d", i))
+		}
+	}
+}
+
+func TestGetPeerNetworkMapComponents_SeededPostureValidation(t *testing.T) {
+	target := newPeer(targetID, 1)
+	src := newPeer("peer-src", 2)
+	src.Meta.WtVersion = failingVersion
+	nmd := newNMD(target, src)
+	addVersionCheck(nmd, "pc-1", postureMinVersion)
+	addGroup(nmd, "g-src", src.ID)
+	addGroup(nmd, "g-dst", targetID)
+	policy := newPolicy("p-1", newRule([]string{"g-src"}, []string{"g-dst"}))
+	policy.SourcePostureChecks = []string{"pc-1"}
+	nmd.Policies = []*nmdata.Policy{policy}
+	nmd.PostureValidation = map[string]map[string]bool{"pc-1": {src.ID: true}}
+
+	c := compute(nmd, targetID)
+
+	assert.Contains(t, peerIDSet(c.Peers), src.ID, "the seeded verdict wins over evaluating the check")
+	assert.Empty(t, c.PostureFailedPeers)
+}
+
+// newClientsBehindRouterFixture builds clients that reach a routed network resource
+// and the routing peer through policies with posture checks a fifth of them fail.
+func newClientsBehindRouterFixture(clientCount int) (*networkmap.NetworkMapData, []string) {
+	router := newPeer("peer-router", 1)
+	peers := []*nmdata.Peer{router}
+	clientIDs := make([]string, 0, clientCount)
+	for i := range clientCount {
+		p := newPeer(fmt.Sprintf("peer-client-%d", i), byte(i))
+		if i%5 == 0 {
+			p.Meta.WtVersion = failingVersion
+		}
+		peers = append(peers, p)
+		clientIDs = append(clientIDs, p.ID)
+	}
+	nmd := newNMD(peers...)
+	addVersionCheck(nmd, "pc-1", postureMinVersion)
+	addGroup(nmd, "g-clients", clientIDs...)
+	addGroup(nmd, "g-routers", router.ID)
+	addGroup(nmd, "g-resource")
+	acl := newPolicy("p-acl", newRule([]string{"g-clients"}, []string{"g-routers"}))
+	acl.SourcePostureChecks = []string{"pc-1"}
+	rp := newPolicy("rp-1", newRule([]string{"g-clients"}, []string{"g-resource"}))
+	rp.SourcePostureChecks = []string{"pc-1"}
+	nmd.Policies = []*nmdata.Policy{acl, rp}
+	nmd.ResourcePolicies = map[string][]*nmdata.Policy{}
+	for i := range 5 {
+		res := &nmdata.NetworkResource{ID: fmt.Sprintf("res-%d", i), NetworkID: "net-1", Enabled: true}
+		nmd.NetworkResources = append(nmd.NetworkResources, res)
+		nmd.ResourcePolicies[res.ID] = []*nmdata.Policy{rp}
+	}
+	nmd.Routers = map[string]map[string]*nmdata.NetworkRouter{"net-1": {router.ID: {}}}
+	return nmd, append(clientIDs, router.ID)
+}
+
+func BenchmarkGetPeerNetworkMapComponents_ClientsBehindOneRouter(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		nmd, peerIDs := newClientsBehindRouterFixture(10000)
+		b.StartTimer()
+		for _, peerID := range peerIDs {
+			compute(nmd, peerID)
+		}
+	}
+}
+
+func TestFilterDNSRecordsByPeers(t *testing.T) {
+	tests := []struct {
+		name            string
+		peer            *nmdata.Peer
+		records         []nmdata.SimpleRecord
+		peersToConnect  []*nmdata.Peer
+		expiredPeers    []*nmdata.Peer
+		expectedRecords []nmdata.SimpleRecord
+	}{
+		{
+			name: "empty peers to connect",
+			records: []nmdata.SimpleRecord{
+				{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
+			},
+			peersToConnect: []*nmdata.Peer{},
+			expiredPeers:   []*nmdata.Peer{},
+			peer: &nmdata.Peer{
+				ID:   "router",
+				IP:   netip.MustParseAddr("10.0.0.100"),
+				IPv6: netip.MustParseAddr("fd00::a00:64"),
+			},
+			expectedRecords: []nmdata.SimpleRecord{
+				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
+			},
+		},
+		{
+			name: "multiple peers multiple records match",
+			records: func() []nmdata.SimpleRecord {
+				var records []nmdata.SimpleRecord
+				for i := 1; i <= 100; i++ {
+					records = append(records, nmdata.SimpleRecord{
+						Name:  fmt.Sprintf("peer%d.netbird.cloud", i),
+						Type:  int(dns.TypeA),
+						Class: nbdns.DefaultClass,
+						TTL:   300,
+						RData: fmt.Sprintf("10.0.%d.%d", i/256, i%256),
+					})
+				}
+				return records
+			}(),
+			peersToConnect: func() []*nmdata.Peer {
+				var peers []*nmdata.Peer
+				for _, i := range []int{1, 5, 10, 25, 50, 75, 100} {
+					peers = append(peers, &nmdata.Peer{
+						ID:   fmt.Sprintf("peer%d", i),
+						IP:   netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
+						IPv6: netip.MustParseAddr(fmt.Sprintf("fd00::%d", i)),
+					})
+				}
+				return peers
+			}(),
+			expiredPeers: []*nmdata.Peer{},
+			peer: &nmdata.Peer{
+				ID:   "router",
+				IP:   netip.MustParseAddr("10.0.0.100"),
+				IPv6: netip.MustParseAddr("fd00::a00:64"),
+			},
+			expectedRecords: func() []nmdata.SimpleRecord {
+				var records []nmdata.SimpleRecord
+				for _, i := range []int{1, 5, 10, 25, 50, 75, 100} {
+					records = append(records, nmdata.SimpleRecord{
+						Name:  fmt.Sprintf("peer%d.netbird.cloud", i),
+						Type:  int(dns.TypeA),
+						Class: nbdns.DefaultClass,
+						TTL:   300,
+						RData: fmt.Sprintf("10.0.%d.%d", i/256, i%256),
+					})
+				}
+				return records
+			}(),
+		},
+		{
+			name: "peers with multiple DNS labels",
+			records: []nmdata.SimpleRecord{
+				{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "peer1-alt.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "peer1-backup.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "peer2.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
+				{Name: "peer2-service.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
+				{Name: "peer3.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.3"},
+				{Name: "peer3-alt.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.3"},
+				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
+			},
+			peersToConnect: []*nmdata.Peer{
+				{
+					ID:             "peer1",
+					IP:             netip.MustParseAddr("10.0.0.1"),
+					IPv6:           netip.MustParseAddr("fd00::a00:1"),
+					DNSLabel:       "peer1",
+					ExtraDNSLabels: []string{"peer1-alt", "peer1-backup"},
+				},
+				{
+					ID:             "peer2",
+					IP:             netip.MustParseAddr("10.0.0.2"),
+					IPv6:           netip.MustParseAddr("fd00::a00:2"),
+					DNSLabel:       "peer2",
+					ExtraDNSLabels: []string{"peer2-service"},
+				},
+			},
+			expiredPeers: []*nmdata.Peer{},
+			peer: &nmdata.Peer{
+				ID:   "router",
+				IP:   netip.MustParseAddr("10.0.0.100"),
+				IPv6: netip.MustParseAddr("fd00::a00:64"),
+			},
+			expectedRecords: []nmdata.SimpleRecord{
+				{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "peer1-alt.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "peer1-backup.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "peer2.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
+				{Name: "peer2-service.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
+				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
+			},
+		},
+		{
+			name: "expired peers are included in DNS entries",
+			records: []nmdata.SimpleRecord{
+				{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "peer2.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
+				{Name: "expired-peer.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.99"},
+				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
+			},
+			peersToConnect: []*nmdata.Peer{
+				{
+					ID:   "peer1",
+					IP:   netip.MustParseAddr("10.0.0.1"),
+					IPv6: netip.MustParseAddr("fd00::a00:1"),
+				},
+			},
+			expiredPeers: []*nmdata.Peer{
+				{
+					ID:   "expired-peer",
+					IP:   netip.MustParseAddr("10.0.0.99"),
+					IPv6: netip.MustParseAddr("fd00::a00:63"),
+				},
+			},
+			peer: &nmdata.Peer{
+				ID:   "router",
+				IP:   netip.MustParseAddr("10.0.0.100"),
+				IPv6: netip.MustParseAddr("fd00::a00:64"),
+			},
+			expectedRecords: []nmdata.SimpleRecord{
+				{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "expired-peer.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.99"},
+				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			peers := map[string]*nmdata.Peer{tt.peer.ID: tt.peer}
+			for _, p := range append(tt.peersToConnect, tt.expiredPeers...) {
+				peers[p.ID] = p
+			}
+			result := networkmap.FilterDNSRecordsByPeers(tt.records, peers, tt.peer.SupportsIPv6() && tt.peer.IPv6.IsValid())
+			assert.Equal(t, len(tt.expectedRecords), len(result))
+			assert.ElementsMatch(t, tt.expectedRecords, result)
+		})
+	}
 }

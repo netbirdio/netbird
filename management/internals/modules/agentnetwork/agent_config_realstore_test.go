@@ -144,6 +144,54 @@ func TestAgentConfig_RealStore_AllowlistMatchesBedrockDeclaredIDsCanonically(t *
 		"the allowlisted canonical id must admit the declared region/version form, and only it")
 }
 
+func TestAgentConfig_RealStore_AllowlistHoldsRawDeclaredIDs(t *testing.T) {
+	// The dashboard's allowlist picker copies the provider's declared ids
+	// verbatim, so for path-style providers the allowlist carries the
+	// region/version form rather than the canonical id the parser emits.
+	// Both forms must admit the declared model.
+	cases := []struct {
+		name      string
+		catalogID string
+		declared  string
+		allowlist string
+	}{
+		{"bedrock", "bedrock_api", "eu.anthropic.claude-sonnet-4-5-20250929-v1:0", ""},
+		{"vertex", "vertex_ai_api", "claude-sonnet-4-5@20250929", ""},
+		// The geography/version strippers anchor on a lowercase tail, so a
+		// case-variant entry must be lowercased before canonicalization or
+		// the prefix and suffix survive into the compare key.
+		{"bedrock-case-variant", "bedrock_api", "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+			" EU.Anthropic.Claude-Sonnet-4-5-20250929-V1:0 "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, s := newAgentConfigTestMgr(t)
+			ctx := context.Background()
+
+			allowlisted := tc.allowlist
+			if allowlisted == "" {
+				allowlisted = tc.declared
+			}
+			require.NoError(t, s.SaveAgentNetworkSettings(ctx, newSynthTestSettings()))
+			provider := newSynthTestProvider()
+			provider.ProviderID = tc.catalogID
+			provider.Name = tc.name
+			provider.Models = []types.ProviderModel{{ID: tc.declared}}
+			require.NoError(t, s.SaveAgentNetworkProvider(ctx, provider))
+			require.NoError(t, s.SaveAgentNetworkGuardrail(ctx, newSetupTestGuardrail("guard-1", allowlisted)))
+			require.NoError(t, s.SaveAgentNetworkPolicy(ctx, newSynthTestPolicy(provider.ID, "grp-eng", "guard-1")))
+
+			setup, err := mgr.agentConfigForGroups(ctx, testAccountID, []string{"grp-eng"})
+			require.NoError(t, err)
+			require.Len(t, setup.Providers, 1)
+			p := setup.Providers[0]
+			assert.False(t, p.AllModelsAllowed)
+			assert.Equal(t, []string{tc.declared}, p.Models,
+				"an allowlist holding the raw declared id must admit that declared model")
+		})
+	}
+}
+
 func TestAgentConfig_RealStore_UnrestrictedPolicyWinsOverRestricted(t *testing.T) {
 	mgr, s := newAgentConfigTestMgr(t)
 	ctx := context.Background()
@@ -293,7 +341,7 @@ func TestGetAgentConfigForUser_RealStore(t *testing.T) {
 	require.NoError(t, s.SaveAgentNetworkPolicy(ctx, newSynthTestPolicy(provider.ID, "grp-eng", "")))
 
 	// users.account_id is a foreign key into accounts, enforced on
-	// MySQL/Postgres, so the account row must exist before its users.
+	// Postgres, so the account row must exist before its users.
 	require.NoError(t, s.SaveAccount(ctx, &nbtypes.Account{Id: testAccountID}))
 	require.NoError(t, s.SaveUser(ctx, &nbtypes.User{
 		Id: "user-in", AccountID: testAccountID, Role: nbtypes.UserRoleUser, AutoGroups: []string{"grp-eng"},
@@ -355,4 +403,61 @@ func TestGetUsageOverview_RealStore_SelfScoped(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, adminBuckets, 1)
 	assert.Equal(t, int64(300), adminBuckets[0].InputTokens, "the account-wide grant keeps the unscoped view")
+}
+
+// TestListAccessLogs_RealStore_ErrorDetailOnlyForAccountWide pins who may read
+// error_detail. It names upstream hosts and addresses and carries cap totals
+// for whole groups, so a caller seeing only their own rows gets the error
+// source and blocking policy but not the detail. A caller holding the
+// account-wide logs grant still gets it, in both the flat and session views.
+func TestListAccessLogs_RealStore_ErrorDetailOnlyForAccountWide(t *testing.T) {
+	mgr, s := newAgentConfigTestMgr(t)
+	mgr.permissionsManager = permissions.NewManager(s)
+	ctx := context.Background()
+
+	// Rows are only stored while the account collects logs.
+	settings := newSynthTestSettings()
+	settings.EnableLogCollection = true
+	require.NoError(t, s.SaveAgentNetworkSettings(ctx, settings))
+	require.NoError(t, s.SaveAccount(ctx, &nbtypes.Account{Id: testAccountID}))
+	require.NoError(t, s.SaveUser(ctx, &nbtypes.User{
+		Id: "user-a", AccountID: testAccountID, Role: nbtypes.UserRoleUser,
+	}))
+	require.NoError(t, s.SaveUser(ctx, &nbtypes.User{
+		Id: "admin", AccountID: testAccountID, Role: nbtypes.UserRoleAdmin,
+	}))
+
+	const detail = "group token cap exhausted on policy ainpol_x (used 950000 of 1000000)"
+	denied := newIngestTestEntry()
+	denied.ID, denied.UserId, denied.StatusCode = "log-denied", "user-a", 403
+	denied.Metadata[metaKeyPolicyDecision] = "deny"
+	denied.Metadata[metaKeyPolicyReason] = "llm_policy.token_cap_exceeded"
+	denied.Metadata[metaKeyPolicyBlockedBy] = "ainpol_x"
+	denied.Metadata[metaKeyPolicyDetail] = detail
+	denied.Metadata[metaKeyErrorSource] = "policy"
+	require.NoError(t, IngestAccessLog(ctx, s, denied))
+
+	own, _, err := mgr.ListAccessLogs(ctx, testAccountID, "user-a", types.AgentNetworkAccessLogFilter{})
+	require.NoError(t, err)
+	require.Len(t, own, 1, "the caller sees their own row")
+	assert.Empty(t, own[0].ErrorDetail, "a self-scoped caller must not read the admin-only detail")
+	assert.Equal(t, "policy", own[0].ErrorSource, "the error source stays visible to the caller")
+	assert.Equal(t, "ainpol_x", own[0].BlockedBy, "the blocking policy stays visible to the caller")
+
+	ownSessions, _, err := mgr.ListAccessLogSessions(ctx, testAccountID, "user-a", types.AgentNetworkAccessLogFilter{})
+	require.NoError(t, err)
+	require.Len(t, ownSessions, 1)
+	require.Len(t, ownSessions[0].Entries, 1)
+	assert.Empty(t, ownSessions[0].Entries[0].ErrorDetail, "the session view must not leak the detail either")
+
+	adminRows, _, err := mgr.ListAccessLogs(ctx, testAccountID, "admin", types.AgentNetworkAccessLogFilter{})
+	require.NoError(t, err)
+	require.Len(t, adminRows, 1)
+	assert.Equal(t, detail, adminRows[0].ErrorDetail, "the account-wide grant keeps the full detail")
+
+	adminSessions, _, err := mgr.ListAccessLogSessions(ctx, testAccountID, "admin", types.AgentNetworkAccessLogFilter{})
+	require.NoError(t, err)
+	require.Len(t, adminSessions, 1)
+	require.Len(t, adminSessions[0].Entries, 1)
+	assert.Equal(t, detail, adminSessions[0].Entries[0].ErrorDetail, "the session view keeps the detail for the grant holder")
 }

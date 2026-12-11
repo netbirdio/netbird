@@ -20,6 +20,7 @@ import (
 	fw "github.com/netbirdio/netbird/client/firewall/manager"
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
+	nbnet "github.com/netbirdio/netbird/client/net"
 )
 
 var ifaceMock = &iFaceMock{
@@ -72,13 +73,13 @@ func TestNftablesManager(t *testing.T) {
 
 	testClient := &nftables.Conn{}
 
-	rule, err := manager.AddPeerFiltering(nil, ip.AsSlice(), fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{53}}, fw.ActionDrop, "")
+	rule, err := manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{53}}, fw.ActionDrop)
 	require.NoError(t, err, "failed to add rule")
 
 	err = manager.Flush()
 	require.NoError(t, err, "failed to flush")
 
-	rules, err := testClient.GetRules(manager.aclManager.workTable, manager.aclManager.chainInputRules)
+	rules, err := testClient.GetRules(manager.family4.workTable, manager.family4.chainInputRules)
 	require.NoError(t, err, "failed to get rules")
 
 	require.Len(t, rules, 2, "expected 2 rules")
@@ -107,12 +108,7 @@ func TestNftablesManager(t *testing.T) {
 	}
 	// Since DROP rules are inserted at position 0, the DROP rule comes first
 	expectedDropExprs := []expr.Any{
-		&expr.Payload{
-			DestRegister: 1,
-			Base:         expr.PayloadBaseNetworkHeader,
-			Offset:       uint32(9),
-			Len:          uint32(1),
-		},
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
 		&expr.Cmp{
 			Register: 1,
 			Op:       expr.CmpOpEq,
@@ -149,15 +145,12 @@ func TestNftablesManager(t *testing.T) {
 	// Compare connection tracking rule at position 1 (pushed down by DROP rule insertion)
 	compareExprsIgnoringCounters(t, rules[1].Exprs, expectedExprs1)
 
-	for _, r := range rule {
-		err = manager.DeletePeerRule(r)
-		require.NoError(t, err, "failed to delete rule")
-	}
+	require.NoError(t, manager.DeleteFilterRule(rule), "failed to delete rule")
 
 	err = manager.Flush()
 	require.NoError(t, err, "failed to flush")
 
-	rules, err = testClient.GetRules(manager.aclManager.workTable, manager.aclManager.chainInputRules)
+	rules, err = testClient.GetRules(manager.family4.workTable, manager.family4.chainInputRules)
 	require.NoError(t, err, "failed to get rules")
 	// established rule remains
 	require.Len(t, rules, 1, "expected 1 rules after deletion")
@@ -182,47 +175,39 @@ func TestNftablesManagerRuleOrder(t *testing.T) {
 	testClient := &nftables.Conn{}
 
 	// Add accept rule first
-	_, err = manager.AddPeerFiltering(nil, ip.AsSlice(), fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionAccept, "accept-http")
+	_, err = manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionAccept)
 	require.NoError(t, err, "failed to add accept rule")
 
 	// Add deny rule second for the same traffic
-	_, err = manager.AddPeerFiltering(nil, ip.AsSlice(), fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionDrop, "deny-http")
+	_, err = manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionDrop)
 	require.NoError(t, err, "failed to add deny rule")
 
 	err = manager.Flush()
 	require.NoError(t, err, "failed to flush")
 
-	rules, err := testClient.GetRules(manager.aclManager.workTable, manager.aclManager.chainInputRules)
+	rules, err := testClient.GetRules(manager.family4.workTable, manager.family4.chainInputRules)
 	require.NoError(t, err, "failed to get rules")
 
 	t.Logf("Found %d rules in nftables chain", len(rules))
 
-	// Find the accept and deny rules and verify deny comes before accept
+	// Single-source rules emit a direct payload+cmp on the source IP
+	// (no set lookup). Match by source-IP + port + verdict instead of
+	// the legacy per-(action,port) set names ("deny-http"/"accept-http")
+	// that this test predates.
+	wantSrc := ip.AsSlice()
 	var acceptRuleIndex, denyRuleIndex = -1, -1
 	for i, rule := range rules {
-		hasAcceptHTTPSet := false
-		hasDenyHTTPSet := false
-		hasPort80 := false
+		var hasSrc, hasPort80 bool
 		var action string
-
 		for _, e := range rule.Exprs {
-			// Check for set lookup
-			if lookup, ok := e.(*expr.Lookup); ok {
-				switch lookup.SetName {
-				case "accept-http":
-					hasAcceptHTTPSet = true
-				case "deny-http":
-					hasDenyHTTPSet = true
+			if cmp, ok := e.(*expr.Cmp); ok && cmp.Op == expr.CmpOpEq {
+				if bytes.Equal(cmp.Data, wantSrc) {
+					hasSrc = true
 				}
-
-			}
-			// Check for port 80
-			if cmp, ok := e.(*expr.Cmp); ok {
-				if cmp.Op == expr.CmpOpEq && len(cmp.Data) == 2 && binary.BigEndian.Uint16(cmp.Data) == 80 {
+				if len(cmp.Data) == 2 && binary.BigEndian.Uint16(cmp.Data) == 80 {
 					hasPort80 = true
 				}
 			}
-			// Check for verdict
 			if verdict, ok := e.(*expr.Verdict); ok {
 				switch verdict.Kind {
 				case expr.VerdictAccept:
@@ -233,11 +218,15 @@ func TestNftablesManagerRuleOrder(t *testing.T) {
 			}
 		}
 
-		if hasAcceptHTTPSet && hasPort80 && action == "ACCEPT" {
-			t.Logf("Rule [%d]: accept-http set + Port 80 + ACCEPT", i)
+		if !hasSrc || !hasPort80 {
+			continue
+		}
+		switch action {
+		case "ACCEPT":
+			t.Logf("Rule [%d]: src=%s port=80 ACCEPT", i, ip)
 			acceptRuleIndex = i
-		} else if hasDenyHTTPSet && hasPort80 && action == "DROP" {
-			t.Logf("Rule [%d]: deny-http set + Port 80 + DROP", i)
+		case "DROP":
+			t.Logf("Rule [%d]: src=%s port=80 DROP", i, ip)
 			denyRuleIndex = i
 		}
 	}
@@ -247,6 +236,170 @@ func TestNftablesManagerRuleOrder(t *testing.T) {
 	require.Less(t, denyRuleIndex, acceptRuleIndex,
 		"deny rule should come before accept rule in nftables chain (deny at index %d, accept at index %d)",
 		denyRuleIndex, acceptRuleIndex)
+}
+
+// TestNftablesManagerDenyRedirectMark verifies the prerouting counterparts
+// of peer ACL rules. The forward filter accepts any packet carrying the
+// redirect mark without consulting the input chain, so traffic that DNAT
+// diverts from input to forward (e.g. a published container port) is
+// governed by these counterparts alone: a deny must drop new traffic
+// before DNAT rather than leave it to the forward filter, where a route
+// ACL could accept it, and it must precede the counterpart of an
+// overlapping accept.
+func TestNftablesManagerDenyRedirectMark(t *testing.T) {
+	manager, err := Create(ifaceMock, iface.DefaultMTU)
+	require.NoError(t, err)
+	require.NoError(t, manager.Init(nil))
+
+	defer func() {
+		err = manager.Close(nil)
+		require.NoError(t, err)
+	}()
+
+	ip := netip.MustParseAddr("100.96.0.2").Unmap()
+	testClient := &nftables.Conn{}
+
+	// Accept everything from the peer first, then deny tcp/80 from it.
+	_, err = manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, fw.ProtocolALL, nil, nil, fw.ActionAccept)
+	require.NoError(t, err, "failed to add accept rule")
+
+	_, err = manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionDrop)
+	require.NoError(t, err, "failed to add deny rule")
+
+	err = manager.Flush()
+	require.NoError(t, err, "failed to flush")
+
+	rules, err := testClient.GetRules(manager.family4.workTable, manager.family4.chainPrerouting)
+	require.NoError(t, err, "failed to get prerouting rules")
+
+	wantSrc := ip.AsSlice()
+	redirectMark := binaryutil.NativeEndian.PutUint32(nbnet.PreroutingFwmarkRedirected)
+	var acceptRuleIndex, denyRuleIndex = -1, -1
+	for i, rule := range rules {
+		var hasSrc, hasPort80, setsMark bool
+		for _, e := range rule.Exprs {
+			switch e := e.(type) {
+			case *expr.Cmp:
+				if e.Op == expr.CmpOpEq && bytes.Equal(e.Data, wantSrc) {
+					hasSrc = true
+				}
+				if len(e.Data) == 2 && binary.BigEndian.Uint16(e.Data) == 80 {
+					hasPort80 = true
+				}
+			case *expr.Immediate:
+				if bytes.Equal(e.Data, redirectMark) {
+					setsMark = true
+				}
+			}
+		}
+
+		if !hasSrc {
+			continue
+		}
+		if hasPort80 {
+			t.Logf("Rule [%d]: src=%s port=80 mark=%v", i, ip, setsMark)
+			denyRuleIndex = i
+			require.False(t, setsMark, "deny counterpart must not set the redirect mark")
+			requireDropUnlessEstablished(t, rule.Exprs)
+		} else {
+			t.Logf("Rule [%d]: src=%s mark=%v", i, ip, setsMark)
+			acceptRuleIndex = i
+			require.True(t, setsMark, "accept counterpart must set the redirect mark")
+		}
+	}
+
+	require.NotEqual(t, -1, acceptRuleIndex, "accept counterpart should exist in the prerouting chain")
+	require.NotEqual(t, -1, denyRuleIndex, "deny counterpart should exist in the prerouting chain")
+	require.Less(t, denyRuleIndex, acceptRuleIndex,
+		"deny counterpart should come before accept counterpart in the prerouting chain (deny at index %d, accept at index %d)",
+		denyRuleIndex, acceptRuleIndex)
+}
+
+// requireDropUnlessEstablished asserts the rule ends with the conntrack
+// state exemption followed by the drop: the state match skips established
+// and related packets, and the drop is the last expression so it only
+// fires after every other match.
+func requireDropUnlessEstablished(t *testing.T, exprs []expr.Any) {
+	t.Helper()
+
+	require.GreaterOrEqual(t, len(exprs), 4, "deny counterpart is too short")
+	tail := exprs[len(exprs)-4:]
+
+	ct, ok := tail[0].(*expr.Ct)
+	require.True(t, ok, "deny counterpart must read the conntrack state before the verdict")
+	require.Equal(t, expr.CtKeySTATE, ct.Key, "deny counterpart must read the conntrack state")
+
+	bitwise, ok := tail[1].(*expr.Bitwise)
+	require.True(t, ok, "deny counterpart must mask the conntrack state")
+	require.Equal(t,
+		binaryutil.NativeEndian.PutUint32(expr.CtStateBitESTABLISHED|expr.CtStateBitRELATED),
+		bitwise.Mask, "deny counterpart must mask established and related")
+
+	cmp, ok := tail[2].(*expr.Cmp)
+	require.True(t, ok, "deny counterpart must compare the masked state")
+	require.Equal(t, expr.CmpOpEq, cmp.Op, "deny counterpart must continue only when neither bit is set")
+	require.Equal(t, []byte{0, 0, 0, 0}, cmp.Data, "deny counterpart must compare against no state bits")
+
+	verdict, ok := tail[3].(*expr.Verdict)
+	require.True(t, ok, "deny counterpart must end in a verdict")
+	require.Equal(t, expr.VerdictDrop, verdict.Kind, "deny counterpart must drop after its matches, before DNAT")
+}
+
+// TestNftablesManagerHairpinDropBeforeRouteACLs checks the hairpin drop sits
+// in the route ACL chain after the established accept, so established traffic
+// skips it, and ahead of the route accept rules, so they can't let a hairpin
+// flow through.
+func TestNftablesManagerHairpinDropBeforeRouteACLs(t *testing.T) {
+	manager, err := Create(ifaceMock, iface.DefaultMTU)
+	require.NoError(t, err)
+	require.NoError(t, manager.Init(nil))
+
+	defer func() {
+		err = manager.Close(nil)
+		require.NoError(t, err)
+	}()
+
+	// An exit-node style route rule: accept any source to any destination.
+	any4 := netip.MustParsePrefix("0.0.0.0/0")
+	_, err = manager.AddFilterRule(nil, []netip.Prefix{any4}, fw.Network{Prefix: any4}, fw.ProtocolALL, nil, nil, fw.ActionAccept)
+	require.NoError(t, err, "failed to add route accept rule")
+	require.NoError(t, manager.Flush(), "failed to flush")
+
+	testClient := &nftables.Conn{}
+	rules, err := testClient.GetRules(manager.family4.workTable, manager.family4.chains[chainNameRoutingFw])
+	require.NoError(t, err, "failed to get rules")
+
+	var establishedIndex, hairpinIndex = -1, -1
+	for i, rule := range rules {
+		var iif, oif, ctState bool
+		var lastKey expr.MetaKey
+		for _, e := range rule.Exprs {
+			switch e := e.(type) {
+			case *expr.Meta:
+				lastKey = e.Key
+			case *expr.Cmp:
+				// Only count an interface match against the wg interface itself.
+				if e.Op == expr.CmpOpEq && bytes.Equal(e.Data, ifname(ifaceMock.Name())) {
+					iif = iif || lastKey == expr.MetaKeyIIFNAME
+					oif = oif || lastKey == expr.MetaKeyOIFNAME
+				}
+			case *expr.Ct:
+				ctState = ctState || e.Key == expr.CtKeySTATE
+			case *expr.Verdict:
+				if e.Kind == expr.VerdictDrop && iif && oif {
+					hairpinIndex = i
+				}
+				if e.Kind == expr.VerdictAccept && ctState {
+					establishedIndex = i
+				}
+			}
+		}
+	}
+
+	require.NotEqual(t, -1, establishedIndex, "established accept should exist in the route chain")
+	require.NotEqual(t, -1, hairpinIndex, "hairpin drop rule should exist in the route chain")
+	require.Less(t, establishedIndex, hairpinIndex, "hairpin drop should come after the established accept")
+	require.Less(t, hairpinIndex, len(rules)-1, "hairpin drop should come before the route accept rule")
 }
 
 func TestNFtablesCreatePerformance(t *testing.T) {
@@ -281,7 +434,7 @@ func TestNFtablesCreatePerformance(t *testing.T) {
 			start := time.Now()
 			for i := 0; i < testMax; i++ {
 				port := &fw.Port{Values: []uint16{uint16(1000 + i)}}
-				_, err = manager.AddPeerFiltering(nil, ip.AsSlice(), "tcp", nil, port, fw.ActionAccept, "")
+				_, err = manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, "tcp", nil, port, fw.ActionAccept)
 				require.NoError(t, err, "failed to add rule")
 
 				if i%100 == 0 {
@@ -363,10 +516,10 @@ func TestNftablesManagerCompatibilityWithIptables(t *testing.T) {
 	})
 
 	ip := netip.MustParseAddr("100.96.0.1")
-	_, err = manager.AddPeerFiltering(nil, ip.AsSlice(), fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionAccept, "")
+	_, err = manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionAccept)
 	require.NoError(t, err, "failed to add peer filtering rule")
 
-	_, err = manager.AddRouteFiltering(
+	_, err = manager.AddFilterRule(
 		nil,
 		[]netip.Prefix{netip.MustParsePrefix("192.168.2.0/24")},
 		fw.Network{Prefix: netip.MustParsePrefix("10.1.0.0/24")},
@@ -384,18 +537,6 @@ func TestNftablesManagerCompatibilityWithIptables(t *testing.T) {
 	}
 	err = manager.AddNatRule(pair)
 	require.NoError(t, err, "failed to add NAT rule")
-
-	dnatRule, err := manager.AddDNATRule(fw.ForwardRule{
-		Protocol:          fw.ProtocolTCP,
-		DestinationPort:   fw.Port{Values: []uint16{8080}},
-		TranslatedAddress: netip.MustParseAddr("100.96.0.2"),
-		TranslatedPort:    fw.Port{Values: []uint16{80}},
-	})
-	require.NoError(t, err, "failed to add DNAT rule")
-
-	t.Cleanup(func() {
-		require.NoError(t, manager.DeleteDNATRule(dnatRule), "failed to delete DNAT rule")
-	})
 
 	stdout, stderr = runIptablesSave(t)
 	verifyIptablesOutput(t, stdout, stderr)
@@ -439,10 +580,10 @@ func TestNftablesManagerIPv6CompatibilityWithIp6tables(t *testing.T) {
 	})
 
 	ip := netip.MustParseAddr("fd00::2")
-	_, err = manager.AddPeerFiltering(nil, ip.AsSlice(), fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionAccept, "")
+	_, err = manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80}}, fw.ActionAccept)
 	require.NoError(t, err, "add v6 peer filtering rule")
 
-	_, err = manager.AddRouteFiltering(
+	_, err = manager.AddFilterRule(
 		nil,
 		[]netip.Prefix{netip.MustParsePrefix("fd00:1::/64")},
 		fw.Network{Prefix: netip.MustParsePrefix("2001:db8::/48")},
@@ -459,18 +600,6 @@ func TestNftablesManagerIPv6CompatibilityWithIp6tables(t *testing.T) {
 		Masquerade:  true,
 	})
 	require.NoError(t, err, "add v6 NAT rule")
-
-	dnatRule, err := manager.AddDNATRule(fw.ForwardRule{
-		Protocol:          fw.ProtocolTCP,
-		DestinationPort:   fw.Port{Values: []uint16{8080}},
-		TranslatedAddress: netip.MustParseAddr("fd00::2"),
-		TranslatedPort:    fw.Port{Values: []uint16{80}},
-	})
-	require.NoError(t, err, "add v6 DNAT rule")
-
-	t.Cleanup(func() {
-		require.NoError(t, manager.DeleteDNATRule(dnatRule), "delete v6 DNAT rule")
-	})
 
 	stdout, stderr := runIptablesSave(t)
 	verifyIptablesOutput(t, stdout, stderr)
@@ -552,7 +681,7 @@ func TestNftablesManagerCompatibilityWithIptablesFor6kPrefixes(t *testing.T) {
 			prefixes = append(prefixes, netip.PrefixFrom(addr, 24))
 		}
 	}
-	_, err = manager.AddRouteFiltering(
+	_, err = manager.AddFilterRule(
 		nil,
 		prefixes,
 		fw.Network{Prefix: netip.MustParsePrefix("10.2.0.0/24")},
@@ -567,7 +696,7 @@ func TestNftablesManagerCompatibilityWithIptablesFor6kPrefixes(t *testing.T) {
 	verifyIptablesOutput(t, stdout, stderr)
 }
 
-func TestNftablesManagerCompatibilityWithIptablesForEmptyPrefixes(t *testing.T) {
+func TestNftablesManagerCompatibilityWithIptablesForWildcardSource(t *testing.T) {
 	if check() != NFTABLES {
 		t.Skip("nftables not supported on this system")
 	}
@@ -593,9 +722,9 @@ func TestNftablesManagerCompatibilityWithIptablesForEmptyPrefixes(t *testing.T) 
 		verifyIptablesOutput(t, stdout, stderr)
 	})
 
-	_, err = manager.AddRouteFiltering(
+	_, err = manager.AddFilterRule(
 		nil,
-		[]netip.Prefix{},
+		[]netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")},
 		fw.Network{Prefix: netip.MustParsePrefix("10.2.0.0/24")},
 		fw.ProtocolTCP,
 		nil,
@@ -606,6 +735,146 @@ func TestNftablesManagerCompatibilityWithIptablesForEmptyPrefixes(t *testing.T) 
 
 	stdout, stderr = runIptablesSave(t)
 	verifyIptablesOutput(t, stdout, stderr)
+}
+
+func TestNftablesManagerMultiPortFilter(t *testing.T) {
+	if check() != NFTABLES {
+		t.Skip("nftables not supported on this system")
+	}
+
+	manager, err := Create(ifaceMock, iface.DefaultMTU)
+	require.NoError(t, err)
+	require.NoError(t, manager.Init(nil))
+
+	t.Cleanup(func() {
+		require.NoError(t, manager.Close(nil), "failed to reset manager state")
+	})
+
+	ip := netip.MustParseAddr("100.96.0.1")
+
+	rule, err := manager.AddFilterRule(nil, pfx(ip.AsSlice()), fw.Network{}, fw.ProtocolTCP, nil, &fw.Port{Values: []uint16{80, 443}}, fw.ActionAccept)
+	require.NoError(t, err, "failed to add multi-port rule")
+
+	testClient := &nftables.Conn{}
+	rules, err := testClient.GetRules(manager.family4.workTable, manager.family4.chainInputRules)
+	require.NoError(t, err, "failed to get rules")
+
+	var lookup *expr.Lookup
+	for _, kernelRule := range rules {
+		if string(kernelRule.UserData) != string(rule.ID()) {
+			continue
+		}
+		for _, e := range kernelRule.Exprs {
+			if l, ok := e.(*expr.Lookup); ok {
+				lookup = l
+			}
+		}
+	}
+	require.NotNil(t, lookup, "multi-port rule must match ports via a set lookup")
+
+	sets, err := testClient.GetSets(manager.family4.workTable)
+	require.NoError(t, err, "failed to get sets")
+
+	var portSet *nftables.Set
+	for _, s := range sets {
+		if s.Name == lookup.SetName {
+			portSet = s
+		}
+	}
+	require.NotNil(t, portSet, "anonymous port set not found in kernel")
+
+	portSet.Table = manager.family4.workTable
+	elements, err := testClient.GetSetElements(portSet)
+	require.NoError(t, err, "failed to get set elements")
+
+	ports := make(map[uint16]bool)
+	for _, e := range elements {
+		require.Len(t, e.Key, 2, "port set element key should be 2 bytes")
+		ports[binary.BigEndian.Uint16(e.Key)] = true
+	}
+	require.True(t, ports[80], "port set should contain port 80")
+	require.True(t, ports[443], "port set should contain port 443")
+
+	require.NoError(t, manager.DeleteFilterRule(rule), "failed to delete rule")
+
+	rules, err = testClient.GetRules(manager.family4.workTable, manager.family4.chainInputRules)
+	require.NoError(t, err, "failed to get rules after delete")
+	for _, kernelRule := range rules {
+		require.NotEqual(t, string(rule.ID()), string(kernelRule.UserData), "rule should be removed from kernel")
+	}
+}
+
+// TestNftablesPeerFilterNamedSourceSet installs a peer ACL with multiple
+// sources, which is backed by a named interval set. The input-chain rule
+// must land even if the paired prerouting mangle flush fails.
+func TestNftablesPeerFilterNamedSourceSet(t *testing.T) {
+	if check() != NFTABLES {
+		t.Skip("nftables not supported on this system")
+	}
+
+	manager, err := Create(ifaceMock, iface.DefaultMTU)
+	require.NoError(t, err)
+	require.NoError(t, manager.Init(nil))
+
+	t.Cleanup(func() {
+		require.NoError(t, manager.Close(nil), "failed to reset manager state")
+	})
+
+	sources := []netip.Prefix{
+		netip.MustParsePrefix("100.96.0.10/32"),
+		netip.MustParsePrefix("100.96.0.11/32"),
+	}
+	rule, err := manager.AddFilterRule(nil, sources, fw.Network{}, fw.ProtocolALL, nil, nil, fw.ActionAccept)
+	require.NoError(t, err, "add multi-source peer ACL")
+
+	testClient := &nftables.Conn{}
+	inputRules, err := testClient.GetRules(manager.family4.workTable, manager.family4.chainInputRules)
+	require.NoError(t, err, "get input rules")
+
+	var inputRule *nftables.Rule
+	for _, kernelRule := range inputRules {
+		if string(kernelRule.UserData) == string(rule.ID()) {
+			inputRule = kernelRule
+			break
+		}
+	}
+	require.NotNil(t, inputRule, "peer ACL must be present in the input chain")
+
+	var lookup *expr.Lookup
+	for _, e := range inputRule.Exprs {
+		if l, ok := e.(*expr.Lookup); ok {
+			lookup = l
+			break
+		}
+	}
+	require.NotNil(t, lookup, "multi-source peer ACL must match via a named set")
+	require.NotEmpty(t, lookup.SetName, "lookup must name the source set")
+
+	sets, err := testClient.GetSets(manager.family4.workTable)
+	require.NoError(t, err, "get sets")
+	var sourceSet *nftables.Set
+	for _, s := range sets {
+		if s.Name == lookup.SetName {
+			sourceSet = s
+			break
+		}
+	}
+	require.NotNil(t, sourceSet, "named source set %s must exist", lookup.SetName)
+
+	prerouting := manager.family4.chainPrerouting
+	require.NotNil(t, prerouting, "prerouting chain must exist")
+	mangleRules, err := testClient.GetRules(manager.family4.workTable, prerouting)
+	require.NoError(t, err, "get mangle rules")
+	foundMangle := false
+	for _, kernelRule := range mangleRules {
+		if string(kernelRule.UserData) == string(rule.ID()) {
+			foundMangle = true
+			break
+		}
+	}
+	if !foundMangle {
+		t.Log("paired mangle rule missing; input ACL must still be present")
+	}
 }
 
 func compareExprsIgnoringCounters(t *testing.T, got, want []expr.Any) {
