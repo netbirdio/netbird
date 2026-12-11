@@ -86,10 +86,11 @@ func newConnContainer(log *log.Entry, s *session, peerID messages.PeerID, instan
 	ctx, cancel := context.WithCancelCause(context.Background())
 	msgChan := make(chan Msg, connChannelSize)
 	cn := &Conn{
-		dstID:       peerID,
-		messageChan: msgChan,
-		instanceURL: instanceURL,
-		ctx:         ctx,
+		dstID:        peerID,
+		messageChan:  msgChan,
+		reregistered: make(chan struct{}, 1),
+		instanceURL:  instanceURL,
+		ctx:          ctx,
 	}
 	cc := &connContainer{
 		log:      log,
@@ -127,6 +128,13 @@ func (cc *connContainer) writeMsg(msg Msg) {
 		msg.Free()
 	default:
 		msg.Free()
+	}
+}
+
+func (cc *connContainer) notifyPeerReregistered() {
+	select {
+	case cc.conn.reregistered <- struct{}{}:
+	default:
 	}
 }
 

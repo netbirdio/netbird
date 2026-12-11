@@ -61,7 +61,7 @@ func newSession(c *Client, conn net.Conn, instanceURL *RelayAddr, transport stri
 		earlyMsgs:         newEarlyMsgBuffer(),
 		done:              make(chan struct{}),
 	}
-	s.stateSubscription = NewPeersStateSubscription(s.log, conn, encoder, s.closeConnsByPeerID)
+	s.stateSubscription = NewPeersStateSubscription(s.log, conn, encoder, s.closeConnsByPeerID, s.notifyPeersReregistered)
 	s.hc = healthcheck.NewReceiver(s.log)
 	return s
 }
@@ -377,6 +377,20 @@ func (s *session) closeConnsByPeerID(peerIDs []messages.PeerID) {
 
 	if err := s.stateSubscription.UnsubscribeStateChange(peerIDs); err != nil {
 		s.log.Errorf("failed to unsubscribe from peer state change: %s, %s", peerIDs, err)
+	}
+}
+
+func (s *session) notifyPeersReregistered(peerIDs []messages.PeerID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, peerID := range peerIDs {
+		container, ok := s.conns[peerID]
+		if !ok {
+			continue
+		}
+		container.log.Infof("remote peer registered again on the relay: %s", peerID)
+		container.notifyPeerReregistered()
 	}
 }
 
