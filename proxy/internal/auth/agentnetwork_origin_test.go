@@ -60,7 +60,7 @@ func agentNetworkResolver(t *testing.T) *proxy.TargetResolver {
 // does not hide it, since the caller was never identified as one of its users.
 func TestPrivateDenyLeavesAgentNetworkLog(t *testing.T) {
 	mw := NewMiddleware(log.StandardLogger(), nil, nil)
-	require.NoError(t, mw.AddDomain(testServerHost, nil, "", 0, "acct-1", "svc-1", nil, true, nil, WithTargetResolver(agentNetworkResolver(t))))
+	require.NoError(t, mw.AddDomain(testServerHost, DomainSettings{AccountID: "acct-1", ServiceID: "svc-1", IPRestrictions: nil, Private: true, Options: []DomainOption{WithTargetResolver(agentNetworkResolver(t))}}))
 
 	rec, cd := serveProtected(t, mw, testTunnelIP, "")
 
@@ -76,7 +76,7 @@ func TestPrivateDenyLeavesAgentNetworkLog(t *testing.T) {
 func TestIPRestrictionDenyIsNotAgentNetwork(t *testing.T) {
 	mw := NewMiddleware(log.StandardLogger(), nil, nil)
 	filter := restrict.ParseFilter(restrict.FilterConfig{AllowedCIDRs: []string{"10.0.0.0/8"}})
-	require.NoError(t, mw.AddDomain(testServerHost, nil, "", 0, "acct-1", "svc-1", filter, false, nil, WithTargetResolver(agentNetworkResolver(t))))
+	require.NoError(t, mw.AddDomain(testServerHost, DomainSettings{AccountID: "acct-1", ServiceID: "svc-1", IPRestrictions: filter, Private: false, Options: []DomainOption{WithTargetResolver(agentNetworkResolver(t))}}))
 
 	rec, cd := serveProtected(t, mw, netip.MustParseAddr("192.0.2.10"), "")
 
@@ -92,7 +92,7 @@ func TestIPRestrictionDenyIsNotAgentNetwork(t *testing.T) {
 // request to a gateway it does not own.
 func TestCrossAccountDenyIsNotAgentNetwork(t *testing.T) {
 	mw := NewMiddleware(log.StandardLogger(), nil, nil)
-	require.NoError(t, mw.AddDomain(testServerHost, nil, "", 0, "acct-1", "svc-1", nil, true, nil, WithTargetResolver(agentNetworkResolver(t))))
+	require.NoError(t, mw.AddDomain(testServerHost, DomainSettings{AccountID: "acct-1", ServiceID: "svc-1", IPRestrictions: nil, Private: true, Options: []DomainOption{WithTargetResolver(agentNetworkResolver(t))}}))
 
 	rec, cd := serveProtected(t, mw, testTunnelIP, "acct-other")
 

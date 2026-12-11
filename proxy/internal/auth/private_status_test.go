@@ -109,7 +109,7 @@ func TestPrivateRefusalStatus(t *testing.T) {
 			if tt.agentNetwork {
 				opts = append(opts, WithTargetResolver(agentNetworkResolver(t)))
 			}
-			require.NoError(t, mw.AddDomain(testServerHost, nil, "", 0, "acct-1", "svc-1", tt.filter, true, nil, opts...))
+			require.NoError(t, mw.AddDomain(testServerHost, DomainSettings{AccountID: "acct-1", ServiceID: "svc-1", IPRestrictions: tt.filter, Private: true, Options: opts}))
 
 			reached := false
 			handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
