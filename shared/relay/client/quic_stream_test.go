@@ -82,13 +82,7 @@ func TestClient_AuthLargerThanADatagramOverControlStream(t *testing.T) {
 	t.Setenv(quictls.EnvDisableQUICCtrlStream, "false")
 	relayURL := startTestRelay(t, "127.0.0.1:52503")
 
-	store := &hmac.TokenStore{}
-	require.NoError(t, store.UpdateToken(&hmac.Token{
-		Payload:   strings.Repeat("p", 6300),
-		Signature: base64.StdEncoding.EncodeToString(make([]byte, 32)),
-	}))
-
-	alice := NewClient(relayURL, store, "alice", iface.DefaultMTU)
+	alice := NewClient(relayURL, largeAuthStore(t), "alice", iface.DefaultMTU)
 	auth, _, err := alice.authMsg()
 	require.NoError(t, err)
 	require.Greater(t, len(auth), nbRelay.QUICMaxDatagramSize, "the auth message must not fit a datagram")
@@ -96,6 +90,48 @@ func TestClient_AuthLargerThanADatagramOverControlStream(t *testing.T) {
 	require.NoError(t, alice.Connect(context.Background()), "the relay must accept the auth message from the stream")
 	t.Cleanup(func() { _ = alice.Close() })
 	assert.Equal(t, "quic", alice.CurrentSession().transport, "the connection must use QUIC")
+}
+
+// A relay without the control stream cannot take an auth message larger than a
+// datagram. The client must not connect to it over QUIC.
+func TestClient_AuthLargerThanADatagramWithoutControlStream(t *testing.T) {
+	t.Setenv(quictls.EnvDisableQUICCtrlStream, "true")
+	relayURL := startTestRelay(t, "127.0.0.1:52504")
+
+	cases := []struct {
+		mode          TransportMode
+		wantTransport string
+	}{
+		{TransportModeAuto, "ws"},
+		{TransportModePreferQUIC, "ws"},
+		{TransportModeQUIC, ""},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			t.Setenv(EnvRelayTransport, string(tc.mode))
+			c := NewClient(relayURL, largeAuthStore(t), "peer-"+string(tc.mode), iface.DefaultMTU)
+			err := c.Connect(context.Background())
+			if tc.wantTransport == "" {
+				assert.ErrorContains(t, err, "no application protocol", "the QUIC dial must fail")
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = c.Close() })
+			assert.Equal(t, tc.wantTransport, c.CurrentSession().transport, "transport of the connection")
+		})
+	}
+}
+
+// largeAuthStore holds a token that makes the auth message several times what a
+// datagram holds.
+func largeAuthStore(t *testing.T) *hmac.TokenStore {
+	t.Helper()
+	store := &hmac.TokenStore{}
+	require.NoError(t, store.UpdateToken(&hmac.Token{
+		Payload:   strings.Repeat("p", 6300),
+		Signature: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+	}))
+	return store
 }
 
 // A client that leaves tells the relay with a close message. The relay must be

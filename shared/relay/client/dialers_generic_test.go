@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/netbirdio/netbird/client/iface"
+	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer/quic"
@@ -21,6 +22,15 @@ import (
 func TestDatagramSizedCapability(t *testing.T) {
 	assert.True(t, dialer.IsDatagramSized(quic.Dialer{}), "QUIC must advertise datagram-sized")
 	assert.False(t, dialer.IsDatagramSized(ws.Dialer{}), "WebSocket must not advertise datagram-sized")
+}
+
+func TestGetDialers_AuthLargerThanADatagram(t *testing.T) {
+	c := &Client{log: log.WithField("test", t.Name()), connectionURL: "rels://relay.example:443", mtu: iface.DefaultMTU}
+
+	assert.Equal(t, []dialer.DialeFn{quic.Dialer{}, ws.Dialer{}},
+		c.getDialers(TransportModeAuto, nbRelay.QUICMaxDatagramSize), "auth message that fits a datagram")
+	assert.Equal(t, []dialer.DialeFn{quic.Dialer{CtrlStreamOnly: true}, ws.Dialer{}},
+		c.getDialers(TransportModeAuto, nbRelay.QUICMaxDatagramSize+1), "auth message larger than a datagram")
 }
 
 func protocols(dialers []dialer.DialeFn) []string {
@@ -71,7 +81,7 @@ func TestGetDialers(t *testing.T) {
 				transportFallback: tf,
 			}
 
-			assert.Equal(t, tc.want, protocols(c.getDialers(transportModeFromEnv())))
+			assert.Equal(t, tc.want, protocols(c.getDialers(transportModeFromEnv(), 0)))
 		})
 	}
 }
@@ -91,12 +101,12 @@ func TestStickyFallbackAfterDatagramTooLarge(t *testing.T) {
 	}
 
 	// First dial races both transports.
-	assert.Equal(t, []string{"quic", "ws"}, protocols(c.getDialers(transportModeFromEnv())))
+	assert.Equal(t, []string{"quic", "ws"}, protocols(c.getDialers(transportModeFromEnv(), 0)))
 
 	// An oversized datagram records the fallback for this server.
 	s := &session{client: c, log: c.log, conn: &closeTrackingConn{}}
 	s.onDatagramTooLarge(netErr.ErrDatagramTooLarge)
 
 	// The reconnect now sticks to WebSocket.
-	assert.Equal(t, []string{"ws"}, protocols(c.getDialers(transportModeFromEnv())))
+	assert.Equal(t, []string{"ws"}, protocols(c.getDialers(transportModeFromEnv(), 0)))
 }
