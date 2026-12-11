@@ -449,37 +449,6 @@ func TestPeerResponseSystemHardwareUUID(t *testing.T) {
 	}
 }
 
-func TestPeerResponsePQMLKEMCapable(t *testing.T) {
-	tests := []struct {
-		name  string
-		caps  []int32
-		flags nbpeer.Flags
-		want  bool
-	}{
-		{name: "old client", want: false},
-		// Local flags say nothing about support: an old client can still report them.
-		{name: "old client with local flags", flags: nbpeer.Flags{PQMLKEMEnabled: true}, want: false},
-		{name: "other capabilities only", caps: []int32{nbpeer.PeerCapabilityIPv6Overlay}, want: false},
-		{name: "capable client", caps: []int32{nbpeer.PeerCapabilitySourcePrefixes, nbpeer.PeerCapabilityPQMLKEM}, want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			peer := &nbpeer.Peer{
-				Status: &nbpeer.PeerStatus{},
-				Meta:   nbpeer.PeerSystemMeta{Capabilities: tt.caps, Flags: tt.flags},
-			}
-			single := toSinglePeerResponse(peer, nil, "example.com", true, "")
-			assert.Equal(t, tt.want, single.PqMlkemCapable, "single peer capability")
-
-			item := toPeerListItemResponse(peer, nil, "example.com", 0)
-			assert.Equal(t, tt.want, item.PqMlkemCapable, "peer list capability")
-
-			fields := marshalFields(t, single)
-			assert.JSONEq(t, fmt.Sprintf("%t", tt.want), string(fields["pq_mlkem_capable"]), "capability should always be serialized")
-		})
-	}
-}
-
 func marshalFields(t *testing.T, response any) map[string]json.RawMessage {
 	t.Helper()
 	body, err := json.Marshal(response)

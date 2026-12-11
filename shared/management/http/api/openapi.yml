@@ -977,11 +977,6 @@ components:
               example: false
             local_flags:
               $ref: '#/components/schemas/PeerLocalFlags'
-            pq_mlkem_capable:
-              x-experimental: true
-              description: Indicates whether the peer's client version supports ML-KEM post-quantum key exchange. The peer's own ML-KEM setting is in local_flags.
-              type: boolean
-              example: true
           required:
             - city_name
             - connected
@@ -1008,7 +1003,6 @@ components:
             - serial_number
             - extra_dns_labels
             - ephemeral
-            - pq_mlkem_capable
     PeerLocalFlags:
       type: object
       properties:
@@ -1061,11 +1055,11 @@ components:
           type: boolean
           example: false
         pq_mlkem_enabled:
-          description: Indicates whether ML-KEM post-quantum key exchange is enabled in this peer's local settings, before the account's minimum mode is applied
+          description: Indicates whether the peer reports running ML-KEM post-quantum key exchange. Once connected, the peer reports the mode it runs, which includes the account's minimum mode; before that, its local setting
           type: boolean
           example: false
         pq_mlkem_strict:
-          description: Indicates whether ML-KEM post-quantum key exchange is in strict mode in this peer's local settings, before the account's minimum mode is applied
+          description: Indicates whether the peer reports running ML-KEM post-quantum key exchange in strict mode. Reported the same way as pq_mlkem_enabled, and only together with it
           type: boolean
           example: false
     PeerTemporaryAccessRequest:

@@ -4283,9 +4283,6 @@ type Peer struct {
 	// Os Peer's operating system and version
 	Os string `json:"os"`
 
-	// PqMlkemCapable Indicates whether the peer's client version supports ML-KEM post-quantum key exchange. The peer's own ML-KEM setting is in local_flags.
-	PqMlkemCapable bool `json:"pq_mlkem_capable"`
-
 	// SerialNumber System serial number
 	SerialNumber string `json:"serial_number"`
 
@@ -4386,9 +4383,6 @@ type PeerBatch struct {
 	// Os Peer's operating system and version
 	Os string `json:"os"`
 
-	// PqMlkemCapable Indicates whether the peer's client version supports ML-KEM post-quantum key exchange. The peer's own ML-KEM setting is in local_flags.
-	PqMlkemCapable bool `json:"pq_mlkem_capable"`
-
 	// SerialNumber System serial number
 	SerialNumber string `json:"serial_number"`
 
@@ -4431,10 +4425,10 @@ type PeerLocalFlags struct {
 	// LazyConnectionEnabled Indicates whether lazy connection is enabled on this peer
 	LazyConnectionEnabled *bool `json:"lazy_connection_enabled,omitempty"`
 
-	// PqMlkemEnabled Indicates whether ML-KEM post-quantum key exchange is enabled in this peer's local settings, before the account's minimum mode is applied
+	// PqMlkemEnabled Indicates whether the peer reports running ML-KEM post-quantum key exchange. Once connected, the peer reports the mode it runs, which includes the account's minimum mode; before that, its local setting
 	PqMlkemEnabled *bool `json:"pq_mlkem_enabled,omitempty"`
 
-	// PqMlkemStrict Indicates whether ML-KEM post-quantum key exchange is in strict mode in this peer's local settings, before the account's minimum mode is applied
+	// PqMlkemStrict Indicates whether the peer reports running ML-KEM post-quantum key exchange in strict mode. Reported the same way as pq_mlkem_enabled, and only together with it
 	PqMlkemStrict *bool `json:"pq_mlkem_strict,omitempty"`
 
 	// RemoteJobsAllowed Indicates whether the peer has opted into management-requested remote jobs (e.g. debug bundles)

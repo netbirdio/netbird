@@ -712,7 +712,6 @@ func toSinglePeerResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dnsD
 		SystemHardwareUuid:          systemHardwareUUID(peer),
 		InactivityExpirationEnabled: peer.InactivityExpirationEnabled,
 		Ephemeral:                   peer.Ephemeral,
-		PqMlkemCapable:              peer.HasCapability(nbpeer.PeerCapabilityPQMLKEM),
 		LocalFlags: &api.PeerLocalFlags{
 			BlockInbound:          &peer.Meta.Flags.BlockInbound,
 			BlockLanAccess:        &peer.Meta.Flags.BlockLANAccess,
@@ -774,7 +773,6 @@ func toPeerListItemResponse(peer *nbpeer.Peer, groupsInfo []api.GroupMinimum, dn
 		SystemHardwareUuid:          systemHardwareUUID(peer),
 		InactivityExpirationEnabled: peer.InactivityExpirationEnabled,
 		Ephemeral:                   peer.Ephemeral,
-		PqMlkemCapable:              peer.HasCapability(nbpeer.PeerCapabilityPQMLKEM),
 		LocalFlags: &api.PeerLocalFlags{
 			BlockInbound:          &peer.Meta.Flags.BlockInbound,
 			BlockLanAccess:        &peer.Meta.Flags.BlockLANAccess,
