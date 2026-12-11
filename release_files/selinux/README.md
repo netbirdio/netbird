@@ -130,9 +130,10 @@ To make only the daemon permissive while collecting denials, run
   because its interface cannot sit inside a boolean.
 - Sessions of users mapped to a confined SELinux user get the context SELinux assigns
   them at login. While SELinux enforces, users mapped to an administrator SELinux user such
-  as `sysadm_u` are refused, as with sshd unless `ssh_sysadm_login` is on. Interactive
-  sessions go through `login`, which would reach that role from its own domain, so the
-  daemon asks for the contexts sshd could reach and refuses the session first.
+  as `sysadm_u` are refused for commands, because the `netbird_ssh_t` helper cannot enter
+  administrator domains, and for interactive sessions as with sshd unless `ssh_sysadm_login`
+  is on. Interactive sessions go through `login`, which would reach that role from its own
+  domain, so the daemon asks for the contexts sshd could reach and refuses the session first.
 - When SELinux is permissive, a session whose context cannot be resolved is started
   anyway and a warning is logged. When it is enforcing, the session is refused. Hosts
   that have the SELinux file system but no policy files, such as containers, are left

@@ -26,6 +26,10 @@ const (
 	selinuxFSRoot      = "/sys/fs/selinux"
 	selinuxRootDir     = "/etc/selinux"
 	selinuxExecAttr    = "/proc/thread-self/attr/exec"
+	selinuxCurrentAttr = "/proc/thread-self/attr/current"
+
+	// helperType is the domain of the helper that starts the session processes.
+	helperType = "netbird_ssh_t"
 
 	defaultSELinuxType = "targeted"
 	defaultSEUser      = "__default__"
@@ -48,6 +52,10 @@ type selinuxLookup struct {
 	// change to the candidate context. A candidate the policy does not accept as a valid
 	// context is not an error, it is a context the process cannot change to.
 	canTransition func(from, candidate string) (bool, error)
+	// applier is the context of the process that sets the session context, when it is the
+	// helper domain. A candidate has to be reachable from it as well as from sshd, or the
+	// helper would select a context it then cannot enter.
+	applier string
 }
 
 func newSELinuxLookup() *selinuxLookup {
@@ -86,8 +94,24 @@ func sessionExecContext(username string, gids []uint32) (string, error) {
 	if l == nil {
 		return "", nil
 	}
+	l.applier = helperDomain()
 	groups, groupsErr := groupNames(gids)
 	return l.resolveSessionContext(username, groups, groupsErr, selinuxEnforcing())
+}
+
+// helperDomain returns the context of the calling thread when it runs in the session helper
+// domain, and an empty string otherwise.
+func helperDomain() string {
+	data, err := os.ReadFile(selinuxCurrentAttr)
+	if err != nil {
+		return ""
+	}
+
+	current := strings.Trim(string(data), "\x00\n ")
+	if !strings.Contains(current, ":"+helperType+":") {
+		return ""
+	}
+	return current
 }
 
 // activeSELinuxLookup returns the lookup of the host, or nil when SELinux is disabled or the
@@ -310,9 +334,21 @@ func (l *selinuxLookup) defaultContext(username string, groups []string) (string
 		if err != nil {
 			return "", fmt.Errorf("check context %q: %w", candidate, err)
 		}
-		if ok {
-			return candidate, nil
+		if !ok {
+			continue
 		}
+
+		if l.applier != "" {
+			ok, err = l.canTransition(l.applier, candidate)
+			if err != nil {
+				return "", fmt.Errorf("check context %q for the helper: %w", candidate, err)
+			}
+			if !ok {
+				log.Debugf("SELinux context %s is valid for sshd but the session helper cannot enter it", candidate)
+				continue
+			}
+		}
+		return candidate, nil
 	}
 	return "", fmt.Errorf("no default context for SELinux user %q", seuser)
 }

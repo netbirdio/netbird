@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -125,6 +126,43 @@ __default__:unconfined_u:s0-s0:c0.c1023
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A context that sshd may enter but the helper may not must not be chosen, or the session
+// would fail when the helper starts the shell.
+func TestDefaultContext_HelperMustReachCandidate(t *testing.T) {
+	const (
+		sshd   = "system_u:system_r:sshd_t:s0"
+		helper = "system_u:system_r:netbird_ssh_t:s0"
+	)
+	seusers := "sysadm:sysadm_u:s0\nselu:user_u:s0\n"
+	contexts := `system_r:sshd_t:s0	sysadm_r:sysadm_t:s0 user_r:user_t:s0
+`
+
+	l := newTestLookup(t, seusers, contexts, nil, nil)
+	l.applier = helper
+	l.canTransition = func(from, candidate string) (bool, error) {
+		switch from {
+		case sshd:
+			// The kernel only accepts a role a SELinux user may hold.
+			return strings.HasPrefix(candidate, "sysadm_u:sysadm_r:") || strings.HasPrefix(candidate, "user_u:user_r:"), nil
+		case helper:
+			return strings.HasPrefix(candidate, "user_u:"), nil
+		}
+		return false, nil
+	}
+
+	got, err := l.defaultContext("selu", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "user_u:user_r:user_t:s0", got)
+
+	_, err = l.defaultContext("sysadm", nil)
+	assert.Error(t, err, "a context the helper cannot enter must refuse the session")
+
+	l.applier = ""
+	got, err = l.defaultContext("sysadm", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "sysadm_u:sysadm_r:sysadm_t:s0", got, "without a helper domain only the sshd check applies")
 }
 
 func TestDefaultContext_MissingSEUsers(t *testing.T) {
