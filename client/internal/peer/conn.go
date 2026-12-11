@@ -195,9 +195,6 @@ type Conn struct {
 	wgProxyICE     wgproxy.Proxy
 	wgProxyRelay   wgproxy.Proxy
 	relayedConnRef *relayClient.Conn
-	// relayEndpointSetAt is when the interface was last pointed at the relayed
-	// connection. Guarded by mu.
-	relayEndpointSetAt time.Time
 	// relayReregisteredEarly is the relayed connection whose remote registered on the
 	// relay again before the connection was set up. The restart is applied once the
 	// setup completes.
@@ -625,7 +622,6 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 		if err := conn.endpointUpdater.SwitchWGEndpoint(conn.wgProxyRelay.EndpointAddr(), presharedKey); err != nil {
 			conn.Log.Errorf("failed to switch to relay conn: %v", err)
 		} else {
-			conn.relayEndpointSetAt = time.Now()
 			conn.reapplyPQPSK(presharedKey)
 		}
 
@@ -728,7 +724,6 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 
 	conn.rosenpassRemoteKey = rci.rosenpassPubKey
 	conn.currentConnPriority = conntype.Relay
-	conn.relayEndpointSetAt = updateTime
 	conn.statusRelay.SetConnected()
 	conn.setRelayedProxy(wgProxy, rci.relayedConn)
 	conn.updateRelayStatus(rci.relayedConn.RemoteAddr().String(), rci.rosenpassPubKey, updateTime)
@@ -837,7 +832,6 @@ func (conn *Conn) restartRelayHandshakeLocked(notifiedAt time.Time, pqPSK *wgtyp
 		conn.Log.Errorf("failed to restore the relayed endpoint: %v", err)
 		return
 	}
-	conn.relayEndpointSetAt = time.Now()
 	conn.reapplyPQPSK(presharedKey)
 }
 

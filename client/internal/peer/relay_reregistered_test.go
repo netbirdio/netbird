@@ -98,7 +98,6 @@ func TestConn_onRelayPeerReregistered(t *testing.T) {
 			conn.relayedConnRef = relayedConn
 			conn.wgProxyRelay = &endpointOnlyProxy{addr: endpoint}
 			conn.currentConnPriority = conntype.Relay
-			conn.relayEndpointSetAt = setAt
 
 			reported := relayedConn
 			if tc.superseded {
@@ -109,9 +108,6 @@ func TestConn_onRelayPeerReregistered(t *testing.T) {
 			conn.onRelayPeerReregistered(reported)
 
 			assert.Equal(t, tc.want, wgIface.calls, "interface calls")
-			if tc.want != nil {
-				assert.True(t, conn.relayEndpointSetAt.After(setAt), "a restarted handshake should move the endpoint set time")
-			}
 			// A remote that keeps registering again without completing a handshake
 			// must still run into the handshake timeout.
 			assert.Empty(t, watcher.resetCh, "restarting the handshake must not restart the handshake timeout")
@@ -144,7 +140,6 @@ func TestConn_relayReregisteredDuringSetup(t *testing.T) {
 	conn.relayedConnRef = relayedConn
 	conn.wgProxyRelay = &endpointOnlyProxy{addr: endpoint}
 	conn.currentConnPriority = conntype.Relay
-	conn.relayEndpointSetAt = time.Now().Add(-time.Second)
 	if reregisteredEarly {
 		conn.restartRelayHandshakeLocked(reregisteredEarlyAt, nil)
 	}
