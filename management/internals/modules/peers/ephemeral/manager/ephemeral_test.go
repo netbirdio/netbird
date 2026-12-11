@@ -322,6 +322,56 @@ func TestCleanupOutlivesTrackingContext(t *testing.T) {
 	}
 }
 
+func TestCleanupKeepsItsContextAcrossRuns(t *testing.T) {
+	mockStore := &MockStore{}
+	account := newAccountWithId(context.Background(), "account", "", "", false)
+	mockStore.account = account
+
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	var mu sync.Mutex
+	var contexts []context.Context
+	runs := make(chan struct{}, 3)
+	peersManager.EXPECT().
+		DeletePeers(gomock.Any(), account.Id, gomock.Any(), gomock.Any(), true).
+		DoAndReturn(func(ctx context.Context, _ string, _ []string, _ string, _ bool) error {
+			mu.Lock()
+			contexts = append(contexts, ctx)
+			mu.Unlock()
+			runs <- struct{}{}
+			return nil
+		}).
+		AnyTimes()
+
+	mgr := NewEphemeralManager(mockStore, peersManager)
+	mgr.lifeTime = 100 * time.Millisecond
+	mgr.cleanupWindow = 10 * time.Millisecond
+	t.Cleanup(mgr.Stop)
+
+	// Peers that disconnect far enough apart are deleted by separate runs,
+	// each scheduled by the one before it.
+	for i := 0; i < 3; i++ {
+		p := &nbpeer.Peer{ID: fmt.Sprintf("peer-%d", i), AccountID: account.Id, Ephemeral: true}
+		mgr.OnPeerDisconnected(context.Background(), p)
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-runs:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the cleanup did not run twice")
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for i, ctx := range contexts[1:] {
+		assert.Equal(t, contexts[0], ctx, "run %d should use the first run's context, not wrap it again", i+2)
+	}
+}
+
 func seedPeers(store *MockStore, numberOfPeers int, numberOfEphemeralPeers int) {
 	store.account = newAccountWithId(context.Background(), "my account", "", "", false)
 
