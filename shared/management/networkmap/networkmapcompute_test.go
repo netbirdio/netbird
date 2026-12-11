@@ -1486,10 +1486,11 @@ func TestGetPeerNetworkMapComponents_MultiRulePolicies(t *testing.T) {
 	})
 }
 
-// Characterization of legacy parity: once one resource policy grants the peer
+// Verifies that the legacy behaviour is no longer present.
+// Legacy behaviour: once one resource policy grants the peer
 // access, the source peers of the resource's subsequent policies are collected
 // as if the peer were a router.
-func TestGetPeerNetworkMapComponents_NetworkResources_LaterPoliciesContributeSourcePeers(t *testing.T) {
+func TestGetPeerNetworkMapComponents_NetworkResources_LaterPoliciesDoNotContributeSourcePeers(t *testing.T) {
 	target := newPeer(targetID, 1)
 	otherSrc := newPeer("peer-other-src", 2)
 	router := newPeer("peer-router", 3)
@@ -1506,7 +1507,8 @@ func TestGetPeerNetworkMapComponents_NetworkResources_LaterPoliciesContributeSou
 
 	c := compute(nmd, targetID)
 
-	assert.Contains(t, c.Peers, otherSrc.ID)
+	assert.NotContains(t, c.Peers, otherSrc.ID)
+	assert.Contains(t, c.Peers, targetID)
 }
 
 func TestGetPeerNetworkMapComponents_StoreImmutableAndDeterministic(t *testing.T) {
