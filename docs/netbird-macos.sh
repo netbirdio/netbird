@@ -69,11 +69,14 @@ disableClientRoutes="$NULL"
 disableServerRoutes="$NULL"
 disableMetricsCollection="$NULL"
 disableUpdateSettings="$NULL"
+disableUpdateNotifications="$NULL"
 disableProfiles="$NULL"
 disableNetworks="$NULL"
 disableAdvancedView="$NULL"                # UI-only: hides the advanced section, rejects nothing
 rosenpassEnabled="$NULL"
 rosenpassPermissive="$NULL"
+mlkemEnabled="$NULL"                       # experimental ML-KEM post-quantum key exchange
+mlkemStrict="$NULL"                        # block traffic to a peer until its ML-KEM key exists
 wireguardPort="$NULL"
 lazyConnection="$NULL"                     # "true"/"false"; absent defers to the Management setting
 enableLocalMetrics="$NULL"                 # local Prometheus endpoint; unrelated to disableMetricsCollection
@@ -245,11 +248,14 @@ main() {
   is_set "$disableServerRoutes"       && emit_bool    disableServerRoutes       "$disableServerRoutes"
   is_set "$disableMetricsCollection"  && emit_bool    disableMetricsCollection  "$disableMetricsCollection"
   is_set "$disableUpdateSettings"     && emit_bool    disableUpdateSettings     "$disableUpdateSettings"
+  is_set "$disableUpdateNotifications" && emit_bool   disableUpdateNotifications "$disableUpdateNotifications"
   is_set "$disableProfiles"           && emit_bool    disableProfiles           "$disableProfiles"
   is_set "$disableNetworks"           && emit_bool    disableNetworks           "$disableNetworks"
   is_set "$disableAdvancedView"       && emit_bool    disableAdvancedView       "$disableAdvancedView"
   is_set "$rosenpassEnabled"          && emit_bool    rosenpassEnabled          "$rosenpassEnabled"
   is_set "$rosenpassPermissive"       && emit_bool    rosenpassPermissive       "$rosenpassPermissive"
+  is_set "$mlkemEnabled"              && emit_bool    mlkemEnabled              "$mlkemEnabled"
+  is_set "$mlkemStrict"               && emit_secure_bool mlkemStrict "$mlkemStrict" true
   is_set "$wireguardPort"             && emit_int     wireguardPort             "$wireguardPort"
   is_set "$lazyConnection"            && emit_bool    lazyConnection            "$lazyConnection"
   is_set "$enableLocalMetrics"        && emit_secure_bool enableLocalMetrics "$enableLocalMetrics" false

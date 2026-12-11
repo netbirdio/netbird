@@ -43,7 +43,9 @@
         ],
         "Flags": {
           "ServerSSHAllowed": true,
-          "DisableIPv6": false
+          "DisableIPv6": false,
+          "PQMLKEMEnabled": false,
+          "PQMLKEMStrict": false
         },
         "SyncMessageVersion": 1
       },
@@ -55,7 +57,8 @@
         "CountryCode": "DE",
         "CityName": "Berlin",
         "ConnectionIP": "46.201.148.187"
-      }
+      },
+      "PQMLKEMMode": 0
     },
     "peer-id-332": {
       "ID": "peer-id-332",
@@ -100,7 +103,9 @@
         ],
         "Flags": {
           "ServerSSHAllowed": true,
-          "DisableIPv6": false
+          "DisableIPv6": false,
+          "PQMLKEMEnabled": false,
+          "PQMLKEMStrict": false
         },
         "SyncMessageVersion": 0
       },
@@ -112,7 +117,8 @@
         "CountryCode": "DE",
         "CityName": "Berlin",
         "ConnectionIP": "46.201.149.187"
-      }
+      },
+      "PQMLKEMMode": 0
     },
     "peer-id-333": {
       "ID": "peer-id-333",
@@ -157,7 +163,9 @@
         ],
         "Flags": {
           "ServerSSHAllowed": true,
-          "DisableIPv6": false
+          "DisableIPv6": false,
+          "PQMLKEMEnabled": false,
+          "PQMLKEMStrict": false
         },
         "SyncMessageVersion": 1
       },
@@ -169,7 +177,8 @@
         "CountryCode": "DE",
         "CityName": "Berlin",
         "ConnectionIP": "46.201.150.187"
-      }
+      },
+      "PQMLKEMMode": 0
     }
   },
   "Groups": {
@@ -410,7 +419,8 @@
     "LazyConnectionEnabled": false,
     "AutoUpdateVersion": "disabled",
     "AutoUpdateAlways": false,
-    "MetricsPushEnabled": false
+    "MetricsPushEnabled": false,
+    "PQMLKEMMode": "off"
   },
   "PostureChecks": {
     "posturecheck-331": {

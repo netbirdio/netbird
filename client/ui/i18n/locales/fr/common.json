@@ -675,7 +675,7 @@
         "message": "Empêcher les pairs d’atteindre votre réseau local ou ses appareils lorsque cet appareil route leur trafic."
     },
     "settings.security.rosenpass.label": {
-        "message": "Activer la résistance quantique"
+        "message": "Activer Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "Ajouter un échange de clés post-quantique via Rosenpass au-dessus de WireGuard®."

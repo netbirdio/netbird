@@ -140,8 +140,7 @@ func (e *EphemeralManager) OnPeerDisconnected(ctx context.Context, peer *nbpeer.
 		e.metrics.IncPending()
 	}
 	e.addPeer(peer.AccountID, peer.ID, e.newDeadLine())
-	// the timer outlives the request that started it
-	e.startTimer(context.WithoutCancel(ctx))
+	e.startTimer(ctx)
 }
 
 func (e *EphemeralManager) startTimer(ctx context.Context) {
@@ -153,8 +152,18 @@ func (e *EphemeralManager) startTimer(ctx context.Context) {
 	if delay < 0 {
 		delay = 0
 	}
+	e.scheduleCleanup(ctx, delay)
+}
+
+// scheduleCleanup runs the cleanup after delay. The cleanup must not run on
+// the caller's context: that is often a request's, such as the login of the
+// peer that started tracking, and it is cancelled long before the delay is
+// over, which would make every deletion of the cleanup fail. Its values are
+// kept, for the logs.
+func (e *EphemeralManager) scheduleCleanup(ctx context.Context, delay time.Duration) {
+	cleanupCtx := context.WithoutCancel(ctx)
 	e.timer = time.AfterFunc(delay, func() {
-		e.cleanup(ctx)
+		e.cleanup(cleanupCtx)
 	})
 }
 

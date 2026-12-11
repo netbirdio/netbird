@@ -99,3 +99,13 @@ func TestBuildRestrictions_ForceRelay(t *testing.T) {
 	assert.True(t, BuildRestrictions(NewPolicy(map[string]any{KeyForceRelay: false})).MDM.ForceRelay, "managed whatever its value")
 	assert.False(t, BuildRestrictions(NewPolicy(map[string]any{KeyMTU: int64(1300)})).MDM.ForceRelay, "not managed when absent")
 }
+
+func TestBuildRestrictions_MLKEM(t *testing.T) {
+	r := BuildRestrictions(NewPolicy(map[string]any{KeyMLKEMEnabled: false}))
+	assert.True(t, r.MDM.MLKEMEnabled, "managed whatever its value")
+	assert.False(t, r.MDM.MLKEMStrict, "strict is not managed when only the enable key is set")
+
+	r = BuildRestrictions(NewPolicy(map[string]any{KeyMLKEMStrict: true}))
+	assert.True(t, r.MDM.MLKEMStrict, "managed whatever its value")
+	assert.False(t, r.MDM.MLKEMEnabled, "the enable key is not managed when only strict is set")
+}

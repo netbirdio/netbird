@@ -1072,7 +1072,7 @@ func getPeerIPDNSLabel(ip netip.Addr, peerHostName string) (string, error) {
 // SyncPeer checks whether peer is eligible for receiving NetworkMap (authenticated) and returns its NetworkMap if eligible
 func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSync, accountID string) (*nbpeer.Peer, *types.NetworkMap, []*nmdata.PostureChecks, int64, error) {
 	var peer *nbpeer.Peer
-	var ipv6CapabilityChanged bool
+	var capabilityChanged bool
 	var metaDiff nbpeer.MetaDiff
 	var err error
 
@@ -1081,14 +1081,14 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 		return nil, nil, nil, 0, err
 	}
 
-	peer, metaDiff, ipv6CapabilityChanged, err = am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
+	peer, metaDiff, capabilityChanged, err = am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
 	if err != nil {
 		return nil, nil, nil, 0, err
 	}
 
 	if metaDiff.Updated() {
 		err = am.Store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
-			peer, metaDiff, ipv6CapabilityChanged, err = am.prepareSyncPeer(ctx, transaction, store.LockingStrengthUpdate, sync, settings)
+			peer, metaDiff, capabilityChanged, err = am.prepareSyncPeer(ctx, transaction, store.LockingStrengthUpdate, sync, settings)
 			if err != nil || !metaDiff.Updated() {
 				return err
 			}
@@ -1123,7 +1123,7 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 	}
 
 	metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, resPostureChecks)
-	if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, ipv6CapabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
+	if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, capabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
 		changedPeerIDs := []string{peer.ID}
 		affectedPeerIDs := am.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmap, peerNotValid, metaDiffAffectsPosture)
 		if err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
@@ -1148,11 +1148,13 @@ func (am *DefaultAccountManager) prepareSyncPeer(ctx context.Context, st store.S
 	}
 
 	oldHasIPv6Cap := peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay)
+	oldPQMLKEM := peer.PQMLKEMSetting()
 	newLocation := am.resolvePeerLocation(ctx, peer, sync.RealIP)
 	metaDiff := peer.UpdateMetaIfNew(ctx, sync.Meta, newLocation)
-	ipv6CapabilityChanged := oldHasIPv6Cap != peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay)
+	capabilityChanged := oldHasIPv6Cap != peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay) ||
+		oldPQMLKEM != peer.PQMLKEMSetting()
 
-	return peer, metaDiff, ipv6CapabilityChanged, nil
+	return peer, metaDiff, capabilityChanged, nil
 }
 
 // CheckPeerMaySync reads the peer again and rejects it like SyncPeer does when its owner
@@ -1218,15 +1220,15 @@ func metaDiffAffectsPosture(diff *nbpeer.MetaDiff, checks []*nmdata.PostureCheck
 	return nmdata.PostureVerdictChanged(checks, oldPeer, newPeer)
 }
 
-func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, ipv6CapabilityChanged, metaDiffAffectsPosture, versionChanged, hostname bool) bool {
+func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, capabilityChanged, metaDiffAffectsPosture, versionChanged, hostname bool) bool {
 	var reason string
 	switch {
 	case isStatusChanged:
 		reason = "status changed"
 	case updateAccountPeers:
 		reason = "update account peers"
-	case ipv6CapabilityChanged:
-		reason = "ipv6 capability changed"
+	case capabilityChanged:
+		reason = "ipv6 or ML-KEM capability changed"
 	case metaDiffAffectsPosture:
 		reason = "meta diff affects posture"
 	case versionChanged:

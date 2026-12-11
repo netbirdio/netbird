@@ -384,6 +384,12 @@ components:
           description: When enabled, registering or renaming a peer to a hostname already used by another peer in the account fails instead of receiving an IP-based suffix. Applies to ephemeral peers as well.
           type: boolean
           example: false
+        pq_mlkem_mode:
+          x-experimental: true
+          description: Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
+          type: string
+          enum: ["off", "permissive", "strict"]
+          example: "permissive"
         agent_network_only:
           description: Limits the dashboard to the Agent Network surface for this account. Set for accounts created via netbird.ai signups and can be disabled later. Enabling this requires dashboard_features.agent_network to be true in the same request.
           type: boolean
@@ -1042,6 +1048,14 @@ components:
           example: false
         lazy_connection_enabled:
           description: Indicates whether lazy connection is enabled on this peer
+          type: boolean
+          example: false
+        pq_mlkem_enabled:
+          description: Indicates whether ML-KEM post-quantum key exchange is enabled in this peer's local settings, before the account's minimum mode is applied
+          type: boolean
+          example: false
+        pq_mlkem_strict:
+          description: Indicates whether ML-KEM post-quantum key exchange is in strict mode in this peer's local settings, before the account's minimum mode is applied
           type: boolean
           example: false
     PeerTemporaryAccessRequest:
