@@ -19,10 +19,10 @@ type authRequirements struct {
 // peer the resolver will not authorize under the rule, so the components do not
 // carry the account's user list to a peer that has no use for it.
 //
-// The sides mirror ApplyResolvedRuleToState: SSH authorization follows the
-// destination alone, while a bidirectional VNC rule also authorizes its source
-// side, because the Noise_IK handshake needs the session key on both ends. A
-// rule that is not an accept authorizes nobody on either side.
+// The sides mirror ApplyResolvedRuleToState, see types.RuleServesPeer: SSH and
+// VNC authorization follow the destination, and a bidirectional rule treats its
+// sources as destinations too. A rule that is not an accept authorizes nobody on
+// either side.
 //
 // Both marker protocols resolve users the same way, so a VNC rule needs exactly
 // what an SSH rule needs: the group-to-user mapping when the rule names groups,
@@ -33,17 +33,15 @@ func (a *authRequirements) collectFor(rule *nmdata.PolicyRule, peerSSHEnabled, p
 		return
 	}
 
+	receivingPeer := types.RuleServesPeer(rule, peerInSources, peerInDestinations)
+
 	switch rule.Protocol {
-	case string(types.PolicyRuleProtocolNetbirdVNC):
-		if !peerInDestinations && !(rule.Bidirectional && peerInSources) {
-			return
-		}
-	case string(types.PolicyRuleProtocolNetbirdSSH):
-		if !peerInDestinations {
+	case string(types.PolicyRuleProtocolNetbirdVNC), string(types.PolicyRuleProtocolNetbirdSSH):
+		if !receivingPeer {
 			return
 		}
 	default:
-		if peerInDestinations && nmdata.PolicyRuleImpliesLegacySSH(rule) && peerSSHEnabled {
+		if receivingPeer && nmdata.PolicyRuleImpliesLegacySSH(rule) && peerSSHEnabled {
 			a.needAllowedUserIDs = true
 		}
 		return

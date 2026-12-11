@@ -937,9 +937,29 @@ func PeerSSHEnabledFromPolicies(policies []*Policy, peerID string, peerGroupIDs 
 			if ruleHasDestination(rule, peerID, peerGroupIDs) {
 				return true
 			}
+
+			// A bidirectional rule treats its sources as destinations. Source posture checks
+			// cannot be evaluated without the peer's metadata, so a policy that has them
+			// does not enable SSH here: the answer errs on the closed side.
+			if rule.Bidirectional && len(policy.SourcePostureChecks) == 0 && ruleHasSource(rule, peerID, peerGroupIDs) {
+				return true
+			}
 		}
 	}
 
+	return false
+}
+
+func ruleHasSource(rule *PolicyRule, peerID string, peerGroupIDs map[string]struct{}) bool {
+	if rule.SourceResource.Type == ResourceTypePeer && rule.SourceResource.ID != "" {
+		return rule.SourceResource.ID == peerID
+	}
+
+	for _, groupID := range rule.Sources {
+		if _, ok := peerGroupIDs[groupID]; ok {
+			return true
+		}
+	}
 	return false
 }
 

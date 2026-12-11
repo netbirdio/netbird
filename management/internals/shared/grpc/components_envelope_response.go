@@ -95,7 +95,7 @@ func ToComponentSyncResponse(
 //
 // Mirrors the two activation paths Calculate() uses:
 //  1. Explicit: rule.Protocol == NetbirdSSH and peer is in the rule's
-//     destinations.
+//     destinations, or in its sources when the rule is bidirectional.
 //  2. Legacy implicit: rule covers TCP/22 or TCP/22022 (or ALL), peer is in
 //     destinations, AND the peer has SSHEnabled set locally — this is the
 //     "allow-all/TCP-22 implies SSH activation for SSH-capable peers" path.
@@ -116,7 +116,7 @@ func computeSSHEnabledForPeer(c *types.NetworkMapComponents, peer *nmdata.Peer) 
 			continue
 		}
 		for _, rule := range policy.Rules {
-			if ruleEnablesSSHForPeer(c, rule, peer) {
+			if ruleEnablesSSHForPeer(c, rule, policy.SourcePostureChecks, peer) {
 				return true
 			}
 		}
@@ -127,11 +127,12 @@ func computeSSHEnabledForPeer(c *types.NetworkMapComponents, peer *nmdata.Peer) 
 // ruleEnablesSSHForPeer returns true when rule is active, targets peer, and
 // either explicitly authorises SSH or covers the legacy TCP/22 path while the
 // peer itself has SSH enabled locally.
-func ruleEnablesSSHForPeer(c *types.NetworkMapComponents, rule *nmdata.PolicyRule, peer *nmdata.Peer) bool {
+func ruleEnablesSSHForPeer(c *types.NetworkMapComponents, rule *nmdata.PolicyRule, sourcePostureChecks []string, peer *nmdata.Peer) bool {
 	if rule == nil || !rule.Enabled || !rule.IsAccept() {
 		return false
 	}
-	if !peerInDestinations(c, rule, peer.ID) {
+	// A bidirectional rule treats its sources as destinations, see types.RuleServesPeer.
+	if !peerInDestinations(c, rule, peer.ID) && !(rule.Bidirectional && c.SourceAdmitsPeer(rule, sourcePostureChecks, peer.ID)) {
 		return false
 	}
 	if rule.Protocol == string(types.PolicyRuleProtocolNetbirdSSH) {

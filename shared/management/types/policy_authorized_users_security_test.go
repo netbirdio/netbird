@@ -85,12 +85,12 @@ func TestHandleVNCRule_DestinationAlwaysGetsPubkey(t *testing.T) {
 	}
 }
 
-// TestApplyResolvedRule_SSHSkipsSourcePeer locks SSH authorization to the
-// destination side. Unlike VNC, whose Noise_IK handshake needs the session
-// pubkey on both ends of a bidirectional rule, SSH authorization follows the
-// destination alone: a peer that appears only in a rule's sources must not get
-// SSH enabled or authorized users collected, bidirectional or not.
-func TestApplyResolvedRule_SSHSkipsSourcePeer(t *testing.T) {
+// TestApplyResolvedRule_SSHFollowsDestination locks SSH authorization to the
+// destination side. A peer that appears only in the sources of a one-way rule
+// must not get SSH enabled or authorized users collected. A bidirectional rule
+// allows connections in both directions, so its sources are destinations too and
+// the same peer is authorized.
+func TestApplyResolvedRule_SSHFollowsDestination(t *testing.T) {
 	for _, bidirectional := range []bool{true, false} {
 		t.Run(fmt.Sprintf("bidirectional=%t", bidirectional), func(t *testing.T) {
 			collected := false
@@ -108,11 +108,11 @@ func TestApplyResolvedRule_SSHSkipsSourcePeer(t *testing.T) {
 
 			ApplyResolvedRuleToState(rule, nil, nil, true /*peerInSources*/, false /*peerInDestinations*/, false, func(*nmdata.PolicyRule, []*nmdata.Peer, int) {}, cb, state)
 
-			if state.SSHEnabled {
-				t.Fatal("expected SSH NOT enabled on source-only peer of SSH rule")
+			if state.SSHEnabled != bidirectional {
+				t.Fatalf("SSH enabled on source-only peer = %t, want %t", state.SSHEnabled, bidirectional)
 			}
-			if collected {
-				t.Fatal("expected NO authorized users collected on source-only peer of SSH rule")
+			if collected != bidirectional {
+				t.Fatalf("authorized users collected on source-only peer = %t, want %t", collected, bidirectional)
 			}
 		})
 	}
@@ -149,29 +149,33 @@ func TestApplyResolvedRule_SSHEnablesDestinationPeer(t *testing.T) {
 	}
 }
 
-// TestApplyResolvedRule_LegacySSHSkipsSourcePeer covers the same boundary for
+// TestApplyResolvedRule_LegacySSHFollowsDestination covers the same boundary for
 // the legacy TCP/22 path, which enables SSH off the peer's own flag.
-func TestApplyResolvedRule_LegacySSHSkipsSourcePeer(t *testing.T) {
-	rule := &nmdata.PolicyRule{
-		Protocol:      string(PolicyRuleProtocolTCP),
-		Action:        string(PolicyTrafficActionAccept),
-		Ports:         []string{"22"},
-		Bidirectional: true,
-	}
-	cb := RuleAuthCallbacks{
-		GetAllowedUserIDs: func() map[string]struct{} {
-			return map[string]struct{}{"user1": {}}
-		},
-	}
-	state := NewPeerConnResolveState()
+func TestApplyResolvedRule_LegacySSHFollowsDestination(t *testing.T) {
+	for _, bidirectional := range []bool{true, false} {
+		t.Run(fmt.Sprintf("bidirectional=%t", bidirectional), func(t *testing.T) {
+			rule := &nmdata.PolicyRule{
+				Protocol:      string(PolicyRuleProtocolTCP),
+				Action:        string(PolicyTrafficActionAccept),
+				Ports:         []string{"22"},
+				Bidirectional: bidirectional,
+			}
+			cb := RuleAuthCallbacks{
+				GetAllowedUserIDs: func() map[string]struct{} {
+					return map[string]struct{}{"user1": {}}
+				},
+			}
+			state := NewPeerConnResolveState()
 
-	ApplyResolvedRuleToState(rule, nil, nil, true /*peerInSources*/, false /*peerInDestinations*/, true /*targetPeerSSHEnabled*/, func(*nmdata.PolicyRule, []*nmdata.Peer, int) {}, cb, state)
+			ApplyResolvedRuleToState(rule, nil, nil, true /*peerInSources*/, false /*peerInDestinations*/, true /*targetPeerSSHEnabled*/, func(*nmdata.PolicyRule, []*nmdata.Peer, int) {}, cb, state)
 
-	if state.SSHEnabled {
-		t.Fatal("expected SSH NOT enabled on source-only peer of legacy SSH rule")
-	}
-	if len(state.AuthorizedUsers) != 0 {
-		t.Fatalf("expected no authorized users for source-only peer, got %v", state.AuthorizedUsers)
+			if state.SSHEnabled != bidirectional {
+				t.Fatalf("SSH enabled on source-only peer = %t, want %t", state.SSHEnabled, bidirectional)
+			}
+			if got := len(state.AuthorizedUsers) != 0; got != bidirectional {
+				t.Fatalf("authorized users on source-only peer = %v, want present=%t", state.AuthorizedUsers, bidirectional)
+			}
+		})
 	}
 }
 
