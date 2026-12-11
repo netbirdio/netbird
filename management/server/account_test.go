@@ -5636,3 +5636,38 @@ func TestDefaultAccountManager_SyncUserJWTGroups_BumpsNetworkSerialWithoutPropag
 	require.NoError(t, err)
 	assert.Greater(t, networkSerial(t, manager, accountID), before)
 }
+
+func TestGetJWTGroupsChanges_PreCreatedGroups(t *testing.T) {
+	am := &DefaultAccountManager{}
+	groups := []*types.Group{
+		{ID: "pre-jwt", AccountID: "accountID", Name: "/PG", Issued: types.GroupIssuedJWT},
+		{ID: "pre-api", AccountID: "accountID", Name: "admins", Issued: types.GroupIssuedAPI},
+	}
+
+	t.Run("pre-created jwt group is reused and gets the user", func(t *testing.T) {
+		user := &types.User{Id: "user1", AccountID: "accountID"}
+		modified, autoGroups, toCreate, err := am.getJWTGroupsChanges(user, groups, []string{"/PG"})
+		require.NoError(t, err)
+		assert.True(t, modified)
+		assert.Equal(t, []string{"pre-jwt"}, autoGroups)
+		assert.Empty(t, toCreate, "no duplicate group should be created")
+	})
+
+	t.Run("api group with a matching name is left alone", func(t *testing.T) {
+		user := &types.User{Id: "user1", AccountID: "accountID"}
+		modified, autoGroups, toCreate, err := am.getJWTGroupsChanges(user, groups, []string{"admins"})
+		require.NoError(t, err)
+		assert.False(t, modified)
+		assert.Empty(t, autoGroups)
+		assert.Empty(t, toCreate)
+	})
+
+	t.Run("user leaves a pre-created jwt group when the claim goes", func(t *testing.T) {
+		user := &types.User{Id: "user1", AccountID: "accountID", AutoGroups: []string{"pre-jwt"}}
+		modified, autoGroups, toCreate, err := am.getJWTGroupsChanges(user, groups, []string{})
+		require.NoError(t, err)
+		assert.True(t, modified)
+		assert.Empty(t, autoGroups)
+		assert.Empty(t, toCreate)
+	})
+}
