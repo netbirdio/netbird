@@ -2,7 +2,6 @@ package grpc
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
@@ -63,6 +62,11 @@ type PeerAuthKeys struct {
 	AuthPubKey string
 }
 
+// hasAuthKey reports whether the stored auth key has the size of a key a token can be bound to.
+func (k PeerAuthKeys) hasAuthKey() bool {
+	return len(k.AuthPubKey) == base64.StdEncoding.EncodedLen(peerauth.PublicKeySize)
+}
+
 // SecretsManagerOption configures optional TimeBasedAuthSecretsManager behavior.
 type SecretsManagerOption func(*TimeBasedAuthSecretsManager)
 
@@ -71,9 +75,9 @@ func WithPeerAuth(cfg nbconfig.PeerAuth) SecretsManagerOption {
 	return func(m *TimeBasedAuthSecretsManager) { m.peerAuthCfg = cfg }
 }
 
-// peerAuthIssuer signs the tokens bound to the peer keys with Management's Ed25519 key.
+// peerAuthIssuer signs the tokens bound to the peer keys with Management's key.
 type peerAuthIssuer struct {
-	signingKey ed25519.PrivateKey
+	signingKey *peerauth.PrivateKey
 	ttl        time.Duration
 }
 
@@ -161,9 +165,10 @@ func (m *TimeBasedAuthSecretsManager) GenerateRelayToken() (*Token, error) {
 }
 
 // GenerateAuthToken returns the token bound to the peer keys, or nil when the bound token is
-// disabled or the peer sent no auth key: such a peer keeps the legacy relay token.
+// disabled or the peer has no auth key of the current size: such a peer keeps the legacy relay
+// token.
 func (m *TimeBasedAuthSecretsManager) GenerateAuthToken(keys PeerAuthKeys) ([]byte, error) {
-	if m.peerAuth == nil || keys.AuthPubKey == "" {
+	if m.peerAuth == nil || !keys.hasAuthKey() {
 		return nil, nil
 	}
 	return m.peerAuth.issue(keys)
@@ -214,7 +219,7 @@ func (m *TimeBasedAuthSecretsManager) SetupRefresh(ctx context.Context, accountI
 		m.relayCancelMap[peerID] = relayCancel
 		go m.refreshRelayTokens(ctx, accountID, peerID, keys, relayCancel)
 		log.WithContext(ctx).Tracef("starting relay refresh for %s", peerID)
-	case m.peerAuth != nil && keys.AuthPubKey != "":
+	case m.peerAuth != nil && keys.hasAuthKey():
 		authCancel := make(chan struct{}, 1)
 		m.relayCancelMap[peerID] = authCancel
 		go m.refreshAuthTokens(ctx, accountID, peerID, keys, authCancel)
@@ -400,8 +405,8 @@ func newPeerAuthIssuer(cfg nbconfig.PeerAuth, relayCfg *nbconfig.Relay) (*peerAu
 	if err != nil {
 		return nil, err
 	}
-	pub := signingKey.Public().(ed25519.PublicKey)
-	log.Infof("peer auth signing key id %d, public key %s", peerauth.Ed25519KeyID(pub), base64.StdEncoding.EncodeToString(pub))
+	pub := signingKey.Public()
+	log.Infof("peer auth signing key id %d, public key %s", pub.ID(), base64.StdEncoding.EncodeToString(pub.Bytes()))
 
 	ttl := defaultDuration
 	if relayCfg != nil && relayCfg.CredentialsTTL.Duration > 0 {
@@ -415,14 +420,15 @@ func (i *peerAuthIssuer) issue(keys PeerAuthKeys) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse WireGuard key: %w", err)
 	}
-	authPub, err := base64.StdEncoding.DecodeString(keys.AuthPubKey)
+	raw, err := base64.StdEncoding.DecodeString(keys.AuthPubKey)
 	if err != nil {
 		return nil, fmt.Errorf("decode auth key: %w", err)
 	}
-	if len(authPub) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("auth key size %d", len(authPub))
+	authPub, err := peerauth.NewPublicKey(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse auth key: %w", err)
 	}
-	return peerauth.IssueEd25519Token(i.signingKey, peerauth.Token{
+	return peerauth.IssueToken(i.signingKey, peerauth.Token{
 		Expiry:  time.Now().Add(i.ttl),
 		WGPub:   wgPub,
 		AuthPub: authPub,

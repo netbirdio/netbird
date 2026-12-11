@@ -54,7 +54,7 @@ type Config struct {
 	EnableSTUN   bool
 	STUNPorts    []int
 	STUNLogLevel string
-	// Peer auth: tokens bound to the peer keys, signed by Management with its Ed25519 key
+	// Peer auth: tokens bound to the peer keys, signed by Management with its ML-DSA-44 + Ed25519 key
 	PeerAuthPublicKeys []string
 	PeerAuthHostnames  []string
 	PeerAuthRequired   bool
@@ -134,7 +134,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&cobraConfig.EnableSTUN, "enable-stun", false, "enable embedded STUN server")
 	rootCmd.PersistentFlags().IntSliceVar(&cobraConfig.STUNPorts, "stun-ports", []int{3478}, "ports for the embedded STUN server (can be specified multiple times or comma-separated)")
 	rootCmd.PersistentFlags().StringVar(&cobraConfig.STUNLogLevel, "stun-log-level", "info", "log level for STUN server (panic, fatal, error, warn, info, debug, trace)")
-	rootCmd.PersistentFlags().StringSliceVar(&cobraConfig.PeerAuthPublicKeys, "peer-auth-public-keys", nil, "base64 Ed25519 public keys of Management, as it logs them, that peer auth tokens are verified with; unset, peers presenting one are refused. List two keys during a rotation")
+	rootCmd.PersistentFlags().StringSliceVar(&cobraConfig.PeerAuthPublicKeys, "peer-auth-public-keys", nil, "base64 ML-DSA-44 + Ed25519 public keys of Management, as it logs them, that peer auth tokens are verified with; unset, peers presenting one are refused. List two keys during a rotation")
 	rootCmd.PersistentFlags().StringSliceVar(&cobraConfig.PeerAuthHostnames, "peer-auth-hostnames", nil, "if set, the only hostnames accepted in peer auth proofs: list the exposed address hostname and any global name behind a load balancer")
 	rootCmd.PersistentFlags().BoolVar(&cobraConfig.PeerAuthRequired, "peer-auth-required", false, "refuse peers that present no token bound to their keys; replaces --auth-secret on the flag day")
 	rootCmd.PersistentFlags().BoolVar(&cobraConfig.PeerAuthCheckTime, "peer-auth-check-time", false, "refuse peer auth proofs signed more than 10 minutes away from this Relay's clock; enable only when every peer clock is in sync. Off, a proof is valid as long as its token")
@@ -357,7 +357,7 @@ func peerAuthTokenKeys(cfg *Config) (peerauth.TokenKeys, error) {
 	if err != nil {
 		return peerauth.TokenKeys{}, fmt.Errorf("--peer-auth-public-keys: %w", err)
 	}
-	log.Infof("peer auth tokens verified with Management Ed25519 key ids %v", keys.KeyIDs())
+	log.Infof("peer auth tokens verified with Management ML-DSA-44 + Ed25519 key ids %v", keys.KeyIDs())
 	return keys, nil
 }
 

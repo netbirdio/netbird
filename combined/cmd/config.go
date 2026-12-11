@@ -2,9 +2,9 @@ package cmd
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -94,7 +94,7 @@ type ServerConfig struct {
 
 // PeerAuthConfig controls the Signal and Relay tokens bound to the peer keys.
 type PeerAuthConfig struct {
-	// SigningKeyFile is Management's PEM PKCS#8 Ed25519 signing key. Set, peers that send an auth
+	// SigningKeyFile is Management's PEM PKCS#8 ML-DSA-44 + Ed25519 signing key. Set, peers that send an auth
 	// key get the bound token, and the local Relay and Signal verify it with the derived public key.
 	SigningKeyFile string `yaml:"signingKeyFile"`
 	// Hostnames, if set, are the only hostnames the local Relay and Signal accept in proofs. They
@@ -850,22 +850,14 @@ func EnsurePeerAuthSigningKey(ctx context.Context, cfg *CombinedConfig) error {
 	if path == "" {
 		return nil
 	}
-	if _, err := os.Stat(path); err == nil || !os.IsNotExist(err) {
-		return err
+	_, err := peerauth.CreateSigningKeyFile(path)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
 	}
-
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return fmt.Errorf("generate peer auth signing key: %w", err)
-	}
-	data, err := peerauth.MarshalSigningKeyPEM(key)
 	if err != nil {
 		return err
 	}
-	if err := util.WriteBytesWithRestrictedPermission(ctx, path, data); err != nil {
-		return fmt.Errorf("write peer auth signing key: %w", err)
-	}
-	log.Infof("generated peer auth signing key %s", path)
+	log.WithContext(ctx).Infof("generated peer auth signing key %s", path)
 	return nil
 }
 

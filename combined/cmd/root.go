@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
@@ -26,6 +25,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/netbirdio/netbird/encryption"
+	peerauthcmd "github.com/netbirdio/netbird/management/cmd/peerauth"
 	agentnetworkpricing "github.com/netbirdio/netbird/management/internals/modules/agentnetwork/pricing"
 	accesslogsmanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/accesslogs/manager"
 	mgmtServer "github.com/netbirdio/netbird/management/internals/server"
@@ -73,6 +73,7 @@ func init() {
 
 	rootCmd.AddCommand(newAdminCommands())
 	rootCmd.AddCommand(newLegacyTokenCommand())
+	rootCmd.AddCommand(peerauthcmd.NewKeygenCommand())
 }
 
 func RootCmd() *cobra.Command {
@@ -388,7 +389,7 @@ func localPeerAuthKeys(cfg *CombinedConfig) (peerauth.TokenKeys, error) {
 	if err != nil {
 		return peerauth.TokenKeys{}, err
 	}
-	return peerauth.NewEd25519Keys([]ed25519.PublicKey{key.Public().(ed25519.PublicKey)})
+	return peerauth.NewTokenKeys([]*peerauth.PublicKey{key.Public()})
 }
 
 func (s *serverInstances) createHealthcheckServer(cfg *CombinedConfig) error {
