@@ -116,7 +116,7 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 		RootCAs:    certPool,
 		ServerName: serverName,
 	}
-	relaytls.ApplyMinVersion(tlsClientConfig)
+	relaytls.ApplyPolicy(tlsClientConfig)
 
 	customTransport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

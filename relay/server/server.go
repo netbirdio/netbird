@@ -136,7 +136,7 @@ func (r *Server) RelayAccept() func(conn listener.Conn) {
 }
 
 func newListeners(cfg ListenerConfig) []Listener {
-	logTLS13Enforcement(cfg.TLSConfig != nil)
+	logTLSPolicy(cfg.TLSConfig != nil)
 
 	listeners := []Listener{
 		&ws.Listener{
@@ -158,25 +158,30 @@ func newListeners(cfg ListenerConfig) []Listener {
 	})
 }
 
-func logTLS13Enforcement(tlsEnabled bool) {
-	if !quictls.TLS13Enforced() {
+func logTLSPolicy(tlsEnabled bool) {
+	pq, tls13 := quictls.PQEnforced(), quictls.TLS13Enforced()
+	if !pq && !tls13 {
 		return
 	}
 	if !tlsEnabled {
-		log.Warnf("%s is set but the WS listener serves plain HTTP; enforce TLS 1.3 where TLS is terminated", quictls.EnvForceTLS13)
+		log.Warnf("relay TLS policy is set but the WS listener serves plain HTTP; enforce it where TLS is terminated")
+		return
+	}
+	if pq {
+		log.Infof("%s is set, relay listeners require TLS 1.3 with post-quantum key exchange", quictls.EnvForcePQ)
 		return
 	}
 	log.Infof("%s is set, relay listeners require TLS 1.3", quictls.EnvForceTLS13)
 }
 
-// wsTLSConfig returns a copy of origin with the relay minimum TLS version applied,
+// wsTLSConfig returns a copy of origin with the relay TLS policy applied,
 // so the caller's config is never mutated. A nil origin keeps WS in plain HTTP.
 func wsTLSConfig(origin *tls.Config) *tls.Config {
 	if origin == nil {
 		return nil
 	}
 	cfg := origin.Clone()
-	quictls.ApplyMinVersion(cfg)
+	quictls.ApplyPolicy(cfg)
 	return cfg
 }
 

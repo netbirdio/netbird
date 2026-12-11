@@ -34,24 +34,24 @@ func TestTLS13Enforced(t *testing.T) {
 	}
 }
 
-func TestApplyMinVersion(t *testing.T) {
+func TestApplyPolicy(t *testing.T) {
 	t.Run("enforced raises the minimum to TLS 1.3", func(t *testing.T) {
 		t.Setenv(EnvForceTLS13, "true")
 		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-		ApplyMinVersion(cfg)
+		ApplyPolicy(cfg)
 		assert.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion, "MinVersion should be TLS 1.3")
 	})
 
 	t.Run("not enforced leaves the config untouched", func(t *testing.T) {
 		t.Setenv(EnvForceTLS13, "false")
 		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-		ApplyMinVersion(cfg)
+		ApplyPolicy(cfg)
 		assert.Equal(t, uint16(tls.VersionTLS12), cfg.MinVersion, "MinVersion should be unchanged")
 	})
 
 	t.Run("nil config is ignored", func(t *testing.T) {
 		t.Setenv(EnvForceTLS13, "true")
-		assert.NotPanics(t, func() { ApplyMinVersion(nil) })
+		assert.NotPanics(t, func() { ApplyPolicy(nil) })
 	})
 
 	t.Run("client and server QUIC configs pick it up", func(t *testing.T) {

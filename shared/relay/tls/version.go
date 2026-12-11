@@ -3,6 +3,7 @@ package tls
 import (
 	"crypto/tls"
 	"os"
+	"slices"
 	"strconv"
 
 	log "github.com/sirupsen/logrus"
@@ -27,11 +28,19 @@ func TLS13Enforced() bool {
 	return enforced
 }
 
-// ApplyMinVersion raises cfg.MinVersion to TLS 1.3 when EnvForceTLS13 is enabled
-// and leaves cfg untouched otherwise. cfg must not be shared with other users.
-func ApplyMinVersion(cfg *tls.Config) {
-	if cfg == nil || !TLS13Enforced() {
+// ApplyPolicy applies the relay TLS policy from the environment to cfg: TLS 1.3 as
+// the minimum when EnvForceTLS13 or EnvForcePQ is enabled, and post-quantum key
+// exchange only when EnvForcePQ is. With neither set, cfg is left untouched. cfg
+// must not be shared with other users.
+func ApplyPolicy(cfg *tls.Config) {
+	if cfg == nil {
 		return
 	}
-	cfg.MinVersion = tls.VersionTLS13
+	pq := PQEnforced()
+	if pq || TLS13Enforced() {
+		cfg.MinVersion = tls.VersionTLS13
+	}
+	if pq {
+		cfg.CurvePreferences = slices.Clone(pqCurves)
+	}
 }

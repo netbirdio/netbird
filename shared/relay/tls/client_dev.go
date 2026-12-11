@@ -23,6 +23,6 @@ func ClientQUICTLSConfig() *tls.Config {
 		NextProtos:         []string{NBalpn}, // Ensure this matches the server's ALPN
 		RootCAs:            certPool,
 	}
-	ApplyMinVersion(cfg)
+	ApplyPolicy(cfg)
 	return cfg
 }
