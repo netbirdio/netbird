@@ -499,6 +499,9 @@ func buildAppliedZoneCandidates(accountZones []*zones.Zone) []networkmap.Applied
 			case records.RecordTypeCNAME:
 				recordType = int(dns.TypeCNAME)
 				rData = dns.Fqdn(record.Content)
+			case records.RecordTypeTXT:
+				recordType = int(dns.TypeTXT)
+				rData = nbdns.QuoteTXT(record.Content)
 			default:
 				continue
 			}

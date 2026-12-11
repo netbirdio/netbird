@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/server/integrations/integrated_validator"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/settings"
@@ -345,6 +346,8 @@ func RecordTypeAndRdata(t, rdata string) (int, string, error) {
 		return int(dns.TypeAAAA), rdata, nil
 	case "CNAME":
 		return int(dns.TypeCNAME), dns.Fqdn(rdata), nil
+	case "TXT":
+		return int(dns.TypeTXT), nbdns.QuoteTXT(rdata), nil
 	default:
 		return 0, "", fmt.Errorf("record type: %s %w", t, ErrDnsUnsupportedRecordType)
 	}
