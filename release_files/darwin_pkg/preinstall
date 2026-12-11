@@ -2,11 +2,18 @@
 
 set -x
 
-LOG_FILE=/var/log/netbird/client_pre_install.log
-NETBIRD_BIN=/usr/local/bin/netbird
+# NETBIRD_ROOT prefixes the paths the script reads and removes, for tests. It
+# does not isolate the service calls. The installer never sets it.
+ROOT=${NETBIRD_ROOT:-}
+LOG_DIR=$ROOT/var/log/netbird
+LOG_FILE=$LOG_DIR/client_pre_install.log
+NETBIRD_BIN=$ROOT/usr/local/bin/netbird
 UI_PROCESS=netbird-ui
+BREW_UI_APP="$ROOT/Applications/Netbird UI.app"
+BREW_PREFIXES="/opt/homebrew /usr/local"
+LAUNCHD_PLIST=$ROOT/Library/LaunchDaemons/netbird.plist
 
-mkdir -p /var/log/netbird/
+mkdir -p "$LOG_DIR"
 
 # wait_for_ui_exit polls for up to $1 seconds, returning 0 as soon as no UI
 # process is left and 1 if one is still running when the time is up.
@@ -65,17 +72,75 @@ quit_ui() {
     pkill -KILL -x "$UI_PROCESS" || true
 }
 
+# wait_for_service_unload polls for up to $1 seconds until launchd no longer has
+# the netbird service. bootout returns before the label is gone, and starting the
+# packaged service while it is still loaded fails.
+wait_for_service_unload() {
+    waited=0
+    while [ "$waited" -lt "$1" ]; do
+        launchctl print system/netbird > /dev/null 2>&1 || return 0
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 1
+}
+
+# installed_with_brew looks for the Homebrew formula, cask and app on disk.
+# Running brew is not an option: the installer runs this script as root with a
+# system PATH, and Homebrew refuses to run as root.
+installed_with_brew() {
+    for prefix in $BREW_PREFIXES; do
+        [ -d "$ROOT$prefix/Cellar/netbird" ] && return 0
+        [ -d "$ROOT$prefix/Caskroom/netbird-ui" ] && return 0
+    done
+    [ -d "$BREW_UI_APP" ]
+}
+
+# remove_brew_install stops the Homebrew daemon and removes the Homebrew UI app
+# and the formula's links, so Homebrew's daemon and app do not run alongside or
+# shadow the packaged ones. Installer may still have chosen the Homebrew app's
+# path for the payload; postinstall moves it into place.
+#
+# The cask's Caskroom record goes too: the cask's uninstall hook deletes
+# /Library/LaunchDaemons/netbird.plist, which by then belongs to the packaged
+# daemon, so brew must not consider the cask installed any more. The formula
+# has no such hook and stays in the Cellar.
+remove_brew_install() {
+    # The Homebrew binary is writable by the Homebrew user, so it is never run
+    # here as root: the service goes through launchctl, as the cask's own
+    # uninstall does. postinstall installs the packaged service afterwards.
+    launchctl bootout system/netbird || true
+    rm -f "$LAUNCHD_PLIST"
+    wait_for_service_unload 10 || echo "system/netbird still loaded; postinstall may fail to start the service."
+
+    for prefix in $BREW_PREFIXES; do
+        link=$ROOT$prefix/bin/netbird
+        case "$(readlink "$link" 2>/dev/null)" in
+            */Cellar/netbird/*) rm -f "$link" ;;
+        esac
+
+        rm -rf "$ROOT$prefix/Caskroom/netbird-ui"
+    done
+
+    rm -rf "$BREW_UI_APP"
+    echo "Removed the Homebrew install."
+    for prefix in $BREW_PREFIXES; do
+        if [ -d "$ROOT$prefix/Cellar/netbird" ]; then
+            echo "The netbird formula is still installed; remove it with: brew uninstall netbird"
+            break
+        fi
+    done
+}
+
 {
-    # check if it was installed with brew
-    brew list --formula | grep netbird
-    if [ $? -eq 0 ]
-    then
-        echo "NetBird has been installed with Brew. Please use Brew to update the package."
-        exit 1
-    fi
     quit_ui
-    $NETBIRD_BIN service stop || true
+    if installed_with_brew
+    then
+        echo "NetBird has been installed with Brew. Replacing it with the package."
+        remove_brew_install
+    fi
+    "$NETBIRD_BIN" service stop || true
 
     echo "Preinstall complete"
     exit 0 # all good
-} &> $LOG_FILE
+} &> "$LOG_FILE"
