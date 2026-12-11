@@ -17,6 +17,7 @@ import (
 	"github.com/netbirdio/netbird/client/system"
 	"github.com/netbirdio/netbird/shared/management/certposture"
 	mgmtProto "github.com/netbirdio/netbird/shared/management/proto"
+	sProto "github.com/netbirdio/netbird/shared/signal/proto"
 )
 
 func TestMaxRecvMsgSize(t *testing.T) {
@@ -157,4 +158,13 @@ func TestSetPQMLKEM_StrictOnlyWithEnabled(t *testing.T) {
 	info.SetPQMLKEM(false, true)
 
 	assert.False(t, infoToMetaData(info).GetFlags().GetPqMlkemStrict(), "strict must not be reported without enabled")
+}
+
+// Peers enforce senderKey and (boot, seq) on this client's Signal bodies once it reports
+// version 1, so the meta must carry it on every Login and Sync.
+func TestInfoToMetaData_AdvertisesSignalMessageVersion1(t *testing.T) {
+	meta := infoToMetaData(&system.Info{})
+
+	assert.Equal(t, int32(sProto.MessageVersion1), meta.GetSignalMessageVersion(),
+		"the client stamps senderKey, boot and seq, so it must report version 1")
 }

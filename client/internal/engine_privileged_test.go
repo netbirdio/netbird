@@ -405,7 +405,7 @@ func createEngine(ctx context.Context, cancel context.CancelFunc, setupKey strin
 	if err != nil {
 		return nil, err
 	}
-	signalClient, err := signal.NewClient(ctx, signalAddr, key, false)
+	signalClient, err := signal.NewClient(ctx, signalAddr, key, false, signal.WithBoot(uint64(time.Now().UnixNano())))
 	if err != nil {
 		return nil, err
 	}

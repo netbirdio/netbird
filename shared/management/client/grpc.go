@@ -28,6 +28,7 @@ import (
 	"github.com/netbirdio/netbird/shared/management/domain"
 	nbmgmtgrpc "github.com/netbirdio/netbird/shared/management/grpc"
 	"github.com/netbirdio/netbird/shared/management/proto"
+	sProto "github.com/netbirdio/netbird/shared/signal/proto"
 	"github.com/netbirdio/netbird/util/wsproxy"
 )
 
@@ -1093,7 +1094,8 @@ func infoToMetaData(info *system.Info) *proto.PeerSystemMeta {
 
 		Capabilities: peerCapabilities(*info),
 
-		SyncMessageVersion: syncMessageVersion(*info),
+		SyncMessageVersion:   syncMessageVersion(*info),
+		SignalMessageVersion: int32(sProto.MessageVersion1),
 	}
 }
 
