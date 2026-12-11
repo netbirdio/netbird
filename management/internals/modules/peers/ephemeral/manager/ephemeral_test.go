@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -327,48 +328,59 @@ func TestCleanupKeepsItsContextAcrossRuns(t *testing.T) {
 	account := newAccountWithId(context.Background(), "account", "", "", false)
 	mockStore.account = account
 
+	// Which peers a run deletes is decided by this clock, which the test
+	// moves, not by when the timers fire: each run deletes exactly one peer
+	// and schedules the next, however late it is.
+	var clock atomic.Int64
+	start := time.Now()
+	setClock := func(d time.Duration) { clock.Store(start.Add(d).UnixNano()) }
+	setClock(0)
+	t.Cleanup(func() { timeNow = time.Now })
+	timeNow = func() time.Time { return time.Unix(0, clock.Load()) }
+
+	const lifeTime = 100 * time.Millisecond
+
 	ctrl := gomock.NewController(t)
 	peersManager := peers.NewMockManager(ctrl)
 
-	var mu sync.Mutex
-	var contexts []context.Context
-	runs := make(chan struct{}, 3)
-	peersManager.EXPECT().
-		DeletePeers(gomock.Any(), account.Id, gomock.Any(), gomock.Any(), true).
-		DoAndReturn(func(ctx context.Context, _ string, _ []string, _ string, _ bool) error {
-			mu.Lock()
-			contexts = append(contexts, ctx)
-			mu.Unlock()
-			runs <- struct{}{}
-			return nil
-		}).
-		AnyTimes()
+	contexts := make(chan context.Context, 3)
+	for i := 0; i < 3; i++ {
+		peersManager.EXPECT().
+			DeletePeers(gomock.Any(), account.Id, []string{fmt.Sprintf("peer-%d", i)}, gomock.Any(), true).
+			DoAndReturn(func(ctx context.Context, _ string, _ []string, _ string, _ bool) error {
+				// Let the next peer expire before the run this one scheduled.
+				setClock(lifeTime + time.Duration(i+1)*50*time.Millisecond)
+				contexts <- ctx
+				return nil
+			})
+	}
 
 	mgr := NewEphemeralManager(mockStore, peersManager)
-	mgr.lifeTime = 100 * time.Millisecond
+	mgr.lifeTime = lifeTime
 	mgr.cleanupWindow = 10 * time.Millisecond
 	t.Cleanup(mgr.Stop)
 
-	// Peers that disconnect far enough apart are deleted by separate runs,
-	// each scheduled by the one before it.
+	// Queue all three peers 50ms apart before any run, then let only the
+	// first expire: every later run is scheduled by the one before it.
 	for i := 0; i < 3; i++ {
+		setClock(time.Duration(i) * 50 * time.Millisecond)
 		p := &nbpeer.Peer{ID: fmt.Sprintf("peer-%d", i), AccountID: account.Id, Ephemeral: true}
 		mgr.OnPeerDisconnected(context.Background(), p)
-		time.Sleep(50 * time.Millisecond)
 	}
+	setClock(lifeTime)
 
-	for i := 0; i < 2; i++ {
+	var first context.Context
+	for i := 0; i < 3; i++ {
 		select {
-		case <-runs:
+		case ctx := <-contexts:
+			if first == nil {
+				first = ctx
+				continue
+			}
+			assert.Equal(t, first, ctx, "run %d should use the first run's context, not wrap it again", i+1)
 		case <-time.After(5 * time.Second):
-			t.Fatal("the cleanup did not run twice")
+			t.Fatalf("cleanup run %d did not happen", i+1)
 		}
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	for i, ctx := range contexts[1:] {
-		assert.Equal(t, contexts[0], ctx, "run %d should use the first run's context, not wrap it again", i+2)
 	}
 }
 
