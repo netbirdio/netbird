@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -42,6 +43,10 @@ func init() {
 	sshExecCmd.Flags().BoolVar(&sshExecNoLogin, "no-login-shell", false, "Start the shell without login shell semantics")
 	sshExecCmd.Flags().StringVar(&sshExecCommand, "cmd", "", "Command to execute")
 
+	if err := sshExecCmd.MarkFlagRequired("user"); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "failed to mark user flag as required: %v\n", err)
+		os.Exit(1)
+	}
 	if err := sshExecCmd.MarkFlagRequired("uid"); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "failed to mark uid flag as required: %v\n", err)
 		os.Exit(1)
@@ -56,6 +61,11 @@ func init() {
 
 // runSSHExec handles the SSH exec subcommand execution.
 func runSSHExec(cmd *cobra.Command, _ []string) error {
+	// The user name selects the SELinux session context, so an empty one must not reach it.
+	if sshExecUser == "" {
+		return errors.New("--user must not be empty")
+	}
+
 	privilegeDropper := sshserver.NewPrivilegeDropper()
 
 	var groups []uint32

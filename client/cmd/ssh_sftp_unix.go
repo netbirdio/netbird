@@ -57,7 +57,9 @@ func sftpMain(cmd *cobra.Command, _ []string) error {
 		Command:    "",
 	}
 
-	if !sftpContextSet {
+	// A helper that does not run as root was started by the executor, which has already
+	// dropped privileges and applied the session context. It cannot transition again.
+	if !sftpContextSet && os.Geteuid() == 0 {
 		// Serving as the user needs the user's SELinux context, which only an exec can set.
 		argv := append([]string{os.Args[0]}, os.Args[1:]...)
 		argv = append(argv, "--context-set")
