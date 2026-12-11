@@ -63,6 +63,7 @@ func TestUser_CreatePAT_ForSameUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = s.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -113,6 +114,7 @@ func TestUser_CreatePAT_ForDifferentUser(t *testing.T) {
 		Id:            mockTargetUserId,
 		IsServiceUser: false,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -141,6 +143,7 @@ func TestUser_CreatePAT_ForServiceUser(t *testing.T) {
 		Id:            mockTargetUserId,
 		IsServiceUser: true,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -170,6 +173,7 @@ func TestUser_CreatePAT_WithWrongExpiration(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -195,6 +199,7 @@ func TestUser_CreatePAT_WithEmptyName(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -229,6 +234,7 @@ func TestUser_DeletePAT(t *testing.T) {
 		},
 		Role: types.UserRoleAdmin,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -273,6 +279,7 @@ func TestUser_GetPAT(t *testing.T) {
 		},
 		Role: types.UserRoleAdmin,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -317,6 +324,7 @@ func TestUser_GetAllPATs(t *testing.T) {
 		},
 		Role: types.UserRoleAdmin,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -356,6 +364,7 @@ func TestUser_PAT_CrossAccountProtection(t *testing.T) {
 		require.NoError(t, err, "creating store")
 
 		accountA := newAccountWithId(context.Background(), accountAID, userAID, "", "", "", false)
+		//nolint:staticcheck
 		require.NoError(t, s.SaveAccount(context.Background(), accountA))
 
 		accountB := newAccountWithId(context.Background(), accountBID, adminBID, "", "", "", false)
@@ -377,6 +386,7 @@ func TestUser_PAT_CrossAccountProtection(t *testing.T) {
 			AccountID: accountBID,
 			Role:      types.UserRoleUser,
 		}
+		//nolint:staticcheck
 		require.NoError(t, s.SaveAccount(context.Background(), accountB))
 
 		pm := permissions.NewManager(s)
@@ -513,6 +523,7 @@ func TestUser_CreateServiceUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -560,6 +571,7 @@ func TestUser_CreateUser_ServiceUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -608,6 +620,7 @@ func TestUser_CreateUser_RegularUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -639,6 +652,7 @@ func TestUser_InviteNewUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -732,6 +746,7 @@ func TestUser_InviteNewUser_ServiceUserAfterCreatorRemoved(t *testing.T) {
 		IsServiceUser:   true,
 		ServiceUserName: mockServiceUserName,
 	}
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account))
 
 	am := DefaultAccountManager{
@@ -810,6 +825,7 @@ func TestUser_DeleteUser_ServiceUser(t *testing.T) {
 			account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 			account.Users[mockServiceUserID] = tt.serviceUser
 
+			//nolint:staticcheck
 			err = store.SaveAccount(context.Background(), account)
 			if err != nil {
 				t.Fatalf("Error when saving account: %s", err)
@@ -848,6 +864,7 @@ func TestUser_DeleteUser_SelfDelete(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -874,6 +891,7 @@ func TestUser_DeleteUser_OtherAccount(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
+	//nolint:staticcheck
 	if err = testStore.SaveAccount(context.Background(), account); err != nil {
 		t.Fatalf("Error when saving account: %s", err)
 	}
@@ -891,6 +909,7 @@ func TestUser_DeleteUser_OtherAccount(t *testing.T) {
 		IsServiceUser:   true,
 		ServiceUserName: "otherServiceUser",
 	}
+	//nolint:staticcheck
 	if err = testStore.SaveAccount(context.Background(), otherAccount); err != nil {
 		t.Fatalf("Error when saving other account: %s", err)
 	}
@@ -948,6 +967,7 @@ func TestUser_DeleteUser_regularUser(t *testing.T) {
 		Role:          types.UserRoleOwner,
 	}
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1017,6 +1037,7 @@ func TestUser_deleteRegularUser_RejectsOwner(t *testing.T) {
 		Issued: types.UserIssuedAPI,
 		Role:   types.UserRoleOwner,
 	}
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account))
 
 	am := DefaultAccountManager{Store: s}
@@ -1031,6 +1052,7 @@ func TestUser_deleteRegularUser_InitiatorOwnerDeletesThemself(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account))
 
 	networkMapControllerMock := network_map.NewMockController(gomock.NewController(t))
@@ -1107,6 +1129,7 @@ func TestUser_DeleteUser_RegularUsers(t *testing.T) {
 		Role:          types.UserRoleAdmin,
 	}
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1226,6 +1249,7 @@ func TestDefaultAccountManager_GetUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1264,6 +1288,7 @@ func TestDefaultAccountManager_ListUsers(t *testing.T) {
 	account.Users["normal_user1"] = types.NewRegularUser("normal_user1", "", "")
 	account.Users["normal_user2"] = types.NewRegularUser("normal_user2", "", "")
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1314,6 +1339,7 @@ func TestDefaultAccountManager_ExternalCache(t *testing.T) {
 	}
 	account.Users[externalUser.Id] = externalUser
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1381,6 +1407,7 @@ func TestUser_GetUsersFromAccount_ForAdmin(t *testing.T) {
 		IsServiceUser: true,
 	}
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1415,6 +1442,7 @@ func TestUser_GetUsersFromAccount_ForUser(t *testing.T) {
 		IsServiceUser: true,
 	}
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1437,11 +1465,7 @@ func TestUser_GetUsersFromAccount_ForUser(t *testing.T) {
 }
 
 func TestDefaultAccountManager_SaveUser(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	regularUserID := "regularUser"
 	serviceUserID := "serviceUser"
@@ -1690,11 +1714,11 @@ func TestUserAccountPeersUpdate(t *testing.T) {
 		// drain any buffered updates from previous subtests
 		drainPeerUpdates(updMsg)
 
-		// deleting user with no linked peers should not update account peers and not send peer update
+		// deleting a user with no linked peers changes the allowed-user set and sends peer update
 		step(t, "deleting user with no linked peers", func(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
-				peerShouldNotReceiveUpdate(t, updMsg)
+				peerShouldReceiveUpdate(t, updMsg)
 				close(done)
 			}()
 
@@ -1703,8 +1727,8 @@ func TestUserAccountPeersUpdate(t *testing.T) {
 
 			select {
 			case <-done:
-			case <-time.After(time.Second):
-				t.Error("timeout waiting for peerShouldNotReceiveUpdate")
+			case <-time.After(peerUpdateTimeout):
+				t.Error("timeout waiting for peerShouldReceiveUpdate")
 			}
 		})
 
@@ -1775,6 +1799,102 @@ func TestUserAccountPeersUpdate(t *testing.T) {
 	})
 }
 
+// sshUserAuthorizations are the ways an SSH rule authorizes a single user: through
+// a group mapping the user, or by naming the user ID directly.
+var sshUserAuthorizations = map[string]func(rule *types.PolicyRule, sshUserID string){
+	"authorized group": func(rule *types.PolicyRule, _ string) {
+		rule.AuthorizedGroups = map[string][]string{"sshUsers": {"root"}}
+	},
+	"authorized user": func(rule *types.PolicyRule, sshUserID string) {
+		rule.AuthorizedUser = sshUserID
+	},
+}
+
+func setupSSHAuthorizedUserTest(t *testing.T, sshUser *types.User, authorize func(rule *types.PolicyRule, sshUserID string)) (*DefaultAccountManager, *types.Account, <-chan *network_map.UpdateMessage) {
+	t.Helper()
+	ctx := context.Background()
+
+	manager, updateManager, account, _, peer2, peer3 := setupNetworkMapTest(t)
+
+	policies, err := manager.Store.GetAccountPolicies(ctx, store.LockingStrengthNone, account.Id)
+	require.NoError(t, err)
+	for _, p := range policies {
+		require.NoError(t, manager.Store.DeletePolicy(ctx, account.Id, p.ID))
+	}
+
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshSources", Name: "sshSources", Peers: []string{peer3.ID}}))
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshDestinations", Name: "sshDestinations", Peers: []string{peer2.ID}}))
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshUsers", Name: "sshUsers"}))
+
+	rule := &types.PolicyRule{
+		Enabled:      true,
+		Sources:      []string{"sshSources"},
+		Destinations: []string{"sshDestinations"},
+		Protocol:     types.PolicyRuleProtocolNetbirdSSH,
+		Action:       types.PolicyTrafficActionAccept,
+	}
+	authorize(rule, sshUser.Id)
+	_, err = manager.SavePolicy(ctx, account.Id, userID, &types.Policy{Enabled: true, Rules: []*types.PolicyRule{rule}}, true)
+	require.NoError(t, err)
+
+	sshUser.AccountID = account.Id
+	sshUser.Role = types.UserRoleUser
+	sshUser.Issued = types.UserIssuedAPI
+	sshUser.AutoGroups = []string{"sshUsers"}
+	_, err = manager.SaveOrAddUser(ctx, account.Id, userID, sshUser, true)
+	require.NoError(t, err)
+
+	updMsg := updateManager.CreateChannel(ctx, peer2.ID)
+	t.Cleanup(func() {
+		updateManager.CloseChannel(ctx, peer2.ID)
+	})
+	settleAffectedUpdates(updMsg)
+
+	return manager, account, updMsg
+}
+
+func TestUser_Block_RefreshesSSHDestinationsAuthorizingUser(t *testing.T) {
+	for name, authorize := range sshUserAuthorizations {
+		t.Run(name, func(t *testing.T) {
+			runPeerUpdateTest(t, func(t *testing.T) {
+				sshUser := &types.User{Id: "sshUser"}
+				manager, account, destUpdates := setupSSHAuthorizedUserTest(t, sshUser, authorize)
+				ctx := context.Background()
+
+				key, err := wgtypes.GeneratePrivateKey()
+				require.NoError(t, err)
+				_, _, _, _, err = manager.AddPeer(ctx, "", "", sshUser.Id, &nbpeer.Peer{
+					Key:  key.PublicKey().String(),
+					Meta: nbpeer.PeerSystemMeta{Hostname: "ssh-user-peer"},
+				}, false)
+				require.NoError(t, err)
+				settleAffectedUpdates(destUpdates)
+
+				blocked := sshUser.Copy()
+				blocked.Blocked = true
+				_, err = manager.SaveOrAddUser(ctx, account.Id, userID, blocked, false)
+				require.NoError(t, err)
+
+				peerShouldReceiveUpdate(t, destUpdates)
+			})
+		})
+	}
+}
+
+func TestUser_Delete_WithoutPeers_RefreshesSSHDestinationsAuthorizingUser(t *testing.T) {
+	for name, authorize := range sshUserAuthorizations {
+		t.Run(name, func(t *testing.T) {
+			runPeerUpdateTest(t, func(t *testing.T) {
+				manager, account, destUpdates := setupSSHAuthorizedUserTest(t, &types.User{Id: "sshUser"}, authorize)
+
+				require.NoError(t, manager.DeleteUser(context.Background(), account.Id, userID, "sshUser"))
+
+				peerShouldReceiveUpdate(t, destUpdates)
+			})
+		})
+	}
+}
+
 func TestSaveOrAddUser_PreventAccountSwitch(t *testing.T) {
 	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
 	if err != nil {
@@ -1789,9 +1909,11 @@ func TestSaveOrAddUser_PreventAccountSwitch(t *testing.T) {
 		AccountID:       account1.Id,
 		ServiceUserName: "user2username",
 	}
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account1))
 
 	account2 := newAccountWithId(context.Background(), "account2", "ownerAccount2", "", "", "", false)
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account2))
 
 	permissionsManager := permissions.NewManager(s)
@@ -1838,6 +1960,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 		Id:   "admin-user",
 		Role: types.UserRoleAdmin,
 	}
+	//nolint:staticcheck
 	require.NoError(t, store.SaveAccount(context.Background(), account1))
 
 	account2 := newAccountWithId(context.Background(), "account2", "account2Owner", "", "", "", false)
@@ -1845,6 +1968,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 		Id:   "settings-blocked-user",
 		Role: types.UserRoleUser,
 	}
+	//nolint:staticcheck
 	require.NoError(t, store.SaveAccount(context.Background(), account2))
 
 	account3 := newAccountWithId(context.Background(), "account3", "account3Owner", "", "owner@example.com", "", false)
@@ -1855,6 +1979,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 		Blocked:         true,
 		PendingApproval: true,
 	}
+	//nolint:staticcheck
 	require.NoError(t, store.SaveAccount(context.Background(), account3))
 
 	// The owner has no address to name, so the refusal falls back to the generic one.
@@ -1866,6 +1991,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 		Blocked:         true,
 		PendingApproval: true,
 	}
+	//nolint:staticcheck
 	require.NoError(t, store.SaveAccount(context.Background(), account4))
 
 	// No user holds the owner role, so the owner lookup itself fails.
@@ -1878,9 +2004,11 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 		Blocked:         true,
 		PendingApproval: true,
 	}
+	//nolint:staticcheck
 	require.NoError(t, store.SaveAccount(context.Background(), account5))
 
 	account6 := newAccountWithId(context.Background(), "account6", "account6Owner", "", "stranger@example.com", "", false)
+	//nolint:staticcheck
 	require.NoError(t, store.SaveAccount(context.Background(), account6))
 
 	permissionsManager := permissions.NewManager(store)
@@ -2095,14 +2223,11 @@ func mergeRolePermissions(role roles.RolePermissions) roles.Permissions {
 }
 
 func TestApproveUser(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account with admin and pending approval user
 	account := newAccountWithId(context.Background(), "account-1", "admin-user", "example.com", "", "", false)
-	err = manager.Store.SaveAccount(context.Background(), account)
+	err := manager.Store.SaveAccount(context.Background(), account)
 	require.NoError(t, err)
 
 	// Create admin user
@@ -2154,14 +2279,11 @@ func TestApproveUser(t *testing.T) {
 }
 
 func TestRejectUser(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account with admin and pending approval user
 	account := newAccountWithId(context.Background(), "account-1", "admin-user", "example.com", "", "", false)
-	err = manager.Store.SaveAccount(context.Background(), account)
+	err := manager.Store.SaveAccount(context.Background(), account)
 	require.NoError(t, err)
 
 	// Create admin user
@@ -2240,6 +2362,7 @@ func TestUser_Operations_WithEmbeddedIDP(t *testing.T) {
 
 	// Create account with owner user
 	account := newAccountWithId(ctx, mockAccountID, mockUserID, "", "owner@test.com", "Owner User", false)
+	//nolint:staticcheck
 	require.NoError(t, testStore.SaveAccount(ctx, account))
 
 	// Create mock network map controller

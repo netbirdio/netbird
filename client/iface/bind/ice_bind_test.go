@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -170,6 +171,14 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 
 	const packetsPerFamily = 500
 
+	// Each sender may run at most inFlight datagrams ahead of its reader. Unpaced, the
+	// burst overflows the peer's socket buffer on slow runners (FreeBSD under QEMU) and
+	// the loss trips the delivery threshold below.
+	const inFlight = 16
+	ipv4Window := newSendWindow()
+	ipv6Window := newSendWindow()
+	readersDone := make(chan struct{})
+
 	ipv4Received := make(chan string, packetsPerFamily)
 	ipv6Received := make(chan string, packetsPerFamily)
 
@@ -185,6 +194,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 			if err != nil {
 				return
 			}
+			ipv4Window.received(buf[:n])
 			ipv4Received <- string(buf[:n])
 		}
 	}()
@@ -198,6 +208,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 			if err != nil {
 				return
 			}
+			ipv6Window.received(buf[:n])
 			ipv6Received <- string(buf[:n])
 		}
 	}()
@@ -207,6 +218,9 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 		defer wg.Done()
 		<-startGate
 		for i := 0; i < packetsPerFamily; i++ {
+			if !ipv4Window.waitFor(i, inFlight, readersDone) {
+				return
+			}
 			_, _ = dualStack.WriteTo([]byte(fmt.Sprintf("v4-%04d", i)), ipv4Peer.LocalAddr())
 		}
 	}()
@@ -216,6 +230,9 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 		defer wg.Done()
 		<-startGate
 		for i := 0; i < packetsPerFamily; i++ {
+			if !ipv6Window.waitFor(i, inFlight, readersDone) {
+				return
+			}
 			_, _ = dualStack.WriteTo([]byte(fmt.Sprintf("v6-%04d", i)), ipv6Peer.LocalAddr())
 		}
 	}()
@@ -223,6 +240,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 	close(startGate)
 
 	time.AfterFunc(5*time.Second, func() {
+		close(readersDone)
 		_ = ipv4Peer.SetReadDeadline(time.Now())
 		_ = ipv6Peer.SetReadDeadline(time.Now())
 	})
@@ -249,6 +267,50 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 	minDelivered := packetsPerFamily * 80 / 100
 	assert.GreaterOrEqual(t, ipv4Count, minDelivered, "IPv4 delivery below threshold")
 	assert.GreaterOrEqual(t, ipv6Count, minDelivered, "IPv6 delivery below threshold")
+}
+
+// sendWindow paces a sender against the highest sequence number its reader has seen,
+// so a lost datagram does not hold the sender back once later ones arrive.
+type sendWindow struct {
+	highest atomic.Int64
+	notify  chan struct{}
+}
+
+func newSendWindow() *sendWindow {
+	w := &sendWindow{notify: make(chan struct{}, 1)}
+	w.highest.Store(-1)
+	return w
+}
+
+// received records the sequence number of a "xx-NNNN" payload and wakes the sender.
+func (w *sendWindow) received(payload []byte) {
+	if len(payload) < 4 {
+		return
+	}
+	seq, err := strconv.Atoi(string(payload[3:]))
+	if err != nil {
+		return
+	}
+	if int64(seq) > w.highest.Load() {
+		w.highest.Store(int64(seq))
+	}
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+}
+
+// waitFor blocks until seq is at most ahead datagrams past the highest one received.
+// It returns false when done closes first.
+func (w *sendWindow) waitFor(seq, ahead int, done <-chan struct{}) bool {
+	for int64(seq)-w.highest.Load() > int64(ahead) {
+		select {
+		case <-w.notify:
+		case <-done:
+			return false
+		}
+	}
+	return true
 }
 
 func TestICEBind_DetectsAddressFamilyFromConnection(t *testing.T) {

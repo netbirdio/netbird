@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/hashicorp/go-multierror"
@@ -50,6 +51,9 @@ const (
 
 	// rtTablesPath is the path to the file containing the routing table names.
 	rtTablesPath = "/etc/iproute2/rt_tables"
+	// rtTablesDropInPath is the drop-in file iproute2 reads next to rtTablesPath. It is owned by
+	// NetBird and holds only its own table name.
+	rtTablesDropInPath = "/etc/iproute2/rt_tables.d/netbird.conf"
 
 	// ipv4ForwardingPath is the path to the file containing the IP forwarding setting.
 	ipv4ForwardingPath = "net.ipv4.ip_forward"
@@ -796,43 +800,83 @@ func entryExists(file *os.File, id int) (bool, error) {
 	return false, nil
 }
 
-// addRoutingTableName adds human-readable names for custom routing tables.
+// addRoutingTableName registers the human-readable name of the custom routing table.
 func addRoutingTableName() error {
-	file, err := os.Open(rtTablesPath)
+	return registerRoutingTableName(rtTablesPath, rtTablesDropInPath)
+}
+
+// registerRoutingTableName writes the table name into the drop-in file unless an entry for the
+// table ID is already present in the legacy rt_tables file or in any *.conf file of the drop-in
+// directory. iproute2 reads every such file and, unlike rt_tables, the directory exists on
+// distributions that keep the stock table list under /usr/share/iproute2.
+func registerRoutingTableName(legacyPath, dropInPath string) error {
+	dropIns, err := listDropIns(filepath.Dir(dropInPath))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	for _, path := range append([]string{legacyPath}, dropIns...) {
+		exists, err := tableEntryExists(path, NetbirdVPNTableID)
+		if err != nil {
+			return fmt.Errorf("verify entry %d, %s in %s: %w", NetbirdVPNTableID, NetbirdVPNTableName, path, err)
+		}
+		if exists {
 			return nil
 		}
-		return fmt.Errorf("open rt_tables: %w", err)
-	}
-	defer func() {
-		if err := file.Close(); err != nil {
-			log.Errorf("Error closing rt_tables: %v", err)
-		}
-	}()
-
-	exists, err := entryExists(file, NetbirdVPNTableID)
-	if err != nil {
-		return fmt.Errorf("verify entry %d, %s: %w", NetbirdVPNTableID, NetbirdVPNTableName, err)
-	}
-	if exists {
-		return nil
 	}
 
-	// Reopen the file in append mode to add new entries
-	if err := file.Close(); err != nil {
-		log.Errorf("Error closing rt_tables before appending: %v", err)
-	}
-	file, err = os.OpenFile(rtTablesPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0644)
-	if err != nil {
-		return fmt.Errorf("open rt_tables for appending: %w", err)
+	if err := os.MkdirAll(filepath.Dir(dropInPath), 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", filepath.Dir(dropInPath), err)
 	}
 
-	if _, err := file.WriteString(fmt.Sprintf("\n%d\t%s\n", NetbirdVPNTableID, NetbirdVPNTableName)); err != nil {
-		return fmt.Errorf("append entry to rt_tables: %w", err)
+	entry := fmt.Sprintf("%d\t%s\n", NetbirdVPNTableID, NetbirdVPNTableName)
+	// nolint:gosec // iproute2 reads the drop-in as any user
+	if err := os.WriteFile(dropInPath, []byte(entry), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", dropInPath, err)
 	}
 
 	return nil
+}
+
+// listDropIns returns the *.conf files of the drop-in directory. A missing directory holds
+// none, any other read error is returned so an unreadable directory is not mistaken for an
+// empty one.
+func listDropIns(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list %s: %w", dir, err)
+	}
+
+	var paths []string
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".conf" {
+			continue
+		}
+		paths = append(paths, filepath.Join(dir, entry.Name()))
+	}
+	return paths, nil
+}
+
+// tableEntryExists reports whether the file at path holds an entry for the table ID. A missing
+// file holds no entry.
+func tableEntryExists(path string, id int) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer func() {
+		if err := file.Close(); err != nil {
+			log.Debugf("close %s: %v", path, err)
+		}
+	}()
+
+	return entryExists(file, id)
 }
 
 // addRule adds a routing rule to a specific routing table identified by tableID.

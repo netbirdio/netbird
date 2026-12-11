@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/netbirdio/netbird/management/server/integrations/integrated_validator"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/settings"
+	"github.com/netbirdio/netbird/management/server/store"
+	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
@@ -20,6 +23,7 @@ import (
 var ErrDnsUnsupportedRecordType = errors.New("unsupported record type")
 
 const replicaPollInterval = 10 * time.Millisecond
+const storeSqliteFileName = "store.db"
 
 var (
 	errReplicaLagging    = errors.New("replica lagging")
@@ -29,6 +33,7 @@ var (
 type NetworkMapDBStore interface { //nolint:revive // established name across the codebase
 	BeginTx(ctx context.Context) (NetworkMapDBStoreConn, error)
 	Exec(ctx context.Context, query string, args ...any) error
+	Close() error
 }
 
 type NetworkMapDBStoreConn interface { //nolint:revive // established name across the codebase
@@ -52,6 +57,101 @@ type NetworkMapDBStoreConn interface { //nolint:revive // established name acros
 
 	CommitTx(ctx context.Context) error
 	RollbackTx(ctx context.Context) error
+}
+
+var ErrNetworkMapDBStoreConfig = errors.New("NetworkMapDBConfig error")
+
+type NetworkMapDBStoreConfig struct { //nolint:revive
+	Kind             types.Engine
+	SqliteDBFileName string
+	SqliteDataDir    string
+	PostgresDSN      string
+}
+
+type networkMapDBStoreConfigGeneratorState struct {
+	NetworkMapDBStoreConfig
+	err error
+}
+
+func NewNetworkMapDBStoreConfig() *networkMapDBStoreConfigGeneratorState {
+	return &networkMapDBStoreConfigGeneratorState{}
+}
+
+func (nmc *networkMapDBStoreConfigGeneratorState) WithKind(kind types.Engine) *networkMapDBStoreConfigGeneratorState {
+	switch kind {
+	case types.PostgresStoreEngine:
+		nmc.Kind = types.PostgresStoreEngine
+	case "", types.SqliteStoreEngine:
+		nmc.Kind = types.SqliteStoreEngine
+		nmc.SqliteDBFileName = storeSqliteFileName
+	default:
+		nmc.err = fmt.Errorf("invalid kind when configuring postgres networkmap store: %s, %w", kind, ErrNetworkMapDBStoreConfig)
+	}
+	return nmc
+}
+
+func (nmc *networkMapDBStoreConfigGeneratorState) WithSqliteDBFileName(file string) *networkMapDBStoreConfigGeneratorState {
+	if file != "" {
+		nmc.SqliteDBFileName = file
+	}
+	return nmc
+}
+
+func (nmc *networkMapDBStoreConfigGeneratorState) WithSqliteDBFileNameFromEnv() *networkMapDBStoreConfigGeneratorState {
+	if envFile, ok := os.LookupEnv("NB_STORE_ENGINE_SQLITE_FILE"); ok && envFile != "" {
+		nmc.SqliteDBFileName = envFile
+	}
+	return nmc
+}
+
+func (nmc *networkMapDBStoreConfigGeneratorState) WithSqliteDataDir(dir string) *networkMapDBStoreConfigGeneratorState {
+	if dir != "" {
+		nmc.SqliteDataDir = dir
+	}
+	return nmc
+}
+
+func (nmc *networkMapDBStoreConfigGeneratorState) WithPostgresDSN(dsn string) *networkMapDBStoreConfigGeneratorState {
+	if dsn != "" {
+		nmc.PostgresDSN = dsn
+	}
+	return nmc
+}
+
+func (nmc *networkMapDBStoreConfigGeneratorState) WithPostgresDSNFromSQLStore(store *store.SqlStore) *networkMapDBStoreConfigGeneratorState {
+	pool := store.Conn().Pool(nil)
+	if pool == nil {
+		return nmc
+	}
+
+	nmc.PostgresDSN = pool.Config().ConnString()
+	return nmc
+}
+
+func (nmc *networkMapDBStoreConfigGeneratorState) WithPostgresDSNFromEnv() *networkMapDBStoreConfigGeneratorState {
+	if v, ok := os.LookupEnv(store.PostgresDsnEnv); ok && v != "" {
+		nmc.PostgresDSN = v
+		return nmc
+	}
+	if v, ok := os.LookupEnv(store.PostgresDsnEnvLegacy); ok && v != "" {
+		nmc.PostgresDSN = v
+		return nmc
+	}
+
+	return nmc
+}
+
+func (nmc *networkMapDBStoreConfigGeneratorState) Finish() (*NetworkMapDBStoreConfig, error) {
+	if nmc.err != nil {
+		return &nmc.NetworkMapDBStoreConfig, nmc.err
+	}
+
+	if nmc.Kind == types.PostgresStoreEngine && nmc.PostgresDSN == "" {
+		return &nmc.NetworkMapDBStoreConfig,
+			fmt.Errorf("dsn must be set when configuring postgres networkmap store (is %s env var set?), %w", store.PostgresDsnEnv, ErrNetworkMapDBStoreConfig)
+	}
+
+	return &nmc.NetworkMapDBStoreConfig, nmc.err
 }
 
 type NetworkMapDBStoreImpl struct { //nolint:revive // established name across the codebase
@@ -84,6 +184,7 @@ type Account struct {
 	AutoUpdateVersion               sql.NullString
 	AutoUpdateAlways                sql.NullBool
 	MetricsPushEnabled              sql.NullBool
+	PQMLKEMMode                     sql.NullString
 }
 
 type Domain struct {
@@ -167,6 +268,8 @@ type Policy struct {
 	PortRanges          []byte         `nmap:"skip,json"`
 	AuthorizedGroups    []byte         `nmap:"skip,json"`
 	AuthorizedUser      sql.NullString `nmap:"skip"`
+	SessionPubKey       sql.NullString `nmap:"skip"`
+	SessionDisplayName  sql.NullString `nmap:"skip"`
 }
 
 // Depending on db interface LastLogin contains time in different formats:
@@ -186,6 +289,7 @@ type Peer struct {
 	IP                         []byte         `nmap:"json"`
 	IPv6                       []byte         `nmap:"json"`
 	PeerStatusRequiresApproval sql.NullBool   `nmap:"map_to:RequiresApproval"`
+	PeerStatusLoginExpired     sql.NullBool   `nmap:"skip"`
 	PeerLastSeen               sql.NullTime   `nmap:"skip"`
 	PeerSessionStartedAt       sql.NullInt64  `nmap:"skip"`
 	InstanceLastSeen           sql.NullTime   `nmap:"skip"`
@@ -324,6 +428,7 @@ func ConvertToNmdataPeers(peers []Peer) ([]nmdata.Peer, map[string][]*nmdata.Pee
 		var status nbpeer.PeerStatus
 		status.ApplyConnection(p.PeerSessionStartedAt, p.PeerLastSeen, p.InstanceLastSeen)
 		dp.Connected = status.Connected
+		dp.StatusLoginExpired = p.PeerStatusLoginExpired.Bool
 		if dp.ProxyMeta.Embedded && dp.Connected {
 			clusterToPeerIdx[p.ProxyMetaCluster.String] = append(clusterToPeerIdx[p.ProxyMetaCluster.String], &dp)
 		}
@@ -348,37 +453,37 @@ func ConvertToNmdataPeers(peers []Peer) ([]nmdata.Peer, map[string][]*nmdata.Pee
 		if p.LocationCityName.Valid {
 			dp.Location.CityName = p.LocationCityName.String
 		}
-		if p.LocationConnectionIp != nil {
+		if len(p.LocationConnectionIp) != 0 {
 			err := json.Unmarshal(p.LocationConnectionIp, &dp.Location.ConnectionIP)
 			if err != nil {
 				return toret, nil, err
 			}
 		}
-		if p.MetaFiles != nil {
+		if len(p.MetaFiles) != 0 {
 			err := json.Unmarshal(p.MetaFiles, &dp.Meta.Files)
 			if err != nil {
 				return toret, nil, err
 			}
 		}
-		if p.MetaCertificates != nil {
+		if len(p.MetaCertificates) != 0 {
 			err := json.Unmarshal(p.MetaCertificates, &dp.Meta.Certificates)
 			if err != nil {
 				return toret, nil, err
 			}
 		}
-		if p.MetaCapabilities != nil {
+		if len(p.MetaCapabilities) != 0 {
 			err := json.Unmarshal(p.MetaCapabilities, &dp.Meta.Capabilities)
 			if err != nil {
 				return toret, nil, err
 			}
 		}
-		if p.MetaFlags != nil {
+		if len(p.MetaFlags) != 0 {
 			err := json.Unmarshal(p.MetaFlags, &dp.Meta.Flags)
 			if err != nil {
 				return toret, nil, err
 			}
 		}
-		if p.MetaNetworkAddresses != nil {
+		if len(p.MetaNetworkAddresses) != 0 {
 			err := json.Unmarshal(p.MetaNetworkAddresses, &dp.Meta.NetworkAddresses)
 			if err != nil {
 				return toret, nil, err
@@ -396,107 +501,116 @@ func ConvertToNmdataPolicy(policies []Policy) ([]nmdata.Policy, map[string]map[s
 	policyToDestinationResourceIdx := make(map[string]map[string]any) // policy id to destination resource id
 	policyToDestinationGroupIdx := make(map[string]map[string]any)    // policy id to destination group id
 	for _, p := range policies {
-		policy := nmdata.Policy{}
-		err := FromSqlTypesToSharedTypes(
-			reflect.ValueOf(&p), reflect.ValueOf(&policy))
+		policy, err := convertPolicyRow(p, policyToDestinationResourceIdx, policyToDestinationGroupIdx)
 		if err != nil {
-			return nil, nil, nil, err
+			return toret, nil, nil, err
 		}
-
-		var policyRule *nmdata.PolicyRule
-		pr := func() *nmdata.PolicyRule {
-			if policyRule != nil {
-				return policyRule
-			}
-
-			policyRule = &nmdata.PolicyRule{}
-			return policyRule
-		}
-
-		if p.RuleEnabled.Valid {
-			pr().Enabled = p.RuleEnabled.Bool
-		}
-		if p.Action.Valid {
-			pr().Action = p.Action.String
-		}
-		if p.Protocol.Valid {
-			pr().Protocol = p.Protocol.String
-		}
-		if p.Bidirectional.Valid {
-			pr().Bidirectional = p.Bidirectional.Bool
-		}
-		if len(p.Sources) > 0 {
-			err := json.Unmarshal([]byte(p.Sources), &pr().Sources)
-			if err != nil {
-				return toret, nil, nil, err
-			}
-		}
-		if len(p.Destinations) > 0 {
-			err := json.Unmarshal([]byte(p.Destinations), &pr().Destinations)
-			if err != nil {
-				return toret, nil, nil, err
-			}
-
-			if p.RuleEnabled.Valid && p.RuleEnabled.Bool {
-				for _, dst := range pr().Destinations {
-					if _, ok := policyToDestinationGroupIdx[p.ID]; !ok {
-						policyToDestinationGroupIdx[p.ID] = make(map[string]any)
-					}
-					policyToDestinationGroupIdx[p.ID][dst] = struct{}{}
-				}
-			}
-		}
-		if len(p.SourceResource) > 0 {
-			err := json.Unmarshal([]byte(p.SourceResource), &pr().SourceResource)
-			if err != nil {
-				return toret, nil, nil, err
-			}
-		}
-		if len(p.DestinationResource) > 0 {
-			err := json.Unmarshal([]byte(p.DestinationResource), &pr().DestinationResource)
-			if err != nil {
-				return toret, nil, nil, err
-			}
-
-			if p.RuleEnabled.Valid && p.RuleEnabled.Bool {
-				if _, ok := policyToDestinationResourceIdx[p.ID]; !ok {
-					policyToDestinationResourceIdx[p.ID] = make(map[string]any)
-				}
-				policyToDestinationResourceIdx[p.ID][pr().DestinationResource.ID] = struct{}{}
-			}
-		}
-		if len(p.Ports) > 0 {
-			err := json.Unmarshal([]byte(p.Ports), &pr().Ports)
-			if err != nil {
-				return toret, nil, nil, err
-			}
-		}
-		if len(p.PortRanges) > 0 {
-			err := json.Unmarshal([]byte(p.PortRanges), &pr().PortRanges)
-			if err != nil {
-				return toret, nil, nil, err
-			}
-		}
-		if len(p.AuthorizedGroups) > 0 {
-			err := json.Unmarshal([]byte(p.AuthorizedGroups), &pr().AuthorizedGroups)
-			if err != nil {
-				return toret, nil, nil, err
-			}
-		}
-		if p.AuthorizedUser.Valid {
-			pr().AuthorizedUser = p.AuthorizedUser.String
-		}
-
-		if policyRule != nil {
-			policyRule.ID = p.ID
-			policyRule.PolicyID = p.ID
-			policy.Rules = []*nmdata.PolicyRule{policyRule}
-		}
-
 		toret = append(toret, policy)
 	}
 
 	return toret, policyToDestinationResourceIdx, policyToDestinationGroupIdx, nil
+}
+
+// convertPolicyRow turns one joined policy/rule row into an nmdata.Policy,
+// recording the row's destination groups and resource in the two indexes.
+//
+// The join produces one row per rule, and a policy with no rules still has a
+// row with every rule column NULL, so the rule is only attached when at least
+// one of those columns carried a value.
+func convertPolicyRow(p Policy, resourceIdx, groupIdx map[string]map[string]any) (nmdata.Policy, error) {
+	policy := nmdata.Policy{}
+	if err := FromSqlTypesToSharedTypes(reflect.ValueOf(&p), reflect.ValueOf(&policy)); err != nil {
+		return nmdata.Policy{}, err
+	}
+
+	var policyRule *nmdata.PolicyRule
+	pr := func() *nmdata.PolicyRule {
+		if policyRule != nil {
+			return policyRule
+		}
+
+		policyRule = &nmdata.PolicyRule{}
+		return policyRule
+	}
+
+	if err := decodePolicyRuleColumns(p, pr, resourceIdx, groupIdx); err != nil {
+		return nmdata.Policy{}, err
+	}
+
+	if policyRule != nil {
+		policyRule.ID = p.ID
+		policyRule.PolicyID = p.ID
+		policy.Rules = []*nmdata.PolicyRule{policyRule}
+	}
+	return policy, nil
+}
+
+// decodePolicyRuleColumns reads the rule columns of a joined row onto the rule
+// pr allocates on first use, and records the row's enabled destinations in the
+// two indexes.
+func decodePolicyRuleColumns(p Policy, pr func() *nmdata.PolicyRule, resourceIdx, groupIdx map[string]map[string]any) error {
+	ruleEnabled := p.RuleEnabled.Valid && p.RuleEnabled.Bool
+
+	for _, col := range []struct {
+		raw    []byte
+		target func() any
+	}{
+		{p.Sources, func() any { return &pr().Sources }},
+		{p.Destinations, func() any { return &pr().Destinations }},
+		{p.SourceResource, func() any { return &pr().SourceResource }},
+		{p.DestinationResource, func() any { return &pr().DestinationResource }},
+		{p.Ports, func() any { return &pr().Ports }},
+		{p.PortRanges, func() any { return &pr().PortRanges }},
+		{p.AuthorizedGroups, func() any { return &pr().AuthorizedGroups }},
+	} {
+		if len(col.raw) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(col.raw, col.target()); err != nil {
+			return err
+		}
+	}
+
+	for _, col := range []struct {
+		raw    sql.NullString
+		target func() *string
+	}{
+		{p.Action, func() *string { return &pr().Action }},
+		{p.Protocol, func() *string { return &pr().Protocol }},
+		{p.AuthorizedUser, func() *string { return &pr().AuthorizedUser }},
+		{p.SessionPubKey, func() *string { return &pr().SessionPubKey }},
+		{p.SessionDisplayName, func() *string { return &pr().SessionDisplayName }},
+	} {
+		if col.raw.Valid {
+			*col.target() = col.raw.String
+		}
+	}
+
+	if p.RuleEnabled.Valid {
+		pr().Enabled = p.RuleEnabled.Bool
+	}
+	if p.Bidirectional.Valid {
+		pr().Bidirectional = p.Bidirectional.Bool
+	}
+
+	if !ruleEnabled {
+		return nil
+	}
+	if len(p.Destinations) > 0 {
+		for _, dst := range pr().Destinations {
+			if _, ok := groupIdx[p.ID]; !ok {
+				groupIdx[p.ID] = make(map[string]any)
+			}
+			groupIdx[p.ID][dst] = struct{}{}
+		}
+	}
+	if len(p.DestinationResource) > 0 {
+		if _, ok := resourceIdx[p.ID]; !ok {
+			resourceIdx[p.ID] = make(map[string]any)
+		}
+		resourceIdx[p.ID][pr().DestinationResource.ID] = struct{}{}
+	}
+	return nil
 }
 
 // TwinProxyDomains converts registered reverse-proxy domain rows to their slim

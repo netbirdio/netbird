@@ -186,42 +186,51 @@ func (m *Manager) GetAllServices(ctx context.Context, accountID, userID string) 
 
 func (m *Manager) replaceHostByLookup(ctx context.Context, accountID string, s *service.Service) error {
 	for _, target := range s.Targets {
-		switch target.TargetType {
-		case service.TargetTypePeer:
-			peer, err := m.store.GetPeerByID(ctx, store.LockingStrengthNone, accountID, target.TargetId)
-			if err != nil {
-				log.WithContext(ctx).Warnf("failed to get peer by id %s for service %s: %v", target.TargetId, s.ID, err)
-				target.Host = unknownHostPlaceholder
-				continue
+		host, err := m.lookupTargetHost(ctx, accountID, target)
+		if err != nil {
+			if sErr, ok := status.FromError(err); !ok || sErr.Type() != status.NotFound {
+				return fmt.Errorf("look up %s target %s: %w", target.TargetType, target.TargetId, err)
 			}
-			target.Host = peer.IP.String()
-		case service.TargetTypeHost:
-			resource, err := m.store.GetNetworkResourceByID(ctx, store.LockingStrengthNone, accountID, target.TargetId)
-			if err != nil {
-				log.WithContext(ctx).Warnf("failed to get resource by id %s for service %s: %v", target.TargetId, s.ID, err)
-				target.Host = unknownHostPlaceholder
-				continue
-			}
-			target.Host = resource.Prefix.Addr().String()
-		case service.TargetTypeDomain:
-			resource, err := m.store.GetNetworkResourceByID(ctx, store.LockingStrengthNone, accountID, target.TargetId)
-			if err != nil {
-				log.WithContext(ctx).Warnf("failed to get resource by id %s for service %s: %v", target.TargetId, s.ID, err)
-				target.Host = unknownHostPlaceholder
-				continue
-			}
-			target.Host = resource.Domain
-		case service.TargetTypeSubnet:
-			// For subnets we do not do any lookups on the resource
-		case service.TargetTypeCluster:
-			// Cluster targets carry the upstream address on target_id; the
-			// proxy resolves the destination at request time.
-		default:
-			return fmt.Errorf("unknown target type: %s", target.TargetType)
+			log.WithContext(ctx).Warnf("%s target %s of service %s not found: %v", target.TargetType, target.TargetId, s.ID, err)
+			host = unknownHostPlaceholder
 		}
+		target.Host = host
 	}
 
 	return nil
+}
+
+// lookupTargetHost returns the upstream host of the target, or the target's current host when it needs no lookup.
+func (m *Manager) lookupTargetHost(ctx context.Context, accountID string, target *service.Target) (string, error) {
+	switch target.TargetType {
+	case service.TargetTypePeer:
+		peer, err := m.store.GetPeerByID(ctx, store.LockingStrengthNone, accountID, target.TargetId)
+		if err != nil {
+			return "", err
+		}
+		return peer.IP.String(), nil
+	case service.TargetTypeHost:
+		resource, err := m.store.GetNetworkResourceByID(ctx, store.LockingStrengthNone, accountID, target.TargetId)
+		if err != nil {
+			return "", err
+		}
+		return resource.Prefix.Addr().String(), nil
+	case service.TargetTypeDomain:
+		resource, err := m.store.GetNetworkResourceByID(ctx, store.LockingStrengthNone, accountID, target.TargetId)
+		if err != nil {
+			return "", err
+		}
+		return resource.Domain, nil
+	case service.TargetTypeSubnet:
+		// For subnets we do not do any lookups on the resource
+		return target.Host, nil
+	case service.TargetTypeCluster:
+		// Cluster targets carry the upstream address on target_id; the
+		// proxy resolves the destination at request time.
+		return target.Host, nil
+	default:
+		return "", fmt.Errorf("unknown target type: %s", target.TargetType)
+	}
 }
 
 func (m *Manager) GetService(ctx context.Context, accountID, userID, serviceID string) (*service.Service, error) {
@@ -1109,40 +1118,59 @@ func (m *Manager) DeleteAllServices(ctx context.Context, accountID, userID strin
 	return nil
 }
 
-// SetCertificateIssuedAt sets the certificate issued timestamp to the current time.
-// Call this when receiving a gRPC notification that the certificate was issued.
-func (m *Manager) SetCertificateIssuedAt(ctx context.Context, accountID, serviceID string) error {
-	return m.store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
-		service, err := transaction.GetServiceByID(ctx, store.LockingStrengthUpdate, accountID, serviceID)
-		if err != nil {
-			return fmt.Errorf("failed to get service: %w", err)
+// SetCertificateIssuedAt records issuedAt, the NotBefore of the certificate serving the service, and writes
+// only when it is newer than the stored value. Proxies that do not report issuedAt pass the zero time, which
+// sets the timestamp to now only when none is stored yet.
+func (m *Manager) SetCertificateIssuedAt(ctx context.Context, accountID, serviceID string, issuedAt time.Time) error {
+	return m.updateServiceMeta(ctx, accountID, serviceID, func(meta *service.Meta) bool {
+		at := issuedAt
+		if at.IsZero() {
+			if meta.CertificateIssuedAt != nil {
+				return false
+			}
+			at = time.Now().UTC()
 		}
-
-		now := time.Now()
-		service.Meta.CertificateIssuedAt = &now
-
-		if err = transaction.UpdateService(ctx, service); err != nil {
-			return fmt.Errorf("failed to update service certificate timestamp: %w", err)
+		if meta.CertificateIssuedAt != nil && !at.After(*meta.CertificateIssuedAt) {
+			return false
 		}
-
-		return nil
+		meta.CertificateIssuedAt = &at
+		return true
 	})
 }
 
-// SetStatus updates the status of the service (e.g., "active", "tunnel_not_created", etc.)
+// SetStatus updates the status of the service (e.g., "active", "tunnel_not_created", etc.) and writes only when it changed.
 func (m *Manager) SetStatus(ctx context.Context, accountID, serviceID string, status service.Status) error {
+	return m.updateServiceMeta(ctx, accountID, serviceID, func(meta *service.Meta) bool {
+		if meta.Status == string(status) {
+			return false
+		}
+		meta.Status = string(status)
+		return true
+	})
+}
+
+// updateServiceMeta saves the service after update changed its metadata. update runs first on an unlocked
+// read, so reports that change nothing never take the row lock, and again on the locked row before saving.
+func (m *Manager) updateServiceMeta(ctx context.Context, accountID, serviceID string, update func(*service.Meta) bool) error {
+	current, err := m.store.GetServiceByID(ctx, store.LockingStrengthNone, accountID, serviceID)
+	if err != nil {
+		return fmt.Errorf("get service: %w", err)
+	}
+	if !update(&current.Meta) {
+		return nil
+	}
+
 	return m.store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
-		service, err := transaction.GetServiceByID(ctx, store.LockingStrengthUpdate, accountID, serviceID)
+		locked, err := transaction.GetServiceByID(ctx, store.LockingStrengthUpdate, accountID, serviceID)
 		if err != nil {
-			return fmt.Errorf("failed to get service: %w", err)
+			return fmt.Errorf("get service: %w", err)
 		}
-
-		service.Meta.Status = string(status)
-
-		if err = transaction.UpdateService(ctx, service); err != nil {
-			return fmt.Errorf("failed to update service status: %w", err)
+		if !update(&locked.Meta) {
+			return nil
 		}
-
+		if err := transaction.UpdateService(ctx, locked); err != nil {
+			return fmt.Errorf("update service metadata: %w", err)
+		}
 		return nil
 	})
 }

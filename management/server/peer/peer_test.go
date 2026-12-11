@@ -1,8 +1,10 @@
 package peer
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -136,6 +138,18 @@ func TestFlags_IsEqual(t *testing.T) {
 			f2:     Flags{RosenpassEnabled: false},
 			expect: false,
 		},
+		{
+			name:   "shouldn't be equal when ML-KEM enabled differs",
+			f1:     Flags{PQMLKEMEnabled: true},
+			f2:     Flags{},
+			expect: false,
+		},
+		{
+			name:   "shouldn't be equal when ML-KEM strict differs",
+			f1:     Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true},
+			f2:     Flags{PQMLKEMEnabled: true},
+			expect: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -232,4 +246,24 @@ func TestPeer_EventMeta_NoUser(t *testing.T) {
 
 	_, ok := meta["user_id"]
 	assert.False(t, ok, "user_id should be omitted for peers without a user")
+}
+
+func TestPeer_UpdateMetaIfNew_LocationOnlyChange(t *testing.T) {
+	// A geo database update can resolve a country for an IP that had none, with
+	// the IP, city and system meta all unchanged.
+	ip := net.ParseIP("203.0.113.10")
+	meta := PeerSystemMeta{Hostname: "laptop", GoOS: "linux", WtVersion: "0.83.0"}
+	p := &Peer{
+		ID:       "p1",
+		Meta:     meta,
+		Location: Location{ConnectionIP: ip},
+	}
+
+	diff := p.UpdateMetaIfNew(context.Background(), meta, &Location{ConnectionIP: ip, CountryCode: "IN"})
+
+	assert.True(t, diff.Updated(), "a location-only change should mark the peer as updated")
+	assert.Equal(t, "IN", p.Location.CountryCode, "the new country should be applied to the peer")
+	require.Len(t, diff.Changed, 1, "only the location should be reported as changed")
+	assert.Contains(t, diff.Changed[0], "location:", "the change should be labelled as a location change")
+	assert.Contains(t, diff.Changed[0], "CountryCode:IN", "the change should show the new country")
 }

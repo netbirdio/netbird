@@ -2,11 +2,19 @@ package ws
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
 func TestPrepareURL(t *testing.T) {
@@ -170,4 +178,78 @@ func TestDialByIPSendsServerNameAsHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWriteTimesOutWhenPeerStopsReading(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		// The server never reads, so the client's writes back up in the TCP
+		// buffers until one of them blocks.
+		<-release
+		_ = c.CloseNow()
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+
+	dialCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := (Dialer{}).Dial(dialCtx, "rel://"+srv.Listener.Addr().String(), "")
+	require.NoError(t, err, "dial the server that never reads")
+	t.Cleanup(func() {
+		_ = conn.Close()
+	})
+
+	wsConn, ok := conn.(*Conn)
+	require.True(t, ok, "the dialer must return a ws connection")
+	wsConn.writeTimeout = 200 * time.Millisecond
+
+	writeErr := make(chan error, 1)
+	go func() {
+		payload := make([]byte, 64*1024)
+		for {
+			if _, err := conn.Write(payload); err != nil {
+				writeErr <- err
+				return
+			}
+		}
+	}()
+
+	select {
+	case err := <-writeErr:
+		assert.ErrorIs(t, err, os.ErrDeadlineExceeded, "a blocked write must end with the write timeout")
+	case <-time.After(10 * time.Second):
+		t.Fatal("write did not return although the peer stopped reading")
+	}
+
+	_, err = conn.Write([]byte("x"))
+	assert.ErrorIs(t, err, net.ErrClosed, "the connection must be closed once a write has timed out")
+}
+
+func TestDialRefusesTLS12WhenTLS13Enforced(t *testing.T) {
+	t.Setenv(relaytls.EnvForceTLS13, "true")
+
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := (Dialer{}).Dial(ctx, "rels://"+srv.Listener.Addr().String(), "")
+	require.Error(t, err, "dial must fail against a TLS 1.2-only server")
+	assert.Contains(t, err.Error(), "protocol version", "the handshake must fail on the TLS version, not on the certificate")
+}
+
+func TestHTTPClientTLSMinVersion(t *testing.T) {
+	t.Setenv(relaytls.EnvForceTLS13, "true")
+	transport, ok := httpClientNbDialer("relay.example.com", nil).Transport.(*http.Transport)
+	require.True(t, ok, "the HTTP client must use an *http.Transport")
+	assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MinVersion, "client WS MinVersion")
 }
