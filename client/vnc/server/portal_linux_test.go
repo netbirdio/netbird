@@ -326,6 +326,36 @@ func TestPortalAddedShiftKeepsShiftThatClientPressedLater(t *testing.T) {
 	assert.Equal(t, [][2]int32{{42, 1}, {30, 1}, {42, 1}, {30, 0}, {42, 0}}, f.codes)
 }
 
+// The client presses Right Shift while a keysym holds the Left Shift this
+// injector added. Right Shift is a different key, so the added Left Shift is
+// still released with the keysym.
+func TestPortalAddedShiftReleasedWhenClientHoldsRightShift(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('A', true)
+	p.InjectKeyScancode(0x36, 0xffe2, true) // Shift_R
+	p.InjectKey('A', false)
+	p.InjectKeyScancode(0x36, 0xffe2, false)
+	assert.Equal(t, [][2]int32{{42, 1}, {30, 1}, {54, 1}, {30, 0}, {42, 0}, {54, 0}}, f.codes)
+}
+
+// A key pressed by keysym and released by scancode ends the keysym press,
+// including the Shift added for it.
+func TestPortalScancodeReleaseEndsKeysymPress(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('A', true)
+	p.InjectKeyScancode(0x1e, 'a', false)
+	p.InjectKey('b', true)
+	p.InjectKey('b', false)
+	assert.Equal(t, [][2]int32{
+		{42, 1}, {30, 1}, {30, 0}, {42, 0},
+		{48, 1}, {48, 0},
+	}, f.codes)
+}
+
 // Pasted text keeps its tabs, and a CRLF line end types a single Return.
 func TestPortalTypeTextTabAndLineEnds(t *testing.T) {
 	f := &fakePortal{}

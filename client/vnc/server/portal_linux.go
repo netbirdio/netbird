@@ -417,17 +417,10 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 func (p *PortalInjector) releaseKeysym(keysym uint32) {
 	p.mu.Lock()
 	sp, ok := p.takeSymPressLocked(keysym)
-	releaseShift := false
-	if ok && sp.addedShift {
-		p.addedShift--
-		releaseShift = p.addedShift == 0 && !p.clientHoldsShiftLocked()
-	}
+	releaseShift := ok && p.endSymPressLocked(sp)
 	p.mu.Unlock()
 	if ok {
-		p.sendCode(sp.code, false)
-		if releaseShift {
-			p.sendRawCode(keyLeftShift, false)
-		}
+		p.sendSymRelease(sp, releaseShift)
 		return
 	}
 	if p.track(heldKey{code: int32(keysym), isSym: true}, false) {
@@ -455,13 +448,38 @@ func (p *PortalInjector) takeSymPressLocked(keysym uint32) (symPress, bool) {
 	if !ok {
 		return symPress{}, false
 	}
+	return p.takeSymPressByCodeLocked(int32(code))
+}
+
+// takeSymPressByCodeLocked removes and returns the keysym press sent as code.
+func (p *PortalInjector) takeSymPressByCodeLocked(code int32) (symPress, bool) {
 	for sym, sp := range p.symKeys {
-		if sp.code == int32(code) {
+		if sp.code == code {
 			delete(p.symKeys, sym)
 			return sp, true
 		}
 	}
 	return symPress{}, false
+}
+
+// endSymPressLocked drops the Shift a keysym press added and reports whether
+// that Shift must now be released: no other press still needs it and the
+// client does not hold Left Shift, which is the same key.
+func (p *PortalInjector) endSymPressLocked(sp symPress) bool {
+	if !sp.addedShift {
+		return false
+	}
+	p.addedShift--
+	_, clientLeft := p.held[heldKey{code: keyLeftShift}]
+	return p.addedShift == 0 && !clientLeft
+}
+
+// sendSymRelease releases a keysym press's key code, then the added Shift.
+func (p *PortalInjector) sendSymRelease(sp symPress, releaseShift bool) {
+	p.sendCode(sp.code, false)
+	if releaseShift {
+		p.sendRawCode(keyLeftShift, false)
+	}
 }
 
 // clientHoldsShiftLocked reports whether the client holds a Shift key.
@@ -498,6 +516,17 @@ func (p *PortalInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
 	if code == 0 {
 		p.InjectKey(keysym, down)
 		return
+	}
+	if !down {
+		// A key pressed by keysym may be released by scancode.
+		p.mu.Lock()
+		sp, ok := p.takeSymPressByCodeLocked(int32(code))
+		releaseShift := ok && p.endSymPressLocked(sp)
+		p.mu.Unlock()
+		if ok {
+			p.sendSymRelease(sp, releaseShift)
+			return
+		}
 	}
 	p.sendCode(int32(code), down)
 }
