@@ -100,3 +100,22 @@ func TestBuffersParamOffersOnlyMemFd(t *testing.T) {
 	require.Len(t, dataType, 4, "the Buffers param must carry a data type")
 	assert.Equal(t, uint32(1<<dataMemFd), binary.LittleEndian.Uint32(dataType), "only memfd buffers can be mapped")
 }
+
+// A format the client cannot use leaves the PipeWire node open with no frames
+// to come, so the stream must report itself ended with the reason.
+func TestStreamEndsWhenTheFormatIsRejected(t *testing.T) {
+	s := newStream(nil)
+	go s.watch(make(chan struct{}))
+
+	require.Error(t, s.onFormat([]byte{0, 0, 0, 0}))
+	require.Error(t, s.onFormat([]byte{0, 0, 0, 0}), "a second rejection must not panic")
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not end after the format was rejected")
+	}
+	s.mu.Lock()
+	failed := s.failed
+	s.mu.Unlock()
+	assert.ErrorContains(t, failed, "negotiated format")
+}

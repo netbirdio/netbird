@@ -25,6 +25,25 @@ type Stream struct {
 	mu     sync.Mutex
 	format videoFormat
 	failed error
+
+	// failedCh closes when a negotiated format is rejected, done when the
+	// stream ended for any reason.
+	failedCh chan struct{}
+	done     chan struct{}
+}
+
+func newStream(core *native.Core) *Stream {
+	return &Stream{core: core, failedCh: make(chan struct{}), done: make(chan struct{})}
+}
+
+// watch closes done once the native stream ends or a format was rejected. A
+// rejected format leaves the native stream open with no frames to come.
+func (s *Stream) watch(streamDone <-chan struct{}) {
+	select {
+	case <-streamDone:
+	case <-s.failedCh:
+	}
+	close(s.done)
 }
 
 // Available reports whether this build can read PipeWire streams.
@@ -54,7 +73,7 @@ func Open(fd int, nodeID uint32, handler func(Frame)) (*Stream, error) {
 		return nil, fmt.Errorf("pipewire: connect: %w", err)
 	}
 
-	s := &Stream{core: core}
+	s := newStream(core)
 	cfg := native.Config{
 		Props: native.Props{
 			{Key: "media.type", Value: "Video"},
@@ -82,11 +101,13 @@ func Open(fd int, nodeID uint32, handler func(Frame)) (*Stream, error) {
 		return nil, fmt.Errorf("pipewire: create stream: %w", err)
 	}
 	s.stream = st
+	go s.watch(st.Done())
 	return s, nil
 }
 
-// Done is closed when the stream has ended.
-func (s *Stream) Done() <-chan struct{} { return s.stream.Done() }
+// Done is closed when the stream has ended, including when the format the
+// server negotiated was rejected.
+func (s *Stream) Done() <-chan struct{} { return s.done }
 
 // Err returns why the stream ended, or nil if it has not.
 func (s *Stream) Err() error {
@@ -109,7 +130,10 @@ func (s *Stream) onFormat(raw []byte) error {
 	f, err := parseFormat(raw)
 	if err != nil {
 		s.mu.Lock()
-		s.failed = fmt.Errorf("pipewire: negotiated format: %w", err)
+		if s.failed == nil {
+			s.failed = fmt.Errorf("pipewire: negotiated format: %w", err)
+			close(s.failedCh)
+		}
 		s.mu.Unlock()
 		return err
 	}
