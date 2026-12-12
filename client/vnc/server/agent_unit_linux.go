@@ -68,12 +68,22 @@ func systemdUserAvailable(uid uint32) bool {
 	return err == nil
 }
 
-// stopAgentUnit stops the agent's unit as its user. systemd-run exiting does
+// agentUnitStopArgs is the systemctl command line that stops unit. With wait
+// it returns once the unit has stopped, otherwise once the stop is queued.
+func agentUnitStopArgs(unit string, wait bool) []string {
+	if wait {
+		return []string{"--user", "stop", unit}
+	}
+	return []string{"--user", "stop", "--no-block", unit}
+}
+
+// stopAgentUnit stops the agent's unit as its user, waiting up to
+// unitStopTimeout for it to stop when wait is set. systemd-run exiting does
 // not stop a unit that outlives its client.
-func stopAgentUnit(unit string, cred *syscall.Credential, env []string) {
+func stopAgentUnit(unit string, wait bool, cred *syscall.Credential, env []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), unitStopTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, systemctlPath, "--user", "stop", "--no-block", unit)
+	cmd := exec.CommandContext(ctx, systemctlPath, agentUnitStopArgs(unit, wait)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	cmd.Dir = "/"
 	cmd.Env = env

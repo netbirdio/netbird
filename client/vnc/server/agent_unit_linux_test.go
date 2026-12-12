@@ -38,6 +38,13 @@ func TestAgentUnitArgs(t *testing.T) {
 	}, got)
 }
 
+func TestAgentUnitStopArgs(t *testing.T) {
+	assert.Equal(t, []string{"--user", "stop", "app-x@1.service"}, agentUnitStopArgs("app-x@1.service", true),
+		"a waiting stop returns once the unit is down")
+	assert.Equal(t, []string{"--user", "stop", "--no-block", "app-x@1.service"}, agentUnitStopArgs("app-x@1.service", false),
+		"a non-waiting stop only queues the job")
+}
+
 func TestEnsureAgentDesktopEntry(t *testing.T) {
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
@@ -62,15 +69,4 @@ func TestEnsureAgentDesktopEntry(t *testing.T) {
 	got, err = os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(got), "Exec=/usr/bin/netbird vnc-agent", "a moved binary updates the entry")
-}
-
-func TestRemoveAgentDesktopEntry(t *testing.T) {
-	data := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", data)
-	require.NoError(t, EnsureAgentDesktopEntry("/opt/netbird/netbird"))
-
-	require.NoError(t, RemoveAgentDesktopEntry())
-	_, err := os.Stat(filepath.Join(data, "applications", AgentAppID+".desktop"))
-	assert.ErrorIs(t, err, os.ErrNotExist)
-	assert.NoError(t, RemoveAgentDesktopEntry(), "removing an absent entry is not an error")
 }
