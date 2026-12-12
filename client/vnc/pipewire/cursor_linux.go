@@ -29,7 +29,7 @@ func cursorMetaSize(w, h int) int { return metaCursorSize + metaBitmapSize + w*h
 func buildCursorMetaParam() []byte {
 	w := &podWriter{}
 	w.u32(0, podTypeObject, objectParamMeta, paramMeta)
-	w.intProp(keyMetaType, native.MetaCursor)
+	w.idProp(keyMetaType, native.MetaCursor)
 	w.choiceProp(keyMetaSize, choiceRange, 4, podTypeInt,
 		uint32(cursorMetaSize(64, 64)), uint32(cursorMetaSize(1, 1)), uint32(cursorMetaSize(maxCursorDim, maxCursorDim)))
 	putBodySize(w)

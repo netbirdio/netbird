@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netbirdio/netbird/client/vnc/pipewire/native"
 )
 
 // cursorMeta builds a struct spa_meta_cursor (28 bytes) followed by a struct
@@ -83,4 +85,14 @@ func TestBuildCursorMetaParam(t *testing.T) {
 	require.GreaterOrEqual(t, len(p), 16)
 	assert.Equal(t, uint32(podTypeObject), binary.LittleEndian.Uint32(p[4:8]))
 	assert.Equal(t, uint32(paramMeta), binary.LittleEndian.Uint32(p[12:16]))
+
+	// The first property is SPA_PARAM_META_type. spa_pod_parse_object reads it
+	// with SPA_POD_Id and a producer filters on it, so it must be an Id pod: an
+	// Int never matches and PipeWire drops the meta.
+	require.GreaterOrEqual(t, len(p), 40)
+	le := binary.LittleEndian
+	assert.Equal(t, uint32(keyMetaType), le.Uint32(p[16:20]), "property key")
+	assert.Equal(t, uint32(4), le.Uint32(p[24:28]), "value size")
+	assert.Equal(t, uint32(podTypeId), le.Uint32(p[28:32]), "meta type is an Id pod")
+	assert.Equal(t, uint32(native.MetaCursor), le.Uint32(p[32:36]), "meta type value")
 }
