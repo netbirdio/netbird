@@ -173,10 +173,16 @@ type session struct {
 
 	// pointerMu guards the cached last cursor position used by
 	// releaseStickyInput so the disconnect-time button-release event
-	// targets the cursor's current spot instead of warping to (0, 0).
-	pointerMu    sync.Mutex
-	lastPointerX int
-	lastPointerY int
+	// targets the cursor's current spot instead of warping to (0, 0), and
+	// by the encoder to tell the viewer's pointer moves from the host's.
+	pointerMu     sync.Mutex
+	lastPointerX  int
+	lastPointerY  int
+	lastPointerAt time.Time
+
+	// hostCursorDrawn records whether the encoder last drew the host cursor
+	// because the host user moved it. Only the encoder goroutine uses it.
+	hostCursorDrawn bool
 }
 
 type fbRequest struct {
@@ -670,6 +676,7 @@ func (s *session) handlePointerEvent() error {
 	s.pointerMu.Lock()
 	s.lastPointerX = x
 	s.lastPointerY = y
+	s.lastPointerAt = time.Now()
 	s.pointerMu.Unlock()
 	s.encMu.RLock()
 	w, h := s.serverW, s.serverH
