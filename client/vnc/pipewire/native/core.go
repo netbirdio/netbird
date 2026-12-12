@@ -145,6 +145,14 @@ type Core struct {
 	mem      map[uint32]*MemBlock
 	recvSeq  uint32
 
+	// settled is closed when the server answers the Sync sent with the
+	// handshake. A socket handed over by the portal can still hold events
+	// the server sent to the previous owner's proxies; they arrive before
+	// that answer and are dropped rather than given to a proxy that reuses
+	// the id. stale counts them.
+	settled chan struct{}
+	stale   int
+
 	done chan struct{}
 	err  error
 }
@@ -160,6 +168,7 @@ func NewCore(uc *net.UnixConn, props Props) (*Core, error) {
 		infoCh:   make(chan struct{}),
 		mem:      make(map[uint32]*MemBlock),
 		done:     make(chan struct{}),
+		settled:  make(chan struct{}),
 	}
 	c.handlers[coreProxyID] = c.handleCore
 	c.handlers[clientProxyID] = func(*Message) error { return nil }
@@ -182,6 +191,10 @@ func NewCore(uc *net.UnixConn, props Props) (*Core, error) {
 	if err := c.send(clientProxyID, clientMethodUpdateProperties, &upd); err != nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("send update properties: %w", err)
+	}
+	if _, err := c.sendSync(c.settled); err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("send handshake sync: %w", err)
 	}
 	return c, nil
 }
@@ -241,6 +254,11 @@ func (c *Core) dispatch(msg *Message) {
 	c.mu.Lock()
 	h := c.handlers[msg.ID]
 	c.recvSeq = msg.Seq
+	if msg.ID != coreProxyID && !c.isSettled() {
+		c.stale++
+		c.mu.Unlock()
+		return
+	}
 	c.mu.Unlock()
 	if h == nil {
 		log.Debugf("pipewire: message op %d for unknown proxy %d dropped", msg.Opcode, msg.ID)
@@ -341,9 +359,13 @@ func (c *Core) onDone(r *Reader) error {
 	c.mu.Lock()
 	ch, ok := c.syncs[seq]
 	delete(c.syncs, seq)
-	c.mu.Unlock()
 	if ok {
 		close(ch)
+	}
+	stale := c.stale
+	c.mu.Unlock()
+	if ok && ch == c.settled && stale > 0 {
+		log.Debugf("pipewire: dropped %d events queued for proxies of the socket's previous owner", stale)
 	}
 	return nil
 }
@@ -412,6 +434,23 @@ func (c *Core) Sync(ctx context.Context) error {
 	}
 
 	ch := make(chan struct{})
+	seq, err := c.sendSync(ch)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-c.done:
+		return c.Err()
+	case <-ctx.Done():
+		c.dropSync(seq)
+		return ctx.Err()
+	}
+}
+
+// sendSync sends a Sync whose Done closes ch, and returns its sequence number.
+func (c *Core) sendSync(ch chan struct{}) (int32, error) {
 	var seq int32
 	_, err := c.conn.SendWith(coreProxyID, coreMethodSync, func(msgSeq uint32) ([]byte, []int, error) {
 		seq = int32(asyncBit | msgSeq)
@@ -428,16 +467,18 @@ func (c *Core) Sync(ctx context.Context) error {
 	})
 	if err != nil {
 		c.dropSync(seq)
-		return err
+		return 0, err
 	}
+	return seq, nil
+}
+
+// isSettled reports whether the handshake Sync was answered. The caller holds mu.
+func (c *Core) isSettled() bool {
 	select {
-	case <-ch:
-		return nil
-	case <-c.done:
-		return c.Err()
-	case <-ctx.Done():
-		c.dropSync(seq)
-		return ctx.Err()
+	case <-c.settled:
+		return true
+	default:
+		return false
 	}
 }
 

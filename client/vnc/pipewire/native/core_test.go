@@ -93,6 +93,24 @@ func (s *fakeServer) handshake() Props {
 	require.NoError(s.t, err)
 	props, err := readProps(d)
 	require.NoError(s.t, err)
+
+	// The client syncs right after the handshake and ignores other proxies'
+	// events until the answer.
+	sync := s.recv()
+	require.Equal(s.t, uint32(0), sync.ID)
+	require.Equal(s.t, uint8(coreMethodSync), sync.Opcode)
+	sr, err := NewReader(sync.Payload)
+	require.NoError(s.t, err)
+	id, err := sr.Int()
+	require.NoError(s.t, err)
+	seq, err := sr.Int()
+	require.NoError(s.t, err)
+	var done Msg
+	done.PushStruct()
+	done.Int(id)
+	done.Int(seq)
+	done.Pop()
+	s.send(0, coreEventDone, &done)
 	return props
 }
 
@@ -463,5 +481,65 @@ func TestMalformedEventAndUnknownProxyAreDropped(t *testing.T) {
 	case <-core.Done():
 		t.Fatal("core ended on a droppable message")
 	default:
+	}
+}
+
+// A socket the portal hands over can still hold events the daemon sent to the
+// previous owner's proxies. One addressed to id 2 must not reach the proxy this
+// client later creates with id 2.
+func TestEventsBeforeTheHandshakeSyncAreDropped(t *testing.T) {
+	uc, srv := newPair(t)
+	core, err := NewCore(uc, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = core.Close() })
+
+	require.Equal(t, uint8(coreMethodHello), srv.recv().Opcode)
+	require.Equal(t, uint8(clientMethodUpdateProperties), srv.recv().Opcode)
+	sync := srv.recv()
+	require.Equal(t, uint8(coreMethodSync), sync.Opcode)
+	sr, err := NewReader(sync.Payload)
+	require.NoError(t, err)
+	_, _ = sr.Int()
+	seq, err := sr.Int()
+	require.NoError(t, err)
+
+	got := make(chan int32, 4)
+	id, err := core.CreateObject("client-node", TypeClientNode, 4, nil, func(m *Message) error {
+		r, err := NewReader(m.Payload)
+		if err != nil {
+			return err
+		}
+		v, err := r.Int()
+		if err != nil {
+			return err
+		}
+		got <- v
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), id)
+	srv.recv() // CreateObject
+
+	event := func(v int32) {
+		var m Msg
+		m.PushStruct()
+		m.Int(v)
+		m.Pop()
+		srv.send(2, 0, &m)
+	}
+	event(111) // queued for the previous owner, before the sync answer
+	srv.sendDone(0, seq)
+	event(222) // for this client's proxy
+
+	select {
+	case v := <-got:
+		assert.Equal(t, int32(222), v, "only the event after the handshake sync reaches the proxy")
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event reached the proxy")
+	}
+	select {
+	case v := <-got:
+		t.Fatalf("unexpected event %d", v)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
