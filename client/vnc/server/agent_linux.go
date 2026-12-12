@@ -319,7 +319,7 @@ func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.C
 		// An agent unit left by a daemon that crashed would keep its portal
 		// session, and with it screen and input access, open until logout.
 		// Wait for it, so its session is gone before the new agent opens one.
-		stopAgentUnit(staleAgentUnits, true, cred, env)
+		stopAgentUnit(staleAgentUnits, cred, env)
 		unit = agentUnitName()
 		name, args = systemdRunPath, agentUnitArgs(unit, env, exe, agentArgs)
 	}
@@ -337,9 +337,11 @@ func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.C
 		log.Debugf("VNC agent runs in user unit %s", unit)
 	}
 
+	// A stop that fails here leaves the unit for the stale unit cleanup that
+	// runs before the next agent starts.
 	stopUnit := noop
 	if unit != "" {
-		stopUnit = func() { stopAgentUnit(unit, false, cred, env) }
+		stopUnit = func() { stopAgentUnit(unit, cred, env) }
 	}
 	return cmd, exited, stopUnit, nil
 }

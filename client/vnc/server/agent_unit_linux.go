@@ -68,26 +68,18 @@ func systemdUserAvailable(uid uint32) bool {
 	return err == nil
 }
 
-// agentUnitStopArgs is the systemctl command line that stops unit. With wait
-// it returns once the unit has stopped, otherwise once the stop is queued.
-func agentUnitStopArgs(unit string, wait bool) []string {
-	if wait {
-		return []string{"--user", "stop", unit}
-	}
-	return []string{"--user", "stop", "--no-block", unit}
-}
-
-// stopAgentUnit stops the agent's unit as its user, waiting up to
-// unitStopTimeout for it to stop when wait is set. systemd-run exiting does
-// not stop a unit that outlives its client.
-func stopAgentUnit(unit string, wait bool, cred *syscall.Credential, env []string) {
+// stopAgentUnit stops the agent's unit as its user and waits up to
+// unitStopTimeout for it to stop, so a successful stop leaves no portal
+// session behind. systemd-run exiting does not stop a unit that outlives its
+// client.
+func stopAgentUnit(unit string, cred *syscall.Credential, env []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), unitStopTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, systemctlPath, agentUnitStopArgs(unit, wait)...)
+	cmd := exec.CommandContext(ctx, systemctlPath, "--user", "stop", unit)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	cmd.Dir = "/"
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
-		log.Debugf("stop agent unit %s: %v: %s", unit, err, out)
+		log.Warnf("failed to stop VNC agent unit %s: %v: %s", unit, err, out)
 	}
 }
