@@ -37,8 +37,9 @@ func buildCursorMetaParam() []byte {
 }
 
 // parseCursorMeta decodes a cursor meta. ok is false when the compositor
-// reports no cursor (id 0) or the meta is malformed. Every length comes from
-// another process and is checked.
+// reports no cursor (id 0) or the meta is too short to hold one. A bitmap that
+// fails its checks leaves Sprite nil while the position is still reported.
+// Every length comes from another process and is checked.
 func parseCursorMeta(b []byte) (c Cursor, ok bool) {
 	if len(b) < metaCursorSize {
 		return Cursor{}, false
