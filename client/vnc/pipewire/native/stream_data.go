@@ -214,22 +214,22 @@ func monotonicNS() uint64 {
 // startLoop launches the data goroutine for the current transport. The caller
 // holds mu.
 func (s *Stream) startLoop() error {
-	if s.stopfd < 0 {
-		fd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
-		if err != nil {
-			return fmt.Errorf("create stop eventfd: %w", err)
-		}
-		s.stopfd = fd
+	stop, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	if err != nil {
+		return fmt.Errorf("create stop eventfd: %w", err)
 	}
+	s.loopStop = stop
 	s.loopWG.Add(1)
-	go s.dataLoop(s.readfd, s.stopfd)
+	go s.dataLoop(s.readfd, stop)
 	return nil
 }
 
 // dataLoop is node_on_fd_events: block on the node's eventfd and run one
 // graph cycle per wakeup.
+// The loop owns readfd and stopfd and closes them when it returns.
 func (s *Stream) dataLoop(readfd, stopfd int) {
 	defer s.loopWG.Done()
+	defer s.endLoop(readfd, stopfd)
 	for {
 		fds := []unix.PollFd{
 			{Fd: int32(readfd), Events: unix.POLLIN},
@@ -262,6 +262,19 @@ func (s *Stream) dataLoop(readfd, stopfd int) {
 		}
 		s.process(nsec, readfd)
 	}
+}
+
+// endLoop releases what a data loop owned. Taking mu first means a retiring
+// caller, which signals stopfd under mu, never writes to a closed fd.
+func (s *Stream) endLoop(readfd, stopfd int) {
+	s.mu.Lock()
+	if s.loopStop == stopfd {
+		s.loopStop = -1
+		s.readfd = -1
+	}
+	s.mu.Unlock()
+	_ = unix.Close(readfd)
+	_ = unix.Close(stopfd)
 }
 
 // loopFailed ends the stream with err when the loop that stopped on readfd is

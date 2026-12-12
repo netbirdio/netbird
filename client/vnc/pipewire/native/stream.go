@@ -9,7 +9,6 @@ import (
 	"unsafe"
 
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/sys/unix"
 )
 
 // A capture stream: the client side of the ClientNode protocol, translated
@@ -157,13 +156,16 @@ type Stream struct {
 	act     *Mapping
 	readfd  int
 	writefd int
-	stopfd  int
-	loopWG  sync.WaitGroup
-	maps    map[uint32]*Mapping
-	targets map[uint32]*target
-	mixes   map[int32]*mix
-	format  []byte
-	closed  bool
+	// loopStop is the stop eventfd of the data loop serving readfd, -1 when
+	// none runs. A running loop owns readfd and its stop fd and closes both
+	// when it exits; whoever retires it signals loopStop under mu.
+	loopStop int
+	loopWG   sync.WaitGroup
+	maps     map[uint32]*Mapping
+	targets  map[uint32]*target
+	mixes    map[int32]*mix
+	format   []byte
+	closed   bool
 	// prepared is rt.prepared in impl-node.c: the node is in the graph and
 	// may be scheduled.
 	prepared bool
@@ -196,15 +198,15 @@ func NewStream(core *Core, cfg Config) (*Stream, error) {
 		return nil, errors.New("stream config incomplete")
 	}
 	s := &Stream{
-		core:    core,
-		cfg:     cfg,
-		readfd:  -1,
-		writefd: -1,
-		stopfd:  -1,
-		maps:    make(map[uint32]*Mapping),
-		targets: make(map[uint32]*target),
-		mixes:   make(map[int32]*mix),
-		done:    make(chan struct{}),
+		core:     core,
+		cfg:      cfg,
+		readfd:   -1,
+		writefd:  -1,
+		loopStop: -1,
+		maps:     make(map[uint32]*Mapping),
+		targets:  make(map[uint32]*target),
+		mixes:    make(map[int32]*mix),
+		done:     make(chan struct{}),
 	}
 	// s.id is set in bind, before the handler is registered, so an event the
 	// server sends as soon as it sees the request already finds it.
@@ -262,12 +264,9 @@ func (s *Stream) Close() error {
 		return nil
 	}
 	s.closed = true
-	stopfd := s.stopfd
+	s.retireLoopLocked()
 	s.mu.Unlock()
 
-	if stopfd >= 0 {
-		signalFD(stopfd)
-	}
 	s.loopWG.Wait()
 
 	s.mu.Lock()
@@ -276,10 +275,6 @@ func (s *Stream) Close() error {
 		if err := s.core.DestroyObject(s.id); err != nil {
 			log.Debugf("pipewire: destroy node: %v", err)
 		}
-	}
-	if s.stopfd >= 0 {
-		_ = unix.Close(s.stopfd)
-		s.stopfd = -1
 	}
 	s.mu.Unlock()
 	close(s.done)

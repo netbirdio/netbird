@@ -78,12 +78,25 @@ func (s *Stream) releaseTransport() {
 		_ = s.act.Close()
 		s.act = nil
 	}
+	s.retireLoopLocked()
 	for _, fd := range []*int{&s.readfd, &s.writefd} {
 		if *fd >= 0 {
 			_ = unix.Close(*fd)
 			*fd = -1
 		}
 	}
+}
+
+// retireLoopLocked stops the running data loop, if any, without waiting for
+// it: the loop may need mu to finish its cycle. The loop closes the read fd it
+// owns, so readfd is only forgotten here. The caller holds mu.
+func (s *Stream) retireLoopLocked() {
+	if s.loopStop < 0 {
+		return
+	}
+	signalFD(s.loopStop)
+	s.loopStop = -1
+	s.readfd = -1
 }
 
 func (s *Stream) onTransport(msg *Message, r *Reader) error {
