@@ -6,6 +6,7 @@ import (
 	"image"
 	"testing"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -15,6 +16,7 @@ import (
 
 type fakePortal struct {
 	stream  portal.Stream
+	devices uint32
 	motions [][2]float64
 	buttons [][2]int32
 	scrolls []int32
@@ -23,6 +25,7 @@ type fakePortal struct {
 }
 
 func (f *fakePortal) Stream() portal.Stream { return f.stream }
+func (f *fakePortal) Devices() uint32       { return f.devices }
 func (f *fakePortal) PointerMotionAbsolute(x, y float64) error {
 	f.motions = append(f.motions, [2]float64{x, y})
 	return nil
@@ -281,5 +284,24 @@ func TestPortalDialogRequired(t *testing.T) {
 	} {
 		t.Setenv(EnvVNCRequirePortalDialog, tc.val)
 		assert.Equal(t, tc.want, portalDialogRequired(), "value %q", tc.val)
+	}
+}
+
+// GNOME lets the user share the screen without allowing remote interaction.
+// The session must then be served view-only rather than dropping input.
+func TestPortalInputAllowedFollowsGrantedDevices(t *testing.T) {
+	both := portal.DeviceKeyboard | portal.DevicePointer
+	for _, tc := range []struct {
+		devices uint32
+		want    bool
+	}{
+		{0, false},
+		{portal.DeviceKeyboard, false},
+		{portal.DevicePointer, false},
+		{both, true},
+	} {
+		p := newPortalInjector(&fakePortal{devices: tc.devices})
+		assert.Equal(t, tc.want, p.InputAllowed(), "devices %#x", tc.devices)
+		assert.Equal(t, tc.want, injectorAcceptsInput(p, log.WithField("test", t.Name())), "devices %#x", tc.devices)
 	}
 }

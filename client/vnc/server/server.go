@@ -1237,10 +1237,28 @@ func (s *Server) serveInProcess(conn net.Conn, header *connectionHeader, connLog
 		serverW:  w,
 		serverH:  h,
 		log:      connLog,
-		viewOnly: viewOnly,
+		viewOnly: viewOnly || !injectorAcceptsInput(injector, connLog),
 	}
 	sess.serve()
 	return true
+}
+
+// inputGate is implemented by injectors whose input can be refused by the
+// desktop, such as a portal session the user shared without remote control.
+type inputGate interface {
+	InputAllowed() bool
+}
+
+// injectorAcceptsInput reports whether input sent to injector can take
+// effect. A session whose input cannot is served view-only, so the client
+// shows it as such instead of sending input that is dropped.
+func injectorAcceptsInput(injector InputInjector, connLog *log.Entry) bool {
+	g, ok := injector.(inputGate)
+	if !ok || g.InputAllowed() {
+		return true
+	}
+	connLog.Info("serving view-only: the desktop did not grant remote input")
+	return false
 }
 
 // codeMessage formats a stable reject code with a human-readable message.

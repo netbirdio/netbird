@@ -70,6 +70,7 @@ type cursorState struct {
 // portalInput is the part of a portal session the injector drives.
 type portalInput interface {
 	Stream() portal.Stream
+	Devices() uint32
 	PointerMotionAbsolute(x, y float64) error
 	PointerButton(button int32, down bool) error
 	PointerScroll(steps int32) error
@@ -329,6 +330,13 @@ const (
 
 func newPortalInjector(session portalInput) *PortalInjector {
 	return &PortalInjector{session: session}
+}
+
+// InputAllowed implements inputGate: the user allowed both keyboard and
+// pointer control when sharing the screen.
+func (p *PortalInjector) InputAllowed() bool {
+	want := portal.DeviceKeyboard | portal.DevicePointer
+	return p.session.Devices()&want == want
 }
 
 // track records a press or release and reports whether it should be sent.
