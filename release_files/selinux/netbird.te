@@ -527,6 +527,9 @@ tunable_policy(`netbird_ssh_sessions',`
 	allow unpriv_userdomain netbird_t:fifo_file rw_file_perms;
 	allow unpriv_userdomain netbird_t:unix_stream_socket rw_stream_socket_perms;
 
+	# The session keeps the pty allocated by the daemon as its terminal
+	allow unpriv_userdomain netbird_devpts_t:chr_file rw_chr_file_perms;
+
 	allow netbird_ssh_t unconfined_t:process { transition noatsecure siginh rlimitinh signal sigkill };
 	allow unconfined_t netbird_ssh_t:fd use;
 	allow unconfined_t netbird_ssh_t:fifo_file rw_file_perms;
@@ -538,6 +541,7 @@ tunable_policy(`netbird_ssh_sessions',`
 
 	# The SFTP server runs the daemon binary again in the user context
 	allow { netbird_ssh_t unpriv_userdomain unconfined_t } netbird_exec_t:file { entrypoint read open getattr map execute };
+	allow unpriv_userdomain netbird_exec_t:file execute_no_trans;
 ')
 
 # Interface details from udev, read when listing network devices
