@@ -1232,3 +1232,22 @@ func TestStreamEndsOnServerErrorForItsNode(t *testing.T) {
 	}
 	assert.ErrorContains(t, st.Err(), "target node not found")
 }
+
+// A wakeup descriptor that hangs up leaves the node with no way to run a
+// cycle. The stream must end and say why instead of going quiet.
+func TestStreamEndsWhenItsWakeupDescriptorHangsUp(t *testing.T) {
+	st, ns, _, _ := startStream(t, Config{})
+	ns.prepareTransport(t)
+	r, w := nonblockingPipe(t)
+	ns.transport(r, ns.writefd, 0, 0, int32(unsafe.Sizeof(Activation{})))
+	act := ns.recv()
+	require.Equal(t, uint8(nodeMethodSetActive), act.Opcode)
+
+	require.NoError(t, unix.Close(w))
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not end after its wakeup descriptor hung up")
+	}
+	assert.ErrorContains(t, st.Err(), "wakeup")
+}

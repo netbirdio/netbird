@@ -239,12 +239,14 @@ func (s *Stream) dataLoop(readfd, stopfd int) {
 			if err == unix.EINTR {
 				continue
 			}
+			s.loopFailed(readfd, fmt.Errorf("poll wakeup descriptor: %w", err))
 			return
 		}
 		if fds[1].Revents != 0 {
 			return
 		}
-		if fds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+		if ev := fds[0].Revents; ev&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			s.loopFailed(readfd, fmt.Errorf("wakeup descriptor reported events %#x", ev))
 			return
 		}
 		if fds[0].Revents&unix.POLLIN == 0 {
@@ -260,6 +262,23 @@ func (s *Stream) dataLoop(readfd, stopfd int) {
 		}
 		s.process(nsec, readfd)
 	}
+}
+
+// loopFailed ends the stream with err when the loop that stopped on readfd is
+// the active one. A loop whose Transport was replaced, or that stops because
+// the stream is closing, ends quietly.
+func (s *Stream) loopFailed(readfd int, err error) {
+	s.mu.Lock()
+	if s.closed || s.readfd != readfd {
+		s.mu.Unlock()
+		return
+	}
+	if s.closeErr == nil {
+		s.closeErr = fmt.Errorf("pipewire: data loop: %w", err)
+	}
+	s.mu.Unlock()
+	// Close waits for this loop to return, so it runs on its own goroutine.
+	go func() { _ = s.Close() }()
 }
 
 // process is process_node for an exported node with one input port.
