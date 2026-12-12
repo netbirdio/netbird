@@ -48,6 +48,11 @@ var vncAgentCmd = &cobra.Command{
 		log.SetReportCaller(true)
 		log.SetFormatter(&log.JSONFormatter{})
 		log.SetOutput(os.Stderr)
+		if lvl, err := log.ParseLevel(logLevel); err == nil {
+			log.SetLevel(lvl)
+		} else {
+			log.Warnf("vnc-agent: ignoring log level %q: %v", logLevel, err)
+		}
 
 		if vncAgentSocket == "" {
 			return fmt.Errorf("--socket is required")

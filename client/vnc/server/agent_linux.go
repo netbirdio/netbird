@@ -277,6 +277,7 @@ func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.C
 		"--socket", socketPath,
 		"--target-uid", strconv.FormatUint(uint64(sess.UID), 10),
 		agentTokenStdinFlag,
+		"--log-level", log.GetLevel().String(),
 	}
 
 	name, args, unit := exe, agentArgs, ""
