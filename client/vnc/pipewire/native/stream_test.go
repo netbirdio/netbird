@@ -828,7 +828,11 @@ func TestStreamWakeupBeforeStartIsIgnored(t *testing.T) {
 	ns.handshakeNode(t)
 	atomic.StoreUint32(&ns.act.activation().Status, ActivationTriggered)
 	writeEventfd(t, ns.readfd)
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, "first wakeup read", func() bool { return !eventfdReadable(t, ns.readfd) })
+	// The loop reads the next wakeup only once it has finished with the first,
+	// so once the second is read the first has been fully handled.
+	writeEventfd(t, ns.readfd)
+	waitFor(t, "second wakeup read", func() bool { return !eventfdReadable(t, ns.readfd) })
 
 	mu.Lock()
 	assert.Empty(t, *frames)
