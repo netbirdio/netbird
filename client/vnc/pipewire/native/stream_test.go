@@ -1253,3 +1253,25 @@ func TestStreamEndsWhenItsWakeupDescriptorHangsUp(t *testing.T) {
 	}
 	assert.ErrorContains(t, st.Err(), "wakeup")
 }
+
+// Close called while another Close is still releasing the stream must not
+// return before that cleanup has finished.
+func TestStreamConcurrentCloseWaitsForCleanup(t *testing.T) {
+	st, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = st.Close()
+			select {
+			case <-st.Done():
+			default:
+				t.Error("Close returned before the stream finished closing")
+			}
+		}()
+	}
+	wg.Wait()
+}

@@ -248,11 +248,13 @@ func (s *Stream) Err() error {
 }
 
 // Close stops the data loop, releases the memory and fds and destroys the node
-// on the server. It is safe to call more than once.
+// on the server. It is safe to call more than once and from several goroutines:
+// every call returns once that cleanup has finished.
 func (s *Stream) Close() error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		<-s.done
 		return nil
 	}
 	s.closed = true
