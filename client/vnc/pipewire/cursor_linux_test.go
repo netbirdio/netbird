@@ -96,3 +96,21 @@ func TestBuildCursorMetaParam(t *testing.T) {
 	assert.Equal(t, uint32(podTypeId), le.Uint32(p[28:32]), "meta type is an Id pod")
 	assert.Equal(t, uint32(native.MetaCursor), le.Uint32(p[32:36]), "meta type value")
 }
+
+// A bitmap whose pixel offset points into its own header has no image: SPA
+// uses offset 0 for that. The header must not be read as pixels.
+func TestParseCursorMetaRejectsPixelsInsideTheBitmapHeader(t *testing.T) {
+	b := make([]byte, metaCursorSize+metaBitmapSize+4)
+	binary.LittleEndian.PutUint32(b[0:], 1)
+	binary.LittleEndian.PutUint32(b[24:], metaCursorSize)
+	bm := b[metaCursorSize:]
+	binary.LittleEndian.PutUint32(bm[0:], spaFormatBGRA)
+	binary.LittleEndian.PutUint32(bm[4:], 1)
+	binary.LittleEndian.PutUint32(bm[8:], 1)
+	binary.LittleEndian.PutUint32(bm[12:], 4)
+	binary.LittleEndian.PutUint32(bm[16:], 0)
+
+	c, ok := parseCursorMeta(b)
+	require.True(t, ok, "the position is still reported")
+	assert.Nil(t, c.Sprite, "a pixel offset inside the header carries no image")
+}

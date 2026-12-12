@@ -74,7 +74,9 @@ func parseCursorBitmap(b []byte, off uint32) *image.RGBA {
 	if w == 0 || h == 0 || w > maxCursorDim || h > maxCursorDim || stride < int32(w*4) {
 		return nil
 	}
-	if uint64(pixOff) > uint64(len(bm)) {
+	// The pixels follow the header; an offset inside it, 0 included, means the
+	// bitmap carries no image.
+	if pixOff < metaBitmapSize || uint64(pixOff) > uint64(len(bm)) {
 		return nil
 	}
 	pix := bm[pixOff:]
