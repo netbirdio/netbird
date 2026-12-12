@@ -330,7 +330,8 @@ func (c *Core) onInfo(r *Reader) error {
 	return nil
 }
 
-// WaitInfo returns the first Core Info event the server sent.
+// WaitInfo waits for the first Core Info event and returns the latest one the
+// server sent.
 func (c *Core) WaitInfo(ctx context.Context) (CoreInfo, error) {
 	select {
 	case <-c.infoCh:
