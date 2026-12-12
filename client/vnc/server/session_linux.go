@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -88,7 +89,10 @@ func activeGraphicalSession(ctx context.Context) (logindSession, error) {
 		}
 		s, err := readLogindSession(ctx, conn, l.Path)
 		if err != nil {
-			return logindSession{}, fmt.Errorf("read logind session %s: %w", l.ID, err)
+			// A session can end between the listing and the read. Skipping it
+			// can only make the console look empty, which refuses the connection.
+			log.Debugf("skip logind session %s: %v", l.ID, err)
+			continue
 		}
 		s.ID, s.UID, s.Seat = l.ID, l.UID, l.Seat
 		sessions = append(sessions, s)

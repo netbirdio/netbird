@@ -34,8 +34,8 @@ func vncNeedsServiceMode() bool {
 
 // NewVNCAgentResources builds the capturer and injector for the VNC agent
 // process, which serves the session it was started in. A Wayland session is
-// captured through the desktop portal; when that is unavailable or refused,
-// the agent falls back to the X11 and console paths.
+// captured through the desktop portal and has no other path: when the portal
+// is unavailable or the user refuses, there is nothing to serve.
 func NewVNCAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
 	if os.Getenv("XDG_SESSION_TYPE") == "wayland" {
 		tokenPath, err := portal.TokenPath()
@@ -47,7 +47,11 @@ func NewVNCAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, 
 			log.Info("VNC agent: capturing the Wayland session through the desktop portal")
 			return capturer, injector, true
 		}
-		log.Warnf("VNC agent: desktop portal capture unavailable, falling back to X11: %v", err)
+		// Falling back to X11 would serve Xwayland's empty root window, a black
+		// screen the viewer cannot tell from a working one. Failing makes the
+		// service report that the agent could not start.
+		log.Errorf("VNC agent: desktop portal capture failed, no screen to serve: %v", err)
+		return nil, nil, false
 	}
 	return newLocalPlatformVNC()
 }

@@ -1,3 +1,5 @@
+//go:build linux && !android
+
 package portal
 
 import (
@@ -359,7 +361,11 @@ func (s *Session) serveClipboard(sig *dbus.Signal) {
 		log.Debugf("portal: clipboard write: %v", err)
 		return
 	}
-	f := os.NewFile(uintptr(fd), "clipboard-write")
+	f, err := pipeFile(int(fd), "clipboard-write")
+	if err != nil {
+		log.Debugf("portal: clipboard write: %v", err)
+		return
+	}
 	_ = f.SetWriteDeadline(time.Now().Add(clipboardIO))
 	_, werr := f.WriteString(text)
 	_ = f.Close()
@@ -391,7 +397,11 @@ func (s *Session) readRemoteClipboard(sig *dbus.Signal) {
 		log.Debugf("portal: clipboard read: %v", err)
 		return
 	}
-	f := os.NewFile(uintptr(fd), "clipboard-read")
+	f, err := pipeFile(int(fd), "clipboard-read")
+	if err != nil {
+		log.Debugf("portal: clipboard read: %v", err)
+		return
+	}
 	defer f.Close()
 	_ = f.SetReadDeadline(time.Now().Add(clipboardIO))
 	b, err := io.ReadAll(io.LimitReader(f, clipboardMax))

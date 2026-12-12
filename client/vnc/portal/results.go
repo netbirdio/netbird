@@ -1,3 +1,5 @@
+//go:build linux && !android
+
 // Package portal drives an xdg-desktop-portal RemoteDesktop session: screen
 // capture through a PipeWire stream, keyboard and pointer injection, and the
 // clipboard. It talks to the portal over the caller's session bus, so it must

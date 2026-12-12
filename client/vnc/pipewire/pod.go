@@ -114,6 +114,9 @@ func parseFormat(pod []byte) (videoFormat, error) {
 	if size > maxPodLen || podHeaderLen+size > len(pod) {
 		return f, fmt.Errorf("format pod size %d exceeds %d bytes available", size, len(pod)-podHeaderLen)
 	}
+	if size < 8 {
+		return f, fmt.Errorf("format pod of %d bytes has no object header", size)
+	}
 	if typ := binary.LittleEndian.Uint32(pod[4:8]); typ != podTypeObject {
 		return f, fmt.Errorf("format pod has type %d, want object", typ)
 	}

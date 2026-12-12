@@ -70,6 +70,7 @@ func TestParseFormatRejectsBadInput(t *testing.T) {
 		{name: "zero height", pod: formatPod(spaFormatBGRx, 1280, 0, true)},
 		{name: "not an object", pod: withU32(good, 4, podTypeId)},
 		{name: "not a format object", pod: withU32(good, 8, 0x40004)},
+		{name: "object body shorter than its header", pod: append(withU32(good[:16], 0, 4), 0, 0, 0, 0, 0, 0, 0, 0)},
 		{name: "size field larger than the pod", pod: withU32(good, 0, uint32(len(good)))},
 		{name: "size field beyond the cap", pod: withU32(good, 0, maxPodLen+1)},
 		{name: "property longer than the pod", pod: withU32(good, 8+8+8, 0x7fffffff)},
