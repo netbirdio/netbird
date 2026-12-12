@@ -23,6 +23,7 @@ const (
 	ifaceRemote    = "org.freedesktop.portal.RemoteDesktop."
 	ifaceScreen    = "org.freedesktop.portal.ScreenCast."
 	ifaceClipboard = "org.freedesktop.portal.Clipboard."
+	ifaceRegistry  = "org.freedesktop.host.portal.Registry."
 	ifaceRequest   = "org.freedesktop.portal.Request"
 	ifaceSession   = "org.freedesktop.portal.Session"
 
@@ -47,6 +48,11 @@ type Options struct {
 	TokenPath string
 	// Clipboard asks for clipboard access together with the session.
 	Clipboard bool
+	// AppID, when set, is registered with the portal as the caller's
+	// application ID before the session is created, so the portal and its
+	// dialogs name the caller. It needs a matching <AppID>.desktop file in an
+	// applications directory, or the portal rejects it.
+	AppID string
 }
 
 // Session is one live RemoteDesktop portal session.
@@ -105,6 +111,7 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 		}
 	}
 	go s.dispatch(sigs)
+	s.registerAppID(ctx, opts.AppID)
 
 	res, err := s.request(ctx, ifaceRemote+"CreateSession", func(o map[string]dbus.Variant) []any {
 		o["session_handle_token"] = dbus.MakeVariant(token("session"))
@@ -270,6 +277,22 @@ func (s *Session) dispatch(sigs <-chan *dbus.Signal) {
 	}
 }
 
+// registerAppID tells the portal which application this connection belongs
+// to. Host processes are otherwise anonymous to xdg-desktop-portal 1.19 and
+// later, and dialogs call them an unidentifiable application. Older portals
+// lack the registry, and a failure only loses the name, so neither is fatal.
+func (s *Session) registerAppID(ctx context.Context, appID string) {
+	if appID == "" {
+		return
+	}
+	err := s.obj.CallWithContext(ctx, ifaceRegistry+"Register", 0, appID, map[string]dbus.Variant{}).Err
+	if err != nil {
+		log.Infof("portal: could not register app ID %s, dialogs will not name it: %v", appID, err)
+		return
+	}
+	log.Debugf("portal: registered app ID %s", appID)
+}
+
 func (s *Session) markClosed() {
 	s.closeOnce.Do(func() { close(s.closed) })
 }
@@ -368,7 +391,11 @@ func (s *Session) SetClipboard(text string) error {
 	s.clipOffer = text
 	s.clipMu.Unlock()
 	offer := map[string]dbus.Variant{"mime_types": dbus.MakeVariant([]string{textMime})}
-	return s.obj.Call(ifaceClipboard+"SetSelection", 0, s.path, offer).Err
+	if err := s.obj.Call(ifaceClipboard+"SetSelection", 0, s.path, offer).Err; err != nil {
+		return fmt.Errorf("set selection: %w", err)
+	}
+	log.Debugf("portal: offered %d bytes of text to the desktop clipboard", len(text))
+	return nil
 }
 
 // Clipboard returns the text the desktop last offered, or "".
@@ -383,10 +410,12 @@ func (s *Session) serveClipboard(sig *dbus.Signal) {
 		return
 	}
 	session, _ := sig.Body[0].(dbus.ObjectPath)
+	mime, _ := sig.Body[1].(string)
 	serial, ok := sig.Body[2].(uint32)
 	if !ok || session != s.path {
 		return
 	}
+	log.Debugf("portal: desktop asked for the offered clipboard as %q (serial %d)", mime, serial)
 	s.clipMu.Lock()
 	text := s.clipOffer
 	s.clipMu.Unlock()
@@ -404,6 +433,9 @@ func (s *Session) serveClipboard(sig *dbus.Signal) {
 	_ = f.SetWriteDeadline(time.Now().Add(clipboardIO))
 	_, werr := f.WriteString(text)
 	_ = f.Close()
+	if werr != nil {
+		log.Debugf("portal: clipboard write: %v", werr)
+	}
 	if err := s.obj.Call(ifaceClipboard+"SelectionWriteDone", 0, s.path, serial, werr == nil).Err; err != nil {
 		log.Debugf("portal: clipboard write done: %v", err)
 	}

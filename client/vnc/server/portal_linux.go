@@ -45,6 +45,7 @@ type PortalCapturer struct {
 
 // cursorState is the latest pointer reported next to the stream.
 type cursorState struct {
+	reported   bool
 	visible    bool
 	x, y       int
 	hotX, hotY int
@@ -74,6 +75,15 @@ type PortalInjector struct {
 	// release of a key not in it is dropped: compositors can turn a stray
 	// Caps Lock release into a toggle.
 	held map[heldKey]struct{}
+	// symKeys maps a keysym the client holds to the key code it went out as.
+	symKeys map[uint32]symPress
+}
+
+// symPress is how a keysym press was sent: its key code and whether Shift
+// was pressed for it.
+type symPress struct {
+	code       int32
+	addedShift bool
 }
 
 // heldKey names a pressed key by how it was sent: a keysym or a key code.
@@ -88,7 +98,7 @@ type heldKey struct {
 // closes both with CloseBackend semantics: closing the capturer ends the
 // session the injector uses.
 func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *PortalInjector, error) {
-	session, err := portal.Start(ctx, portal.Options{TokenPath: tokenPath, Clipboard: true})
+	session, err := portal.Start(ctx, portal.Options{TokenPath: tokenPath, Clipboard: true, AppID: AgentAppID})
 	if err != nil {
 		return nil, nil, fmt.Errorf("start portal session: %w", err)
 	}
@@ -129,6 +139,10 @@ func (c *PortalCapturer) updateCursorLocked(rep *pipewire.Cursor) {
 	if rep == nil {
 		c.cursor.visible = false
 		return
+	}
+	if !c.cursor.reported {
+		c.cursor.reported = true
+		log.Debugf("portal: first cursor report: id %d at %d,%d, bitmap %v", rep.ID, rep.X, rep.Y, rep.Sprite != nil)
 	}
 	c.cursor.visible = true
 	c.cursor.x, c.cursor.y = rep.X, rep.Y
@@ -299,21 +313,75 @@ func (p *PortalInjector) track(k heldKey, down bool) bool {
 	return true
 }
 
-// InjectKey presses or releases an X11 keysym. A release of a keysym this
-// injector did not press is sent only when the key it names is held by its
-// key code, so a client that pressed by scancode can still release by keysym.
+// InjectKey presses or releases an X11 keysym. A keysym on a US keyboard is
+// sent as that key code, with Shift pressed around it when the character needs
+// it: compositors can leave Shift held after a keysym that needs it. Only a
+// keysym with no key goes to the portal as a keysym. A release of a key this
+// injector did not press is not sent.
 func (p *PortalInjector) InjectKey(keysym uint32, down bool) {
-	if p.track(heldKey{code: int32(keysym), isSym: true}, down) {
-		if err := p.session.KeySym(int32(keysym), down); err != nil {
+	if down {
+		p.pressKeysym(keysym)
+		return
+	}
+	p.releaseKeysym(keysym)
+}
+
+func (p *PortalInjector) pressKeysym(keysym uint32) {
+	code, shift, ok := keysymKey(keysym)
+	if !ok {
+		p.track(heldKey{code: int32(keysym), isSym: true}, true)
+		if err := p.session.KeySym(int32(keysym), true); err != nil {
 			log.Tracef("portal key: %v", err)
 		}
 		return
 	}
-	code, ok := portalKeysymCodes()[keysym]
-	if !ok || !p.track(heldKey{code: int32(code)}, false) {
+	p.mu.Lock()
+	_, shiftL := p.held[heldKey{code: keyLeftShift}]
+	_, shiftR := p.held[heldKey{code: keyRightShift}]
+	addShift := shift && !shiftL && !shiftR
+	if p.symKeys == nil {
+		p.symKeys = make(map[uint32]symPress)
+	}
+	p.symKeys[keysym] = symPress{code: int32(code), addedShift: addShift}
+	p.mu.Unlock()
+
+	if addShift {
+		p.sendCode(keyLeftShift, true)
+	}
+	p.sendCode(int32(code), true)
+}
+
+func (p *PortalInjector) releaseKeysym(keysym uint32) {
+	p.mu.Lock()
+	sp, ok := p.symKeys[keysym]
+	delete(p.symKeys, keysym)
+	p.mu.Unlock()
+	if ok {
+		p.sendCode(sp.code, false)
+		if sp.addedShift {
+			p.sendCode(keyLeftShift, false)
+		}
 		return
 	}
-	if err := p.session.KeyCode(int32(code), false); err != nil {
+	if p.track(heldKey{code: int32(keysym), isSym: true}, false) {
+		if err := p.session.KeySym(int32(keysym), false); err != nil {
+			log.Tracef("portal key: %v", err)
+		}
+		return
+	}
+	// A client that pressed by scancode may release by keysym.
+	if code, ok := portalKeysymCodes()[keysym]; ok {
+		p.sendCode(int32(code), false)
+	}
+}
+
+// sendCode presses or releases a Linux key code, dropping a release of a key
+// this injector does not hold.
+func (p *PortalInjector) sendCode(code int32, down bool) {
+	if !p.track(heldKey{code: code}, down) {
+		return
+	}
+	if err := p.session.KeyCode(code, down); err != nil {
 		log.Tracef("portal key code: %v", err)
 	}
 }
@@ -327,12 +395,7 @@ func (p *PortalInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
 		p.InjectKey(keysym, down)
 		return
 	}
-	if !p.track(heldKey{code: int32(code)}, down) {
-		return
-	}
-	if err := p.session.KeyCode(int32(code), down); err != nil {
-		log.Tracef("portal key code: %v", err)
-	}
+	p.sendCode(int32(code), down)
 }
 
 // InjectPointer moves the pointer and applies the change in the RFB button
@@ -385,23 +448,31 @@ func (p *PortalInjector) GetClipboard() string {
 	return p.session.Clipboard()
 }
 
-// TypeText types text as key presses. Characters outside Latin-1 use the X11
-// Unicode keysym range, so any text the keyboard layout cannot produce still
-// arrives.
+// TypeText types text as key presses, through InjectKey. Characters outside
+// Latin-1 use the X11 Unicode keysym range, so any text the keyboard layout
+// cannot produce still arrives.
 func (p *PortalInjector) TypeText(text string) {
 	for _, r := range text {
-		sym := int32(r)
+		sym := uint32(r)
 		if r > 0xff {
-			sym = 0x01000000 | int32(r)
+			sym = 0x01000000 | uint32(r)
 		}
 		if r == '\n' {
 			sym = 0xff0d // Return
 		}
-		if p.session.KeySym(sym, true) != nil {
-			return
-		}
-		_ = p.session.KeySym(sym, false)
+		p.InjectKey(sym, true)
+		p.InjectKey(sym, false)
 	}
+}
+
+// keysymKey returns the US keyboard key code for a keysym and whether it needs
+// Shift. ok is false for a keysym no key produces.
+func keysymKey(keysym uint32) (code uint16, shift, ok bool) {
+	if keysym >= 0x20 && keysym <= 0x7e {
+		return keyForRune(rune(keysym))
+	}
+	code, ok = portalKeysymCodes()[keysym]
+	return code, false, ok
 }
 
 var (

@@ -116,8 +116,8 @@ func TestPortalKeyScancodeFallsBackToKeysym(t *testing.T) {
 	assert.Equal(t, [][2]int32{{30, 1}}, f.codes, "known scancode goes as a Linux key code")
 	assert.Empty(t, f.syms)
 
-	p.InjectKeyScancode(0xfffff, 'x', true)
-	assert.Equal(t, [][2]int32{{int32('x'), 1}}, f.syms, "unknown scancode falls back to the keysym")
+	p.InjectKeyScancode(0xfffff, 0x20ac, true) // EuroSign, no key on a US keyboard
+	assert.Equal(t, [][2]int32{{0x20ac, 1}}, f.syms, "unknown scancode falls back to the keysym")
 }
 
 func TestPortalTypeText(t *testing.T) {
@@ -125,12 +125,12 @@ func TestPortalTypeText(t *testing.T) {
 	p := &PortalInjector{session: f}
 	p.TypeText("a\nü€")
 
+	assert.Equal(t, [][2]int32{{30, 1}, {30, 0}, {28, 1}, {28, 0}}, f.codes,
+		"ASCII and newline go as key codes")
 	assert.Equal(t, [][2]int32{
-		{'a', 1}, {'a', 0},
-		{0xff0d, 1}, {0xff0d, 0},
 		{0xfc, 1}, {0xfc, 0},
 		{0x01000000 | 0x20ac, 1}, {0x01000000 | 0x20ac, 0},
-	}, f.syms, "Latin-1 keeps its keysym, newline is Return, the rest use the Unicode keysym range")
+	}, f.syms, "characters without a key keep their keysym, beyond Latin-1 in the Unicode keysym range")
 }
 
 func TestPortalInjectPointerIgnoresEmptyServerSize(t *testing.T) {
@@ -209,4 +209,33 @@ func TestPortalKeysymReleaseFreesScancodePress(t *testing.T) {
 	p.InjectKey(0xffe1, false)
 	assert.Equal(t, [][2]int32{{42, 1}, {42, 0}}, f.codes)
 	assert.Empty(t, f.syms)
+}
+
+// A keysym that needs Shift goes out as its key code wrapped in a Shift press
+// and release, never as a keysym: KWin leaves Shift held after such a keysym.
+func TestPortalKeysymNeedingShiftWrapsShift(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('B', true)
+	p.InjectKey('B', false)
+	p.InjectKey('>', true)
+	p.InjectKey('>', false)
+	assert.Equal(t, [][2]int32{
+		{42, 1}, {48, 1}, {48, 0}, {42, 0},
+		{42, 1}, {52, 1}, {52, 0}, {42, 0},
+	}, f.codes)
+	assert.Empty(t, f.syms)
+}
+
+// With Shift already held by the client, an uppercase keysym adds no second
+// Shift and leaves the client's Shift held.
+func TestPortalKeysymKeepsClientShift(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey(0xffe1, true) // Shift_L
+	p.InjectKey('B', true)
+	p.InjectKey('B', false)
+	assert.Equal(t, [][2]int32{{42, 1}, {48, 1}, {48, 0}}, f.codes)
 }
