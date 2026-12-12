@@ -155,3 +155,17 @@ func TestReadValueRejectsTopBitSize(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+// A choice child size near the top of the int32 range would overflow the
+// bounds check on 32-bit targets if it were added to the header first.
+func TestReadValueRejectsHugeChoiceChild(t *testing.T) {
+	b := make([]byte, 8+24)
+	binary.LittleEndian.PutUint32(b[0:], 24)
+	binary.LittleEndian.PutUint32(b[4:], podTypeChoice)
+	binary.LittleEndian.PutUint32(b[16:], 0x7ffffff8)
+	binary.LittleEndian.PutUint32(b[20:], podTypeInt)
+	assert.NotPanics(t, func() {
+		_, _, _, err := readValue(b)
+		assert.Error(t, err)
+	})
+}

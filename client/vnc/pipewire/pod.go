@@ -195,12 +195,15 @@ func readValue(b []byte) (typ uint32, val []byte, used int, err error) {
 	if len(b) < podHeaderLen {
 		return 0, nil, 0, errors.New("truncated pod header")
 	}
-	size := int(binary.LittleEndian.Uint32(b[0:4]))
+	// Lengths are checked as the wire's u32 before they become an int, which
+	// is 32 bits wide on some targets.
+	wireSize := binary.LittleEndian.Uint32(b[0:4])
 	typ = binary.LittleEndian.Uint32(b[4:8])
-	padded := (size + 7) &^ 7
-	if size < 0 || size > maxPodLen || podHeaderLen+padded > len(b) {
-		return 0, nil, 0, fmt.Errorf("pod size %d exceeds %d bytes available", size, len(b)-podHeaderLen)
+	if wireSize > maxPodLen || podHeaderLen+(uint64(wireSize)+7)&^7 > uint64(len(b)) {
+		return 0, nil, 0, fmt.Errorf("pod size %d exceeds %d bytes available", wireSize, len(b)-podHeaderLen)
 	}
+	size := int(wireSize)
+	padded := (size + 7) &^ 7
 	val = b[podHeaderLen : podHeaderLen+size]
 	used = podHeaderLen + padded
 	if typ != podTypeChoice {
@@ -211,10 +214,10 @@ func readValue(b []byte) (typ uint32, val []byte, used int, err error) {
 	if len(val) < 8+podHeaderLen {
 		return 0, nil, 0, errors.New("truncated choice")
 	}
-	childSize := int(binary.LittleEndian.Uint32(val[8:12]))
+	childSize := binary.LittleEndian.Uint32(val[8:12])
 	childType := binary.LittleEndian.Uint32(val[12:16])
-	if childSize <= 0 || 16+childSize > len(val) {
+	if childSize == 0 || uint64(childSize) > uint64(len(val)-16) {
 		return 0, nil, 0, errors.New("choice has no value")
 	}
-	return childType, val[16 : 16+childSize], used, nil
+	return childType, val[16 : 16+int(childSize)], used, nil
 }
