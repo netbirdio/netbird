@@ -53,6 +53,9 @@ type PortalCapturer struct {
 	// are dropped.
 	stream *pipewire.Stream
 	active *streamToken
+	// closed is set by Close, so a display switch still opening its stream
+	// closes that stream instead of installing it.
+	closed bool
 	// streamEnded is closed when the selected stream fails, as opposed to a
 	// stream closed on a display switch.
 	streamEnded     chan struct{}
@@ -363,6 +366,7 @@ func (c *PortalCapturer) Done() <-chan struct{} {
 // Close stops capture and ends the portal session.
 func (c *PortalCapturer) Close() {
 	c.mu.Lock()
+	c.closed = true
 	st := c.stream
 	c.mu.Unlock()
 	st.Close()

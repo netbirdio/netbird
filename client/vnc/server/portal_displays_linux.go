@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -64,6 +65,11 @@ func (c *PortalCapturer) SelectDisplay(id DisplayID) error {
 	}
 
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		stream.Close()
+		return errors.New("portal capturer closed")
+	}
 	old := c.stream
 	c.stream = stream
 	c.mu.Unlock()
