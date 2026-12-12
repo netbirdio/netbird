@@ -24,8 +24,16 @@ const (
 	ifaceScreen    = "org.freedesktop.portal.ScreenCast."
 	ifaceClipboard = "org.freedesktop.portal.Clipboard."
 	ifaceRegistry  = "org.freedesktop.host.portal.Registry."
-	ifaceRequest   = "org.freedesktop.portal.Request"
-	ifaceSession   = "org.freedesktop.portal.Session"
+
+	permissionStoreName  = "org.freedesktop.impl.portal.PermissionStore"
+	permissionStorePath  = "/org/freedesktop/impl/portal/PermissionStore"
+	ifacePermissionStore = "org.freedesktop.impl.portal.PermissionStore."
+	// kdeAuthorizedTable and kdeRemoteDesktopID are where KDE's portal looks
+	// up apps allowed remote desktop access without asking.
+	kdeAuthorizedTable = "kde-authorized"
+	kdeRemoteDesktopID = "remote-desktop"
+	ifaceRequest       = "org.freedesktop.portal.Request"
+	ifaceSession       = "org.freedesktop.portal.Session"
 
 	persistUntilRevoked = uint32(2)
 	sourceMonitor       = uint32(1)
@@ -53,6 +61,11 @@ type Options struct {
 	// dialogs name the caller. It needs a matching <AppID>.desktop file in an
 	// applications directory, or the portal rejects it.
 	AppID string
+	// PreAuthorize records AppID in KDE's remote desktop pre-authorization
+	// before the session starts, so KDE skips its consent dialog. When false,
+	// a pre-authorization left by an earlier run is removed. Other desktops
+	// do not read the entry.
+	PreAuthorize bool
 }
 
 // Session is one live RemoteDesktop portal session.
@@ -112,6 +125,7 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	}
 	go s.dispatch(sigs)
 	s.registerAppID(ctx, opts.AppID)
+	s.setPreAuthorization(ctx, opts.AppID, opts.PreAuthorize)
 
 	res, err := s.request(ctx, ifaceRemote+"CreateSession", func(o map[string]dbus.Variant) []any {
 		o["session_handle_token"] = dbus.MakeVariant(token("session"))
@@ -291,6 +305,29 @@ func (s *Session) registerAppID(ctx context.Context, appID string) {
 		return
 	}
 	log.Debugf("portal: registered app ID %s", appID)
+}
+
+// setPreAuthorization adds or removes AppID in the permission store table
+// KDE's portal consults before it shows the remote desktop dialog. A failure
+// only means the dialog is shown, so it is logged and not returned.
+func (s *Session) setPreAuthorization(ctx context.Context, appID string, allow bool) {
+	if appID == "" {
+		return
+	}
+	store := s.conn.Object(permissionStoreName, permissionStorePath)
+	var err error
+	if allow {
+		err = store.CallWithContext(ctx, ifacePermissionStore+"SetPermission", 0,
+			kdeAuthorizedTable, true, kdeRemoteDesktopID, appID, []string{"yes"}).Err
+	} else {
+		err = store.CallWithContext(ctx, ifacePermissionStore+"DeletePermission", 0,
+			kdeAuthorizedTable, kdeRemoteDesktopID, appID).Err
+	}
+	if err != nil {
+		log.Debugf("portal: update remote desktop pre-authorization for %s (allow %v): %v", appID, allow, err)
+		return
+	}
+	log.Debugf("portal: remote desktop pre-authorization for %s set to %v", appID, allow)
 }
 
 func (s *Session) markClosed() {

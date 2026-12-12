@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -17,6 +19,12 @@ import (
 )
 
 const firstFrameWait = 5 * time.Second
+
+// EnvVNCRequirePortalDialog keeps the desktop's own consent dialog for the
+// Wayland screen share. By default the agent pre-authorizes itself where the
+// desktop allows it (KDE), since consent is already given through NetBird's
+// approval prompt or the operator turning that prompt off.
+const EnvVNCRequirePortalDialog = "NB_VNC_REQUIRE_PORTAL_DIALOG"
 
 // modifierKeyCodes are the Linux key codes of Shift, Ctrl, Alt and Meta.
 var modifierKeyCodes = []int32{
@@ -104,7 +112,12 @@ type heldKey struct {
 // closes both with CloseBackend semantics: closing the capturer ends the
 // session the injector uses.
 func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *PortalInjector, error) {
-	session, err := portal.Start(ctx, portal.Options{TokenPath: tokenPath, Clipboard: true, AppID: AgentAppID})
+	session, err := portal.Start(ctx, portal.Options{
+		TokenPath:    tokenPath,
+		Clipboard:    true,
+		AppID:        AgentAppID,
+		PreAuthorize: !portalDialogRequired(),
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("start portal session: %w", err)
 	}
@@ -121,6 +134,21 @@ func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *
 		log.Warnf("portal: remote input was not allowed (devices %#x), the session is view-only", session.Devices())
 	}
 	return c, newPortalInjector(session), nil
+}
+
+// portalDialogRequired reports whether EnvVNCRequirePortalDialog asks to keep
+// the desktop's consent dialog.
+func portalDialogRequired() bool {
+	val := os.Getenv(EnvVNCRequirePortalDialog)
+	if val == "" {
+		return false
+	}
+	required, err := strconv.ParseBool(val)
+	if err != nil {
+		log.Warnf("failed to parse %s: %v", EnvVNCRequirePortalDialog, err)
+		return false
+	}
+	return required
 }
 
 func (c *PortalCapturer) onFrame(f pipewire.Frame) {

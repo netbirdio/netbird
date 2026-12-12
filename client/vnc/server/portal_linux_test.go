@@ -267,3 +267,19 @@ func TestPortalTypeTextReleasesHeldModifiers(t *testing.T) {
 		{29, 0},
 	}, f.codes, "Ctrl is lifted around the typed text and restored")
 }
+
+func TestPortalDialogRequired(t *testing.T) {
+	for _, tc := range []struct {
+		val  string
+		want bool
+	}{
+		{"", false},
+		{"true", true},
+		{"1", true},
+		{"false", false},
+		{"bogus", false},
+	} {
+		t.Setenv(EnvVNCRequirePortalDialog, tc.val)
+		assert.Equal(t, tc.want, portalDialogRequired(), "value %q", tc.val)
+	}
+}

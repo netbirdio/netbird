@@ -39,6 +39,15 @@ func TestAgentEnvironmentIsExplicit(t *testing.T) {
 	}, env, "the agent gets exactly the session's variables and nothing from the daemon")
 }
 
+func TestAgentEnvironmentPassesPortalDialogSetting(t *testing.T) {
+	t.Setenv(EnvVNCRequirePortalDialog, "true")
+	sess := logindSession{ID: "c2", UID: 1000, Type: "wayland"}
+	u := &user.User{Uid: "1000", Username: "alice", HomeDir: "/home/alice"}
+
+	assert.Contains(t, agentEnvironment(sess, u, "wayland-0"), EnvVNCRequirePortalDialog+"=true",
+		"the agent decides about the consent dialog, so it needs the daemon's setting")
+}
+
 func TestAgentEnvironmentOmitsWaylandDisplayWhenAbsent(t *testing.T) {
 	sess := logindSession{ID: "c2", UID: 1000, Type: "x11"}
 	u := &user.User{Uid: "1000", Username: "alice", HomeDir: "/home/alice"}
