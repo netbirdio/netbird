@@ -97,9 +97,10 @@ type Session struct {
 	clipRemote string
 }
 
-// Start creates a RemoteDesktop session on the caller's session bus, shows the
-// consent dialog unless a saved token is accepted, and returns once the user
-// has answered. Cancelling ctx abandons the wait.
+// Start creates a RemoteDesktop session on the caller's session bus, or a
+// ScreenCast session without input devices when the desktop offers no remote
+// desktop portal, shows the consent dialog unless a saved token is accepted,
+// and returns once the user has answered. Cancelling ctx abandons the wait.
 func Start(ctx context.Context, opts Options) (*Session, error) {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
@@ -133,7 +134,14 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	s.registerAppID(ctx, opts.AppID)
 	s.setPreAuthorization(ctx, opts.AppID, opts.PreAuthorize)
 
-	res, err := s.request(ctx, ifaceRemote+"CreateSession", func(o map[string]dbus.Variant) []any {
+	remote := s.remoteDesktopAvailable(ctx)
+	sessionIface := ifaceRemote
+	if !remote {
+		log.Infof("portal: the desktop offers no remote input portal, sharing the screen view-only")
+		sessionIface = ifaceScreen
+	}
+
+	res, err := s.request(ctx, sessionIface+"CreateSession", func(o map[string]dbus.Variant) []any {
 		o["session_handle_token"] = dbus.MakeVariant(token("session"))
 		return []any{o}
 	})
@@ -146,36 +154,18 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	}
 	s.setPath(dbus.ObjectPath(handle))
 
-	if opts.Clipboard {
-		if err := s.obj.CallWithContext(ctx, ifaceClipboard+"RequestClipboard", 0, s.sessionPath(), map[string]dbus.Variant{}).Err; err != nil {
-			return fmt.Errorf("request clipboard: %w", err)
-		}
-	}
 	saved := loadToken(opts.TokenPath)
-	if _, err := s.request(ctx, ifaceRemote+"SelectDevices", func(o map[string]dbus.Variant) []any {
-		o["types"] = dbus.MakeVariant(DeviceKeyboard | DevicePointer)
-		o["persist_mode"] = dbus.MakeVariant(persistUntilRevoked)
-		if saved != "" {
-			o["restore_token"] = dbus.MakeVariant(saved)
+	if remote {
+		if err := s.selectInput(ctx, opts.Clipboard, saved); err != nil {
+			return err
 		}
-		return []any{s.sessionPath(), o}
-	}); err != nil {
-		return err
 	}
-	mode := s.pickCursorMode()
-	s.cursorMetadata = mode == cursorMetadata
-	log.Debugf("portal: cursor mode %d", mode)
-	if _, err := s.request(ctx, ifaceScreen+"SelectSources", func(o map[string]dbus.Variant) []any {
-		o["types"] = dbus.MakeVariant(sourceMonitor)
-		o["multiple"] = dbus.MakeVariant(false)
-		o["cursor_mode"] = dbus.MakeVariant(mode)
-		return []any{s.sessionPath(), o}
-	}); err != nil {
+	if err := s.selectScreen(ctx, !remote, saved); err != nil {
 		return err
 	}
 
 	log.Infof("portal: starting session (saved token: %v), waiting for the user if a dialog is shown", saved != "")
-	res, err = s.request(ctx, ifaceRemote+"Start", func(o map[string]dbus.Variant) []any {
+	res, err = s.request(ctx, sessionIface+"Start", func(o map[string]dbus.Variant) []any {
 		return []any{s.sessionPath(), "", o}
 	})
 	if err != nil {
@@ -202,6 +192,63 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 // pickCursorMode asks for the cursor delivered as stream metadata, so the
 // picture carries no pointer and the server decides whether to draw it. A
 // portal that cannot do that gets the embedded cursor instead.
+// remoteDesktopAvailable reports whether the desktop's portal offers remote
+// input. Portals such as those of wlroots compositors and Hyprland offer screen
+// sharing only.
+func (s *Session) remoteDesktopAvailable(ctx context.Context) bool {
+	var v dbus.Variant
+	err := s.obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+		strings.TrimSuffix(ifaceRemote, "."), "version").Store(&v)
+	if err != nil {
+		log.Debugf("portal: remote desktop interface unavailable: %v", err)
+		return false
+	}
+	return true
+}
+
+// selectInput asks for keyboard, pointer and optionally clipboard access on a
+// remote desktop session, offering the saved restore token.
+func (s *Session) selectInput(ctx context.Context, clipboard bool, saved string) error {
+	if clipboard {
+		if err := s.obj.CallWithContext(ctx, ifaceClipboard+"RequestClipboard", 0, s.sessionPath(), map[string]dbus.Variant{}).Err; err != nil {
+			return fmt.Errorf("request clipboard: %w", err)
+		}
+	}
+	_, err := s.request(ctx, ifaceRemote+"SelectDevices", func(o map[string]dbus.Variant) []any {
+		o["types"] = dbus.MakeVariant(DeviceKeyboard | DevicePointer)
+		withRestoreToken(o, saved)
+		return []any{s.sessionPath(), o}
+	})
+	return err
+}
+
+// selectScreen picks the monitor to share. A screen cast session carries the
+// restore token here, since it has no device selection to carry it.
+func (s *Session) selectScreen(ctx context.Context, screenOnly bool, saved string) error {
+	mode := s.pickCursorMode()
+	s.cursorMetadata = mode == cursorMetadata
+	log.Debugf("portal: cursor mode %d", mode)
+	_, err := s.request(ctx, ifaceScreen+"SelectSources", func(o map[string]dbus.Variant) []any {
+		o["types"] = dbus.MakeVariant(sourceMonitor)
+		o["multiple"] = dbus.MakeVariant(false)
+		o["cursor_mode"] = dbus.MakeVariant(mode)
+		if screenOnly {
+			withRestoreToken(o, saved)
+		}
+		return []any{s.sessionPath(), o}
+	})
+	return err
+}
+
+// withRestoreToken asks the portal to keep the grant until revoked and offers
+// the saved token, if any.
+func withRestoreToken(o map[string]dbus.Variant, saved string) {
+	o["persist_mode"] = dbus.MakeVariant(persistUntilRevoked)
+	if saved != "" {
+		o["restore_token"] = dbus.MakeVariant(saved)
+	}
+}
+
 func (s *Session) pickCursorMode() uint32 {
 	v, err := s.obj.GetProperty(strings.TrimSuffix(ifaceScreen, ".") + ".AvailableCursorModes")
 	if err != nil {

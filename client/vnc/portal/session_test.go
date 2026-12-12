@@ -68,3 +68,13 @@ func TestDispatchClosesOnSessionClosedWhilePathIsSet(t *testing.T) {
 		t.Fatal("session not closed by its Closed signal")
 	}
 }
+
+func TestWithRestoreToken(t *testing.T) {
+	o := map[string]dbus.Variant{}
+	withRestoreToken(o, "")
+	assert.Equal(t, persistUntilRevoked, o["persist_mode"].Value(), "the grant must be kept until revoked")
+	assert.NotContains(t, o, "restore_token", "no saved token means none is offered")
+
+	withRestoreToken(o, "tok")
+	assert.Equal(t, "tok", o["restore_token"].Value(), "a saved token must be offered")
+}
