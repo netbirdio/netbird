@@ -1,0 +1,769 @@
+//go:build linux && !android
+
+package native
+
+import (
+	"encoding/binary"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
+)
+
+// The fake daemon below replays the conversation a real PipeWire 1.6 server
+// holds with a pw_stream capture client. Message layouts follow
+// src/modules/module-client-node/protocol-native.c; the order and field values
+// were taken from a protocol dump of libpipewire capturing a portal stream.
+
+type memfd struct {
+	fd   int
+	data []byte
+}
+
+func newMemfd(t *testing.T, size int) *memfd {
+	t.Helper()
+	fd, err := unix.MemfdCreate("nbtest", unix.MFD_CLOEXEC)
+	require.NoError(t, err)
+	require.NoError(t, unix.Ftruncate(fd, int64(size)))
+	data, err := unix.Mmap(fd, 0, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = unix.Munmap(data); _ = unix.Close(fd) })
+	return &memfd{fd: fd, data: data}
+}
+
+func (m *memfd) activation() *Activation { return (*Activation)(unsafe.Pointer(&m.data[0])) }
+
+func newEventfd(t *testing.T) int {
+	t.Helper()
+	fd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	return fd
+}
+
+func readEventfd(fd int) (uint64, bool) {
+	var b [8]byte
+	n, err := unix.Read(fd, b[:])
+	if err != nil || n != 8 {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint64(b[:]), true
+}
+
+func writeEventfd(t *testing.T, fd int) {
+	t.Helper()
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], 1)
+	_, err := unix.Write(fd, b[:])
+	require.NoError(t, err)
+}
+
+// nodeServer is the daemon half of a client-node conversation.
+type nodeServer struct {
+	*fakeServer
+	nodeProxy uint32
+	nodeID    int32
+
+	act     *memfd
+	readfd  int // we write here to wake the client
+	writefd int
+}
+
+// barrier returns once the client has handled everything sent before it:
+// events are processed in order, so its answer to a Ping proves it. Other
+// client messages that arrive meanwhile are discarded.
+func (s *nodeServer) barrier(t *testing.T) {
+	t.Helper()
+	var ping Msg
+	ping.PushStruct()
+	ping.Int(77)
+	ping.Int(1234)
+	ping.Pop()
+	s.send(coreProxyID, coreEventPing, &ping)
+	for {
+		m := s.recv()
+		if m.ID == coreProxyID && m.Opcode == coreMethodPong {
+			return
+		}
+	}
+}
+
+func (s *nodeServer) sendCore(op uint8, m *Msg) { s.send(coreProxyID, op, m) }
+
+func (s *nodeServer) sendNode(op uint8, m *Msg) { s.send(s.nodeProxy, op, m) }
+
+func (s *nodeServer) addMem(id int32, fd int, flags int32) {
+	var m Msg
+	m.PushStruct()
+	m.Int(id)
+	m.ID(memTypeMemFd)
+	m.Fd(m.AddFd(fd))
+	m.Int(flags)
+	m.Pop()
+	s.sendCore(coreEventAddMem, &m)
+}
+
+func (s *nodeServer) setActivation(nodeID int32, signalfd int, memid, off, size int32) {
+	var m Msg
+	m.PushStruct()
+	m.Int(nodeID)
+	m.Fd(m.AddFd(signalfd))
+	m.Int(memid)
+	m.Int(off)
+	m.Int(size)
+	m.Pop()
+	s.sendNode(nodeEvSetActivation, &m)
+}
+
+func (s *nodeServer) boundProps(id, global int32) {
+	var m Msg
+	m.PushStruct()
+	m.Int(id)
+	m.Int(global)
+	writeProps(&m.Builder, Props{{"node.name", "nbtest"}})
+	m.Pop()
+	s.sendCore(coreEventBoundProps, &m)
+}
+
+func (s *nodeServer) transport(readfd, writefd int, memid, off, size int32) {
+	var m Msg
+	m.PushStruct()
+	// The real server sends the write end first in the fd table; the order
+	// of the Fd pods, not of the table, decides which is which.
+	w := m.AddFd(writefd)
+	r := m.AddFd(readfd)
+	m.Fd(r)
+	m.Fd(w)
+	m.Int(memid)
+	m.Int(off)
+	m.Int(size)
+	m.Pop()
+	s.sendNode(nodeEvTransport, &m)
+}
+
+func (s *nodeServer) setIO(id uint32, memid, off, size int32) {
+	var m Msg
+	m.PushStruct()
+	m.ID(id)
+	m.Int(memid)
+	m.Int(off)
+	m.Int(size)
+	m.Pop()
+	s.sendNode(nodeEvSetIO, &m)
+}
+
+func (s *nodeServer) portSetMixInfo(mixID, peerID int32) {
+	var m Msg
+	m.PushStruct()
+	m.Int(0)
+	m.Int(0)
+	m.Int(mixID)
+	m.Int(peerID)
+	writeProps(&m.Builder, nil)
+	m.Pop()
+	s.sendNode(nodeEvPortSetMixInfo, &m)
+}
+
+func (s *nodeServer) portSetParam(id uint32, param []byte) {
+	var m Msg
+	m.PushStruct()
+	m.Int(0)
+	m.Int(0)
+	m.ID(id)
+	m.Int(0)
+	m.Pod(param)
+	m.Pop()
+	s.sendNode(nodeEvPortSetParam, &m)
+}
+
+func (s *nodeServer) portSetIO(mixID int32, id uint32, memid, off, size int32) {
+	var m Msg
+	m.PushStruct()
+	m.Int(0)
+	m.Int(0)
+	m.Int(mixID)
+	m.ID(id)
+	m.Int(memid)
+	m.Int(off)
+	m.Int(size)
+	m.Pop()
+	s.sendNode(nodeEvPortSetIO, &m)
+}
+
+type bufSpec struct {
+	metaMem  int32
+	metaOff  int32
+	dataMem  int32
+	dataSize int32
+}
+
+func (s *nodeServer) portUseBuffers(mixID int32, bufs []bufSpec) {
+	var m Msg
+	m.PushStruct()
+	m.Int(0)
+	m.Int(0)
+	m.Int(mixID)
+	m.Int(0) // flags: the server allocated, the client does not
+	m.Int(int32(len(bufs)))
+	for _, b := range bufs {
+		m.Int(b.metaMem)
+		m.Int(b.metaOff)
+		m.Int(24)
+		m.Int(1) // one meta: Busy, 8 bytes
+		m.ID(7)
+		m.Int(8)
+		m.Int(1) // one data block
+		m.ID(4)  // SPA_DATA_MemId
+		m.Int(b.dataMem)
+		m.Int(0xb)
+		m.Int(0)
+		m.Int(b.dataSize)
+	}
+	m.Pop()
+	s.sendNode(nodeEvPortUseBuffers, &m)
+}
+
+func (s *nodeServer) startCommand() { s.nodeCommand(commandStart) }
+
+func (s *nodeServer) nodeCommand(id uint32) {
+	var m Msg
+	m.PushStruct()
+	m.PushObject(196610, id) // Spa:Pod:Object:Command:Node
+	m.Pop()
+	m.Pop()
+	s.sendNode(nodeEvCommand, &m)
+}
+
+func formatPod(w, h uint32) []byte {
+	var b Builder
+	b.PushObject(0x40003, paramFormat)
+	b.Prop(1, 0)
+	b.ID(2) // video
+	b.Prop(2, 0)
+	b.ID(1) // raw
+	b.Prop(0x20001, 0)
+	b.ID(8) // BGRx
+	b.Prop(0x20003, 0)
+	b.Rectangle(w, h)
+	b.Prop(0x20004, 0)
+	b.Fraction(30, 1)
+	b.Pop()
+	return b.Bytes()
+}
+
+func enumFormatPod() []byte {
+	var b Builder
+	b.PushObject(0x40003, paramEnumFormat)
+	b.Prop(1, 0)
+	b.ID(2)
+	b.Prop(2, 0)
+	b.ID(1)
+	b.Prop(0x20001, 0)
+	b.PushChoice(choiceEnum, 0)
+	b.ID(8)
+	b.ID(8)
+	b.ID(7)
+	b.Pop()
+	b.Prop(0x20003, 0)
+	b.PushChoice(choiceRange, 0)
+	b.Rectangle(1920, 1080)
+	b.Rectangle(1, 1)
+	b.Rectangle(8192, 8192)
+	b.Pop()
+	b.Pop()
+	return b.Bytes()
+}
+
+func buffersPod(size int32) []byte {
+	var b Builder
+	b.PushObject(0x40004, paramBuffers)
+	b.Prop(1, 0)
+	b.Int(4)
+	b.Prop(2, 0)
+	b.Int(1)
+	b.Prop(3, 0)
+	b.Int(size)
+	b.Pop()
+	return b.Bytes()
+}
+
+// startStream builds a Core and a Stream against a fake daemon and completes
+// the node export handshake up to (and including) SetActive.
+func startStream(t *testing.T, cfg Config) (*Stream, *nodeServer, *[]Frame, *sync.Mutex) {
+	t.Helper()
+	uc, srv := newPair(t)
+	core, err := NewCore(uc, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = core.Close() })
+	srv.handshake()
+
+	var mu sync.Mutex
+	var frames []Frame
+	cfg.OnFrame = func(f Frame) {
+		mu.Lock()
+		defer mu.Unlock()
+		f.Data = append([]byte(nil), f.Data...)
+		frames = append(frames, f)
+	}
+	if cfg.EnumFormats == nil {
+		cfg.EnumFormats = [][]byte{enumFormatPod()}
+	}
+	if cfg.BuffersParam == nil {
+		cfg.BuffersParam = func([]byte) ([]byte, error) { return buffersPod(4096), nil }
+	}
+	if cfg.OnFormat == nil {
+		cfg.OnFormat = func([]byte) error { return nil }
+	}
+
+	st, err := NewStream(core, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	ns := &nodeServer{fakeServer: srv, nodeID: 61}
+	create := srv.recv()
+	require.Equal(t, uint32(coreProxyID), create.ID)
+	require.Equal(t, uint8(coreMethodCreateObject), create.Opcode)
+	r, err := NewReader(create.Payload)
+	require.NoError(t, err)
+	factory, _ := r.String()
+	typ, _ := r.String()
+	require.Equal(t, "client-node", factory)
+	require.Equal(t, TypeClientNode, typ)
+	ns.nodeProxy = 2
+	return st, ns, &frames, &mu
+}
+
+// handshakeNode plays the server's activation setup and waits for SetActive.
+func (s *nodeServer) handshakeNode(t *testing.T) {
+	t.Helper()
+	upd := s.recv()
+	require.Equal(t, s.nodeProxy, upd.ID)
+	require.Equal(t, uint8(nodeMethodUpdate), upd.Opcode)
+	pu := s.recv()
+	require.Equal(t, s.nodeProxy, pu.ID)
+	require.Equal(t, uint8(nodeMethodPortUpdate), pu.Opcode)
+
+	s.act = newMemfd(t, int(unsafe.Sizeof(Activation{})))
+	// A node starts out INACTIVE until its owner adds it to the graph.
+	s.act.activation().Status = ActivationInactive
+	s.readfd = newEventfd(t)
+	s.writefd = newEventfd(t)
+
+	s.addMem(0, s.act.fd, 3)
+	s.setActivation(s.nodeID, newEventfd(t), 0, 0, int32(unsafe.Sizeof(Activation{})))
+	s.boundProps(int32(s.nodeProxy), s.nodeID)
+	s.transport(s.readfd, s.writefd, 0, 0, int32(unsafe.Sizeof(Activation{})))
+
+	act := s.recv()
+	require.Equal(t, s.nodeProxy, act.ID)
+	require.Equal(t, uint8(nodeMethodSetActive), act.Opcode)
+	r, err := NewReader(act.Payload)
+	require.NoError(t, err)
+	active, err := r.Bool()
+	require.NoError(t, err)
+	assert.True(t, active)
+
+	s.setIO(ioTypeClock, 0, int32(unsafe.Offsetof(Activation{}.Position)), int32(unsafe.Sizeof(IOClock{})))
+	s.setIO(ioTypePosition, 0, int32(unsafe.Offsetof(Activation{}.Position)), int32(unsafe.Sizeof(IOPosition{})))
+	s.barrier(t)
+}
+
+func TestStreamExportsNodeAndPort(t *testing.T) {
+	cfg := Config{Props: Props{{"media.type", "Video"}, {"node.name", "nbtest"}}}
+	_, ns, _, _ := startStream(t, cfg)
+
+	upd := ns.recv()
+	assert.Equal(t, uint32(2), upd.ID)
+	assert.Equal(t, uint8(nodeMethodUpdate), upd.Opcode)
+	r, err := NewReader(upd.Payload)
+	require.NoError(t, err)
+	mask, err := r.Int()
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), mask, "PW_CLIENT_NODE_UPDATE_PARAMS|INFO")
+	n, err := r.Int()
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), n, "one EnumFormat param")
+	_, err = r.Pod()
+	require.NoError(t, err)
+	info, err := r.Struct()
+	require.NoError(t, err)
+	maxIn, _ := info.Int()
+	maxOut, _ := info.Int()
+	assert.Equal(t, [2]int32{1, 0}, [2]int32{maxIn, maxOut}, "a capture node has one input port and no outputs")
+	changeMask, _ := info.Long()
+	assert.Equal(t, int64(7), changeMask, "FLAGS|PROPS|PARAMS")
+	_, _ = info.Long()
+	props, err := readProps(info)
+	require.NoError(t, err)
+	assert.Equal(t, "Video", props.Get("media.type"))
+
+	pu := ns.recv()
+	assert.Equal(t, uint8(nodeMethodPortUpdate), pu.Opcode)
+	pr, err := NewReader(pu.Payload)
+	require.NoError(t, err)
+	dir, _ := pr.Int()
+	port, _ := pr.Int()
+	pmask, _ := pr.Int()
+	np, _ := pr.Int()
+	assert.Equal(t, [4]int32{0, 0, 3, 2}, [4]int32{dir, port, pmask, np},
+		"input port 0, params EnumFormat and IO(Buffers)")
+}
+
+func TestStreamAnswersTransportWithSetActive(t *testing.T) {
+	_, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+}
+
+func TestStreamNegotiatesFormatAndBuffers(t *testing.T) {
+	formats := make(chan []byte, 1)
+	st, ns, _, _ := startStream(t, Config{OnFormat: func(f []byte) error {
+		formats <- append([]byte(nil), f...)
+		return nil
+	}})
+	ns.handshakeNode(t)
+	ns.portSetMixInfo(0, 60)
+
+	ns.portSetParam(paramFormat, formatPod(1280, 800))
+	pu := ns.recv()
+	require.Equal(t, uint8(nodeMethodPortUpdate), pu.Opcode, "a Format change is reported back with a PortUpdate")
+	assert.Equal(t, formatPod(1280, 800), <-formats, "OnFormat sees the Format pod unchanged")
+
+	r, err := NewReader(pu.Payload)
+	require.NoError(t, err)
+	for range 3 {
+		_, _ = r.Int()
+	}
+	n, err := r.Int()
+	require.NoError(t, err)
+	var ids []uint32
+	for range n {
+		raw, err := r.Pod()
+		require.NoError(t, err)
+		ids = append(ids, parseObjectID(t, raw))
+	}
+	assert.Contains(t, ids, uint32(paramFormat), "the port now offers its Format")
+	assert.Contains(t, ids, uint32(paramBuffers), "and the Buffers it can take")
+	_ = st
+}
+
+func parseObjectID(t *testing.T, raw []byte) uint32 {
+	t.Helper()
+	require.GreaterOrEqual(t, len(raw), 16)
+	return binary.LittleEndian.Uint32(raw[12:])
+}
+
+func TestStreamRejectedFormatIsReported(t *testing.T) {
+	_, ns, _, _ := startStream(t, Config{OnFormat: func([]byte) error { return assert.AnError }})
+	ns.handshakeNode(t)
+
+	ns.portSetParam(paramFormat, formatPod(640, 480))
+	// A Format the application refuses is answered with a protocol Error on
+	// the node proxy, as pw_proxy_errorf does for a failed set_param.
+	msg := ns.recv()
+	assert.Equal(t, uint32(coreProxyID), msg.ID)
+	assert.Equal(t, uint8(coreMethodError), msg.Opcode)
+}
+
+// deliver runs the data path: the server publishes a buffer in the IO area and
+// wakes the client through the transport eventfd.
+type pipeline struct {
+	ns     *nodeServer
+	io     *memfd
+	bufs   []*memfd
+	metas  *memfd
+	target *memfd
+	tfd    int
+}
+
+func setupPipeline(t *testing.T, ns *nodeServer, nBufs int, dataSize int) *pipeline {
+	t.Helper()
+	p := &pipeline{ns: ns, io: newMemfd(t, 4096), metas: newMemfd(t, 4096)}
+
+	ns.portSetMixInfo(0, 60)
+	ns.portSetParam(paramFormat, formatPod(32, 32))
+	ns.recv() // PortUpdate answering the Format
+
+	ns.addMem(1, p.metas.fd, 3)
+	specs := make([]bufSpec, nBufs)
+	for i := range nBufs {
+		d := newMemfd(t, dataSize)
+		p.bufs = append(p.bufs, d)
+		ns.addMem(int32(2+i), d.fd, 3)
+		specs[i] = bufSpec{metaMem: 1, metaOff: int32(i * 32), dataMem: int32(2 + i), dataSize: int32(dataSize)}
+	}
+	ns.portUseBuffers(0, specs)
+
+	ns.addMem(int32(2+nBufs), p.io.fd, 3)
+	ns.portSetIO(0, ioTypeBuffers, int32(2+nBufs), 0, int32(unsafe.Sizeof(IOBuffers{})))
+	(*IOBuffers)(unsafe.Pointer(&p.io.data[0])).BufferID = spaIDInvalid
+
+	// The driver is a peer the client must wake once it is done.
+	p.target = newMemfd(t, int(unsafe.Sizeof(Activation{})))
+	p.tfd = newEventfd(t)
+	p.target.activation().State[0].Required = 1
+	p.target.activation().State[0].Pending = 1
+	p.target.activation().ServerVersion = 1
+	ns.addMem(int32(3+nBufs), p.target.fd, 3)
+	ns.setActivation(60, p.tfd, int32(3+nBufs), 0, int32(unsafe.Sizeof(Activation{})))
+
+	ns.startCommand()
+	ns.barrier(t)
+	return p
+}
+
+func (p *pipeline) publish(t *testing.T, bufID uint32, payload []byte, stride int32) {
+	t.Helper()
+	d := p.bufs[bufID]
+	copy(d.data, payload)
+	// The chunk follows the metas in the buffer's meta block (one 8 byte Busy
+	// meta here): offset, size, stride, flags.
+	chunk := p.metas.data[int(bufID)*32+8:]
+	binary.LittleEndian.PutUint32(chunk[0:], 0)
+	binary.LittleEndian.PutUint32(chunk[4:], uint32(len(payload)))
+	binary.LittleEndian.PutUint32(chunk[8:], uint32(stride))
+	binary.LittleEndian.PutUint32(chunk[12:], 0)
+
+	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
+	atomic.StoreInt32(&io.Status, StatusHaveData)
+	io.BufferID = bufID
+
+	act := p.ns.act.activation()
+	atomic.StoreUint32(&act.Status, ActivationTriggered)
+	writeEventfd(t, p.ns.readfd)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	require.Eventually(t, cond, 5*time.Second, 5*time.Millisecond, what)
+}
+
+func TestStreamDeliversFramesAndTriggersPeers(t *testing.T) {
+	_, ns, frames, mu := startStream(t, Config{})
+	ns.handshakeNode(t)
+	p := setupPipeline(t, ns, 3, 4096)
+
+	payload := []byte("frame payload bytes")
+	p.publish(t, 1, payload, 128)
+
+	waitFor(t, "frame delivered", func() bool { mu.Lock(); defer mu.Unlock(); return len(*frames) == 1 })
+	mu.Lock()
+	f := (*frames)[0]
+	mu.Unlock()
+	assert.Equal(t, payload, f.Data, "frame data is the chunk window of the buffer's data block")
+	assert.Equal(t, int32(128), f.Stride)
+
+	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
+	waitFor(t, "buffer recycled", func() bool { return atomic.LoadInt32(&io.Status) == StatusNeedData })
+	assert.Equal(t, spaIDInvalid, io.BufferID, "nothing queued for recycling: INVALID, as impl_node_process_input does")
+
+	act := ns.act.activation()
+	waitFor(t, "cycle finished", func() bool { return atomic.LoadUint32(&act.Status) == ActivationFinished })
+	assert.Equal(t, ActivationFinished, atomic.LoadUint32(&act.Status), "process_node ends with AWAKE -> FINISHED")
+	assert.NotZero(t, act.AwakeTime)
+	assert.GreaterOrEqual(t, act.FinishTime, act.AwakeTime)
+
+	// trigger_target_v1: the driver's pending count dropped to zero, so its
+	// status became TRIGGERED and its eventfd was written.
+	ta := p.target.activation()
+	waitFor(t, "peer triggered", func() bool { return atomic.LoadInt32(&ta.State[0].Pending) == 0 })
+	assert.Equal(t, int32(0), atomic.LoadInt32(&ta.State[0].Pending))
+	assert.Equal(t, ActivationTriggered, atomic.LoadUint32(&ta.Status))
+	n, ok := readEventfd(p.tfd)
+	assert.True(t, ok)
+	assert.Equal(t, uint64(1), n)
+}
+
+func TestStreamIgnoresWakeupWithoutTrigger(t *testing.T) {
+	_, ns, frames, mu := startStream(t, Config{})
+	ns.handshakeNode(t)
+	p := setupPipeline(t, ns, 2, 4096)
+
+	// The activation status is not TRIGGERED, so process_node's CAS fails and
+	// the wakeup is ignored: no frame and no peer trigger.
+	atomic.StoreUint32(&ns.act.activation().Status, ActivationNotTriggered)
+	writeEventfd(t, ns.readfd)
+	time.Sleep(100 * time.Millisecond)
+
+	mu.Lock()
+	assert.Empty(t, *frames)
+	mu.Unlock()
+	assert.Equal(t, int32(1), atomic.LoadInt32(&p.target.activation().State[0].Pending))
+}
+
+func TestStreamSkipsIOStatusThatIsNotHaveData(t *testing.T) {
+	_, ns, frames, mu := startStream(t, Config{})
+	ns.handshakeNode(t)
+	p := setupPipeline(t, ns, 2, 4096)
+
+	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
+	atomic.StoreInt32(&io.Status, StatusOK)
+	atomic.StoreUint32(&ns.act.activation().Status, ActivationTriggered)
+	writeEventfd(t, ns.readfd)
+
+	waitFor(t, "peers triggered", func() bool {
+		return atomic.LoadInt32(&p.target.activation().State[0].Pending) == 0
+	})
+	mu.Lock()
+	assert.Empty(t, *frames, "no data means no frame, but the graph must still advance")
+	mu.Unlock()
+}
+
+func TestStreamRejectsBufferIDOutOfRange(t *testing.T) {
+	_, ns, frames, mu := startStream(t, Config{})
+	ns.handshakeNode(t)
+	p := setupPipeline(t, ns, 2, 4096)
+
+	p.publish(t, 0, []byte("x"), 1)
+	waitFor(t, "first frame", func() bool { mu.Lock(); defer mu.Unlock(); return len(*frames) == 1 })
+
+	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
+	io.BufferID = 99
+	atomic.StoreInt32(&io.Status, StatusHaveData)
+	atomic.StoreUint32(&ns.act.activation().Status, ActivationTriggered)
+	atomic.StoreInt32(&p.target.activation().State[0].Pending, 1)
+	writeEventfd(t, ns.readfd)
+
+	waitFor(t, "second cycle finished", func() bool {
+		return atomic.LoadInt32(&p.target.activation().State[0].Pending) == 0
+	})
+	mu.Lock()
+	assert.Len(t, *frames, 1, "a buffer id the server never announced must not be dereferenced")
+	mu.Unlock()
+}
+
+func TestStreamRejectsChunkOutsideTheBuffer(t *testing.T) {
+	_, ns, frames, mu := startStream(t, Config{})
+	ns.handshakeNode(t)
+	p := setupPipeline(t, ns, 1, 256)
+
+	// A chunk claiming more bytes than the data block holds: a hostile or
+	// broken peer must not make the client read out of bounds.
+	chunk := p.metas.data[8:]
+	binary.LittleEndian.PutUint32(chunk[0:], 200)
+	binary.LittleEndian.PutUint32(chunk[4:], 4096)
+	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
+	io.BufferID = 0
+	atomic.StoreInt32(&io.Status, StatusHaveData)
+	atomic.StoreUint32(&ns.act.activation().Status, ActivationTriggered)
+	writeEventfd(t, ns.readfd)
+
+	waitFor(t, "cycle finished", func() bool {
+		return atomic.LoadInt32(&p.target.activation().State[0].Pending) == 0
+	})
+	mu.Lock()
+	assert.Empty(t, *frames)
+	mu.Unlock()
+}
+
+func TestStreamCloseStopsTheDataLoop(t *testing.T) {
+	st, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	require.NoError(t, st.Close())
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Done not closed after Close")
+	}
+	assert.NoError(t, st.Close(), "Close is idempotent")
+}
+
+func TestStreamEndsWhenTheCoreDies(t *testing.T) {
+	st, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	require.NoError(t, ns.conn.Close())
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream outlived its connection")
+	}
+	assert.Error(t, st.Err())
+}
+
+func TestActivationSizeMatchesServerSetActivation(t *testing.T) {
+	// The real daemon announces activation blocks of 2312 bytes; a client
+	// whose struct disagrees would read other nodes' fields.
+	assert.Equal(t, 2312, int(unsafe.Sizeof(Activation{})))
+}
+
+func TestStreamKeepsTargetsSentBeforeTransport(t *testing.T) {
+	// A real daemon sends SetActivation for the node's own activation record
+	// ahead of the Transport event. The target must still be there to be
+	// removed again later, as the server does when relinking.
+	_, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	ns.setActivation(ns.nodeID, -1, -1, 0, 0)
+
+	var ping Msg
+	ping.PushStruct()
+	ping.Int(1)
+	ping.Int(2)
+	ping.Pop()
+	ns.send(coreProxyID, coreEventPing, &ping)
+	for {
+		m := ns.recv()
+		require.NotEqual(t, uint8(coreMethodError), m.Opcode,
+			"removing the own target failed: it was dropped when the transport arrived")
+		if m.Opcode == coreMethodPong {
+			return
+		}
+	}
+}
+
+func TestStreamStartAddsTheNodeToTheGraph(t *testing.T) {
+	// do_node_prepare: when the node starts running it marks its activation
+	// FINISHED, the state the driver needs before it will schedule it. A node
+	// left INACTIVE is skipped by every cycle.
+	_, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+	act := ns.act.activation()
+	require.Equal(t, ActivationInactive, atomic.LoadUint32(&act.Status), "precondition")
+
+	// Wakeups queued while the node was stopped are discarded on start.
+	writeEventfd(t, ns.readfd)
+	ns.startCommand()
+	ns.barrier(t)
+
+	assert.Equal(t, ActivationFinished, atomic.LoadUint32(&act.Status))
+	_, stale := readEventfd(ns.readfd)
+	assert.False(t, stale, "the eventfd is cleared when the node is added to the graph")
+}
+
+func TestStreamPauseTakesTheNodeOutOfTheGraph(t *testing.T) {
+	// do_node_unprepare: status goes INACTIVE and, when a trigger was
+	// pending, the peers are triggered so the graph is not left waiting for a
+	// node that stopped.
+	_, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+	p := setupPipeline(t, ns, 2, 4096)
+	act := ns.act.activation()
+	atomic.StoreUint32(&act.Status, ActivationNotTriggered)
+
+	ns.nodeCommand(1) // Pause
+	ns.barrier(t)
+
+	assert.Equal(t, ActivationInactive, atomic.LoadUint32(&act.Status))
+	assert.Equal(t, int32(0), atomic.LoadInt32(&p.target.activation().State[0].Pending),
+		"a pending trigger is passed on to the peers")
+}
+
+func TestStreamWakeupBeforeStartIsIgnored(t *testing.T) {
+	_, ns, frames, mu := startStream(t, Config{})
+	ns.handshakeNode(t)
+	atomic.StoreUint32(&ns.act.activation().Status, ActivationTriggered)
+	writeEventfd(t, ns.readfd)
+	time.Sleep(100 * time.Millisecond)
+
+	mu.Lock()
+	assert.Empty(t, *frames)
+	mu.Unlock()
+	assert.Equal(t, ActivationTriggered, atomic.LoadUint32(&ns.act.activation().Status),
+		"a node that is not in the graph must not consume the trigger")
+}

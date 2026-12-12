@@ -1,15 +1,16 @@
-//go:build !(pipewire && linux && !android && (amd64 || arm64))
+//go:build !(linux && !android)
 
 package pipewire
 
-// Available reports whether this build can load libpipewire.
+import "os"
+
+// Available reports whether this build can read PipeWire streams.
 func Available() bool { return false }
 
-// Stream is a running capture stream. Builds without the pipewire tag never
-// create one.
+// Stream is a running capture stream. Platforms without PipeWire never create one.
 type Stream struct{}
 
-// Open always fails in this build with ErrUnavailable. fd is closed.
+// Open always fails on this platform with ErrUnavailable. fd is closed.
 func Open(fd int, _ uint32, _ func(Frame)) (*Stream, error) {
 	closeFD(fd)
 	return nil, ErrUnavailable
@@ -23,3 +24,10 @@ func (s *Stream) Err() error { return nil }
 
 // Close stops the stream and waits for it to finish. Safe to call repeatedly.
 func (s *Stream) Close() {}
+
+// closeFD closes a descriptor Open was given and cannot use.
+func closeFD(fd int) {
+	if fd >= 0 {
+		_ = os.NewFile(uintptr(fd), "pipewire-remote").Close()
+	}
+}

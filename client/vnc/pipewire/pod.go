@@ -10,6 +10,7 @@ import (
 // (spa/utils/type.h, spa/param/format.h, spa/param/video/raw.h).
 const (
 	podTypeId        = 3
+	podTypeInt       = 4
 	podTypeRectangle = 10
 	podTypeFraction  = 11
 	podTypeObject    = 15
@@ -19,14 +20,30 @@ const (
 	choiceRange = 1
 	choiceEnum  = 3
 
-	objectFormat   = 0x40003
-	paramEnumFmt   = 3
-	paramFormat    = 4
-	keyMediaType   = 1
-	keyMediaSub    = 2
-	keyVideoFormat = 0x20001
-	keyVideoSize   = 0x20003
-	keyVideoRate   = 0x20004
+	objectFormat = 0x40003
+	paramEnumFmt = 3
+	paramFormat  = 4
+	paramBuffers = 5
+
+	objectParamBuffers = 0x40004
+	keyBuffersCount    = 1
+	keyBuffersBlocks   = 2
+	keyBuffersSize     = 3
+	keyBuffersAlign    = 5
+	keyBuffersDataType = 6
+
+	// maxDim bounds the picture size offered to the compositor.
+	maxDim = 16384
+
+	// spa_data_type values (spa/buffer/buffer.h) and the chunk corrupt flag.
+	dataMemPtr       = 1
+	dataMemFd        = 2
+	chunkFlagCorrupt = 1 << 1
+	keyMediaType     = 1
+	keyMediaSub      = 2
+	keyVideoFormat   = 0x20001
+	keyVideoSize     = 0x20003
+	keyVideoRate     = 0x20004
 
 	mediaTypeVideo = 2
 	mediaSubRaw    = 1
@@ -68,6 +85,14 @@ func (w *podWriter) pad() {
 	for len(w.b)%8 != 0 {
 		w.b = append(w.b, 0)
 	}
+}
+
+func (w *podWriter) intProp(key, val uint32) {
+	w.u32(key, 0, 4, podTypeInt, val, 0)
+}
+
+func putBodySize(w *podWriter) {
+	binary.LittleEndian.PutUint32(w.b[0:4], uint32(len(w.b)-podHeaderLen))
 }
 
 func (w *podWriter) idProp(key, val uint32) {

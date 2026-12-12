@@ -61,9 +61,6 @@ type PortalInjector struct {
 // closes both with CloseBackend semantics: closing the capturer ends the
 // session the injector uses.
 func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *PortalInjector, error) {
-	if !pipewire.Available() {
-		return nil, nil, pipewire.ErrUnavailable
-	}
 	session, err := portal.Start(ctx, portal.Options{TokenPath: tokenPath, Clipboard: true})
 	if err != nil {
 		return nil, nil, fmt.Errorf("start portal session: %w", err)

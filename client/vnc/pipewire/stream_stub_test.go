@@ -1,4 +1,4 @@
-//go:build !(pipewire && linux && !android && (amd64 || arm64)) && unix
+//go:build !(linux && !android) && unix
 
 package pipewire
 
@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestOpenIsUnavailableWithoutTheTag(t *testing.T) {
+func TestOpenIsUnavailableWithoutPipeWire(t *testing.T) {
 	assert.False(t, Available())
 
 	f, err := os.Open(os.DevNull)

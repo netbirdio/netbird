@@ -1,16 +1,14 @@
 // Package pipewire reads a screen-capture video stream from a PipeWire node.
 //
-// The portal hands out a PipeWire socket and a node id; Open connects to that
-// socket through libpipewire and calls a handler for every frame. libpipewire
-// is loaded at run time, so the package needs no cgo. It is available only in
-// builds that carry the pipewire tag (see Available); elsewhere Open returns
-// ErrUnavailable.
+// The portal hands out a PipeWire socket and a node id; Open speaks the
+// PipeWire native protocol over that socket, in pure Go, and calls a handler
+// for every frame. No PipeWire library and no cgo are needed. Platforms
+// without PipeWire (see Available) get ErrUnavailable from Open.
 package pipewire
 
 import "errors"
 
-// ErrUnavailable is returned by Open when this build cannot load libpipewire,
-// or the library is missing on this host.
+// ErrUnavailable is returned by Open on platforms that have no PipeWire.
 var ErrUnavailable = errors.New("pipewire is not available")
 
 // PixelFormat is the layout of one pixel in a Frame.
@@ -25,7 +23,7 @@ const (
 	FormatBGRA
 )
 
-// Frame is one captured picture. Data aliases memory owned by PipeWire and is
+// Frame is one captured picture. Data aliases memory shared with the PipeWire daemon and is
 // valid only until the handler returns: copy what has to outlive the call.
 type Frame struct {
 	Width  int

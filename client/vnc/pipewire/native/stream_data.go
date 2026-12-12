@@ -1,0 +1,331 @@
+//go:build linux && !android
+
+package native
+
+import (
+	"encoding/binary"
+	"fmt"
+	"sync/atomic"
+	"time"
+	"unsafe"
+
+	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
+)
+
+func le32At(b []byte, off int) uint32 { return binary.LittleEndian.Uint32(b[off:]) }
+
+func alignUp8(n uint32) uint32 { return (n + 7) &^ 7 }
+
+// onPortUseBuffers maps the buffers the server allocated, following
+// client_node_port_use_buffers in remote-node.c. Each buffer has one block
+// holding its metas followed by one spa_chunk per data plane; the data
+// planes themselves are separate blocks referenced by id.
+func (s *Stream) onPortUseBuffers(r *Reader) error {
+	if _, err := r.Int(); err != nil {
+		return err
+	}
+	if _, err := r.Int(); err != nil {
+		return err
+	}
+	mixID, err := r.Int()
+	if err != nil {
+		return err
+	}
+	flags, err := r.Int()
+	if err != nil {
+		return err
+	}
+	n, err := r.Int()
+	if err != nil {
+		return err
+	}
+	if n < 0 || n > maxBuffers {
+		return fmt.Errorf("%d buffers", n)
+	}
+	m := s.mix(mixID)
+	if m == nil {
+		return fmt.Errorf("buffers for unknown mix %d", mixID)
+	}
+	m.clearBuffers()
+	if flags&1 != 0 {
+		return fmt.Errorf("the server asked this client to allocate buffers")
+	}
+
+	bufs := make([]*buffer, 0, n)
+	cleanup := func() {
+		tmp := &mix{buffers: bufs}
+		tmp.clearBuffers()
+	}
+	for range n {
+		b, err := s.readBuffer(r)
+		if err != nil {
+			cleanup()
+			return err
+		}
+		bufs = append(bufs, b)
+	}
+	m.buffers = bufs
+	return nil
+}
+
+func (s *Stream) readBuffer(r *Reader) (*buffer, error) {
+	memid, err := r.Int()
+	if err != nil {
+		return nil, err
+	}
+	off, err := r.Int()
+	if err != nil {
+		return nil, err
+	}
+	size, err := r.Int()
+	if err != nil {
+		return nil, err
+	}
+	nMetas, err := r.Int()
+	if err != nil {
+		return nil, err
+	}
+	if nMetas < 0 || nMetas > maxMetas || off < 0 || size <= 0 {
+		return nil, fmt.Errorf("buffer window %d+%d with %d metas", off, size, nMetas)
+	}
+	metaSizes := make([]uint32, nMetas)
+	for i := range metaSizes {
+		if _, err := r.ID(); err != nil {
+			return nil, err
+		}
+		sz, err := r.Int()
+		if err != nil {
+			return nil, err
+		}
+		if sz < 0 {
+			return nil, fmt.Errorf("meta size %d", sz)
+		}
+		metaSizes[i] = uint32(sz)
+	}
+	nDatas, err := r.Int()
+	if err != nil {
+		return nil, err
+	}
+	if nDatas < 0 || nDatas > maxDatas {
+		return nil, fmt.Errorf("%d data planes", nDatas)
+	}
+
+	meta, err := s.core.MapMem(uint32(memid), uint32(off), uint32(size))
+	if err != nil {
+		return nil, err
+	}
+	b := &buffer{meta: meta}
+
+	var used uint32
+	for _, sz := range metaSizes {
+		used += alignUp8(sz)
+		if uint64(used) > uint64(size) {
+			_ = meta.Close()
+			return nil, fmt.Errorf("metas overflow the %d byte buffer block", size)
+		}
+	}
+	if uint64(used)+uint64(chunkSize)*uint64(nDatas) > uint64(size) {
+		_ = meta.Close()
+		return nil, fmt.Errorf("chunks overflow the %d byte buffer block", size)
+	}
+	b.chunks = meta.Data[used : used+chunkSize*uint32(nDatas)]
+
+	for range nDatas {
+		d, err := s.readData(r)
+		if err != nil {
+			_ = meta.Close()
+			for _, m := range b.datas {
+				_ = m.Close()
+			}
+			return nil, err
+		}
+		b.datas = append(b.datas, d)
+	}
+	return b, nil
+}
+
+func (s *Stream) readData(r *Reader) (*Mapping, error) {
+	typ, err := r.ID()
+	if err != nil {
+		return nil, err
+	}
+	ref, err := r.Int()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := r.Int(); err != nil { // flags
+		return nil, err
+	}
+	mapoff, err := r.Int()
+	if err != nil {
+		return nil, err
+	}
+	maxsize, err := r.Int()
+	if err != nil {
+		return nil, err
+	}
+	if typ != dataMemID {
+		return nil, fmt.Errorf("data plane of type %d is not supported", typ)
+	}
+	if mapoff < 0 || maxsize <= 0 {
+		return nil, fmt.Errorf("data window %d+%d", mapoff, maxsize)
+	}
+	blk, ok := s.core.Mem(uint32(ref))
+	if !ok {
+		return nil, fmt.Errorf("unknown buffer memory %d", ref)
+	}
+	if blk.Type != memTypeMemFd {
+		return nil, fmt.Errorf("buffer memory %d has type %d", ref, blk.Type)
+	}
+	return s.core.MapMem(uint32(ref), uint32(mapoff), uint32(maxsize))
+}
+
+// signalFD writes 1 to an eventfd.
+func signalFD(fd int) {
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], 1)
+	if _, err := unix.Write(fd, b[:]); err != nil {
+		log.Debugf("pipewire: eventfd write: %v", err)
+	}
+}
+
+func monotonicNS() uint64 {
+	var ts unix.Timespec
+	_ = unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts)
+	return uint64(ts.Sec)*uint64(time.Second) + uint64(ts.Nsec)
+}
+
+// startLoop launches the data goroutine for the current transport. The caller
+// holds mu.
+func (s *Stream) startLoop() error {
+	if s.stopfd < 0 {
+		fd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+		if err != nil {
+			return fmt.Errorf("create stop eventfd: %w", err)
+		}
+		s.stopfd = fd
+	}
+	s.loopWG.Add(1)
+	go s.dataLoop(s.readfd, s.stopfd)
+	return nil
+}
+
+// dataLoop is node_on_fd_events: block on the node's eventfd and run one
+// graph cycle per wakeup.
+func (s *Stream) dataLoop(readfd, stopfd int) {
+	defer s.loopWG.Done()
+	for {
+		fds := []unix.PollFd{
+			{Fd: int32(readfd), Events: unix.POLLIN},
+			{Fd: int32(stopfd), Events: unix.POLLIN},
+		}
+		if _, err := unix.Poll(fds, -1); err != nil {
+			if err == unix.EINTR {
+				continue
+			}
+			return
+		}
+		if fds[1].Revents != 0 {
+			return
+		}
+		if fds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			return
+		}
+		if fds[0].Revents&unix.POLLIN == 0 {
+			continue
+		}
+		var b [8]byte
+		if n, err := unix.Read(readfd, b[:]); err != nil || n != 8 {
+			continue
+		}
+		nsec := monotonicNS()
+		if n := binary.LittleEndian.Uint64(b[:]); n > 1 {
+			log.Debugf("pipewire: stream missed %d wakeups", n-1)
+		}
+		s.process(nsec, readfd)
+	}
+}
+
+// process is process_node for an exported node with one input port.
+func (s *Stream) process(nsec uint64, readfd int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.act == nil || s.readfd != readfd || !s.prepared {
+		return
+	}
+	a := s.activation()
+	if !atomic.CompareAndSwapUint32(&a.Status, ActivationTriggered, ActivationAwake) {
+		return
+	}
+	a.AwakeTime = nsec
+
+	for _, m := range s.mixes {
+		s.processMix(m)
+	}
+	atomic.StoreInt32(&a.State[0].Status, StatusNeedData|StatusHaveData)
+
+	end := monotonicNS()
+	wasAwake := atomic.CompareAndSwapUint32(&a.Status, ActivationAwake, ActivationFinished)
+	a.FinishTime = end
+	if !wasAwake {
+		return
+	}
+	for _, t := range s.targets {
+		triggerTarget(t, end)
+	}
+}
+
+// processMix is impl_node_process_input: consume a buffer the producer
+// published, then hand the io area back asking for more data.
+func (s *Stream) processMix(m *mix) {
+	if m.io == nil {
+		return
+	}
+	io := (*IOBuffers)(unsafe.Pointer(&m.io.Data[0]))
+	status := atomic.LoadInt32(&io.Status)
+	if status == StatusHaveData {
+		if id := io.BufferID; int64(id) < int64(len(m.buffers)) {
+			s.deliver(m.buffers[id])
+		}
+	}
+	if status != StatusNeedData || io.BufferID == spaIDInvalid {
+		io.BufferID = spaIDInvalid
+		atomic.StoreInt32(&io.Status, StatusNeedData)
+	}
+}
+
+func (s *Stream) deliver(b *buffer) {
+	if len(b.datas) == 0 || len(b.chunks) < chunkSize {
+		return
+	}
+	data := b.datas[0].Data
+	off := le32At(b.chunks, 0)
+	size := le32At(b.chunks, 4)
+	if uint64(off) > uint64(len(data)) || uint64(size) > uint64(len(data))-uint64(off) {
+		log.Debugf("pipewire: chunk %d+%d outside a %d byte buffer", off, size, len(data))
+		return
+	}
+	s.cfg.OnFrame(Frame{
+		Data:   data[off : off+size],
+		Stride: int32(le32At(b.chunks, 8)),
+		Flags:  int32(le32At(b.chunks, 12)),
+	})
+}
+
+// triggerTarget is trigger_target_v1 and _v0 from private.h: drop the peer's
+// pending count and, when it reaches zero, mark it triggered and wake it.
+func triggerTarget(t *target, nsec uint64) {
+	a := (*Activation)(unsafe.Pointer(&t.mem.Data[0]))
+	pending := atomic.AddInt32(&a.State[0].Pending, -1)
+	if pending != 0 {
+		return
+	}
+	if atomic.LoadUint32(&a.ServerVersion) < 1 {
+		atomic.StoreUint32(&a.Status, ActivationTriggered)
+	} else if !atomic.CompareAndSwapUint32(&a.Status, ActivationNotTriggered, ActivationTriggered) {
+		return
+	}
+	a.SignalTime = nsec
+	signalFD(t.fd)
+}

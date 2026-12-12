@@ -1,4 +1,4 @@
-//go:build pipewire && linux && !android && (amd64 || arm64)
+//go:build linux && !android
 
 package pipewire
 
@@ -12,50 +12,43 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func requireLibrary(t *testing.T) {
-	t.Helper()
-	if !Available() {
-		t.Skip("libpipewire is not installed")
-	}
-}
-
-func TestOpenRejectsNilHandler(t *testing.T) {
-	requireLibrary(t)
-	s, err := Open(-1, 1, nil)
-	assert.Error(t, err)
-	assert.Nil(t, s)
-}
-
-// libpipewire connects asynchronously, so a descriptor that is not a PipeWire
-// socket may be accepted by Open and only fail later. Either way the stream
-// must shut down on Close, and the descriptor must be closed afterwards.
-func TestStreamOnNonPipeWireSocketShutsDown(t *testing.T) {
-	requireLibrary(t)
-
-	f, err := os.Open(os.DevNull)
+func TestOpenRejectsAFdThatIsNotASocket(t *testing.T) {
+	r, w, err := os.Pipe()
 	require.NoError(t, err)
-	fd, err := unix.Dup(int(f.Fd()))
+	t.Cleanup(func() { _ = r.Close() })
+	fd, err := unix.Dup(int(w.Fd()))
 	require.NoError(t, err)
-	require.NoError(t, f.Close())
+	require.NoError(t, w.Close())
 
 	s, err := Open(fd, 1, func(Frame) {})
-	if err == nil {
-		closed := make(chan struct{})
-		go func() {
-			defer close(closed)
-			s.Close()
-			s.Close()
-		}()
-		select {
-		case <-closed:
-		case <-time.After(5 * time.Second):
-			t.Fatal("Close did not return")
-		}
-		select {
-		case <-s.Done():
-		default:
-			t.Fatal("Done is not closed after Close")
-		}
+	assert.Error(t, err)
+	assert.Nil(t, s)
+	assert.Error(t, unix.Fstat(fd, &unix.Stat_t{}), "Open owns the descriptor and must close it when it fails")
+}
+
+func TestStreamEndsWhenThePeerHangsUp(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Skipf("AF_UNIX not available: %v", err)
 	}
-	assert.Error(t, unix.Fstat(fd, &unix.Stat_t{}), "libpipewire owns the descriptor and must close it")
+	t.Cleanup(func() { _ = unix.Close(fds[1]) })
+
+	s, err := Open(fds[0], 1, func(Frame) {})
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+
+	require.NoError(t, unix.Close(fds[1]))
+	fds[1] = -1
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not notice the closed socket")
+	}
+	assert.Error(t, s.Err())
+	s.Close()
+	s.Close()
+}
+
+func TestAvailable(t *testing.T) {
+	assert.True(t, Available())
 }

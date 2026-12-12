@@ -1,4 +1,4 @@
-//go:build (pkcs11 || pipewire) && linux && !android && (amd64 || arm64)
+//go:build pkcs11 && linux && !android && (amd64 || arm64)
 
 package server
 
