@@ -18,7 +18,7 @@ func TestStartReloggedDrainsStderrBeforeExit(t *testing.T) {
 	hook := logtest.NewGlobal()
 	t.Cleanup(hook.Reset)
 
-	cmd := exec.Command("/bin/sh", "-c", "for i in $(seq 1 200); do echo line-$i >&2; done; echo last-line >&2")
+	cmd := exec.Command("/bin/sh", "-c", "i=0; while [ $i -lt 200 ]; do echo line-$i >&2; i=$((i+1)); done; echo last-line >&2")
 	exited, err := startRelogged(cmd)
 	require.NoError(t, err)
 
@@ -28,10 +28,13 @@ func TestStartReloggedDrainsStderrBeforeExit(t *testing.T) {
 		t.Fatal("process exit not reported")
 	}
 	var last string
+	var lines int
 	for _, e := range hook.AllEntries() {
 		if e.Data["component"] == "vnc-agent" {
 			last = e.Message
+			lines++
 		}
 	}
+	assert.Equal(t, 201, lines, "every stderr line is logged")
 	assert.Equal(t, "last-line", last, "the final stderr line is logged before exit is reported")
 }
