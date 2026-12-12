@@ -522,3 +522,19 @@ func TestParseChoiceBodyTopBitChildSize(t *testing.T) {
 		}
 	})
 }
+
+// An Array holds bare values after one child header, so a whole encoded pod
+// cannot be written into it.
+func TestBuilderRefusesRawPodInArray(t *testing.T) {
+	var elem Builder
+	elem.PushStruct()
+	elem.Int(2)
+	elem.Pop()
+
+	var b Builder
+	b.PushArray()
+	b.Int(1)
+	b.Pod(elem.Bytes())
+	b.Pop()
+	assert.Error(t, b.Err(), "a raw pod inside an array must be refused")
+}

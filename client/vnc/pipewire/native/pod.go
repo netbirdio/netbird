@@ -192,9 +192,15 @@ func (b *Builder) Fraction(num, denom uint32) {
 // Fd writes an Fd pod holding an index into the message's fd array.
 func (b *Builder) Fd(index int64) { b.primitive(typeFd, 8, func() { b.u64(uint64(index)) }) }
 
-// Pod appends an already encoded pod, or a None pod when raw is nil.
+// Pod appends an already encoded pod, or a None pod when raw is nil. Array and
+// Choice bodies hold bare values without headers, so a raw pod is refused
+// there.
 func (b *Builder) Pod(raw []byte) {
 	if b.err != nil {
+		return
+	}
+	if n := len(b.frames); n > 0 && (b.frames[n-1].kind == typeArray || b.frames[n-1].kind == typeChoice) {
+		b.fail("raw pod inside an array or choice")
 		return
 	}
 	if raw == nil {
