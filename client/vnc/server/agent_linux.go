@@ -113,20 +113,19 @@ func (m *linuxAgentManager) checkSession(ctx context.Context) {
 // verifies against the kernel's record of the socket peer before it sends
 // anything. Calls are serialized so concurrent clients share one agent.
 func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32, error) {
-	sess, err := activeGraphicalSession(ctx)
-	if err != nil {
-		if errors.Is(err, errNoConsoleUser) {
-			return "", "", 0, fmt.Errorf("no console user: %w", err)
-		}
-		return "", "", 0, fmt.Errorf("find console session: %w", err)
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// A handler that outlived the server's shutdown must not start an agent:
 	// the manager it holds has been stopped and nothing would reap the child.
 	if err := ctx.Err(); err != nil {
 		return "", "", 0, fmt.Errorf("resolve agent: %w", err)
+	}
+	// The console is read under the lock: a reading taken before another
+	// handler replaced the agent would stop that newer agent for a session
+	// that is no longer at the console.
+	sess, err := consoleSession(ctx)
+	if err != nil {
+		return "", "", 0, err
 	}
 	if m.aliveLocked() && m.session.sameSession(sess) {
 		m.users++
@@ -159,6 +158,14 @@ func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32
 		stopUnit()
 		return "", "", 0, fmt.Errorf("agent did not start listening: %w", err)
 	}
+	// Startup can wait on a consent dialog for a long time, and the console
+	// may have moved to another session meanwhile. The agent is only handed
+	// out for the session that is still there.
+	if err := sessionStillActive(ctx, sess); err != nil {
+		stopAgentProcess(cmd, exited)
+		stopUnit()
+		return "", "", 0, err
+	}
 
 	m.authToken = token
 	m.socketPath = socketPath
@@ -169,6 +176,32 @@ func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32
 	m.users = claims + 1
 	log.Infof("spawned VNC agent for session %s (uid %d, %s) on %s", sess.ID, sess.UID, sess.Type, socketPath)
 	return socketPath, token, sess.UID, nil
+}
+
+// consoleSession returns the graphical session at the console.
+func consoleSession(ctx context.Context) (logindSession, error) {
+	sess, err := activeGraphicalSession(ctx)
+	if err == nil {
+		return sess, nil
+	}
+	if errors.Is(err, errNoConsoleUser) {
+		return logindSession{}, fmt.Errorf("no console user: %w", err)
+	}
+	return logindSession{}, fmt.Errorf("find console session: %w", err)
+}
+
+// sessionStillActive reports an error unless sess is still the graphical
+// session at the console. A failed lookup is an error too: the agent must not
+// be handed out when it cannot be shown to belong to the console.
+func sessionStillActive(ctx context.Context, sess logindSession) error {
+	current, err := consoleSession(ctx)
+	if err != nil {
+		return fmt.Errorf("recheck console after agent start: %w", err)
+	}
+	if !current.sameSession(sess) {
+		return fmt.Errorf("console moved from session %s to %s while the agent started", sess.ID, current.ID)
+	}
+	return nil
 }
 
 // Release drops one connection's claim on the agent and stops it once none are
