@@ -1099,10 +1099,12 @@ func TestStreamRejectsUnalignedIOWindows(t *testing.T) {
 	area := newMemfd(t, 8192)
 	ns.addMem(5, area.fd, 3)
 
-	ns.setIO(ioTypePosition, 5, 4, int32(unsafe.Sizeof(IOPosition{})))
+	// Offset 2 breaks the alignment on every target, including 386 where these
+	// structs align to 4.
+	ns.setIO(ioTypePosition, 5, 2, int32(unsafe.Sizeof(IOPosition{})))
 	assert.Equal(t, []uint32{ns.nodeProxy}, ns.proxyErrors(t), "unaligned position window")
 
-	ns.setIO(ioTypeClock, 5, 4, int32(unsafe.Sizeof(IOClock{})))
+	ns.setIO(ioTypeClock, 5, 2, int32(unsafe.Sizeof(IOClock{})))
 	assert.Equal(t, []uint32{ns.nodeProxy}, ns.proxyErrors(t), "unaligned clock window")
 
 	ns.portSetMixInfo(0, 60)
