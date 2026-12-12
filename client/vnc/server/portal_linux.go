@@ -188,10 +188,11 @@ func (c *PortalCapturer) updateCursorLocked(rep *pipewire.Cursor) {
 	}
 	c.cursor.visible = true
 	c.cursor.x, c.cursor.y = rep.X, rep.Y
-	c.cursor.hotX, c.cursor.hotY = rep.HotX, rep.HotY
 	// A compositor sends a bitmap only when the shape changes, and may keep
-	// the same id across shapes, so every bitmap is a new shape.
+	// the same id across shapes, so every bitmap is a new shape. The hotspot
+	// belongs to the shape: Mutter zeroes it in position-only reports.
 	if rep.Sprite != nil {
+		c.cursor.hotX, c.cursor.hotY = rep.HotX, rep.HotY
 		if c.cursor.sprite == nil {
 			log.Debugf("portal: first cursor sprite %dx%d", rep.Sprite.Rect.Dx(), rep.Sprite.Rect.Dy())
 		}

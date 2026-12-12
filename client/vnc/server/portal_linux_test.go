@@ -162,10 +162,12 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 	assert.Equal(t, [2]int{10, 20}, [2]int{x, y})
 
 	// The pointer moves without a new bitmap: position follows, sprite stays.
-	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40, HotX: 1, HotY: 1}))
-	img, _, _, _, err = c.Cursor()
+	// Mutter zeroes the hotspot in such position-only reports.
+	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40}))
+	img, hx, hy, _, err = c.Cursor()
 	require.NoError(t, err)
 	assert.Same(t, sprite, img, "a report without a bitmap keeps the shape already held")
+	assert.Equal(t, [2]int{1, 1}, [2]int{hx, hy}, "the held shape keeps its own hotspot")
 	_, _, _, serial, _ = c.Cursor()
 	assert.Equal(t, first, serial, "no new bitmap, same shape")
 
