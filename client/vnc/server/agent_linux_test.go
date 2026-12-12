@@ -21,6 +21,8 @@ import (
 
 func TestAgentEnvironmentIsExplicit(t *testing.T) {
 	t.Setenv("NB_SECRET_FROM_DAEMON", "leak")
+	t.Setenv(EnvVNCRequirePortalDialog, "")
+	require.NoError(t, os.Unsetenv(EnvVNCRequirePortalDialog))
 	sess := logindSession{ID: "c2", UID: 1000, Type: "wayland"}
 	u := &user.User{Uid: "1000", Username: "alice", HomeDir: "/home/alice"}
 
@@ -70,12 +72,19 @@ func TestFindWaylandSocket(t *testing.T) {
 	sockDir, err := os.MkdirTemp("", "wl")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	for _, name := range []string{"wayland-1", "wayland-0"} {
+	for _, name := range []string{"wayland-10", "wayland-2"} {
 		ln, err := net.Listen("unix", filepath.Join(sockDir, name))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = ln.Close() })
 	}
-	assert.Equal(t, "wayland-0", findWaylandSocket(sockDir), "the lowest-numbered socket wins")
+	assert.Equal(t, "wayland-2", findWaylandSocket(sockDir), "the lowest-numbered socket wins")
+}
+
+func TestSortWaylandSocketsNumerically(t *testing.T) {
+	names := []string{"/r/wayland-10", "/r/wayland-custom", "/r/wayland-2", "/r/wayland-0"}
+	sortWaylandSockets(names)
+	assert.Equal(t, []string{"/r/wayland-0", "/r/wayland-2", "/r/wayland-10", "/r/wayland-custom"}, names,
+		"numbered sockets in numeric order, others after them")
 }
 
 func TestCredentialForParsesIDs(t *testing.T) {

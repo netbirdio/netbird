@@ -401,7 +401,7 @@ func findWaylandSocket(runtimeDir string) string {
 	if err != nil {
 		return ""
 	}
-	sort.Strings(matches)
+	sortWaylandSockets(matches)
 	for _, m := range matches {
 		if strings.HasSuffix(m, ".lock") {
 			continue
@@ -413,6 +413,27 @@ func findWaylandSocket(runtimeDir string) string {
 		return filepath.Base(m)
 	}
 	return ""
+}
+
+// sortWaylandSockets orders wayland-N paths by N, so wayland-2 comes before
+// wayland-10. Names without a number sort after the numbered ones.
+func sortWaylandSockets(paths []string) {
+	num := func(p string) (int, bool) {
+		n, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(p), "wayland-"))
+		return n, err == nil && n >= 0
+	}
+	sort.SliceStable(paths, func(i, j int) bool {
+		a, aok := num(paths[i])
+		b, bok := num(paths[j])
+		switch {
+		case aok && bok && a != b:
+			return a < b
+		case aok != bok:
+			return aok
+		default:
+			return paths[i] < paths[j]
+		}
+	})
 }
 
 // waitForAgentOrExit waits for the agent's socket to answer, and gives up as
