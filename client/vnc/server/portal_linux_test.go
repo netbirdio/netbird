@@ -398,7 +398,7 @@ func TestPortalDialogRequired(t *testing.T) {
 		{"true", true},
 		{"1", true},
 		{"false", false},
-		{"bogus", false},
+		{"bogus", true},
 	} {
 		t.Setenv(EnvVNCRequirePortalDialog, tc.val)
 		assert.Equal(t, tc.want, portalDialogRequired(), "value %q", tc.val)

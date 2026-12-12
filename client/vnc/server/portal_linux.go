@@ -153,8 +153,8 @@ func portalDialogRequired() bool {
 	}
 	required, err := strconv.ParseBool(val)
 	if err != nil {
-		log.Warnf("failed to parse %s: %v", EnvVNCRequirePortalDialog, err)
-		return false
+		log.Warnf("failed to parse %s, keeping the consent dialog: %v", EnvVNCRequirePortalDialog, err)
+		return true
 	}
 	return required
 }
