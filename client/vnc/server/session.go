@@ -96,6 +96,7 @@ type session struct {
 	clientSupportsExtendedDesktopSize bool
 	clientSupportsQEMUKey             bool
 	clientSupportsExtClipboard        bool
+	clientSupportsDisplayList         bool
 	clientSupportsCursor              bool
 	// clientSupportsExtMouseButtons is set when the client advertises the
 	// ExtendedMouseButtons pseudo-encoding (-316). Once the server emits
@@ -109,6 +110,9 @@ type session struct {
 	// session because the client only needs to see it once.
 	extMouseAckSent bool
 	extClipCapsSent bool
+	// displayListSent is set once the display list went out after the
+	// client opted in. Later lists follow switches and resizes.
+	displayListSent bool
 	// lastCursorSerial is the serial of the cursor sprite last emitted.
 	// The encoder re-queries the source each cycle and only emits when
 	// the serial changes.
@@ -385,6 +389,8 @@ func (s *session) messageLoop() error {
 			err = s.handleTypeText()
 		case clientNetbirdShowRemoteCursor:
 			err = s.handleShowRemoteCursor()
+		case clientNetbirdSelectDisplay:
+			err = s.handleSelectDisplay()
 		default:
 			return fmt.Errorf("unknown client message type: %d", msgType[0])
 		}
@@ -430,7 +436,7 @@ func (s *session) handleSetEncodings() error {
 		return err
 	}
 
-	encs, sendExtClipCaps, sendExtMouseAck := s.applyEncodings(buf, int(numEnc))
+	encs, sendExtClipCaps, sendExtMouseAck, sendDisplays := s.applyEncodings(buf, int(numEnc))
 	if len(encs) > 0 {
 		s.log.Debugf("client supports encodings: %s", strings.Join(encs, ", "))
 	}
@@ -444,13 +450,18 @@ func (s *session) handleSetEncodings() error {
 			return fmt.Errorf("send ext mouse ack: %w", err)
 		}
 	}
+	if sendDisplays {
+		if err := s.sendDisplayList(); err != nil {
+			return fmt.Errorf("send display list: %w", err)
+		}
+	}
 	return nil
 }
 
 // applyEncodings parses the SetEncodings body, updates capability flags,
 // rebuilds the tight state if quality/level changed, and reports which
 // one-shot acknowledgements still need to be sent.
-func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendExtClipCaps, sendExtMouseAck bool) {
+func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendExtClipCaps, sendExtMouseAck, sendDisplays bool) {
 	s.encMu.Lock()
 	defer s.encMu.Unlock()
 	// Per RFC 6143 §7.5.3 each SetEncodings replaces the previous list, so
@@ -472,7 +483,11 @@ func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendEx
 	if sendExtMouseAck {
 		s.extMouseAckSent = true
 	}
-	return names, sendExtClipCaps, sendExtMouseAck
+	sendDisplays = s.clientSupportsDisplayList && !s.displayListSent
+	if sendDisplays {
+		s.displayListSent = true
+	}
+	return names, sendExtClipCaps, sendExtMouseAck, sendDisplays
 }
 
 // refreshTightStateLocked reallocates s.tight when the requested quality
@@ -511,6 +526,7 @@ func (s *session) resetEncodingCaps() {
 	s.clientSupportsExtendedDesktopSize = false
 	s.clientSupportsQEMUKey = false
 	s.clientSupportsExtClipboard = false
+	s.clientSupportsDisplayList = false
 	s.clientSupportsCursor = false
 	// The client may drop Cursor and ask for it again later, and must then get
 	// the current sprite: left as it is, the marker says the sprite was already
@@ -557,6 +573,9 @@ func (s *session) applyEncoding(enc int32) string {
 	case pseudoEncCursor:
 		s.clientSupportsCursor = true
 		return "cursor"
+	case pseudoEncNetbirdDisplayList:
+		s.clientSupportsDisplayList = true
+		return "nb-display-list"
 	case pseudoEncExtendedMouseButtons:
 		s.clientSupportsExtMouseButtons = true
 		return "ext-mouse-buttons"

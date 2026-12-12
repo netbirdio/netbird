@@ -275,6 +275,11 @@ func (s *session) handleResize() error {
 	if err := s.sendDesktopSize(w, h); err != nil {
 		return fmt.Errorf("send desktop size: %w", err)
 	}
+	// A resize often means a monitor came or went, or another session
+	// switched the shared capturer to a different display.
+	if err := s.sendDisplayList(); err != nil {
+		return fmt.Errorf("send display list: %w", err)
+	}
 	return nil
 }
 
