@@ -140,7 +140,13 @@ func TestAgentManagerSpawnsAndStopsAgent(t *testing.T) {
 	assert.Positive(t, h, "the agent must report a framebuffer height")
 	t.Logf("agent serves a %dx%d framebuffer", w, h)
 
-	pid := mgr.cmd.Process.Pid
+	// The session watcher may drop the agent concurrently, so the handle is
+	// read under the manager's lock.
+	mgr.mu.Lock()
+	cmd := mgr.cmd
+	mgr.mu.Unlock()
+	require.NotNil(t, cmd, "the agent must still be running")
+	pid := cmd.Process.Pid
 	mgr.Release()
 	require.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 50*time.Millisecond,
 		"the agent must exit once the last connection is released")
