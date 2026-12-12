@@ -3,6 +3,8 @@
 package portal
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +25,7 @@ func startResponse(streams any) map[string]dbus.Variant {
 }
 
 func TestParseStartResults(t *testing.T) {
-	props := map[string]dbus.Variant{"size": dbus.MakeVariant([]int32{1280, 800})}
+	props := map[string]dbus.Variant{"size": dbus.MakeVariant([]any{int32(1280), int32(800)})}
 	got, err := parseStartResults(startResponse([][]any{{uint32(57), props}}))
 	require.NoError(t, err)
 	assert.Equal(t, uint32(3), got.devices)
@@ -99,4 +101,39 @@ func TestNotifyRefusesUngrantedDevices(t *testing.T) {
 
 func TestTokensAreUnique(t *testing.T) {
 	assert.NotEqual(t, token("req"), token("req"))
+}
+
+// TestParseStartResultsFromWire decodes a Start response the way godbus
+// delivers it off the bus, where the (ii) size struct arrives as []any.
+func TestParseStartResultsFromWire(t *testing.T) {
+	type size struct{ W, H int32 }
+	type stream struct {
+		Node  uint32
+		Props map[string]dbus.Variant
+	}
+	res := map[string]dbus.Variant{
+		"streams": dbus.MakeVariant([]stream{{Node: 57, Props: map[string]dbus.Variant{
+			"size": dbus.MakeVariant(size{W: 1280, H: 800}),
+		}}}),
+	}
+	msg := &dbus.Message{
+		Type: dbus.TypeSignal,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldPath:      dbus.MakeVariant(dbus.ObjectPath("/r")),
+			dbus.FieldInterface: dbus.MakeVariant("org.freedesktop.portal.Request"),
+			dbus.FieldMember:    dbus.MakeVariant("Response"),
+			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(uint32(0), res)),
+		},
+		Body: []any{uint32(0), res},
+	}
+	var buf bytes.Buffer
+	require.NoError(t, msg.EncodeTo(&buf, binary.LittleEndian))
+	decoded, err := dbus.DecodeMessage(&buf)
+	require.NoError(t, err)
+	got, ok := decoded.Body[1].(map[string]dbus.Variant)
+	require.True(t, ok, "results decode as a{sv}")
+
+	r, err := parseStartResults(got)
+	require.NoError(t, err)
+	assert.Equal(t, Stream{NodeID: 57, Width: 1280, Height: 800}, r.stream, "size read from the wire form")
 }

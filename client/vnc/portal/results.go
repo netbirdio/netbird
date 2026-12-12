@@ -71,9 +71,22 @@ func parseStartResults(res map[string]dbus.Variant) (startResults, error) {
 	}
 	r.stream.NodeID = node
 	if props, ok := streams[0][1].(map[string]dbus.Variant); ok {
-		if size, ok := props["size"].Value().([]int32); ok && len(size) == 2 && size[0] > 0 && size[1] > 0 {
-			r.stream.Width, r.stream.Height = int(size[0]), int(size[1])
-		}
+		r.stream.Width, r.stream.Height = parseStreamSize(props["size"])
 	}
 	return r, nil
+}
+
+// parseStreamSize reads a stream's (ii) size, which godbus decodes as a
+// []any of two int32. It returns zeros when the value is absent or malformed.
+func parseStreamSize(v dbus.Variant) (int, int) {
+	size, ok := v.Value().([]any)
+	if !ok || len(size) != 2 {
+		return 0, 0
+	}
+	w, wok := size[0].(int32)
+	h, hok := size[1].(int32)
+	if !wok || !hok || w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	return int(w), int(h)
 }
