@@ -119,7 +119,9 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	sigs := make(chan *dbus.Signal, signalBuffer)
 	s.conn.Signal(sigs)
 	for _, m := range []string{ifaceRequest, ifaceSession, strings.TrimSuffix(ifaceClipboard, ".")} {
-		if err := s.conn.AddMatchSignal(dbus.WithMatchInterface(m)); err != nil {
+		// Only the portal's own signals: any client on the session bus can
+		// emit these interfaces on the predictable request paths.
+		if err := s.conn.AddMatchSignal(dbus.WithMatchInterface(m), dbus.WithMatchSender(portalName)); err != nil {
 			return fmt.Errorf("subscribe to %s: %w", m, err)
 		}
 	}
@@ -248,15 +250,7 @@ func (s *Session) request(ctx context.Context, method string, args func(map[stri
 
 	select {
 	case sig := <-wait:
-		code, ok := sig.Body[0].(uint32)
-		if !ok {
-			return nil, fmt.Errorf("%s: malformed response", method)
-		}
-		if code != 0 {
-			return nil, fmt.Errorf("%s: the user denied or cancelled the request (code %d)", method, code)
-		}
-		res, _ := sig.Body[1].(map[string]dbus.Variant)
-		return res, nil
+		return parseResponse(method, sig.Body)
 	case <-s.closed:
 		return nil, fmt.Errorf("%s: session closed", method)
 	case <-time.After(responseWait):
@@ -264,6 +258,22 @@ func (s *Session) request(ctx context.Context, method string, args func(map[stri
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%s: %w", method, ctx.Err())
 	}
+}
+
+// parseResponse reads the (code, results) body of a Request.Response signal.
+func parseResponse(method string, body []any) (map[string]dbus.Variant, error) {
+	if len(body) < 2 {
+		return nil, fmt.Errorf("%s: malformed response with %d values", method, len(body))
+	}
+	code, ok := body[0].(uint32)
+	if !ok {
+		return nil, fmt.Errorf("%s: malformed response", method)
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("%s: the user denied or cancelled the request (code %d)", method, code)
+	}
+	res, _ := body[1].(map[string]dbus.Variant)
+	return res, nil
 }
 
 func (s *Session) dispatch(sigs <-chan *dbus.Signal) {
