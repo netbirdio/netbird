@@ -21,6 +21,11 @@ const (
 	AgentAppID = "io.netbird.vncagent"
 
 	unitStopTimeout = 5 * time.Second
+
+	// staleAgentUnits matches every agent unit of a user. The manager runs one
+	// agent at a time and stops its own before spawning, so any unit it matches
+	// is one nothing serves anymore.
+	staleAgentUnits = "app-" + AgentAppID + "@*.service"
 )
 
 var (

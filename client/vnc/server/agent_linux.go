@@ -282,6 +282,9 @@ func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.C
 
 	name, args, unit := exe, agentArgs, ""
 	if systemdUserAvailable(sess.UID) {
+		// An agent unit left by a daemon that crashed would keep its portal
+		// session, and with it screen and input access, open until logout.
+		stopAgentUnit(staleAgentUnits, cred, env)
 		unit = agentUnitName()
 		name, args = systemdRunPath, agentUnitArgs(unit, env, exe, agentArgs)
 	}
