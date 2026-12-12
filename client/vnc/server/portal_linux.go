@@ -153,13 +153,15 @@ func (c *PortalCapturer) updateCursorLocked(rep *pipewire.Cursor) {
 	c.cursor.visible = true
 	c.cursor.x, c.cursor.y = rep.X, rep.Y
 	c.cursor.hotX, c.cursor.hotY = rep.HotX, rep.HotY
+	// A compositor sends a bitmap only when the shape changes, and may keep
+	// the same id across shapes, so every bitmap is a new shape.
 	if rep.Sprite != nil {
 		if c.cursor.sprite == nil {
 			log.Debugf("portal: first cursor sprite %dx%d", rep.Sprite.Rect.Dx(), rep.Sprite.Rect.Dy())
 		}
 		c.cursor.sprite = rep.Sprite
+		c.cursor.serial++
 	}
-	c.cursor.serial = uint64(rep.ID)
 }
 
 // Cursor implements cursorSource. A hidden pointer is a nil sprite, not an

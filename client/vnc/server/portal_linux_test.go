@@ -151,7 +151,8 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 	img, hx, hy, serial, err := c.Cursor()
 	require.NoError(t, err)
 	assert.Same(t, sprite, img)
-	assert.Equal(t, [3]int{1, 1, 3}, [3]int{hx, hy, int(serial)})
+	assert.Equal(t, [2]int{1, 1}, [2]int{hx, hy}, "hotspot")
+	first := serial
 	x, y, err := c.CursorPos()
 	require.NoError(t, err)
 	assert.Equal(t, [2]int{10, 20}, [2]int{x, y})
@@ -161,6 +162,15 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 	img, _, _, _, err = c.Cursor()
 	require.NoError(t, err)
 	assert.Same(t, sprite, img, "a report without a bitmap keeps the shape already held")
+	_, _, _, serial, _ = c.Cursor()
+	assert.Equal(t, first, serial, "no new bitmap, same shape")
+
+	// A new bitmap with the same id is a new shape: KWin keeps id 1 for all.
+	resize := image.NewRGBA(image.Rect(0, 0, 3, 3))
+	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40, Sprite: resize}))
+	img, _, _, serial, _ = c.Cursor()
+	assert.Same(t, resize, img)
+	assert.NotEqual(t, first, serial, "a new bitmap must change the serial so the client gets the shape")
 	x, y, _ = c.CursorPos()
 	assert.Equal(t, [2]int{30, 40}, [2]int{x, y})
 
