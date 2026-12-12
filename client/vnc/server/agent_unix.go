@@ -95,12 +95,13 @@ func ensureAgentSocketParent(parent string) error {
 // writableByOthers reports whether mode lets anyone but the owner create
 // entries in a directory.
 //
-// Root ownership alone is not enough for the agent's runtime parent: a
-// root-owned directory that group or other may write to lets an unprivileged
-// process create vnc-<uid> in the window between the stale-subdir check and the
-// Mkdir that follows, and the daemon would then hand its per-spawn token to
-// whatever is listening there. The sticky bit closes that, since only an
-// entry's owner may replace it, so a /tmp-style parent stays acceptable.
+// Root ownership alone is not enough for the agent's runtime parent: in a
+// root-owned directory that group or other may write to, an unprivileged
+// process can remove or rename vnc-<uid> after the daemon prepared it. The
+// sticky bit stops that, so a /tmp-style parent is accepted. It does not stop
+// another user creating vnc-<uid> first: prepareAgentSocketDir handles that by
+// taking the directory over through an O_NOFOLLOW descriptor, and the daemon
+// checks the agent's uid on the socket before it sends the token.
 func writableByOthers(mode os.FileMode) bool {
 	const groupOtherWrite = 0o022
 	return mode.Perm()&groupOtherWrite != 0 && mode&os.ModeSticky == 0
