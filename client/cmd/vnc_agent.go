@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -94,7 +96,10 @@ var vncAgentCmd = &cobra.Command{
 			return fmt.Errorf("listen on %s: %w", vncAgentSocket, err)
 		}
 
-		ctx := cmd.Context()
+		// The daemon stops an agent with SIGTERM. Handle it so the deferred
+		// cleanups and the portal session teardown run.
+		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
+		defer stop()
 
 		srv := vncserver.New(vncserver.Config{
 			Capturer:      capturer,
