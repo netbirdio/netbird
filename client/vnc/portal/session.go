@@ -35,6 +35,10 @@ const (
 	ifaceRequest       = "org.freedesktop.portal.Request"
 	ifaceSession       = "org.freedesktop.portal.Session"
 
+	// Request.Response codes.
+	responseSuccess   = uint32(0)
+	responseCancelled = uint32(1)
+
 	persistUntilRevoked = uint32(2)
 	sourceMonitor       = uint32(1)
 	cursorHidden        = uint32(1)
@@ -327,8 +331,14 @@ func parseResponse(method string, body []any) (map[string]dbus.Variant, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: malformed response", method)
 	}
-	if code != 0 {
-		return nil, fmt.Errorf("%s: the user denied or cancelled the request (code %d)", method, code)
+	switch code {
+	case responseSuccess:
+	case responseCancelled:
+		return nil, fmt.Errorf("%s: the user cancelled the request", method)
+	default:
+		// GNOME answers this way when Mutter refuses new sessions, which it
+		// does while the screen is locked or a previous session is closing.
+		return nil, fmt.Errorf("%s: the desktop refused the request (code %d); the screen may be locked or a previous session still closing", method, code)
 	}
 	res, ok := body[1].(map[string]dbus.Variant)
 	if !ok {

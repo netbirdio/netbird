@@ -41,7 +41,9 @@ func TestParseResponseRejectsMalformedBodies(t *testing.T) {
 	_, err = parseResponse("M", []any{"x", map[string]dbus.Variant{}})
 	assert.Error(t, err, "a non-numeric code must be rejected")
 	_, err = parseResponse("M", []any{uint32(1), map[string]dbus.Variant{}})
-	assert.Error(t, err, "a denied request must be an error")
+	assert.ErrorContains(t, err, "cancelled", "code 1 means the user cancelled")
+	_, err = parseResponse("M", []any{uint32(2), map[string]dbus.Variant{}})
+	assert.ErrorContains(t, err, "locked", "code 2 must point at a locked screen or a closing session")
 	_, err = parseResponse("M", []any{uint32(0), "bad"})
 	assert.Error(t, err, "results that are not a{sv} must be rejected")
 
