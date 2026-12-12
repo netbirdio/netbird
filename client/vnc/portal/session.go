@@ -450,10 +450,12 @@ func (s *Session) readRemoteClipboard(sig *dbus.Signal) {
 	if session != s.path {
 		return
 	}
-	if owner, _ := opts["session_is_owner"].Value().(bool); owner {
+	owner, _ := opts["session_is_owner"].Value().(bool)
+	mimes, _ := opts["mime_types"].Value().([]string)
+	log.Debugf("portal: desktop clipboard changed (ours: %v, types %v)", owner, mimes)
+	if owner {
 		return
 	}
-	mimes, _ := opts["mime_types"].Value().([]string)
 	mime := pickTextMime(mimes)
 	if mime == "" {
 		return
@@ -479,6 +481,7 @@ func (s *Session) readRemoteClipboard(sig *dbus.Signal) {
 	s.clipMu.Lock()
 	s.clipRemote = string(b)
 	s.clipMu.Unlock()
+	log.Debugf("portal: read %d bytes of %s from the desktop clipboard", len(b), mime)
 }
 
 // pickTextMime chooses the plain-text type to read, preferring UTF-8.
