@@ -66,6 +66,13 @@ func (s *Stream) onPortUseBuffers(r *Reader) error {
 		bufs = append(bufs, b)
 	}
 	m.buffers = bufs
+	if len(bufs) > 0 {
+		metas := make([]string, 0, len(bufs[0].metas))
+		for _, mt := range bufs[0].metas {
+			metas = append(metas, fmt.Sprintf("%d:%d", mt.Type, len(mt.Data)))
+		}
+		log.Debugf("pipewire: %d buffers on mix %d, metas (type:size) %v", len(bufs), mixID, metas)
+	}
 	return nil
 }
 

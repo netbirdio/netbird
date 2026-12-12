@@ -15,8 +15,10 @@ const (
 	metaCursorSize = 28
 	metaBitmapSize = 20
 
-	// maxCursorDim bounds a sprite. Real cursors are a few dozen pixels.
-	maxCursorDim = 512
+	// maxCursorDim bounds a sprite and the meta size offered. Real cursors are
+	// a few dozen pixels, but a compositor sizes the meta for the largest
+	// bitmap it may send and PipeWire drops the meta unless both sizes overlap.
+	maxCursorDim = 1024
 )
 
 // cursorMetaSize is CURSOR_META_SIZE(w, h): the buffer space a cursor of that
@@ -29,7 +31,7 @@ func buildCursorMetaParam() []byte {
 	w.u32(0, podTypeObject, objectParamMeta, paramMeta)
 	w.intProp(keyMetaType, native.MetaCursor)
 	w.choiceProp(keyMetaSize, choiceRange, 4, podTypeInt,
-		uint32(cursorMetaSize(64, 64)), uint32(cursorMetaSize(1, 1)), uint32(cursorMetaSize(256, 256)))
+		uint32(cursorMetaSize(64, 64)), uint32(cursorMetaSize(1, 1)), uint32(cursorMetaSize(maxCursorDim, maxCursorDim)))
 	putBodySize(w)
 	return w.b
 }
