@@ -120,6 +120,11 @@ type heldKey struct {
 // closes both with CloseBackend semantics: closing the capturer ends the
 // session the injector uses.
 func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *PortalInjector, error) {
+	// Without a PipeWire client the screen cannot be read, so no portal
+	// session, consent dialog or restore token is started for nothing.
+	if !pipewire.Available() {
+		return nil, nil, fmt.Errorf("start portal session: %w", pipewire.ErrUnavailable)
+	}
 	session, err := portal.Start(ctx, portal.Options{
 		TokenPath:    tokenPath,
 		Clipboard:    true,
