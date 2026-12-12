@@ -72,7 +72,11 @@ type Options struct {
 type Session struct {
 	conn *dbus.Conn
 	obj  dbus.BusObject
-	path dbus.ObjectPath
+
+	// path is written once the portal created the session, while dispatch
+	// and the clipboard handlers may already be reading it.
+	pathMu sync.Mutex
+	path   dbus.ObjectPath
 
 	stream         Stream
 	cursorMetadata bool
@@ -140,10 +144,10 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	if !ok {
 		return errors.New("portal returned no session handle")
 	}
-	s.path = dbus.ObjectPath(handle)
+	s.setPath(dbus.ObjectPath(handle))
 
 	if opts.Clipboard {
-		if err := s.obj.CallWithContext(ctx, ifaceClipboard+"RequestClipboard", 0, s.path, map[string]dbus.Variant{}).Err; err != nil {
+		if err := s.obj.CallWithContext(ctx, ifaceClipboard+"RequestClipboard", 0, s.sessionPath(), map[string]dbus.Variant{}).Err; err != nil {
 			return fmt.Errorf("request clipboard: %w", err)
 		}
 	}
@@ -154,7 +158,7 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 		if saved != "" {
 			o["restore_token"] = dbus.MakeVariant(saved)
 		}
-		return []any{s.path, o}
+		return []any{s.sessionPath(), o}
 	}); err != nil {
 		return err
 	}
@@ -165,14 +169,14 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 		o["types"] = dbus.MakeVariant(sourceMonitor)
 		o["multiple"] = dbus.MakeVariant(false)
 		o["cursor_mode"] = dbus.MakeVariant(mode)
-		return []any{s.path, o}
+		return []any{s.sessionPath(), o}
 	}); err != nil {
 		return err
 	}
 
 	log.Infof("portal: starting session (saved token: %v), waiting for the user if a dialog is shown", saved != "")
 	res, err = s.request(ctx, ifaceRemote+"Start", func(o map[string]dbus.Variant) []any {
-		return []any{s.path, "", o}
+		return []any{s.sessionPath(), "", o}
 	})
 	if err != nil {
 		return err
@@ -187,7 +191,7 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	}
 
 	var fd dbus.UnixFD
-	if err := s.obj.CallWithContext(ctx, ifaceScreen+"OpenPipeWireRemote", 0, s.path, map[string]dbus.Variant{}).Store(&fd); err != nil {
+	if err := s.obj.CallWithContext(ctx, ifaceScreen+"OpenPipeWireRemote", 0, s.sessionPath(), map[string]dbus.Variant{}).Store(&fd); err != nil {
 		return fmt.Errorf("open pipewire remote: %w", err)
 	}
 	s.fd = int(fd)
@@ -290,7 +294,7 @@ func (s *Session) dispatch(sigs <-chan *dbus.Signal) {
 				}
 			}
 		case ifaceSession + ".Closed":
-			if sig.Path == s.path {
+			if sig.Path == s.sessionPath() {
 				s.markClosed()
 			}
 		case ifaceClipboard + "SelectionTransfer":
@@ -340,6 +344,19 @@ func (s *Session) setPreAuthorization(ctx context.Context, appID string, allow b
 	log.Debugf("portal: remote desktop pre-authorization for %s set to %v", appID, allow)
 }
 
+func (s *Session) setPath(p dbus.ObjectPath) {
+	s.pathMu.Lock()
+	s.path = p
+	s.pathMu.Unlock()
+}
+
+// sessionPath returns the portal's session handle, empty before it exists.
+func (s *Session) sessionPath() dbus.ObjectPath {
+	s.pathMu.Lock()
+	defer s.pathMu.Unlock()
+	return s.path
+}
+
 func (s *Session) markClosed() {
 	s.closeOnce.Do(func() { close(s.closed) })
 }
@@ -370,8 +387,8 @@ func (s *Session) TakePipeWireFD() int {
 // Close ends the session and releases the bus connection. Safe to call twice.
 func (s *Session) Close() {
 	s.markClosed()
-	if s.path != "" {
-		_ = s.conn.Object(portalName, s.path).Call(ifaceSession+".Close", 0).Err
+	if p := s.sessionPath(); p != "" {
+		_ = s.conn.Object(portalName, p).Call(ifaceSession+".Close", 0).Err
 	}
 	if fd := s.TakePipeWireFD(); fd >= 0 {
 		_ = os.NewFile(uintptr(fd), "pipewire-remote").Close()
@@ -388,7 +405,7 @@ func (s *Session) notify(device uint32, method string, args ...any) error {
 		return errors.New("portal: session closed")
 	default:
 	}
-	all := append([]any{s.path, map[string]dbus.Variant{}}, args...)
+	all := append([]any{s.sessionPath(), map[string]dbus.Variant{}}, args...)
 	if err := s.obj.Call(ifaceRemote+method, 0, all...).Err; err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
@@ -438,7 +455,7 @@ func (s *Session) SetClipboard(text string) error {
 	s.clipOffer = text
 	s.clipMu.Unlock()
 	offer := map[string]dbus.Variant{"mime_types": dbus.MakeVariant([]string{textMime})}
-	if err := s.obj.Call(ifaceClipboard+"SetSelection", 0, s.path, offer).Err; err != nil {
+	if err := s.obj.Call(ifaceClipboard+"SetSelection", 0, s.sessionPath(), offer).Err; err != nil {
 		return fmt.Errorf("set selection: %w", err)
 	}
 	log.Debugf("portal: offered %d bytes of text to the desktop clipboard", len(text))
@@ -459,7 +476,7 @@ func (s *Session) serveClipboard(sig *dbus.Signal) {
 	session, _ := sig.Body[0].(dbus.ObjectPath)
 	mime, _ := sig.Body[1].(string)
 	serial, ok := sig.Body[2].(uint32)
-	if !ok || session != s.path {
+	if !ok || session != s.sessionPath() {
 		return
 	}
 	log.Debugf("portal: desktop asked for the offered clipboard as %q (serial %d)", mime, serial)
@@ -468,7 +485,7 @@ func (s *Session) serveClipboard(sig *dbus.Signal) {
 	s.clipMu.Unlock()
 
 	var fd dbus.UnixFD
-	if err := s.obj.Call(ifaceClipboard+"SelectionWrite", 0, s.path, serial).Store(&fd); err != nil {
+	if err := s.obj.Call(ifaceClipboard+"SelectionWrite", 0, s.sessionPath(), serial).Store(&fd); err != nil {
 		log.Debugf("portal: clipboard write: %v", err)
 		return
 	}
@@ -483,7 +500,7 @@ func (s *Session) serveClipboard(sig *dbus.Signal) {
 	if werr != nil {
 		log.Debugf("portal: clipboard write: %v", werr)
 	}
-	if err := s.obj.Call(ifaceClipboard+"SelectionWriteDone", 0, s.path, serial, werr == nil).Err; err != nil {
+	if err := s.obj.Call(ifaceClipboard+"SelectionWriteDone", 0, s.sessionPath(), serial, werr == nil).Err; err != nil {
 		log.Debugf("portal: clipboard write done: %v", err)
 	}
 }
@@ -494,7 +511,7 @@ func (s *Session) readRemoteClipboard(sig *dbus.Signal) {
 	}
 	session, _ := sig.Body[0].(dbus.ObjectPath)
 	opts, _ := sig.Body[1].(map[string]dbus.Variant)
-	if session != s.path {
+	if session != s.sessionPath() {
 		return
 	}
 	owner, _ := opts["session_is_owner"].Value().(bool)
@@ -509,7 +526,7 @@ func (s *Session) readRemoteClipboard(sig *dbus.Signal) {
 	}
 
 	var fd dbus.UnixFD
-	if err := s.obj.Call(ifaceClipboard+"SelectionRead", 0, s.path, mime).Store(&fd); err != nil {
+	if err := s.obj.Call(ifaceClipboard+"SelectionRead", 0, s.sessionPath(), mime).Store(&fd); err != nil {
 		log.Debugf("portal: clipboard read: %v", err)
 		return
 	}

@@ -4,6 +4,7 @@ package portal
 
 import (
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
@@ -45,4 +46,23 @@ func TestParseResponseRejectsMalformedBodies(t *testing.T) {
 	res, err := parseResponse("M", []any{uint32(0), map[string]dbus.Variant{"k": dbus.MakeVariant(1)}})
 	require.NoError(t, err)
 	assert.Contains(t, res, "k", "results must be returned")
+}
+
+// The session handle is set while dispatch already runs, and a Closed signal
+// for it must close the session.
+func TestDispatchClosesOnSessionClosedWhilePathIsSet(t *testing.T) {
+	s := &Session{closed: make(chan struct{}), waiters: make(map[dbus.ObjectPath]chan *dbus.Signal)}
+	sigs := make(chan *dbus.Signal, 4)
+	go s.dispatch(sigs)
+	t.Cleanup(func() { close(sigs) })
+
+	sigs <- &dbus.Signal{Name: ifaceSession + ".Closed", Path: "/other"}
+	s.setPath("/s/1")
+	sigs <- &dbus.Signal{Name: ifaceSession + ".Closed", Path: "/s/1"}
+
+	select {
+	case <-s.Closed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("session not closed by its Closed signal")
+	}
 }
