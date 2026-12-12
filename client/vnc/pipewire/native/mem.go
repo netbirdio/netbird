@@ -97,15 +97,13 @@ type Mapping struct {
 
 // MapMem maps size bytes at offset of block id read-write, as
 // pw_mempool_map_id does. The window may start at any offset; the mapping
-// itself is page aligned.
+// itself is page aligned. The block's descriptor is used under mu, so a
+// concurrent RemoveMem or teardown cannot close it, and the number be reused,
+// while it is mapped.
 func (c *Core) MapMem(id, offset, size uint32) (*Mapping, error) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	b, ok := c.mem[id]
-	var fd int
-	if ok {
-		fd = b.fd
-	}
-	c.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("unknown memory block %d", id)
 	}
@@ -117,7 +115,7 @@ func (c *Core) MapMem(id, offset, size uint32) (*Mapping, error) {
 	}
 
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	if err := unix.Fstat(b.fd, &st); err != nil {
 		return nil, fmt.Errorf("stat block %d: %w", id, err)
 	}
 	// Mapping past the end of the file would fault on first access.
@@ -128,7 +126,7 @@ func (c *Core) MapMem(id, offset, size uint32) (*Mapping, error) {
 	page := uint32(os.Getpagesize())
 	aligned := offset &^ (page - 1)
 	delta := offset - aligned
-	raw, err := unix.Mmap(fd, int64(aligned), int(size+delta), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	raw, err := unix.Mmap(b.fd, int64(aligned), int(size+delta), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return nil, fmt.Errorf("map block %d: %w", id, err)
 	}
