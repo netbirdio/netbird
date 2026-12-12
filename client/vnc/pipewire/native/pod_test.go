@@ -415,24 +415,26 @@ func TestReaderRejectsZeroSizeChoiceChild(t *testing.T) {
 	assert.ErrorIs(t, err, ErrBadPod)
 }
 
-func TestReaderBoundsNesting(t *testing.T) {
-	var data []byte
+// Entering a struct returns a reader for its body rather than recursing, so a
+// deeply nested pod is walked level by level without growing the stack.
+func TestReaderWalksDeepNesting(t *testing.T) {
 	const depth = 5000
+	// Each level is a Struct header whose body is the next level.
+	data := make([]byte, depth*podHeader)
 	for i := 0; i < depth; i++ {
-		data = cat(le32(uint32(len(data)), 14), data)
+		binary.LittleEndian.PutUint32(data[i*podHeader:], uint32((depth-1-i)*podHeader))
+		binary.LittleEndian.PutUint32(data[i*podHeader+4:], typeStruct)
 	}
-	_, err := NewReader(data)
-	if err == nil {
-		r, _ := NewReader(data)
-		for !r.Done() {
-			if _, err = r.Struct(); err != nil {
-				break
-			}
-		}
+
+	r, err := NewReader(data)
+	require.NoError(t, err)
+	levels := 1
+	for !r.Done() {
+		r, err = r.Struct()
+		require.NoError(t, err, "level %d", levels)
+		levels++
 	}
-	// Reaching this line without a stack overflow is the assertion; an error
-	// is acceptable.
-	_ = err
+	assert.Equal(t, depth, levels, "every level is visited")
 }
 
 func FuzzReader(f *testing.F) {
