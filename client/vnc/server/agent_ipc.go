@@ -91,6 +91,17 @@ func (s *Server) handleServiceConnection(conn net.Conn, sa sessionAgent) {
 		authedLog.Info("VNC connection approved by user")
 	}
 
+	// A virtual session is a display this daemon starts for the requested
+	// user, not the console user's desktop, so the per-session agent has no
+	// part in it. Platforms without virtual sessions keep attaching.
+	if header.mode == ModeSession && s.vmgr != nil {
+		authedLog.Infof("VNC connection: virtual session for %q, served by the daemon", header.username)
+		if s.serveInProcess(conn, header, authedLog, sessionUserID, decision.ViewOnly, false) {
+			authedLog.Infof("VNC connection closed (%dms)", time.Since(start).Milliseconds())
+		}
+		return
+	}
+
 	socketPath, token, peerID, err := sa.Resolve(s.ctx)
 	if err != nil {
 		code := RejectCodeCapturerError
