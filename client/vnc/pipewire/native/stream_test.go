@@ -1166,7 +1166,7 @@ func TestStreamRejectsMalformedBufferDescriptors(t *testing.T) {
 		{"empty block", rawBuffer{off: 0, size: 0, nMetas: 1, metas: busy, nDatas: 1}},
 		{"negative meta size", rawBuffer{off: 0, size: 64, nMetas: 1, metas: []metaSpec{{7, -8}}, nDatas: 1}},
 		{"negative data count", rawBuffer{off: 0, size: 64, nMetas: 1, metas: busy, nDatas: -1}},
-		{"too many datas", rawBuffer{off: 0, size: 64, nMetas: 1, metas: busy, nDatas: maxDatas + 1}},
+		{"too many data planes", rawBuffer{off: 0, size: 64, nMetas: 1, metas: busy, nDatas: maxDatas + 1}},
 		{"metas overflow the block", rawBuffer{off: 0, size: 16, nMetas: 1, metas: []metaSpec{{7, 24}}, nDatas: 1}},
 		{"chunks overflow the block", rawBuffer{off: 0, size: 24, nMetas: 1, metas: busy, nDatas: 2}},
 	}

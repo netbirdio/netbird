@@ -150,12 +150,12 @@ func (s *Stream) readBuffer(r *Reader) (*buffer, error) {
 		d, err := s.readData(r)
 		if err != nil {
 			_ = meta.Close()
-			for _, m := range b.datas {
+			for _, m := range b.planes {
 				_ = m.Close()
 			}
 			return nil, err
 		}
-		b.datas = append(b.datas, d)
+		b.planes = append(b.planes, d)
 	}
 	return b, nil
 }
@@ -335,10 +335,10 @@ func (s *Stream) processMix(m *mix) {
 }
 
 func (s *Stream) deliver(b *buffer) {
-	if len(b.datas) == 0 || len(b.chunks) < chunkSize {
+	if len(b.planes) == 0 || len(b.chunks) < chunkSize {
 		return
 	}
-	data := b.datas[0].Data
+	data := b.planes[0].Data
 	off := le32At(b.chunks, 0)
 	size := le32At(b.chunks, 4)
 	if uint64(off) > uint64(len(data)) || uint64(size) > uint64(len(data))-uint64(off) {

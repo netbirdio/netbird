@@ -187,7 +187,7 @@ type buffer struct {
 	meta   *Mapping
 	metas  []Meta
 	chunks []byte
-	datas  []*Mapping
+	planes []*Mapping
 }
 
 // NewStream exports a capture node on core.

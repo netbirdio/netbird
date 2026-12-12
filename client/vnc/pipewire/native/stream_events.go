@@ -307,7 +307,7 @@ func (s *Stream) clearMix(m *mix) {
 func (m *mix) clearBuffers() {
 	for _, b := range m.buffers {
 		_ = b.meta.Close()
-		for _, d := range b.datas {
+		for _, d := range b.planes {
 			if d != nil {
 				_ = d.Close()
 			}
