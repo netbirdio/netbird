@@ -85,7 +85,6 @@ var vncAgentCmd = &cobra.Command{
 		// Screen Recording prompt and waits on the user — so binding first
 		// publishes an agent that is not serving yet, and the first connection
 		// stalls or fails against it.
-		defer runAgentCleanups()
 		capturer, injector, err := newAgentResources()
 		if err != nil {
 			return err
@@ -127,19 +126,6 @@ var vncAgentCmd = &cobra.Command{
 		return err
 	},
 	SilenceUsage: true,
-}
-
-// agentCleanups run when the agent exits, in reverse order of registration.
-var agentCleanups []func()
-
-// addAgentCleanup registers f to run when the agent exits.
-func addAgentCleanup(f func()) { agentCleanups = append(agentCleanups, f) }
-
-func runAgentCleanups() {
-	for i := len(agentCleanups) - 1; i >= 0; i-- {
-		agentCleanups[i]()
-	}
-	agentCleanups = nil
 }
 
 // readAgentToken returns the per-spawn token the service handed over, from
