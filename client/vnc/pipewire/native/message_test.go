@@ -153,9 +153,9 @@ func TestConnPassesFds(t *testing.T) {
 
 func TestConnMatchesFdsToMessages(t *testing.T) {
 	a, b := socketPair(t)
-	_, w1 := pipeFds(t)
-	_, w2 := pipeFds(t)
-	_, w3 := pipeFds(t)
+	r1, w1 := pipeFds(t)
+	r2, w2 := pipeFds(t)
+	r3, w3 := pipeFds(t)
 
 	_, err := a.Send(1, 1, le32(0, 1), []int{int(w1.Fd()), int(w2.Fd())})
 	require.NoError(t, err)
@@ -176,9 +176,24 @@ func TestConnMatchesFdsToMessages(t *testing.T) {
 		}
 	})
 
-	assert.Len(t, m1.FDs, 2)
+	require.Len(t, m1.FDs, 2)
 	assert.Empty(t, m2.FDs)
-	assert.Len(t, m3.FDs, 1)
+	require.Len(t, m3.FDs, 1)
+
+	// Each received descriptor must be the pipe sent at that position.
+	for i, tc := range []struct {
+		fd int
+		r  *os.File
+	}{{m1.FDs[0], r1}, {m1.FDs[1], r2}, {m3.FDs[0], r3}} {
+		mark := []byte{byte('a' + i)}
+		_, err := unix.Write(tc.fd, mark)
+		require.NoError(t, err)
+		require.NoError(t, tc.r.SetReadDeadline(time.Now().Add(5*time.Second)))
+		buf := make([]byte, 1)
+		_, err = tc.r.Read(buf)
+		require.NoError(t, err, "descriptor %d reaches the pipe sent with it", i)
+		assert.Equal(t, mark, buf, "descriptor %d reaches the pipe sent with it", i)
+	}
 }
 
 func TestConnManyFdsAreSplitAcrossSends(t *testing.T) {
