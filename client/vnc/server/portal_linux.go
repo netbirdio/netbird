@@ -18,6 +18,10 @@ import (
 
 const firstFrameWait = 5 * time.Second
 
+// portalKeysymCodes maps keysyms to Linux key codes for releasing a key that
+// was pressed by scancode.
+var portalKeysymCodes = sync.OnceValue(func() map[uint32]uint16 { return keymapByKeysym(nil) })
+
 // PortalCapturer captures the screen of a Wayland session through the
 // xdg-desktop-portal ScreenCast stream.
 //
@@ -66,6 +70,16 @@ type PortalInjector struct {
 	session portalInput
 	mu      sync.Mutex
 	buttons uint16
+	// held records the keys this injector pressed and has not released. A
+	// release of a key not in it is dropped: compositors can turn a stray
+	// Caps Lock release into a toggle.
+	held map[heldKey]struct{}
+}
+
+// heldKey names a pressed key by how it was sent: a keysym or a key code.
+type heldKey struct {
+	code  int32
+	isSym bool
 }
 
 // NewPortalBackend starts a portal session for the current user, asks for
@@ -90,18 +104,21 @@ func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *
 	if session.Devices()&portal.DevicePointer == 0 || session.Devices()&portal.DeviceKeyboard == 0 {
 		log.Warnf("portal: remote input was not allowed (devices %#x), the session is view-only", session.Devices())
 	}
-	return c, &PortalInjector{session: session}, nil
+	return c, newPortalInjector(session), nil
 }
 
 func (c *PortalCapturer) onFrame(f pipewire.Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.updateCursorLocked(f.Cursor)
+	if f.Data == nil {
+		return
+	}
 	if f.Width != c.width || f.Height != c.height || len(c.rgba) != f.Width*f.Height*4 {
 		c.width, c.height = f.Width, f.Height
 		c.rgba = make([]byte, f.Width*f.Height*4)
 	}
 	convertFrame(c.rgba, f)
-	c.updateCursorLocked(f.Cursor)
 	c.once.Do(func() { close(c.ready) })
 }
 
@@ -117,6 +134,9 @@ func (c *PortalCapturer) updateCursorLocked(rep *pipewire.Cursor) {
 	c.cursor.x, c.cursor.y = rep.X, rep.Y
 	c.cursor.hotX, c.cursor.hotY = rep.HotX, rep.HotY
 	if rep.Sprite != nil {
+		if c.cursor.sprite == nil {
+			log.Debugf("portal: first cursor sprite %dx%d", rep.Sprite.Rect.Dx(), rep.Sprite.Rect.Dy())
+		}
 		c.cursor.sprite = rep.Sprite
 	}
 	c.cursor.serial = uint64(rep.ID)
@@ -257,10 +277,44 @@ const (
 	maskWheelDown = 1 << 4
 )
 
-// InjectKey presses or releases an X11 keysym.
+func newPortalInjector(session portalInput) *PortalInjector {
+	return &PortalInjector{session: session}
+}
+
+// track records a press or release and reports whether it should be sent.
+func (p *PortalInjector) track(k heldKey, down bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if down {
+		if p.held == nil {
+			p.held = make(map[heldKey]struct{})
+		}
+		p.held[k] = struct{}{}
+		return true
+	}
+	if _, ok := p.held[k]; !ok {
+		return false
+	}
+	delete(p.held, k)
+	return true
+}
+
+// InjectKey presses or releases an X11 keysym. A release of a keysym this
+// injector did not press is sent only when the key it names is held by its
+// key code, so a client that pressed by scancode can still release by keysym.
 func (p *PortalInjector) InjectKey(keysym uint32, down bool) {
-	if err := p.session.KeySym(int32(keysym), down); err != nil {
-		log.Tracef("portal key: %v", err)
+	if p.track(heldKey{code: int32(keysym), isSym: true}, down) {
+		if err := p.session.KeySym(int32(keysym), down); err != nil {
+			log.Tracef("portal key: %v", err)
+		}
+		return
+	}
+	code, ok := portalKeysymCodes()[keysym]
+	if !ok || !p.track(heldKey{code: int32(code)}, false) {
+		return
+	}
+	if err := p.session.KeyCode(int32(code), false); err != nil {
+		log.Tracef("portal key code: %v", err)
 	}
 }
 
@@ -271,6 +325,9 @@ func (p *PortalInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
 	code := qemuScancodeToLinuxKey(scancode)
 	if code == 0 {
 		p.InjectKey(keysym, down)
+		return
+	}
+	if !p.track(heldKey{code: int32(code)}, down) {
 		return
 	}
 	if err := p.session.KeyCode(int32(code), down); err != nil {

@@ -170,3 +170,43 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 	require.NoError(t, err, "a hidden pointer is not an error: errors latch the source as failed")
 	assert.Nil(t, img)
 }
+
+func TestPortalCapturerCursorOnlyFrameKeepsThePicture(t *testing.T) {
+	c := &PortalCapturer{ready: make(chan struct{})}
+	c.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
+	c.onFrame(pipewire.Frame{Cursor: &pipewire.Cursor{ID: 1, X: 9, Y: 8}})
+
+	img, err := c.Capture()
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1, 2, 3, 0xff}, img.Pix, "a cursor-only frame must not touch the picture")
+	x, y, _ := c.CursorPos()
+	assert.Equal(t, [2]int{9, 8}, [2]int{x, y}, "a cursor-only frame moves the pointer")
+}
+
+// A Caps Lock release the client never pressed (the disconnect cleanup sends
+// one blindly) must not reach the compositor, which can treat it as a toggle.
+func TestPortalDropsReleaseOfKeyNotPressed(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey(0xffe5, false)
+	p.InjectKeyScancode(0x3a, 0xffe5, false)
+	assert.Empty(t, f.syms, "stray keysym release")
+	assert.Empty(t, f.codes, "stray key code release")
+
+	p.InjectKeyScancode(0x3a, 0xffe5, true)
+	p.InjectKeyScancode(0x3a, 0xffe5, false)
+	assert.Equal(t, [][2]int32{{58, 1}, {58, 0}}, f.codes, "a real press and release pass")
+}
+
+// A key pressed by scancode and released by keysym (the disconnect cleanup)
+// is released by its key code.
+func TestPortalKeysymReleaseFreesScancodePress(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKeyScancode(0x2a, 0xffe1, true) // Shift_L
+	p.InjectKey(0xffe1, false)
+	assert.Equal(t, [][2]int32{{42, 1}, {42, 0}}, f.codes)
+	assert.Empty(t, f.syms)
+}
