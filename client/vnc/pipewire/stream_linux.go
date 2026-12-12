@@ -124,16 +124,24 @@ func (s *Stream) onFrame(fr native.Frame, handler func(Frame)) {
 	s.mu.Lock()
 	f := s.format
 	s.mu.Unlock()
-	if f.width == 0 || fr.Flags&chunkFlagCorrupt != 0 {
+	cursor := frameCursor(fr.Metas)
+	// A corrupted chunk carries no valid picture: compositors send one when only
+	// the pointer moved, and its pixels are whatever the buffer last held.
+	if fr.Flags&chunkFlagCorrupt != 0 {
+		handler(Frame{Cursor: cursor})
+		return
+	}
+	if f.width == 0 {
 		return
 	}
 	need := uint64(fr.Stride) * uint64(f.height)
 	if fr.Stride < int32(f.width*4) || uint64(len(fr.Data)) < need {
 		log.Debugf("PipeWire frame dropped: stride %d size %d for %dx%d", fr.Stride, len(fr.Data), f.width, f.height)
+		handler(Frame{Cursor: cursor})
 		return
 	}
 	handler(Frame{
-		Cursor: frameCursor(fr.Metas),
+		Cursor: cursor,
 		Width:  f.width,
 		Height: f.height,
 		Stride: int(fr.Stride),

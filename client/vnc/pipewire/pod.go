@@ -39,10 +39,10 @@ const (
 	// maxDim bounds the picture size offered to the compositor.
 	maxDim = 16384
 
-	// spa_data_type values (spa/buffer/buffer.h) and the chunk corrupt flag.
+	// spa_data_type values and SPA_CHUNK_FLAG_CORRUPTED (spa/buffer/buffer.h).
 	dataMemPtr       = 1
 	dataMemFd        = 2
-	chunkFlagCorrupt = 1 << 1
+	chunkFlagCorrupt = 1 << 0
 	keyMediaType     = 1
 	keyMediaSub      = 2
 	keyVideoFormat   = 0x20001

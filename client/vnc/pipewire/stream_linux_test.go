@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/netbirdio/netbird/client/vnc/pipewire/native"
 )
 
 func TestOpenRejectsAFdThatIsNotASocket(t *testing.T) {
@@ -51,4 +53,28 @@ func TestStreamEndsWhenThePeerHangsUp(t *testing.T) {
 
 func TestAvailable(t *testing.T) {
 	assert.True(t, Available())
+}
+
+// A compositor sends a buffer flagged SPA_CHUNK_FLAG_CORRUPTED (bit 0) when only
+// the pointer moved. Its pixels are stale, so only the cursor must come through.
+func TestOnFrameCorruptedChunkCarriesOnlyTheCursor(t *testing.T) {
+	s := &Stream{format: videoFormat{width: 1, height: 1, pixel: FormatBGRx}}
+	meta := make([]byte, metaCursorSize)
+	meta[0] = 7  // id
+	meta[8] = 5  // x
+	meta[12] = 6 // y
+
+	var got []Frame
+	handler := func(f Frame) { got = append(got, f) }
+	stale := []byte{1, 2, 3, 4}
+
+	s.onFrame(native.Frame{Metas: []native.Meta{{Type: native.MetaCursor, Data: meta}}, Data: stale, Stride: 4, Flags: 1}, handler)
+	require.Len(t, got, 1)
+	assert.Nil(t, got[0].Data, "a corrupted chunk must not deliver its stale pixels")
+	require.NotNil(t, got[0].Cursor, "the cursor update in a corrupted chunk must still arrive")
+	assert.Equal(t, [3]int{7, 5, 6}, [3]int{int(got[0].Cursor.ID), got[0].Cursor.X, got[0].Cursor.Y})
+
+	s.onFrame(native.Frame{Data: stale, Stride: 4}, handler)
+	require.Len(t, got, 2)
+	assert.Equal(t, stale, got[1].Data, "an intact chunk delivers the picture")
 }

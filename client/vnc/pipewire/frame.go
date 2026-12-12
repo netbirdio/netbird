@@ -27,7 +27,8 @@ const (
 )
 
 // Frame is one captured picture. Data aliases memory shared with the PipeWire daemon and is
-// valid only until the handler returns: copy what has to outlive the call.
+// valid only until the handler returns: copy what has to outlive the call. A frame
+// with nil Data carries only a cursor update and zero dimensions.
 type Frame struct {
 	Width  int
 	Height int
