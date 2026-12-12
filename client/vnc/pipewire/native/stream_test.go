@@ -1079,7 +1079,9 @@ func TestStreamRejectedTransportReleasesItsFds(t *testing.T) {
 		{
 			name:  "activation window unaligned",
 			pipes: 2,
-			send:  func(ns *nodeServer, w1, w2 int) { ns.transport(w1, w2, 0, 4, actSize-8) },
+			// A full-size window in a block with room for it, so only the
+			// offset's alignment is wrong.
+			send: func(ns *nodeServer, w1, w2 int) { ns.transport(w1, w2, 7, 4, actSize) },
 		},
 		{
 			name:  "unknown activation memory",
@@ -1105,6 +1107,7 @@ func TestStreamRejectedTransportReleasesItsFds(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, ns, _, _ := startStream(t, Config{})
 			ns.prepareTransport(t)
+			ns.addMem(7, newMemfd(t, int(actSize)+8).fd, 3)
 
 			r1, w1 := nonblockingPipe(t)
 			r2, w2 := -1, -1
