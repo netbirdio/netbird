@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 
+	log "github.com/sirupsen/logrus"
+
 	"github.com/netbirdio/netbird/client/internal"
 	vncserver "github.com/netbirdio/netbird/client/vnc/server"
 )
@@ -14,6 +16,17 @@ import (
 // newAgentResources builds the capturer and injector for the session the agent
 // was started in.
 func newAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, error) {
+	if exe, err := os.Executable(); err != nil {
+		log.Debugf("VNC agent: resolve own executable for the desktop entry: %v", err)
+	} else if err := vncserver.EnsureAgentDesktopEntry(exe); err != nil {
+		log.Debugf("VNC agent: write desktop entry, the portal dialog will not name it: %v", err)
+	} else {
+		addAgentCleanup(func() {
+			if err := vncserver.RemoveAgentDesktopEntry(); err != nil {
+				log.Debugf("VNC agent: %v", err)
+			}
+		})
+	}
 	capturer, injector, ok := internal.NewVNCAgentResources()
 	if !ok {
 		return nil, nil, errors.New("no screen capture available in this session")

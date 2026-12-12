@@ -45,13 +45,14 @@ type linuxAgentManager struct {
 	session    logindSession
 	cmd        *exec.Cmd
 	exited     chan struct{}
+	stopUnit   func()
 	// users counts the connections that resolved this agent and have not
 	// released it yet.
 	users int
 }
 
 func newLinuxAgentManager(ctx context.Context) *linuxAgentManager {
-	m := &linuxAgentManager{}
+	m := &linuxAgentManager{stopUnit: func() {}}
 	go m.watchSession(ctx)
 	return m
 }
@@ -148,12 +149,13 @@ func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32
 	if err != nil {
 		return "", "", 0, fmt.Errorf("generate agent auth token: %w", err)
 	}
-	cmd, exited, err := spawnAgentForSession(sess, socketPath, token)
+	cmd, exited, stopUnit, err := spawnAgentForSession(sess, socketPath, token)
 	if err != nil {
 		return "", "", 0, err
 	}
 	if err := waitForAgentOrExit(ctx, socketPath, agentReadyWait, exited); err != nil {
 		stopAgentProcess(cmd, exited)
+		stopUnit()
 		return "", "", 0, fmt.Errorf("agent did not start listening: %w", err)
 	}
 
@@ -162,6 +164,7 @@ func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32
 	m.session = sess
 	m.cmd = cmd
 	m.exited = exited
+	m.stopUnit = stopUnit
 	m.users = claims + 1
 	log.Infof("spawned VNC agent for session %s (uid %d, %s) on %s", sess.ID, sess.UID, sess.Type, socketPath)
 	return socketPath, token, sess.UID, nil
@@ -207,6 +210,7 @@ func (m *linuxAgentManager) killLocked() {
 		return
 	}
 	stopAgentProcess(m.cmd, m.exited)
+	m.stopUnit()
 	if m.socketPath != "" {
 		if err := os.Remove(m.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Debugf("remove agent socket %s: %v", m.socketPath, err)
@@ -214,6 +218,7 @@ func (m *linuxAgentManager) killLocked() {
 	}
 	m.cmd = nil
 	m.exited = nil
+	m.stopUnit = func() {}
 	m.authToken = ""
 	m.socketPath = ""
 	m.session = logindSession{}
@@ -240,41 +245,60 @@ func stopAgentProcess(cmd *exec.Cmd, exited <-chan struct{}) {
 }
 
 // spawnAgentForSession starts the agent as the session's user. The returned
-// channel closes once the process has exited and been reaped.
+// channel closes once the process has exited and been reaped, and stopUnit ends
+// the transient systemd unit the agent runs in, if there is one.
+//
+// When the user's systemd manager is reachable the agent runs in a transient
+// app-<id>@<n>.service unit, so the desktop portal can name the application in
+// its consent dialog from the matching .desktop entry instead of showing an
+// unidentifiable one. Otherwise it is a plain child process.
 //
 // The token goes over stdin, not the environment or the command line: both stay
 // readable by the user's other processes for the agent's whole life, and
 // holding the token would let one of them drive the agent directly, past the
 // daemon's gates.
-func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.Cmd, chan struct{}, error) {
+func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.Cmd, chan struct{}, func(), error) {
+	noop := func() {}
 	exe, err := agentExecutable()
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve own executable: %w", err)
+		return nil, nil, noop, fmt.Errorf("resolve own executable: %w", err)
 	}
 	u, err := user.LookupId(strconv.FormatUint(uint64(sess.UID), 10))
 	if err != nil {
-		return nil, nil, fmt.Errorf("look up uid %d: %w", sess.UID, err)
+		return nil, nil, noop, fmt.Errorf("look up uid %d: %w", sess.UID, err)
 	}
 	cred, err := credentialFor(u)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, noop, err
 	}
 
-	cmd := exec.Command(exe, vncAgentSubcommand,
+	env := agentEnvironment(sess, u, findWaylandSocket(runtimeDirFor(sess.UID)))
+	agentArgs := []string{vncAgentSubcommand,
 		"--socket", socketPath,
 		"--target-uid", strconv.FormatUint(uint64(sess.UID), 10),
 		agentTokenStdinFlag,
-	)
+	}
+
+	name, args, unit := exe, agentArgs, ""
+	if systemdUserAvailable(sess.UID) {
+		unit = agentUnitName()
+		name, args = systemdRunPath, agentUnitArgs(unit, env, exe, agentArgs)
+	}
+
+	cmd := exec.Command(name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred, Setpgid: true}
 	cmd.Dir = "/"
-	cmd.Env = agentEnvironment(sess, u, findWaylandSocket(runtimeDirFor(sess.UID)))
+	cmd.Env = env
 	cmd.Stdin = strings.NewReader(token + "\n")
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, nil, fmt.Errorf("agent stderr pipe: %w", err)
+		return nil, nil, noop, fmt.Errorf("agent stderr pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("start agent as uid %d: %w", sess.UID, err)
+		return nil, nil, noop, fmt.Errorf("start agent as uid %d: %w", sess.UID, err)
+	}
+	if unit != "" {
+		log.Debugf("VNC agent runs in user unit %s", unit)
 	}
 
 	exited := make(chan struct{})
@@ -288,7 +312,12 @@ func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.C
 			log.Debugf("VNC agent exited: %v", err)
 		}
 	}()
-	return cmd, exited, nil
+
+	stopUnit := noop
+	if unit != "" {
+		stopUnit = func() { stopAgentUnit(unit, cred, env) }
+	}
+	return cmd, exited, stopUnit, nil
 }
 
 func credentialFor(u *user.User) (*syscall.Credential, error) {
