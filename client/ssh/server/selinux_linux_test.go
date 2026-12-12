@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -127,6 +128,43 @@ __default__:unconfined_u:s0-s0:c0.c1023
 	}
 }
 
+// A context that sshd may enter but the helper may not must not be chosen, or the session
+// would fail when the helper starts the shell.
+func TestDefaultContext_HelperMustReachCandidate(t *testing.T) {
+	const (
+		sshd   = "system_u:system_r:sshd_t:s0"
+		helper = "system_u:system_r:netbird_ssh_t:s0"
+	)
+	seusers := "sysadm:sysadm_u:s0\nselu:user_u:s0\n"
+	contexts := `system_r:sshd_t:s0	sysadm_r:sysadm_t:s0 user_r:user_t:s0
+`
+
+	l := newTestLookup(t, seusers, contexts, nil, nil)
+	l.applier = helper
+	l.canTransition = func(from, candidate string) (bool, error) {
+		switch from {
+		case sshd:
+			// The kernel only accepts a role a SELinux user may hold.
+			return strings.HasPrefix(candidate, "sysadm_u:sysadm_r:") || strings.HasPrefix(candidate, "user_u:user_r:"), nil
+		case helper:
+			return strings.HasPrefix(candidate, "user_u:"), nil
+		}
+		return false, nil
+	}
+
+	got, err := l.defaultContext("selu", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "user_u:user_r:user_t:s0", got)
+
+	_, err = l.defaultContext("sysadm", nil)
+	assert.Error(t, err, "a context the helper cannot enter must refuse the session")
+
+	l.applier = ""
+	got, err = l.defaultContext("sysadm", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "sysadm_u:sysadm_r:sysadm_t:s0", got, "without a helper domain only the sshd check applies")
+}
+
 func TestDefaultContext_MissingSEUsers(t *testing.T) {
 	l := newTestLookup(t, "", testDefaultContexts, nil, []string{"user_u:user_r:user_t:s0"})
 	_, err := l.defaultContext("nobody", nil)
@@ -135,10 +173,40 @@ func TestDefaultContext_MissingSEUsers(t *testing.T) {
 
 func TestPolicyType(t *testing.T) {
 	root := t.TempDir()
-	assert.Equal(t, "targeted", policyType(root), "a missing config defaults to targeted")
+	got, err := policyType(root)
+	require.NoError(t, err)
+	assert.Equal(t, "targeted", got, "a missing config defaults to targeted")
 
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config"), []byte("SELINUX=enforcing\nSELINUXTYPE = mls\n"), 0o644))
-	assert.Equal(t, "mls", policyType(root))
+	got, err = policyType(root)
+	require.NoError(t, err)
+	assert.Equal(t, "mls", got)
+}
+
+// A config that exists but cannot be read must not make the lookup guess the default policy
+// name. On a host with another policy type the guessed directory does not exist, which would
+// read as "no policy" and start the session without a context.
+func TestPolicyType_UnreadableConfigIsNotAbsentPolicy(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "mls"), 0o755))
+	// A directory opens but cannot be read, which stands in for EMFILE or EACCES on the file.
+	require.NoError(t, os.Mkdir(filepath.Join(root, "config"), 0o755))
+	l := &selinuxLookup{rootDir: root}
+
+	assert.True(t, l.hasPolicy(), "an unreadable config must not read as a host without policy")
+	_, err := l.resolveSessionContext("vma", nil, nil, true)
+	assert.Error(t, err, "an enforcing host must refuse when the policy type cannot be determined")
+}
+
+// A per-user preference file that exists but cannot be read must not fall through to the
+// default contexts, which may rank a less confined context first for the same SELinux user.
+func TestDefaultContext_UnreadableUserFileDenies(t *testing.T) {
+	l := newTestLookup(t, "alice:staff_u:s0\n", testDefaultContexts, nil,
+		[]string{"staff_u:unconfined_r:unconfined_t:s0"})
+	require.NoError(t, os.Mkdir(filepath.Join(l.rootDir, "targeted", "contexts", "users", "staff_u"), 0o755))
+
+	got, err := l.defaultContext("alice", nil)
+	assert.Error(t, err, "an unreadable per-user file must refuse, got context %q", got)
 }
 
 func TestParseAccessReply(t *testing.T) {
@@ -275,10 +343,12 @@ func TestHasPolicy(t *testing.T) {
 // fails and an enforcing host refuses the session instead of starting it unconfined.
 func TestHasPolicy_InstalledWithoutSEUsers(t *testing.T) {
 	l := newTestLookup(t, "", testDefaultContexts, nil, []string{"unconfined_u:unconfined_r:unconfined_t:s0"})
-	require.NoError(t, os.Remove(filepath.Join(l.policyDir(), "seusers")))
+	dir, err := l.policyDir()
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(dir, "seusers")))
 
 	assert.True(t, l.hasPolicy(), "the policy directory is there")
-	_, err := l.resolveSessionContext("vma", nil, nil, true)
+	_, err = l.resolveSessionContext("vma", nil, nil, true)
 	assert.Error(t, err, "an enforcing host must refuse when the mapping cannot be read")
 }
 

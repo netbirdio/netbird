@@ -26,6 +26,10 @@ const (
 	selinuxFSRoot      = "/sys/fs/selinux"
 	selinuxRootDir     = "/etc/selinux"
 	selinuxExecAttr    = "/proc/thread-self/attr/exec"
+	selinuxCurrentAttr = "/proc/thread-self/attr/current"
+
+	// helperType is the domain of the helper that starts the session processes.
+	helperType = "netbird_ssh_t"
 
 	defaultSELinuxType = "targeted"
 	defaultSEUser      = "__default__"
@@ -48,6 +52,10 @@ type selinuxLookup struct {
 	// change to the candidate context. A candidate the policy does not accept as a valid
 	// context is not an error, it is a context the process cannot change to.
 	canTransition func(from, candidate string) (bool, error)
+	// applier is the context of the process that sets the session context, when it is the
+	// helper domain. A candidate has to be reachable from it as well as from sshd, or the
+	// helper would select a context it then cannot enter.
+	applier string
 }
 
 func newSELinuxLookup() *selinuxLookup {
@@ -86,8 +94,24 @@ func sessionExecContext(username string, gids []uint32) (string, error) {
 	if l == nil {
 		return "", nil
 	}
+	l.applier = helperDomain()
 	groups, groupsErr := groupNames(gids)
 	return l.resolveSessionContext(username, groups, groupsErr, selinuxEnforcing())
+}
+
+// helperDomain returns the context of the calling thread when it runs in the session helper
+// domain, and an empty string otherwise.
+func helperDomain() string {
+	data, err := os.ReadFile(selinuxCurrentAttr)
+	if err != nil {
+		return ""
+	}
+
+	current := strings.Trim(string(data), "\x00\n ")
+	if !strings.Contains(current, ":"+helperType+":") {
+		return ""
+	}
+	return current
 }
 
 // activeSELinuxLookup returns the lookup of the host, or nil when SELinux is disabled or the
@@ -261,18 +285,32 @@ func writeExecContext(path, ctx string) error {
 // whose seusers file is missing or unreadable is not absent: the lookup fails, and an
 // enforcing host refuses the session.
 func (l *selinuxLookup) hasPolicy() bool {
-	return pathMayExist(l.policyDir())
-}
-
-func (l *selinuxLookup) policyDir() string {
-	return filepath.Join(l.rootDir, policyType(l.rootDir))
-}
-
-// policyType reads SELINUXTYPE from the SELinux config, defaulting to targeted.
-func policyType(rootDir string) string {
-	f, err := os.Open(filepath.Join(rootDir, "config"))
+	dir, err := l.policyDir()
 	if err != nil {
-		return defaultSELinuxType
+		// The policy type cannot be told, so the policy cannot be known to be absent.
+		return true
+	}
+	return pathMayExist(dir)
+}
+
+func (l *selinuxLookup) policyDir() (string, error) {
+	policy, err := policyType(l.rootDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(l.rootDir, policy), nil
+}
+
+// policyType reads SELINUXTYPE from the SELinux config, defaulting to targeted when the
+// config or the setting is absent. A config that exists but cannot be read is an error, as
+// guessing the default could point at a policy directory the host does not have.
+func policyType(rootDir string) (string, error) {
+	f, err := os.Open(filepath.Join(rootDir, "config"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return defaultSELinuxType, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("open SELinux config: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 
@@ -280,10 +318,13 @@ func policyType(rootDir string) string {
 	for scanner.Scan() {
 		key, value, ok := strings.Cut(strings.TrimSpace(scanner.Text()), "=")
 		if ok && strings.TrimSpace(key) == "SELINUXTYPE" && strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
+			return strings.TrimSpace(value), nil
 		}
 	}
-	return defaultSELinuxType
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("read SELinux config: %w", err)
+	}
+	return defaultSELinuxType, nil
 }
 
 // defaultContext picks the context a login of username gets: the first context in the
@@ -300,7 +341,12 @@ func (l *selinuxLookup) defaultContext(username string, groups []string) (string
 		from += ":" + level
 	}
 
-	for _, pref := range l.preferences(seuser) {
+	prefs, err := l.preferences(seuser)
+	if err != nil {
+		return "", fmt.Errorf("read login contexts of SELinux user %q: %w", seuser, err)
+	}
+
+	for _, pref := range prefs {
 		candidate := seuser + ":" + pref
 		if level != "" {
 			candidate += ":" + level
@@ -310,9 +356,21 @@ func (l *selinuxLookup) defaultContext(username string, groups []string) (string
 		if err != nil {
 			return "", fmt.Errorf("check context %q: %w", candidate, err)
 		}
-		if ok {
-			return candidate, nil
+		if !ok {
+			continue
 		}
+
+		if l.applier != "" {
+			ok, err = l.canTransition(l.applier, candidate)
+			if err != nil {
+				return "", fmt.Errorf("check context %q for the helper: %w", candidate, err)
+			}
+			if !ok {
+				log.Debugf("SELinux context %s is valid for sshd but the session helper cannot enter it", candidate)
+				continue
+			}
+		}
+		return candidate, nil
 	}
 	return "", fmt.Errorf("no default context for SELinux user %q", seuser)
 }
@@ -320,7 +378,11 @@ func (l *selinuxLookup) defaultContext(username string, groups []string) (string
 // seuser maps a login name to its SELinux user and level: an exact entry first, then an
 // entry for one of the user's groups, then the default.
 func (l *selinuxLookup) seuser(username string, groups []string) (string, string, error) {
-	entries, err := readColonFile(filepath.Join(l.policyDir(), "seusers"))
+	dir, err := l.policyDir()
+	if err != nil {
+		return "", "", err
+	}
+	entries, err := readColonFile(filepath.Join(dir, "seusers"))
 	if err != nil {
 		return "", "", err
 	}
@@ -350,24 +412,37 @@ func (l *selinuxLookup) seuser(username string, groups []string) (string, string
 
 // preferences returns the role:type pairs a login may start in, most preferred first. The
 // per-user file takes precedence over the default contexts.
-func (l *selinuxLookup) preferences(seuser string) []string {
+func (l *selinuxLookup) preferences(seuser string) ([]string, error) {
+	dir, err := l.policyDir()
+	if err != nil {
+		return nil, err
+	}
+
 	var prefs []string
 	for _, path := range []string{
-		filepath.Join(l.policyDir(), "contexts", "users", seuser),
-		filepath.Join(l.policyDir(), "contexts", "default_contexts"),
+		filepath.Join(dir, "contexts", "users", seuser),
+		filepath.Join(dir, "contexts", "default_contexts"),
 	} {
-		prefs = append(prefs, loginPreferences(path)...)
+		p, err := loginPreferences(path)
+		if err != nil {
+			return nil, err
+		}
+		prefs = append(prefs, p...)
 	}
-	return prefs
+	return prefs, nil
 }
 
 // loginPreferences reads the preferred role:type pairs listed for logins from sshd in a
 // default_contexts style file. Each line starts with the originating role:type, followed
-// by the contexts to try.
-func loginPreferences(path string) []string {
+// by the contexts to try. A missing file lists none, while one that cannot be read is an
+// error: dropping its preferences would let a later file rank a less confined context first.
+func loginPreferences(path string) ([]string, error) {
 	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -386,7 +461,7 @@ func loginPreferences(path string) []string {
 			prefs = append(prefs, roleType(entry))
 		}
 	}
-	return prefs
+	return prefs, scanner.Err()
 }
 
 // roleType returns the role:type pair of a role:type[:level] entry of a default contexts file.
