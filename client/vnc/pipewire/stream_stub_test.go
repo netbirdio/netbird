@@ -1,4 +1,4 @@
-//go:build !(linux && !android) && unix
+//go:build (!(linux && !android) || mips || mips64 || ppc64 || s390x) && unix
 
 package pipewire
 
