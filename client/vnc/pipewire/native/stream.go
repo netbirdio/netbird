@@ -216,10 +216,14 @@ func NewStream(core *Core, cfg Config) (*Stream, error) {
 		return nil, fmt.Errorf("create client node: %w", err)
 	}
 
+	// From here the server may already have sent Transport, so a failure has
+	// to release the fds and the data loop it brought.
 	if err := s.sendNodeUpdate(); err != nil {
+		_ = s.Close()
 		return nil, fmt.Errorf("send node update: %w", err)
 	}
 	if err := s.sendPortUpdate(nil); err != nil {
+		_ = s.Close()
 		return nil, fmt.Errorf("send port update: %w", err)
 	}
 	go func() {
