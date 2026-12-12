@@ -113,14 +113,24 @@ type session struct {
 	// displayListSent is set once the display list went out after the
 	// client opted in. Later lists follow switches and resizes.
 	displayListSent bool
-	// displayMu guards the display layout last applied to this session.
-	// The message loop (select, SetEncodings) and the encoder (resize,
-	// periodic recheck) both apply it.
+	// displayMu guards the display fields below. The message loop (select,
+	// SetEncodings) and the encoder (switch, resize, periodic recheck) both
+	// use them.
 	displayMu sync.Mutex
 	// appliedDisplays and appliedDisplay are the layout and selection last
-	// handed to the injector, and to the client when it opted in.
+	// applied to pointer input, and sent to the client when it opted in.
 	appliedDisplays []Display
 	appliedDisplay  DisplayID
+	// displayID is the display the session's view shows, valid while
+	// viewOpen is set. pendingDisplay is a switch the client asked for,
+	// waiting for the encoder while hasPendingDisplay is set.
+	displayID         DisplayID
+	viewOpen          bool
+	pendingDisplay    DisplayID
+	hasPendingDisplay bool
+	// view is the session's capturer for its display, nil when the capturer
+	// has no display selection. Owned by the encoder goroutine once it runs.
+	view displayView
 	// advertisedDisplays is set once a list went out, so a later drop to
 	// one display still reaches the client.
 	advertisedDisplays bool
@@ -128,9 +138,10 @@ type session struct {
 	// layout with appliedDisplays. Encoder goroutine only.
 	lastDisplayCheck time.Time
 	// lastDisplaySelect is when the client's last honoured display switch
-	// ran, and selectErrorLogged is set once a failed one was logged at
-	// Warn. Message loop only.
+	// request arrived. Message loop only.
 	lastDisplaySelect time.Time
+	// selectErrorLogged is set once a failed switch was logged at Warn.
+	// Encoder goroutine only.
 	selectErrorLogged bool
 	// lastCursorSerial is the serial of the cursor sprite last emitted.
 	// The encoder re-queries the source each cycle and only emits when
@@ -202,6 +213,10 @@ type session struct {
 	lastPointerX  int
 	lastPointerY  int
 	lastPointerAt time.Time
+	// pointerDisplay is the display pointer input lands on, in the
+	// platform's desktop coordinates. Zero size means the whole desktop.
+	// Guarded by pointerMu.
+	pointerDisplay Display
 
 	// hostCursorDrawn records whether the encoder last drew the host cursor
 	// because the host user moved it. Only the encoder goroutine uses it.
@@ -230,6 +245,11 @@ func (s *session) serve() {
 	s.clientJPEGQuality = -1
 	s.clientZlibLevel = -1
 	s.encodeCh = make(chan fbRequest, 1)
+
+	// Registered first so it runs last, after the encoder that uses the
+	// view has stopped.
+	s.openInitialView()
+	defer s.closeView()
 
 	if err := s.handshake(); err != nil {
 		s.log.Warnf("RFB handshake: %v", err)
@@ -715,11 +735,12 @@ func (s *session) handlePointerEvent() error {
 	s.lastPointerX = x
 	s.lastPointerY = y
 	s.lastPointerAt = time.Now()
+	d := s.pointerDisplay
 	s.pointerMu.Unlock()
 	s.encMu.RLock()
 	w, h := s.serverW, s.serverH
 	s.encMu.RUnlock()
-	s.injector.InjectPointer(mask, x, y, w, h)
+	s.injectPointer(mask, x, y, w, h, d)
 	return nil
 }
 
@@ -763,9 +784,10 @@ func (s *session) releaseStickyInput() {
 	}
 	s.pointerMu.Lock()
 	x, y := s.lastPointerX, s.lastPointerY
+	d := s.pointerDisplay
 	s.pointerMu.Unlock()
 	s.encMu.RLock()
 	w, h := s.serverW, s.serverH
 	s.encMu.RUnlock()
-	s.injector.InjectPointer(0, x, y, w, h)
+	s.injectPointer(0, x, y, w, h, d)
 }

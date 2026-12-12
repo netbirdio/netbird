@@ -5,6 +5,7 @@ package server
 import (
 	"fmt"
 	"image"
+	"slices"
 
 	log "github.com/sirupsen/logrus"
 
@@ -91,11 +92,8 @@ func (c *X11Capturer) setRegionLocked(d Display) {
 	c.ox, c.oy, c.w, c.h = d.X, d.Y, d.Width, d.Height
 }
 
-// X11 display selection lives on the poller so it survives the capturer
-// being closed when the last client leaves and reopened on the next.
-
-// Displays reports the root window and its RandR monitors, and the ID of
-// the one being captured.
+// Displays reports the root window and its RandR monitors, and the display
+// a new viewer starts on: the primary monitor, else the first one.
 func (p *X11Poller) Displays() ([]Display, DisplayID, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -105,22 +103,41 @@ func (p *X11Poller) Displays() ([]Display, DisplayID, error) {
 	if err := p.reopenOnRootResizeLocked(); err != nil {
 		return nil, 0, err
 	}
-	p.capturer.mu.Lock()
-	displays := p.capturer.displaysLocked()
-	p.capturer.mu.Unlock()
-	if _, ok := findDisplay(displays, p.selected); !ok {
-		if !p.selectionChosen {
-			log.Infof("X11 display %d is no longer listed, picking the default", p.selected)
-		}
-		p.restoreSelectionLocked()
+	p.refreshLayoutLocked()
+	displays := slices.Clone(p.layout)
+	return displays, defaultX11Display(displays), nil
+}
+
+// ViewDisplay returns a view cropped to the monitor with the given ID, or
+// showing the whole root window for DisplayAll.
+func (p *X11Poller) ViewDisplay(id DisplayID) (displayView, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ensureCapturerLocked(); err != nil {
+		return nil, err
 	}
-	return displays, p.selected, nil
+	d, ok := findDisplay(p.layout, id)
+	if !ok {
+		p.refreshLayoutLocked()
+		if d, ok = findDisplay(p.layout, id); !ok {
+			return nil, errUnknownDisplay
+		}
+	}
+	return &x11View{p: p, id: id, last: d}, nil
+}
+
+// refreshLayoutLocked queries the monitors of the open capturer. Caller holds
+// p.mu and p.capturer is open.
+func (p *X11Poller) refreshLayoutLocked() {
+	p.capturer.mu.Lock()
+	p.layout = p.capturer.displaysLocked()
+	p.capturer.mu.Unlock()
 }
 
 // reopenOnRootResizeLocked reopens the capturer when the root window changed
 // size since it was opened. The capture buffers and the monitor bounds check
 // are sized from the root at open time, so a grown root would otherwise hide
-// new monitors and a shrunk one would leave the crop outside it. Caller holds
+// new monitors and a shrunk one would leave crops outside it. Caller holds
 // p.mu and p.capturer is open.
 func (p *X11Poller) reopenOnRootResizeLocked() error {
 	c := p.capturer
@@ -142,56 +159,96 @@ func (p *X11Poller) reopenOnRootResizeLocked() error {
 	return p.ensureCapturerLocked()
 }
 
-// SelectDisplay crops capture to the monitor with the given ID, or shows the
-// whole root window for DisplayAll.
-func (p *X11Poller) SelectDisplay(id DisplayID) error {
+// x11View is one session's view of a single X11 display. Views share the
+// poller's capturer and crop it per capture, so they hold nothing of their
+// own.
+type x11View struct {
+	p  *X11Poller
+	id DisplayID
+	// last is the display's geometry when it was last listed, kept while
+	// the display is missing so the view stays consistent until the session
+	// moves to another one. Guarded by p.mu.
+	last Display
+}
+
+// displayLocked returns the view's current geometry. Caller holds p.mu.
+func (v *x11View) displayLocked() Display {
+	if d, ok := findDisplay(v.p.layout, v.id); ok {
+		v.last = d
+	}
+	return v.last
+}
+
+// Width returns the width of the view's display.
+func (v *x11View) Width() int {
+	v.p.mu.Lock()
+	defer v.p.mu.Unlock()
+	_ = v.p.ensureCapturerLocked()
+	return v.displayLocked().Width
+}
+
+// Height returns the height of the view's display.
+func (v *x11View) Height() int {
+	v.p.mu.Lock()
+	defer v.p.mu.Unlock()
+	_ = v.p.ensureCapturerLocked()
+	return v.displayLocked().Height
+}
+
+// Capture returns a fresh frame of the view's display.
+func (v *x11View) Capture() (*image.RGBA, error) {
+	p := v.p
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ensureCapturerLocked(); err != nil {
+		return nil, err
+	}
+	img, err := p.capturer.CaptureRegion(v.displayLocked())
+	if err != nil {
+		p.dropCapturerLocked()
+		return nil, fmt.Errorf("x11 capture: %w", err)
+	}
+	return img, nil
+}
+
+// CaptureInto fills dst with the view's display.
+func (v *x11View) CaptureInto(dst *image.RGBA) error {
+	p := v.p
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.ensureCapturerLocked(); err != nil {
 		return err
 	}
-	if !p.applySelectionLocked(id) {
-		return errUnknownDisplay
+	if err := p.capturer.CaptureRegionInto(dst, v.displayLocked()); err != nil {
+		p.dropCapturerLocked()
+		return fmt.Errorf("x11 capture: %w", err)
 	}
-	p.selected = id
-	p.selectionChosen = true
 	return nil
 }
 
-// applySelectionLocked crops the open capturer to display id and reports
-// whether it exists. Caller holds p.mu and p.capturer is open.
-func (p *X11Poller) applySelectionLocked(id DisplayID) bool {
-	c := p.capturer
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	d, ok := findDisplay(c.displaysLocked(), id)
-	if !ok {
-		return false
-	}
-	c.setRegionLocked(d)
-	p.w, p.h = d.Width, d.Height
-	p.lastFrame = nil
-	return true
+// Cursor forwards to the poller: the sprite does not depend on the display.
+func (v *x11View) Cursor() (*image.RGBA, int, int, uint64, error) {
+	return v.p.Cursor()
 }
 
-// restoreSelectionLocked re-applies the remembered selection to a freshly
-// opened capturer. Before any client chose, or when the chosen monitor is
-// gone, it applies the default from defaultX11Display. Caller holds p.mu.
-func (p *X11Poller) restoreSelectionLocked() {
-	if p.selectionChosen && p.applySelectionLocked(p.selected) {
-		return
+// CursorPos returns the cursor position relative to the view's display.
+func (v *x11View) CursorPos() (int, int, error) {
+	x, y, err := v.p.CursorPos()
+	if err != nil {
+		return 0, 0, err
 	}
-	p.capturer.mu.Lock()
-	id := defaultX11Display(p.capturer.displaysLocked())
-	p.capturer.mu.Unlock()
-	if p.selectionChosen {
-		log.Infof("X11 display %d is gone, showing display %d", p.selected, id)
-		p.selectionChosen = false
-	}
-	if !p.applySelectionLocked(id) {
-		id = DisplayAll
-	}
-	p.selected = id
+	v.p.mu.Lock()
+	d := v.displayLocked()
+	v.p.mu.Unlock()
+	return x - d.X, y - d.Y, nil
+}
+
+// DisplayID reports the display the view shows.
+func (v *x11View) DisplayID() DisplayID { return v.id }
+
+// Release is a no-op: the view holds no resources of its own.
+func (v *x11View) Release() {
+	// nothing to free, crops share the poller's capturer
 }
 
 // x11Displays builds the display list from the root size and RandR
@@ -240,3 +297,11 @@ func defaultX11Display(displays []Display) DisplayID {
 	d, _ := pickDisplay(monitors, DisplayAll)
 	return d.ID
 }
+
+var (
+	_ displaySelector      = (*X11Poller)(nil)
+	_ displayView          = (*x11View)(nil)
+	_ captureIntoer        = (*x11View)(nil)
+	_ cursorSource         = (*x11View)(nil)
+	_ cursorPositionSource = (*x11View)(nil)
+)

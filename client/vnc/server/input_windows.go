@@ -129,8 +129,8 @@ type inputCmd struct {
 	x, y        int
 	serverW     int
 	serverH     int
-	// display is the display the framebuffer showed when the pointer
-	// event was queued; zero size means the primary monitor.
+	// display is the monitor the client's framebuffer showed when the
+	// pointer event was queued; zero size means the primary monitor.
 	display  Display
 	clipText string
 	// st is the input state of the client that sent this command.
@@ -156,9 +156,6 @@ type windowsInputState struct {
 	queueMu              sync.Mutex
 	lastQueuedButtonMask uint16
 	lastQueuedMaskValid  bool
-	// pointerDisplay is the display this client's framebuffer shows, in
-	// virtual-screen coordinates. Guarded by queueMu.
-	pointerDisplay Display
 }
 
 // WindowsInputInjector delivers input events from a dedicated OS thread that
@@ -331,16 +328,21 @@ func (w *WindowsInputInjector) injectKeyScancode(st *windowsInputState, scancode
 // queued mask is enqueued reliably so wheel ticks and button transitions
 // can't be dropped under backpressure.
 func (w *WindowsInputInjector) InjectPointer(buttonMask uint16, x, y, serverW, serverH int) {
-	w.injectPointer(w.st, buttonMask, x, y, serverW, serverH)
+	w.injectPointer(w.st, buttonMask, x, y, serverW, serverH, Display{})
 }
 
-func (w *WindowsInputInjector) injectPointer(st *windowsInputState, buttonMask uint16, x, y, serverW, serverH int) {
-	cmd := inputCmd{buttonMask: buttonMask, x: x, y: y, serverW: serverW, serverH: serverH, st: st}
+// InjectPointerOnDisplay queues a pointer event for a framebuffer showing
+// monitor d, in virtual-screen coordinates.
+func (w *WindowsInputInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW, serverH int, d Display) {
+	w.injectPointer(w.st, buttonMask, x, y, serverW, serverH, d)
+}
+
+func (w *WindowsInputInjector) injectPointer(st *windowsInputState, buttonMask uint16, x, y, serverW, serverH int, d Display) {
+	cmd := inputCmd{buttonMask: buttonMask, x: x, y: y, serverW: serverW, serverH: serverH, display: d, st: st}
 	st.queueMu.Lock()
 	transition := !st.lastQueuedMaskValid || st.lastQueuedButtonMask != buttonMask
 	st.lastQueuedButtonMask = buttonMask
 	st.lastQueuedMaskValid = true
-	cmd.display = st.pointerDisplay
 	st.queueMu.Unlock()
 	if transition {
 		w.enqueueReliable(cmd)
@@ -426,13 +428,6 @@ func signalSAS() {
 	} else {
 		log.Info("SAS event signaled")
 	}
-}
-
-// setPointerDisplay maps this client's later pointer events onto d.
-func (st *windowsInputState) setPointerDisplay(d Display) {
-	st.queueMu.Lock()
-	defer st.queueMu.Unlock()
-	st.pointerDisplay = d
 }
 
 // pointerAbsolute converts a framebuffer position into SendInput absolute
@@ -800,10 +795,6 @@ var _ InputInjector = (*WindowsInputInjector)(nil)
 
 var _ ScreenCapturer = (*DesktopCapturer)(nil)
 
-// SetPointerDisplay maps later pointer events from callers without a
-// per-session view onto d.
-func (w *WindowsInputInjector) SetPointerDisplay(d Display) { w.st.setPointerDisplay(d) }
-
 // ForSession returns an injector for one client that shares w's input thread
 // and queue but keeps that client's buttons and modifiers to itself.
 func (w *WindowsInputInjector) ForSession() InputInjector {
@@ -823,11 +814,14 @@ func (s *windowsSessionInjector) InjectKeyScancode(scancode, keysym uint32, down
 
 // InjectPointer queues a pointer event under this session's input state.
 func (s *windowsSessionInjector) InjectPointer(buttonMask uint16, x, y, serverW, serverH int) {
-	s.w.injectPointer(s.st, buttonMask, x, y, serverW, serverH)
+	s.w.injectPointer(s.st, buttonMask, x, y, serverW, serverH, Display{})
 }
 
-// SetPointerDisplay maps this session's later pointer events onto d.
-func (s *windowsSessionInjector) SetPointerDisplay(d Display) { s.st.setPointerDisplay(d) }
+// InjectPointerOnDisplay queues a pointer event for a framebuffer showing
+// monitor d under this session's input state.
+func (s *windowsSessionInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW, serverH int, d Display) {
+	s.w.injectPointer(s.st, buttonMask, x, y, serverW, serverH, d)
+}
 
 // SetClipboard sets the shared clipboard; there is only one per desktop.
 func (s *windowsSessionInjector) SetClipboard(text string) { s.w.SetClipboard(text) }
@@ -840,7 +834,7 @@ func (s *windowsSessionInjector) GetClipboard() string { return s.w.GetClipboard
 func (s *windowsSessionInjector) TypeText(text string) { s.w.TypeText(text) }
 
 var (
-	_ InputInjector        = (*windowsSessionInjector)(nil)
-	_ pointerDisplaySetter = (*windowsSessionInjector)(nil)
-	_ pointerDisplaySetter = (*WindowsInputInjector)(nil)
+	_ InputInjector          = (*windowsSessionInjector)(nil)
+	_ displayPointerInjector = (*windowsSessionInjector)(nil)
+	_ displayPointerInjector = (*WindowsInputInjector)(nil)
 )

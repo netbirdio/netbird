@@ -87,9 +87,8 @@ type Session struct {
 	pathMu sync.Mutex
 	path   dbus.ObjectPath
 
-	// streamMu guards stream, which SelectStream changes while input is
-	// injected. streams is set once during Start.
-	streamMu       sync.Mutex
+	// stream is the first granted monitor and streams every granted one.
+	// Both are set once during Start.
 	stream         Stream
 	streams        []Stream
 	cursorMetadata bool
@@ -468,34 +467,11 @@ func (s *Session) markClosed() {
 	s.closeOnce.Do(func() { close(s.closed) })
 }
 
-// Stream returns the selected monitor stream, the first granted one until
-// SelectStream picks another.
-func (s *Session) Stream() Stream {
-	s.streamMu.Lock()
-	defer s.streamMu.Unlock()
-	return s.stream
-}
+// Stream returns the first monitor stream the session grants.
+func (s *Session) Stream() Stream { return s.stream }
 
 // Streams returns every monitor stream the session grants.
-func (s *Session) Streams() []Stream {
-	s.streamMu.Lock()
-	defer s.streamMu.Unlock()
-	return slices.Clone(s.streams)
-}
-
-// SelectStream makes the granted stream with the given node the one pointer
-// input refers to. Returns an error when the session holds no such stream.
-func (s *Session) SelectStream(nodeID uint32) error {
-	s.streamMu.Lock()
-	defer s.streamMu.Unlock()
-	for _, st := range s.streams {
-		if st.NodeID == nodeID {
-			s.stream = st
-			return nil
-		}
-	}
-	return fmt.Errorf("portal: no stream with node %d", nodeID)
-}
+func (s *Session) Streams() []Stream { return slices.Clone(s.streams) }
 
 // OpenPipeWireFD asks the portal for a new PipeWire socket scoped to the
 // session's streams. The caller owns the descriptor.
@@ -559,9 +535,16 @@ func (s *Session) notify(device uint32, method string, args ...any) error {
 	return nil
 }
 
-// PointerMotionAbsolute moves the pointer to x, y in the stream's coordinates.
+// PointerMotionAbsolute moves the pointer to x, y in the first stream's
+// coordinates.
 func (s *Session) PointerMotionAbsolute(x, y float64) error {
-	return s.notify(DevicePointer, "NotifyPointerMotionAbsolute", s.Stream().NodeID, x, y)
+	return s.PointerMotionAbsoluteOn(s.stream.NodeID, x, y)
+}
+
+// PointerMotionAbsoluteOn moves the pointer to x, y in the coordinates of the
+// stream with the given node.
+func (s *Session) PointerMotionAbsoluteOn(node uint32, x, y float64) error {
+	return s.notify(DevicePointer, "NotifyPointerMotionAbsolute", node, x, y)
 }
 
 // PointerButton presses or releases a Linux input event button code.

@@ -57,7 +57,8 @@ const (
 	// reserved for future arguments (so the message is fixed-size).
 	clientNetbirdShowRemoteCursor = 251
 
-	// clientNetbirdSelectDisplay asks the server to show another display.
+	// clientNetbirdSelectDisplay asks the server to show another display to
+	// the sending client. Other clients of the same desktop keep theirs.
 	// Wire format: 1-byte msgType + 3 padding bytes + 4-byte big-endian
 	// display ID taken from the display list (see
 	// pseudoEncNetbirdDisplayList). Clients only send it after receiving a

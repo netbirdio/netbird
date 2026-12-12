@@ -187,18 +187,20 @@ func (c *CGCapturer) CursorPos() (int, int, error) {
 func (p *MacPoller) Cursor() (*image.RGBA, int, int, uint64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.ensureCapturerLocked(); err != nil {
+	c, err := p.capturerLocked(p.mainLocked())
+	if err != nil {
 		return nil, 0, 0, 0, err
 	}
-	return p.capturer.Cursor()
+	return c.Cursor()
 }
 
 // CursorPos forwards to the lazy CGCapturer.
 func (p *MacPoller) CursorPos() (int, int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.ensureCapturerLocked(); err != nil {
+	c, err := p.capturerLocked(p.mainLocked())
+	if err != nil {
 		return 0, 0, err
 	}
-	return p.capturer.CursorPos()
+	return c.CursorPos()
 }

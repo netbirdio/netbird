@@ -32,12 +32,9 @@ type X11InputInjector struct {
 	// it was first made.
 	cookieHex string
 	// lastLiveCheck paces the liveness probe in ensureConnLocked.
-	lastLiveCheck time.Time
-	keysymMap     map[uint32]byte
-	lastButtons   uint16
-	// pointerDisplay is the display the framebuffer shows; zero size means
-	// the whole root window.
-	pointerDisplay    Display
+	lastLiveCheck     time.Time
+	keysymMap         map[uint32]byte
+	lastButtons       uint16
 	clipboardTool     string
 	clipboardToolName string
 	// authFile points xclip/xsel at the per-session Xauthority via XAUTHORITY env.
@@ -196,8 +193,16 @@ func (x *X11InputInjector) fakeKeyEvent(keycode byte, down bool) {
 	xtest.FakeInput(x.conn, eventType, keycode, 0, x.root, 0, 0, 0)
 }
 
-// InjectPointer simulates mouse movement and button events.
+// InjectPointer simulates mouse movement and button events, scaling the
+// framebuffer position over the whole root window.
 func (x *X11InputInjector) InjectPointer(buttonMask uint16, px, py, serverW, serverH int) {
+	x.InjectPointerOnDisplay(buttonMask, px, py, serverW, serverH, Display{})
+}
+
+// InjectPointerOnDisplay simulates mouse movement and button events for a
+// framebuffer showing display d, in root window coordinates. A d without a
+// size means the whole root window.
+func (x *X11InputInjector) InjectPointerOnDisplay(buttonMask uint16, px, py, serverW, serverH int, d Display) {
 	if serverW == 0 || serverH == 0 {
 		return
 	}
@@ -208,8 +213,6 @@ func (x *X11InputInjector) InjectPointer(buttonMask uint16, px, py, serverW, ser
 	defer x.inputMu.Unlock()
 	x.ensureConnLocked()
 
-	// Scale to root window coordinates, offset by the selected monitor.
-	d := x.pointerDisplay
 	if d.Width <= 0 || d.Height <= 0 {
 		d = Display{Width: int(x.screen.WidthInPixels), Height: int(x.screen.HeightInPixels)}
 	}
@@ -255,13 +258,6 @@ func (x *X11InputInjector) InjectPointer(buttonMask uint16, px, py, serverW, ser
 		}
 	}
 	x.lastButtons = buttonMask
-}
-
-// SetPointerDisplay maps later pointer events onto display d.
-func (x *X11InputInjector) SetPointerDisplay(d Display) {
-	x.inputMu.Lock()
-	defer x.inputMu.Unlock()
-	x.pointerDisplay = d
 }
 
 // cacheKeyboardMapping fetches the X11 keyboard mapping once and stores it
@@ -466,4 +462,5 @@ func (x *X11InputInjector) Close() {
 }
 
 var _ InputInjector = (*X11InputInjector)(nil)
+var _ displayPointerInjector = (*X11InputInjector)(nil)
 var _ ScreenCapturer = (*X11Poller)(nil)

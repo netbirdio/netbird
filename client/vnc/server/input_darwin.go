@@ -340,11 +340,8 @@ type MacInputInjector struct {
 	// otherwise interleave their button transitions and click counts.
 	pointerMu   sync.Mutex
 	lastButtons uint16
-	// pointerDisplay is the display the framebuffer shows, in global
-	// display coordinates. Zero size means the main display.
-	pointerDisplay Display
-	pbcopyPath     string
-	pbpastePath    string
+	pbcopyPath  string
+	pbpastePath string
 	// clickCount[i] / clickAt[i] track the multi-click sequence for
 	// button i (0=left, 1=right, 2=middle). macOS apps reconstruct
 	// double/triple click semantics from the kCGMouseEventClickState
@@ -732,8 +729,16 @@ func isFnShiftedKeycode(keycode uint16) bool {
 	return ok
 }
 
-// InjectPointer simulates mouse movement and button events.
+// InjectPointer simulates mouse movement and button events on the main
+// display.
 func (m *MacInputInjector) InjectPointer(buttonMask uint16, px, py, serverW, serverH int) {
+	m.InjectPointerOnDisplay(buttonMask, px, py, serverW, serverH, Display{})
+}
+
+// InjectPointerOnDisplay simulates mouse movement and button events for a
+// framebuffer showing display d, given in global display coordinates. A d
+// without a size means the main display.
+func (m *MacInputInjector) InjectPointerOnDisplay(buttonMask uint16, px, py, serverW, serverH int, d Display) {
 	m.ensureAccessibility()
 	wakeDisplay()
 	if serverW == 0 || serverH == 0 {
@@ -749,17 +754,9 @@ func (m *MacInputInjector) InjectPointer(buttonMask uint16, px, py, serverW, ser
 	// events and the write have to be one step.
 	m.pointerMu.Lock()
 	defer m.pointerMu.Unlock()
-	x, y := scalePxToLogical(px, py, serverW, serverH, m.pointerDisplay)
+	x, y := scalePxToLogical(px, py, serverW, serverH, d)
 	m.dispatchPointer(src, buttonMask, x, y)
 	m.lastButtons = buttonMask
-}
-
-// SetPointerDisplay maps later pointer events onto display d, given in
-// global display coordinates.
-func (m *MacInputInjector) SetPointerDisplay(d Display) {
-	m.pointerMu.Lock()
-	defer m.pointerMu.Unlock()
-	m.pointerDisplay = d
 }
 
 // scalePxToLogical converts framebuffer coordinates (physical pixels) into
@@ -1154,8 +1151,8 @@ var specialKeyMap = map[uint32]uint16{
 }
 
 var (
-	_ InputInjector        = (*MacInputInjector)(nil)
-	_ pointerDisplaySetter = (*MacInputInjector)(nil)
+	_ InputInjector          = (*MacInputInjector)(nil)
+	_ displayPointerInjector = (*MacInputInjector)(nil)
 )
 
 // typeUnicodeRune types r as literal text rather than as a key on a US

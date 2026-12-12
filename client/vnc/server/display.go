@@ -31,7 +31,7 @@ type Display struct {
 	Primary bool
 }
 
-// errUnknownDisplay is returned by SelectDisplay for an ID the capturer does
+// errUnknownDisplay is returned by ViewDisplay for an ID the capturer does
 // not currently offer.
 var errUnknownDisplay = errors.New("unknown display")
 
@@ -49,43 +49,50 @@ const maxAdvertisedDisplays = 32
 const displayRecheckInterval = 2 * time.Second
 
 // displaySelectMinInterval is the shortest gap between two display switches
-// a session gets honoured. Each switch rebuilds capture for every viewer.
+// a session gets honoured. Each switch can open a new capture.
 const displaySelectMinInterval = 500 * time.Millisecond
 
 // displaySelector is implemented by capturers that can show one of several
-// displays. Selection is a property of the capturer, so every session sharing
-// it follows a switch: Width and Height report the selected display, and the
-// sessions pick the change up through the regular resize path.
+// displays. Each session opens its own view of one display, so sessions on
+// the same desktop can show different displays.
 type displaySelector interface {
-	// Displays returns the displays on offer and the ID of the one shown.
+	// Displays returns the displays on offer and the one a new viewer
+	// starts on.
 	Displays() ([]Display, DisplayID, error)
-	// SelectDisplay switches the capture to the display with the given ID.
-	// Returns errUnknownDisplay when no such display exists.
-	SelectDisplay(DisplayID) error
+	// ViewDisplay opens a capturer for the display with the given ID. The
+	// caller releases it when done. Returns errUnknownDisplay when no such
+	// display exists.
+	ViewDisplay(DisplayID) (displayView, error)
 }
 
-// pointerDisplaySetter is implemented by injectors that map framebuffer
-// pointer coordinates onto the selected display rather than the whole
-// desktop.
-type pointerDisplaySetter interface {
-	SetPointerDisplay(Display)
+// displayView is one session's capturer for a single display. Width and
+// Height follow the display's current size.
+type displayView interface {
+	ScreenCapturer
+	// DisplayID reports the display the view shows.
+	DisplayID() DisplayID
+	// Release frees what the view holds. The view is not used afterwards.
+	Release()
 }
 
-// handleSelectDisplay parses a clientNetbirdSelectDisplay message and
-// switches the capturer to the requested display. An unknown ID or a
-// capturer without display selection is ignored, keeping the session up.
+// displayPointerInjector is implemented by injectors that place pointer
+// events on a given display rather than across the whole desktop.
+type displayPointerInjector interface {
+	InjectPointerOnDisplay(buttonMask uint16, x, y, serverW, serverH int, d Display)
+}
+
+// handleSelectDisplay parses a clientNetbirdSelectDisplay message and queues
+// a switch of this session's view to the requested display. The encoder
+// applies it at the start of its next cycle. A capturer without display
+// selection or a request arriving too soon after the last one is ignored,
+// keeping the session up.
 func (s *session) handleSelectDisplay() error {
 	var data [7]byte
 	if _, err := io.ReadFull(s.conn, data[:]); err != nil {
 		return fmt.Errorf("read SelectDisplay: %w", err)
 	}
 	id := DisplayID(binary.BigEndian.Uint32(data[3:7]))
-	if s.viewOnly {
-		s.log.Debugf("select display %d ignored: view-only session", id)
-		return nil
-	}
-	sel, ok := s.capturer.(displaySelector)
-	if !ok {
+	if _, ok := s.capturer.(displaySelector); !ok {
 		s.log.Debugf("select display %d ignored: capturer has a single display", id)
 		return nil
 	}
@@ -94,12 +101,121 @@ func (s *session) handleSelectDisplay() error {
 		return nil
 	}
 	s.lastDisplaySelect = time.Now()
-	if err := sel.SelectDisplay(id); err != nil {
+	s.displayMu.Lock()
+	s.pendingDisplay = id
+	s.hasPendingDisplay = true
+	s.displayMu.Unlock()
+	return nil
+}
+
+// openInitialView opens the view a new session starts on, before the
+// framebuffer size goes to the client in ServerInit. Without display
+// selection, or when the view cannot be opened, the session captures from
+// the capturer itself.
+func (s *session) openInitialView() {
+	sel, ok := s.capturer.(displaySelector)
+	if !ok {
+		return
+	}
+	displays, def, err := sel.Displays()
+	if err != nil {
+		s.log.Debugf("list displays, capturing the whole desktop: %v", err)
+		return
+	}
+	view, err := sel.ViewDisplay(def)
+	if err != nil {
+		s.log.Debugf("open display %d, capturing the whole desktop: %v", def, err)
+		return
+	}
+	s.setView(view, displays)
+	if w, h := view.Width(), view.Height(); w > 0 && h > 0 {
+		s.encMu.Lock()
+		s.serverW, s.serverH = w, h
+		s.encMu.Unlock()
+	}
+}
+
+// setView makes view the session's display view and points pointer input at
+// its display. The caller releases the previous view.
+func (s *session) setView(view displayView, displays []Display) {
+	s.view = view
+	id := view.DisplayID()
+	s.displayMu.Lock()
+	s.displayID = id
+	s.viewOpen = true
+	s.displayMu.Unlock()
+	if d, ok := findDisplay(displays, id); ok {
+		s.setPointerDisplay(d)
+	}
+}
+
+// closeView releases the session's display view. Called once the encoder
+// has stopped.
+func (s *session) closeView() {
+	if s.view == nil {
+		return
+	}
+	s.view.Release()
+	s.view = nil
+	s.displayMu.Lock()
+	s.viewOpen = false
+	s.displayMu.Unlock()
+}
+
+// frameSource returns what the encoder captures from: the session's display
+// view when it has one, else the capturer. Encoder goroutine only.
+func (s *session) frameSource() ScreenCapturer {
+	if s.view != nil {
+		return s.view
+	}
+	return s.capturer
+}
+
+// switchView opens a view of display id and replaces the session's view
+// with it. Encoder goroutine only.
+func (s *session) switchView(sel displaySelector, id DisplayID, displays []Display) error {
+	view, err := sel.ViewDisplay(id)
+	if err != nil {
+		return err
+	}
+	old := s.view
+	s.setView(view, displays)
+	if old != nil {
+		old.Release()
+	}
+	return nil
+}
+
+// applyPendingDisplay switches the session's view to a display the client
+// asked for. Encoder goroutine only, so the view never changes under a
+// capture.
+func (s *session) applyPendingDisplay() error {
+	s.displayMu.Lock()
+	id, pending := s.pendingDisplay, s.hasPendingDisplay
+	s.hasPendingDisplay = false
+	s.displayMu.Unlock()
+	if !pending {
+		return nil
+	}
+	sel, ok := s.capturer.(displaySelector)
+	if !ok {
+		return nil
+	}
+	if s.view != nil && s.view.DisplayID() == id {
+		s.log.Debugf("select display %d ignored: already shown", id)
+		return nil
+	}
+	displays, _, err := sel.Displays()
+	if err != nil {
+		s.logSelectError(id, err)
+		return nil
+	}
+	if err := s.switchView(sel, id, displays); err != nil {
 		s.logSelectError(id, err)
 		return nil
 	}
 	s.log.Infof("switched to display %d", id)
-	return s.sendDisplayList()
+	return s.applyDisplays(displays, id)
 }
 
 // logSelectError reports a failed switch at Warn the first time and at Debug
@@ -113,26 +229,38 @@ func (s *session) logSelectError(id DisplayID, err error) {
 	s.log.Warnf("select display %d: %v", id, err)
 }
 
-// applyPointerDisplay hands the selected display to an injector that maps
-// pointer coordinates per display.
-func (s *session) applyPointerDisplay(displays []Display, cur DisplayID) {
-	setter, ok := s.injector.(pointerDisplaySetter)
-	if !ok {
+// setPointerDisplay maps later pointer events onto display d.
+func (s *session) setPointerDisplay(d Display) {
+	s.pointerMu.Lock()
+	s.pointerDisplay = d
+	s.pointerMu.Unlock()
+}
+
+// injectPointer places a pointer event on the session's display when the
+// injector supports per-display mapping, and across the whole desktop
+// otherwise.
+func (s *session) injectPointer(mask uint16, x, y, w, h int, d Display) {
+	if dp, ok := s.injector.(displayPointerInjector); ok && d.Width > 0 && d.Height > 0 {
+		dp.InjectPointerOnDisplay(mask, x, y, w, h, d)
 		return
 	}
-	for _, d := range displays {
-		if d.ID == cur {
-			setter.SetPointerDisplay(d)
-			return
-		}
+	s.injector.InjectPointer(mask, x, y, w, h)
+}
+
+// currentDisplay returns the display the session shows, or def when it has
+// no view.
+func (s *session) currentDisplay(def DisplayID) DisplayID {
+	if s.view != nil {
+		return s.view.DisplayID()
 	}
+	return def
 }
 
 // recheckDisplays compares the capturer's display layout with the one last
 // applied, at most once per displayRecheckInterval, and applies it again when
 // it changed. This catches changes that keep the framebuffer size, such as a
-// monitor added beside the captured one or another session switching the
-// shared capturer to a display of the same size. Encoder goroutine only.
+// monitor added beside the shown one. When the session's display is gone, the
+// view moves to the default display. Encoder goroutine only.
 func (s *session) recheckDisplays() error {
 	sel, ok := s.capturer.(displaySelector)
 	if !ok {
@@ -144,10 +272,19 @@ func (s *session) recheckDisplays() error {
 	}
 	s.lastDisplayCheck = now
 
-	displays, cur, err := sel.Displays()
+	displays, def, err := sel.Displays()
 	if err != nil {
 		s.log.Debugf("recheck displays: %v", err)
 		return nil
+	}
+	cur := s.currentDisplay(def)
+	if _, found := findDisplay(displays, cur); !found && s.view != nil && cur != def {
+		if err := s.switchView(sel, def, displays); err != nil {
+			s.log.Warnf("display %d is gone and display %d cannot be shown: %v", cur, def, err)
+		} else {
+			s.log.Infof("display %d is gone, showing display %d", cur, def)
+			cur = def
+		}
 	}
 	s.displayMu.Lock()
 	unchanged := cur == s.appliedDisplay && slices.Equal(displays, s.appliedDisplays)
@@ -159,28 +296,36 @@ func (s *session) recheckDisplays() error {
 	return s.applyDisplays(displays, cur)
 }
 
-// sendDisplayList syncs the injector with the capturer's selected display
-// and advertises the displays to a client that opted in with
-// pseudoEncNetbirdDisplayList.
+// sendDisplayList advertises the displays to a client that opted in with
+// pseudoEncNetbirdDisplayList, with this session's display as the selected
+// one.
 func (s *session) sendDisplayList() error {
 	sel, ok := s.capturer.(displaySelector)
 	if !ok {
 		return nil
 	}
-	displays, cur, err := sel.Displays()
+	displays, def, err := sel.Displays()
 	if err != nil {
 		s.log.Debugf("list displays: %v", err)
 		return nil
 	}
+	cur := def
+	s.displayMu.Lock()
+	if s.viewOpen {
+		cur = s.displayID
+	}
+	s.displayMu.Unlock()
 	return s.applyDisplays(displays, cur)
 }
 
-// applyDisplays hands the selected display to the injector and sends the
+// applyDisplays points pointer input at the session's display and sends the
 // list to a client that opted in. A list goes out when there are at least
 // two displays, or when an earlier list did, so the client learns that the
 // choice is gone.
 func (s *session) applyDisplays(displays []Display, cur DisplayID) error {
-	s.applyPointerDisplay(displays, cur)
+	if d, ok := findDisplay(displays, cur); ok {
+		s.setPointerDisplay(d)
+	}
 
 	s.encMu.RLock()
 	supported := s.clientSupportsDisplayList

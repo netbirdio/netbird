@@ -513,13 +513,13 @@ func convertBGRAToRGBA(dst []byte, dstStride int, src []byte, srcStride, w, h in
 type MacPoller struct {
 	mu sync.Mutex
 
-	capturer *CGCapturer
-	w, h     int
-	// selected is the display a client asked for, DisplayAll (zero) until
-	// one does, which means the main display. current is the display the
-	// open capturer shows.
-	selected DisplayID
-	current  Display
+	// caps holds the open capturer of each display someone looks at,
+	// keyed by CoreGraphics display ID. Capturers hold no OS resources, so
+	// they stay open until the last client leaves.
+	caps map[DisplayID]*CGCapturer
+	// main is the main display, which the poller's own methods capture.
+	main DisplayID
+	w, h int
 
 	lastFrame *image.RGBA
 	lastAt    time.Time
@@ -571,7 +571,7 @@ func (p *MacPoller) ClientConnect() {
 func (p *MacPoller) ClientDisconnect() {
 	if p.clients.Add(-1) == 0 {
 		p.mu.Lock()
-		p.capturer = nil
+		p.caps = nil
 		p.lastFrame = nil
 		p.mu.Unlock()
 	}
@@ -581,7 +581,7 @@ func (p *MacPoller) ClientDisconnect() {
 func (p *MacPoller) Close() {
 	p.mu.Lock()
 	p.closed = true
-	p.capturer = nil
+	p.caps = nil
 	p.lastFrame = nil
 	p.mu.Unlock()
 }
@@ -608,11 +608,17 @@ func (p *MacPoller) CaptureInto(dst *image.RGBA) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if err := p.ensureCapturerLocked(); err != nil {
+	return p.captureIntoLocked(p.mainLocked(), dst)
+}
+
+// captureIntoLocked fills dst from display id. Caller holds p.mu.
+func (p *MacPoller) captureIntoLocked(id DisplayID, dst *image.RGBA) error {
+	c, err := p.capturerLocked(id)
+	if err != nil {
 		return err
 	}
-	if err := p.capturer.CaptureInto(dst); err != nil {
-		p.capturer = nil
+	if err := c.CaptureInto(dst); err != nil {
+		delete(p.caps, id)
 		return fmt.Errorf("macos capture: %w", err)
 	}
 	return nil
@@ -628,108 +634,189 @@ func (p *MacPoller) Capture() (*image.RGBA, error) {
 	if p.lastFrame != nil && time.Since(p.lastAt) < freshWindow {
 		return p.lastFrame, nil
 	}
-	if err := p.ensureCapturerLocked(); err != nil {
-		return nil, err
-	}
-	img, err := p.capturer.Capture()
-	if errors.Is(err, errFrameUnchanged) {
-		if p.lastFrame != nil {
-			p.lastAt = time.Now()
-			return p.lastFrame, nil
-		}
-		return nil, err
-	}
+	img, err := p.captureLocked(p.mainLocked(), p.lastFrame)
 	if err != nil {
-		// Drop the capturer so the next call retries init; the display stream
-		// can die if the session changes or permissions are revoked.
-		p.capturer = nil
-		return nil, fmt.Errorf("macos capture: %w", err)
+		return nil, err
 	}
 	p.lastFrame = img
 	p.lastAt = time.Now()
 	return img, nil
 }
 
-// ensureCapturerLocked initialises the underlying CGCapturer if needed.
-// Caller must hold p.mu.
-func (p *MacPoller) ensureCapturerLocked() error {
-	if p.closed {
-		return fmt.Errorf("poller closed")
-	}
-	if p.capturer != nil {
-		return nil
-	}
-	if time.Now().Before(p.initBackoffUntil) {
-		return fmt.Errorf("macOS capturer unavailable (retry scheduled)")
-	}
-	d := p.resolveDisplayLocked()
-	c, err := NewCGCapturer(uint32(d.ID))
+// captureLocked returns a fresh frame of display id, or last when the
+// display did not change since the previous capture. Caller holds p.mu.
+func (p *MacPoller) captureLocked(id DisplayID, last *image.RGBA) (*image.RGBA, error) {
+	c, err := p.capturerLocked(id)
 	if err != nil {
-		p.initFails++
-		p.initBackoffUntil = time.Now().Add(macInitRetryBackoffFor(p.initFails))
-		if p.initFails == 1 || p.initFails%10 == 0 {
-			log.Warnf("macOS capturer: %v (attempt %d)", err, p.initFails)
-		} else {
-			log.Debugf("macOS capturer: %v (attempt %d)", err, p.initFails)
+		return nil, err
+	}
+	img, err := c.Capture()
+	if errors.Is(err, errFrameUnchanged) {
+		if last != nil {
+			return last, nil
 		}
+		return nil, err
+	}
+	if err != nil {
+		// Drop the capturer so the next call retries init; the display stream
+		// can die if the session changes or permissions are revoked.
+		delete(p.caps, id)
+		return nil, fmt.Errorf("macos capture: %w", err)
+	}
+	return img, nil
+}
+
+// ensureCapturerLocked opens the main display's capturer if needed and
+// records its size. Caller must hold p.mu.
+func (p *MacPoller) ensureCapturerLocked() error {
+	c, err := p.capturerLocked(p.mainLocked())
+	if err != nil {
 		return err
 	}
-	p.initFails = 0
-	p.capturer = c
-	p.current = d
 	p.w, p.h = c.Width(), c.Height()
 	return nil
 }
 
-// resolveDisplayLocked picks the display to capture: the selected one, or
-// the main display when none is selected or the selected one is gone.
-// Caller holds p.mu.
-func (p *MacPoller) resolveDisplayLocked() Display {
-	d, found := pickDisplay(macDisplays(), p.selected)
-	if p.selected != DisplayAll && !found {
-		log.Infof("macOS display %d is gone, showing display %d", p.selected, d.ID)
-		p.selected = DisplayAll
+// mainLocked returns the main display's ID. Caller holds p.mu.
+func (p *MacPoller) mainLocked() DisplayID {
+	initDarwinCapture()
+	if darwinCaptureReady {
+		p.main = DisplayID(cgMainDisplayID())
 	}
-	if d.ID == DisplayAll {
-		// The display list is unavailable: keep the main display.
-		d = macDisplay(cgMainDisplayID())
-	}
-	return d
+	return p.main
 }
 
-// Displays reports the active displays and the ID of the one captured.
+// capturerLocked returns the capturer for display id, opening it on first
+// use with backoff on repeated failures. Caller holds p.mu.
+func (p *MacPoller) capturerLocked(id DisplayID) (*CGCapturer, error) {
+	if p.closed {
+		return nil, fmt.Errorf("poller closed")
+	}
+	if c := p.caps[id]; c != nil {
+		return c, nil
+	}
+	if time.Now().Before(p.initBackoffUntil) {
+		return nil, fmt.Errorf("macOS capturer unavailable (retry scheduled)")
+	}
+	c, err := NewCGCapturer(uint32(id))
+	if err != nil {
+		p.initFails++
+		p.initBackoffUntil = time.Now().Add(macInitRetryBackoffFor(p.initFails))
+		if p.initFails == 1 || p.initFails%10 == 0 {
+			log.Warnf("macOS capturer for display %d: %v (attempt %d)", id, err, p.initFails)
+		} else {
+			log.Debugf("macOS capturer for display %d: %v (attempt %d)", id, err, p.initFails)
+		}
+		return nil, err
+	}
+	p.initFails = 0
+	if p.caps == nil {
+		p.caps = make(map[DisplayID]*CGCapturer)
+	}
+	p.caps[id] = c
+	return c, nil
+}
+
+// Displays reports the active displays and the main display, which a new
+// viewer starts on.
 func (p *MacPoller) Displays() ([]Display, DisplayID, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if err := p.ensureCapturerLocked(); err != nil {
-		return nil, 0, err
-	}
+	main := p.mainLocked()
+	p.mu.Unlock()
 	displays := macDisplays()
 	if len(displays) == 0 {
 		return nil, 0, errors.New("no active displays")
 	}
-	return displays, p.current.ID, nil
+	return displays, main, nil
 }
 
-// SelectDisplay switches capture to the display with the given
-// CoreGraphics display ID.
-func (p *MacPoller) SelectDisplay(id DisplayID) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return fmt.Errorf("poller closed")
-	}
+// ViewDisplay returns a view of the display with the given CoreGraphics
+// display ID. Views of the same display share its capturer.
+func (p *MacPoller) ViewDisplay(id DisplayID) (displayView, error) {
 	if _, ok := findDisplay(macDisplays(), id); !ok {
-		return errUnknownDisplay
+		return nil, errUnknownDisplay
 	}
-	p.selected = id
-	if p.capturer != nil && p.current.ID == id {
-		return nil
+	return &macView{p: p, id: id}, nil
+}
+
+// macView is one session's view of a single macOS display.
+type macView struct {
+	p  *MacPoller
+	id DisplayID
+	// lastFrame is the view's previous frame, served again when the
+	// display did not change. Owned by the session's encoder goroutine.
+	lastFrame *image.RGBA
+}
+
+// Width returns the width of the view's display in framebuffer pixels.
+func (v *macView) Width() int {
+	v.p.mu.Lock()
+	defer v.p.mu.Unlock()
+	c, err := v.p.capturerLocked(v.id)
+	if err != nil {
+		return 0
 	}
-	p.capturer = nil
-	p.lastFrame = nil
-	p.initBackoffUntil = time.Time{}
-	return p.ensureCapturerLocked()
+	return c.Width()
+}
+
+// Height returns the height of the view's display in framebuffer pixels.
+func (v *macView) Height() int {
+	v.p.mu.Lock()
+	defer v.p.mu.Unlock()
+	c, err := v.p.capturerLocked(v.id)
+	if err != nil {
+		return 0
+	}
+	return c.Height()
+}
+
+// Capture returns a fresh frame of the view's display.
+func (v *macView) Capture() (*image.RGBA, error) {
+	v.p.mu.Lock()
+	defer v.p.mu.Unlock()
+	img, err := v.p.captureLocked(v.id, v.lastFrame)
+	if err != nil {
+		return nil, err
+	}
+	v.lastFrame = img
+	return img, nil
+}
+
+// CaptureInto fills dst with the view's display.
+func (v *macView) CaptureInto(dst *image.RGBA) error {
+	v.p.mu.Lock()
+	defer v.p.mu.Unlock()
+	return v.p.captureIntoLocked(v.id, dst)
+}
+
+// Cursor returns the cursor sprite.
+func (v *macView) Cursor() (*image.RGBA, int, int, uint64, error) {
+	v.p.mu.Lock()
+	defer v.p.mu.Unlock()
+	c, err := v.p.capturerLocked(v.id)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	return c.Cursor()
+}
+
+// CursorPos returns the cursor position in the view's framebuffer.
+func (v *macView) CursorPos() (int, int, error) {
+	v.p.mu.Lock()
+	defer v.p.mu.Unlock()
+	c, err := v.p.capturerLocked(v.id)
+	if err != nil {
+		return 0, 0, err
+	}
+	return c.CursorPos()
+}
+
+// DisplayID reports the display the view shows.
+func (v *macView) DisplayID() DisplayID { return v.id }
+
+// Release is a no-op: capturers stay open until the last client leaves.
+func (v *macView) Release() {
+	// nothing to free, the display's capturer is shared
 }
 
 // macDisplays lists the active displays in global display coordinates
@@ -752,19 +839,6 @@ func macDisplays() []Display {
 	return monitorDisplays(mons)
 }
 
-// macDisplay describes one display, named or not.
-func macDisplay(id uint32) Display {
-	m := macMonitor(id)
-	if m.name == "" {
-		m.name = "Main display"
-	}
-	ds := monitorDisplays([]monitorInfo{m})
-	if len(ds) == 0 {
-		return Display{ID: DisplayID(id), Name: m.name, Primary: m.primary}
-	}
-	return ds[0]
-}
-
 func macMonitor(id uint32) monitorInfo {
 	b := cgDisplayBounds(id)
 	x, y := int(b.X), int(b.Y)
@@ -780,6 +854,10 @@ func macMonitor(id uint32) monitorInfo {
 }
 
 var (
-	_ ScreenCapturer  = (*MacPoller)(nil)
-	_ displaySelector = (*MacPoller)(nil)
+	_ ScreenCapturer       = (*MacPoller)(nil)
+	_ displaySelector      = (*MacPoller)(nil)
+	_ displayView          = (*macView)(nil)
+	_ captureIntoer        = (*macView)(nil)
+	_ cursorSource         = (*macView)(nil)
+	_ cursorPositionSource = (*macView)(nil)
 )

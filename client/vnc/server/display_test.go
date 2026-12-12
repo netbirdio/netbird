@@ -16,51 +16,62 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeDisplayCapturer offers a fixed display list and records selections.
+// fakeDisplayCapturer offers a display list and hands out one view per
+// ViewDisplay call, counting opened and released views.
 type fakeDisplayCapturer struct {
 	displays []Display
-	cur      DisplayID
+	def      DisplayID
+	opened   int
+	released int
 }
 
-func (f *fakeDisplayCapturer) Width() int  { return f.selected().Width }
-func (f *fakeDisplayCapturer) Height() int { return f.selected().Height }
+func (f *fakeDisplayCapturer) Width() int  { return f.lookup(f.def).Width }
+func (f *fakeDisplayCapturer) Height() int { return f.lookup(f.def).Height }
 func (f *fakeDisplayCapturer) Capture() (*image.RGBA, error) {
 	return image.NewRGBA(image.Rect(0, 0, f.Width(), f.Height())), nil
 }
 
-func (f *fakeDisplayCapturer) selected() Display {
-	for _, d := range f.displays {
-		if d.ID == f.cur {
-			return d
-		}
-	}
-	return Display{}
+func (f *fakeDisplayCapturer) lookup(id DisplayID) Display {
+	d, _ := findDisplay(f.displays, id)
+	return d
 }
 
 func (f *fakeDisplayCapturer) Displays() ([]Display, DisplayID, error) {
-	return f.displays, f.cur, nil
+	return f.displays, f.def, nil
 }
 
-func (f *fakeDisplayCapturer) SelectDisplay(id DisplayID) error {
-	for _, d := range f.displays {
-		if d.ID == id {
-			f.cur = id
-			return nil
-		}
+func (f *fakeDisplayCapturer) ViewDisplay(id DisplayID) (displayView, error) {
+	if _, ok := findDisplay(f.displays, id); !ok {
+		return nil, errUnknownDisplay
 	}
-	return errUnknownDisplay
+	f.opened++
+	return &fakeDisplayView{c: f, id: id}, nil
 }
 
-// fakePointerInjector records the display handed to SetPointerDisplay.
+// fakeDisplayView shows one display of a fakeDisplayCapturer.
+type fakeDisplayView struct {
+	c  *fakeDisplayCapturer
+	id DisplayID
+}
+
+func (v *fakeDisplayView) Width() int           { return v.c.lookup(v.id).Width }
+func (v *fakeDisplayView) Height() int          { return v.c.lookup(v.id).Height }
+func (v *fakeDisplayView) DisplayID() DisplayID { return v.id }
+func (v *fakeDisplayView) Release()             { v.c.released++ }
+func (v *fakeDisplayView) Capture() (*image.RGBA, error) {
+	return image.NewRGBA(image.Rect(0, 0, v.Width(), v.Height())), nil
+}
+
+// fakePointerInjector records the display each pointer event was placed on.
 type fakePointerInjector struct {
 	InputInjector
 	display Display
-	set     int
+	events  int
 }
 
-func (f *fakePointerInjector) SetPointerDisplay(d Display) {
+func (f *fakePointerInjector) InjectPointerOnDisplay(_ uint16, _, _, _, _ int, d Display) {
 	f.display = d
-	f.set++
+	f.events++
 }
 
 func twoMonitors() *fakeDisplayCapturer {
@@ -68,8 +79,9 @@ func twoMonitors() *fakeDisplayCapturer {
 		displays: []Display{
 			{ID: DisplayAll, Name: "All displays", Width: 3840, Height: 1080},
 			{ID: 7, Name: "DP-1", Width: 1920, Height: 1080, Primary: true},
-			{ID: 9, Name: "HDMI-1", X: 1920, Width: 1920, Height: 1080},
+			{ID: 9, Name: "HDMI-1", X: 1920, Width: 1280, Height: 1024},
 		},
+		def: 7,
 	}
 }
 
@@ -144,28 +156,41 @@ func readDisplayList(t *testing.T, r io.Reader) (DisplayID, []DisplayID) {
 	return cur, ids
 }
 
-func TestSelectDisplaySwitchesCapturerAndInjector(t *testing.T) {
+// writeSelect sends a SelectDisplay message for id from the client side.
+func writeSelect(client net.Conn, id byte) {
+	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, id}) }()
+}
+
+// sendPointer runs one PointerEvent at x, y through the session.
+func sendPointer(t *testing.T, s *session, client net.Conn, x, y uint16) {
+	t.Helper()
+	msg := []byte{0, byte(x >> 8), byte(x), byte(y >> 8), byte(y)}
+	go func() { _, _ = client.Write(msg) }()
+	require.NoError(t, s.handlePointerEvent())
+}
+
+func TestSelectDisplaySwitchesSessionView(t *testing.T) {
 	c := twoMonitors()
 	inj := &fakePointerInjector{}
 	s, client := pipeSession(t, c, inj)
+	s.openInitialView()
+	require.Equal(t, DisplayID(7), s.view.DisplayID(), "session starts on the default display")
 	s.clientSupportsDisplayList = true
 
-	go func() {
-		msg := []byte{0, 0, 0, 0, 0, 0, 9}
-		_, _ = client.Write(msg)
-	}()
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "the switch waits for the encoder")
+
 	listCh := make(chan [2]any, 1)
 	go func() {
 		cur, ids := readDisplayList(t, client)
 		listCh <- [2]any{cur, ids}
 	}()
+	require.NoError(t, s.applyPendingDisplay())
 
-	require.NoError(t, s.handleSelectDisplay())
-
-	assert.Equal(t, DisplayID(9), c.cur, "capturer must switch to the requested display")
-	assert.Equal(t, 1920, c.Width(), "framebuffer width follows the selected display")
-	assert.Equal(t, 1, inj.set, "injector must be told about the new display")
-	assert.Equal(t, 1920, inj.display.X, "injector gets the selected display's origin")
+	assert.Equal(t, DisplayID(9), s.view.DisplayID(), "view shows the requested display")
+	assert.Equal(t, 1280, s.frameSource().Width(), "framebuffer width follows the display")
+	assert.Equal(t, 1, c.released, "the previous view is released")
 
 	select {
 	case got := <-listCh:
@@ -174,65 +199,110 @@ func TestSelectDisplaySwitchesCapturerAndInjector(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no display list after switch")
 	}
+
+	sendPointer(t, s, client, 0, 0)
+	assert.Equal(t, 1920, inj.display.X, "pointer lands on the selected display")
+}
+
+// Two viewers of one desktop pick different displays: each keeps its own
+// view and its own pointer mapping on the shared injector.
+func TestSelectDisplayIsPerSession(t *testing.T) {
+	c := twoMonitors()
+	inj := &fakePointerInjector{}
+	s1, client1 := pipeSession(t, c, inj)
+	s2, client2 := pipeSession(t, c, inj)
+	s1.openInitialView()
+	s2.openInitialView()
+
+	writeSelect(client1, 9)
+	require.NoError(t, s1.handleSelectDisplay())
+	require.NoError(t, s1.applyPendingDisplay())
+
+	assert.Equal(t, DisplayID(9), s1.view.DisplayID(), "first viewer switched")
+	assert.Equal(t, DisplayID(7), s2.view.DisplayID(), "second viewer keeps its display")
+	assert.Equal(t, 1920, s2.frameSource().Width(), "second viewer keeps its framebuffer size")
+
+	sendPointer(t, s1, client1, 0, 0)
+	assert.Equal(t, 1920, inj.display.X, "first viewer's pointer lands on HDMI-1")
+	sendPointer(t, s2, client2, 0, 0)
+	assert.Equal(t, 0, inj.display.X, "second viewer's pointer lands on DP-1")
 }
 
 func TestSelectDisplayUnknownIDKeepsSession(t *testing.T) {
 	c := twoMonitors()
-	inj := &fakePointerInjector{}
-	s, client := pipeSession(t, c, inj)
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
 	s.clientSupportsDisplayList = true
 
-	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 42}) }()
-	require.NoError(t, s.handleSelectDisplay(), "unknown ID must not end the session")
-	assert.Equal(t, DisplayAll, c.cur, "selection unchanged")
-	assert.Equal(t, 0, inj.set, "injector untouched")
+	writeSelect(client, 42)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay(), "unknown ID must not end the session")
+	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "view unchanged")
+	assert.True(t, s.selectErrorLogged, "failure is reported")
 }
 
-func TestSelectDisplayIgnoredForViewOnly(t *testing.T) {
-	// The selection is shared by every session on the desktop, so a viewer
-	// limited to watching must not change what the others see.
+func TestSelectDisplayAllowedForViewOnly(t *testing.T) {
+	// The selection only changes this viewer's picture, so a view-only
+	// session may pick a display too.
 	c := twoMonitors()
-	inj := &fakePointerInjector{}
-	s, client := pipeSession(t, c, inj)
-	s.clientSupportsDisplayList = true
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	other, _ := pipeSession(t, c, &fakePointerInjector{})
 	s.viewOnly = true
+	s.openInitialView()
+	other.openInitialView()
 
-	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 9}) }()
+	writeSelect(client, 9)
 	require.NoError(t, s.handleSelectDisplay())
-	assert.Equal(t, DisplayAll, c.cur, "view-only session must not switch the display")
-	assert.Equal(t, 0, inj.set, "injector untouched")
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Equal(t, DisplayID(9), s.view.DisplayID(), "view-only session switched")
+	assert.Equal(t, DisplayID(7), other.view.DisplayID(), "other session unaffected")
 }
 
 func TestSelectDisplayThrottled(t *testing.T) {
-	// A second select right after the first is dropped: each switch rebuilds
-	// capture for every viewer of the desktop.
+	// A second select right after the first is dropped: each switch opens a
+	// new capture.
 	c := twoMonitors()
 	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
 
 	go func() {
 		_, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 9})
 		_, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 7})
 	}()
 	require.NoError(t, s.handleSelectDisplay())
-	require.Equal(t, DisplayID(9), c.cur, "first select applies")
+	require.NoError(t, s.applyPendingDisplay())
+	require.Equal(t, DisplayID(9), s.view.DisplayID(), "first select applies")
 	require.NoError(t, s.handleSelectDisplay())
-	assert.Equal(t, DisplayID(9), c.cur, "select within the minimum interval is dropped")
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Equal(t, DisplayID(9), s.view.DisplayID(), "select within the minimum interval is dropped")
 
 	s.lastDisplaySelect = time.Now().Add(-displaySelectMinInterval)
-	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 7}) }()
+	writeSelect(client, 7)
 	require.NoError(t, s.handleSelectDisplay())
-	assert.Equal(t, DisplayID(7), c.cur, "select after the interval applies")
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "select after the interval applies")
 }
 
 func TestSelectDisplayWithoutSelectorIsIgnored(t *testing.T) {
 	s, client := pipeSession(t, &testCapturer{}, &fakePointerInjector{})
-	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 1}) }()
+	writeSelect(client, 1)
 	assert.NoError(t, s.handleSelectDisplay())
+	assert.NoError(t, s.applyPendingDisplay())
+}
+
+func TestCloseViewReleases(t *testing.T) {
+	c := twoMonitors()
+	s, _ := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+	s.closeView()
+	assert.Equal(t, 1, c.released, "the view is released when the session ends")
+	assert.Nil(t, s.view, "no view after close")
 }
 
 func TestDisplayListOnlyAfterOptIn(t *testing.T) {
 	c := twoMonitors()
 	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
 
 	// Not opted in: nothing may be written, or a stock client would fail
 	// on the unknown encoding.
@@ -253,14 +323,14 @@ func TestDisplayListOnlyAfterOptIn(t *testing.T) {
 	require.NoError(t, s.handleSetEncodings())
 	select {
 	case cur := <-done:
-		assert.Equal(t, DisplayAll, cur, "initial selection")
+		assert.Equal(t, DisplayID(7), cur, "initial selection is the session's display")
 	case <-time.After(2 * time.Second):
 		t.Fatal("no display list after opt-in")
 	}
 }
 
 func TestDisplayListNeedsTwoDisplays(t *testing.T) {
-	c := &fakeDisplayCapturer{displays: []Display{{ID: 1, Width: 10, Height: 10}}, cur: 1}
+	c := &fakeDisplayCapturer{displays: []Display{{ID: 1, Width: 10, Height: 10}}, def: 1}
 	s, client := pipeSession(t, c, &fakePointerInjector{})
 	s.clientSupportsDisplayList = true
 
@@ -274,32 +344,33 @@ func TestDisplayListNeedsTwoDisplays(t *testing.T) {
 
 // readDisplayListAsync reads one display list off the pipe in the background,
 // because net.Pipe blocks the writer until the reader takes the bytes.
-func readDisplayListAsync(t *testing.T, r io.Reader) <-chan []DisplayID {
+func readDisplayListAsync(t *testing.T, r io.Reader) <-chan [2]any {
 	t.Helper()
-	ch := make(chan []DisplayID, 1)
+	ch := make(chan [2]any, 1)
 	go func() {
-		_, ids := readDisplayList(t, r)
-		ch <- ids
+		cur, ids := readDisplayList(t, r)
+		ch <- [2]any{cur, ids}
 	}()
 	return ch
 }
 
-func awaitDisplayList(t *testing.T, ch <-chan []DisplayID, msg string) []DisplayID {
+func awaitDisplayList(t *testing.T, ch <-chan [2]any, msg string) (DisplayID, []DisplayID) {
 	t.Helper()
 	select {
-	case ids := <-ch:
-		return ids
+	case got := <-ch:
+		return got[0].(DisplayID), got[1].([]DisplayID)
 	case <-time.After(2 * time.Second):
 		t.Fatal(msg)
-		return nil
+		return 0, nil
 	}
 }
 
-// A monitor added beside the captured one keeps the framebuffer size, so the
+// A monitor added beside the shown one keeps the framebuffer size, so the
 // resize path never fires. The periodic recheck must still resend the list.
 func TestRecheckDisplaysResendsOnSameSizeLayoutChange(t *testing.T) {
 	c := twoMonitors()
 	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
 	s.clientSupportsDisplayList = true
 
 	ch := readDisplayListAsync(t, client)
@@ -310,7 +381,7 @@ func TestRecheckDisplaysResendsOnSameSizeLayoutChange(t *testing.T) {
 	s.lastDisplayCheck = time.Time{}
 	require.NoError(t, s.recheckDisplays())
 
-	c.displays = append(c.displays, Display{ID: 11, Name: "DP-2", X: 3840, Width: 1920, Height: 1080})
+	c.displays = append(c.displays, Display{ID: 11, Name: "DP-2", X: 3200, Width: 1920, Height: 1080})
 	// Within the interval the change is not looked at yet.
 	s.lastDisplayCheck = time.Now()
 	require.NoError(t, s.recheckDisplays())
@@ -318,26 +389,47 @@ func TestRecheckDisplaysResendsOnSameSizeLayoutChange(t *testing.T) {
 	ch = readDisplayListAsync(t, client)
 	s.lastDisplayCheck = time.Time{}
 	require.NoError(t, s.recheckDisplays())
-	ids := awaitDisplayList(t, ch, "no display list after the layout changed")
+	_, ids := awaitDisplayList(t, ch, "no display list after the layout changed")
 	assert.Equal(t, []DisplayID{0, 7, 9, 11}, ids, "the resent list carries the new monitor")
 }
 
-// Another viewer switching the shared capturer to a display of the same size
-// leaves Width and Height alone. A session that never opted into the list
-// must still move its pointer mapping to the new display.
-func TestRecheckDisplaysMovesPointerWithoutOptIn(t *testing.T) {
+// A display that moves in the desktop keeps the framebuffer size. The
+// recheck must move the session's pointer mapping with it, opted in or not.
+func TestRecheckDisplaysUpdatesPointerGeometry(t *testing.T) {
 	c := twoMonitors()
-	c.cur = 7
 	inj := &fakePointerInjector{}
-	s, _ := pipeSession(t, c, inj)
+	s, client := pipeSession(t, c, inj)
+	s.openInitialView()
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
 
-	require.NoError(t, s.recheckDisplays())
-	require.Equal(t, 0, inj.display.X, "pointer starts on DP-1")
-
-	require.NoError(t, c.SelectDisplay(9))
+	c.displays[2].X = 2560
 	s.lastDisplayCheck = time.Time{}
 	require.NoError(t, s.recheckDisplays())
-	assert.Equal(t, 1920, inj.display.X, "pointer follows the switch to HDMI-1")
+	sendPointer(t, s, client, 0, 0)
+	assert.Equal(t, 2560, inj.display.X, "pointer follows the moved display")
+}
+
+// The display a session shows goes away: the session moves to the default
+// display and tells an opted-in client.
+func TestRecheckDisplaysFallsBackWhenDisplayGone(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+	s.clientSupportsDisplayList = true
+
+	c.displays = c.displays[:2]
+	ch := readDisplayListAsync(t, client)
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+	cur, ids := awaitDisplayList(t, ch, "no display list after the display went away")
+	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "view falls back to the default display")
+	assert.Equal(t, DisplayID(7), cur, "list reports the fallback")
+	assert.Equal(t, []DisplayID{0, 7}, ids, "list no longer carries the removed display")
 }
 
 // Once a client was shown a choice, losing the second monitor must reach it
@@ -345,6 +437,7 @@ func TestRecheckDisplaysMovesPointerWithoutOptIn(t *testing.T) {
 func TestDisplayListSentWhenDroppingToOneDisplay(t *testing.T) {
 	c := twoMonitors()
 	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
 	s.clientSupportsDisplayList = true
 
 	ch := readDisplayListAsync(t, client)
@@ -352,11 +445,10 @@ func TestDisplayListSentWhenDroppingToOneDisplay(t *testing.T) {
 	awaitDisplayList(t, ch, "no initial display list")
 
 	c.displays = c.displays[1:2]
-	c.cur = 7
 	ch = readDisplayListAsync(t, client)
 	s.lastDisplayCheck = time.Time{}
 	require.NoError(t, s.recheckDisplays())
-	ids := awaitDisplayList(t, ch, "no display list after dropping to one display")
+	_, ids := awaitDisplayList(t, ch, "no display list after dropping to one display")
 	assert.Equal(t, []DisplayID{7}, ids, "the client is told only one display is left")
 }
 
