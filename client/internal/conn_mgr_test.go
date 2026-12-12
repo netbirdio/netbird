@@ -286,7 +286,7 @@ func TestConnMgr_RemovePeerConnRemovesIdleLazyPeer(t *testing.T) {
 	}, peer.ServiceDependencies{})
 	require.NoError(t, err)
 
-	connMgr.AddPeerConn(ctx, key, conn, false)
+	connMgr.AddPeerConn(ctx, key, conn, false, false)
 	require.True(t, iface.has(key), "the idle lazy peer should be on the interface through its listener")
 
 	connMgr.RemovePeerConn(key)
