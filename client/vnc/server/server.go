@@ -1020,6 +1020,9 @@ func (s *Server) acceptLoop(ln net.Listener) {
 		go func(c net.Conn) {
 			defer s.endHandler()
 			defer s.releaseConnSlot()
+			if s.serveThroughWaylandAgent(c) {
+				return
+			}
 			defer s.untrackConn(c)
 			s.handleConnection(c)
 		}(conn)

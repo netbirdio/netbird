@@ -3,6 +3,8 @@
 package internal
 
 import (
+	"runtime"
+
 	log "github.com/sirupsen/logrus"
 
 	vncserver "github.com/netbirdio/netbird/client/vnc/server"
@@ -49,5 +51,12 @@ func newLocalPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, b
 	}
 	log.Debugf("VNC: framebuffer console fallback unavailable: %v", err)
 
+	// A Linux console running Wayland has nothing to capture in process, but
+	// each connection is handed to an agent inside that session, so the server
+	// still has to listen.
+	if runtime.GOOS == "linux" {
+		log.Info("VNC: nothing to capture in process, serving Wayland console sessions through the per-session agent only")
+		return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, true
+	}
 	return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, false
 }
