@@ -3,6 +3,7 @@
 package portal
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -93,4 +94,20 @@ func TestRemoteClipboardKeepsTheNewestChange(t *testing.T) {
 	assert.True(t, s.storeRemoteClipboard(newer, "new"))
 	assert.False(t, s.storeRemoteClipboard(older, "old"), "an overtaken read is dropped")
 	assert.Equal(t, "new", s.Clipboard())
+}
+
+// Only an answer that the interface or property does not exist selects the
+// screen-cast-only fallback. Any other failure must not quietly turn a remote
+// desktop session view-only.
+func TestRemoteDesktopMissing(t *testing.T) {
+	for _, name := range []string{
+		"org.freedesktop.DBus.Error.UnknownInterface",
+		"org.freedesktop.DBus.Error.UnknownProperty",
+		"org.freedesktop.DBus.Error.InvalidArgs",
+	} {
+		assert.True(t, remoteDesktopMissing(dbus.Error{Name: name}), name)
+		assert.True(t, remoteDesktopMissing(&dbus.Error{Name: name}), name)
+	}
+	assert.False(t, remoteDesktopMissing(dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply"}))
+	assert.False(t, remoteDesktopMissing(context.DeadlineExceeded))
 }

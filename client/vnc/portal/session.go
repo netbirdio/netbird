@@ -145,7 +145,10 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	s.registerAppID(ctx, opts.AppID)
 	s.setPreAuthorization(ctx, opts.AppID, opts.PreAuthorize)
 
-	remote := s.remoteDesktopAvailable(ctx)
+	remote, err := s.remoteDesktopAvailable(ctx)
+	if err != nil {
+		return err
+	}
 	sessionIface := ifaceRemote
 	if !remote {
 		log.Infof("portal: the desktop offers no remote input portal, sharing the screen view-only")
@@ -200,21 +203,46 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	return nil
 }
 
-// pickCursorMode asks for the cursor delivered as stream metadata, so the
-// picture carries no pointer and the server decides whether to draw it. A
-// portal that cannot do that gets the embedded cursor instead.
 // remoteDesktopAvailable reports whether the desktop's portal offers remote
 // input. Portals such as those of wlroots compositors and Hyprland offer screen
-// sharing only.
-func (s *Session) remoteDesktopAvailable(ctx context.Context) bool {
+// sharing only. A failure other than the interface being absent is returned,
+// so it ends the start instead of making the session view-only.
+func (s *Session) remoteDesktopAvailable(ctx context.Context) (bool, error) {
 	var v dbus.Variant
 	err := s.obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
 		strings.TrimSuffix(ifaceRemote, "."), "version").Store(&v)
-	if err != nil {
+	if err == nil {
+		return true, nil
+	}
+	if remoteDesktopMissing(err) {
 		log.Debugf("portal: remote desktop interface unavailable: %v", err)
+		return false, nil
+	}
+	return false, fmt.Errorf("query remote desktop portal: %w", err)
+}
+
+// remoteDesktopMissing reports whether err is the bus saying the portal has no
+// such interface or property.
+func remoteDesktopMissing(err error) bool {
+	var name string
+	var dbusErr dbus.Error
+	var dbusErrPtr *dbus.Error
+	switch {
+	case errors.As(err, &dbusErr):
+		name = dbusErr.Name
+	case errors.As(err, &dbusErrPtr):
+		name = dbusErrPtr.Name
+	default:
 		return false
 	}
-	return true
+	switch name {
+	case "org.freedesktop.DBus.Error.UnknownInterface",
+		"org.freedesktop.DBus.Error.UnknownProperty",
+		"org.freedesktop.DBus.Error.InvalidArgs":
+		return true
+	default:
+		return false
+	}
 }
 
 // selectInput asks for keyboard, pointer and optionally clipboard access on a
@@ -260,6 +288,9 @@ func withRestoreToken(o map[string]dbus.Variant, saved string) {
 	}
 }
 
+// pickCursorMode asks for the cursor delivered as stream metadata, so the
+// picture carries no pointer and the server decides whether to draw it. A
+// portal that cannot do that gets the embedded cursor instead.
 func (s *Session) pickCursorMode() uint32 {
 	v, err := s.obj.GetProperty(strings.TrimSuffix(ifaceScreen, ".") + ".AvailableCursorModes")
 	if err != nil {
