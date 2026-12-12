@@ -340,8 +340,11 @@ type MacInputInjector struct {
 	// otherwise interleave their button transitions and click counts.
 	pointerMu   sync.Mutex
 	lastButtons uint16
-	pbcopyPath  string
-	pbpastePath string
+	// pointerDisplay is the display the framebuffer shows, in global
+	// display coordinates. Zero size means the main display.
+	pointerDisplay Display
+	pbcopyPath     string
+	pbpastePath    string
 	// clickCount[i] / clickAt[i] track the multi-click sequence for
 	// button i (0=left, 1=right, 2=middle). macOS apps reconstruct
 	// double/triple click semantics from the kCGMouseEventClickState
@@ -740,21 +743,33 @@ func (m *MacInputInjector) InjectPointer(buttonMask uint16, px, py, serverW, ser
 	if src == 0 {
 		return
 	}
-	x, y := scalePxToLogical(px, py, serverW, serverH)
 
 	// Held across the dispatch: dispatchPointer derives each button transition
 	// from lastButtons and updates the click counters, so the read, the posted
 	// events and the write have to be one step.
 	m.pointerMu.Lock()
 	defer m.pointerMu.Unlock()
+	x, y := scalePxToLogical(px, py, serverW, serverH, m.pointerDisplay)
 	m.dispatchPointer(src, buttonMask, x, y)
 	m.lastButtons = buttonMask
 }
 
+// SetPointerDisplay maps later pointer events onto display d, given in
+// global display coordinates.
+func (m *MacInputInjector) SetPointerDisplay(d Display) {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	m.pointerDisplay = d
+}
+
 // scalePxToLogical converts framebuffer coordinates (physical pixels) into
-// the logical points CGEventCreateMouseEvent expects. Falls back to a 1:1
-// mapping if the display API is unavailable.
-func scalePxToLogical(px, py, serverW, serverH int) (float64, float64) {
+// the global logical points CGEventCreateMouseEvent expects, for a
+// framebuffer showing display d. A d without a size means the main display.
+// Falls back to a 1:1 mapping if the display API is unavailable.
+func scalePxToLogical(px, py, serverW, serverH int, d Display) (float64, float64) {
+	if d.Width > 0 && d.Height > 0 {
+		return mapPointerToDisplayF(px, py, serverW, serverH, d)
+	}
 	x, y := float64(px), float64(py)
 	if cgDisplayPixelsWide == nil || cgMainDisplayID == nil {
 		return x, y
@@ -1138,7 +1153,10 @@ var specialKeyMap = map[uint32]uint16{
 	0xffbd: 0x51, // KP_Equal
 }
 
-var _ InputInjector = (*MacInputInjector)(nil)
+var (
+	_ InputInjector        = (*MacInputInjector)(nil)
+	_ pointerDisplaySetter = (*MacInputInjector)(nil)
+)
 
 // typeUnicodeRune types r as literal text rather than as a key on a US
 // layout, reporting false when that path is unavailable or r is a control

@@ -171,18 +171,3 @@ func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 	}
 	return out
 }
-
-func findDisplay(displays []Display, id DisplayID) (Display, bool) {
-	for _, d := range displays {
-		if d.ID == id {
-			return d, true
-		}
-	}
-	return Display{}, false
-}
-
-// mapPointerToDisplay converts a framebuffer position into desktop
-// coordinates for a framebuffer that shows display d.
-func mapPointerToDisplay(px, py, serverW, serverH int, d Display) (int, int) {
-	return d.X + px*d.Width/serverW, d.Y + py*d.Height/serverH
-}

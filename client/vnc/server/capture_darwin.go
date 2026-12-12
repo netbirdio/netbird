@@ -23,6 +23,10 @@ var darwinCaptureOnce sync.Once
 
 var (
 	cgMainDisplayID              func() uint32
+	cgGetActiveDisplayList       func(uint32, *uint32, *uint32) int32
+	cgDisplayBounds              func(uint32) cgRect
+	cgDisplayIsMain              func(uint32) uint32
+	cgDisplayIsBuiltin           func(uint32) uint32
 	cgDisplayPixelsWide          func(uint32) uintptr
 	cgDisplayPixelsHigh          func(uint32) uintptr
 	cgDisplayCreateImage         func(uint32) uintptr
@@ -53,6 +57,15 @@ type cgPoint struct {
 	X, Y float64
 }
 
+// cgRect mirrors CoreGraphics CGRect (origin then size, four doubles).
+// Flattened so purego treats it as a homogeneous float aggregate.
+type cgRect struct {
+	X, Y, W, H float64
+}
+
+// maxMacDisplays caps the CGGetActiveDisplayList query.
+const maxMacDisplays = 16
+
 func initDarwinCapture() {
 	darwinCaptureOnce.Do(func() {
 		cg, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_NOW|purego.RTLD_GLOBAL)
@@ -67,6 +80,10 @@ func initDarwinCapture() {
 		}
 
 		purego.RegisterLibFunc(&cgMainDisplayID, cg, "CGMainDisplayID")
+		purego.RegisterLibFunc(&cgGetActiveDisplayList, cg, "CGGetActiveDisplayList")
+		purego.RegisterLibFunc(&cgDisplayBounds, cg, "CGDisplayBounds")
+		purego.RegisterLibFunc(&cgDisplayIsMain, cg, "CGDisplayIsMain")
+		purego.RegisterLibFunc(&cgDisplayIsBuiltin, cg, "CGDisplayIsBuiltin")
 		purego.RegisterLibFunc(&cgDisplayPixelsWide, cg, "CGDisplayPixelsWide")
 		purego.RegisterLibFunc(&cgDisplayPixelsHigh, cg, "CGDisplayPixelsHigh")
 		purego.RegisterLibFunc(&cgDisplayCreateImage, cg, "CGDisplayCreateImage")
@@ -105,10 +122,13 @@ func initDarwinCapture() {
 	})
 }
 
-// CGCapturer captures the macOS main display using Core Graphics.
+// CGCapturer captures one macOS display using Core Graphics.
 type CGCapturer struct {
 	displayID uint32
-	w, h      int
+	// originX/originY are the display's top-left corner in global display
+	// coordinates (points), where the main display starts at 0,0.
+	originX, originY int
+	w, h             int
 	// downscale is 1 for pixel-perfect, 2 for Retina 2:1 box-filter downscale.
 	downscale int
 	// logicalW/logicalH are the display's size in logical points, the unit
@@ -171,15 +191,17 @@ func RequestScreenRecording() bool {
 	return granted
 }
 
-// NewCGCapturer creates a screen capturer for the main display.
-func NewCGCapturer() (*CGCapturer, error) {
+// NewCGCapturer creates a screen capturer for the display with the given
+// CoreGraphics display ID.
+func NewCGCapturer(displayID uint32) (*CGCapturer, error) {
 	initDarwinCapture()
 	if !darwinCaptureReady {
 		return nil, fmt.Errorf("CoreGraphics not available")
 	}
 
-	displayID := cgMainDisplayID()
 	c := &CGCapturer{displayID: displayID, downscale: 1, hashSeed: maphash.MakeSeed()}
+	b := cgDisplayBounds(displayID)
+	c.originX, c.originY = int(b.X), int(b.Y)
 
 	img, err := c.Capture()
 	if err != nil {
@@ -493,6 +515,11 @@ type MacPoller struct {
 
 	capturer *CGCapturer
 	w, h     int
+	// selected is the display a client asked for, DisplayAll (zero) until
+	// one does, which means the main display. current is the display the
+	// open capturer shows.
+	selected DisplayID
+	current  Display
 
 	lastFrame *image.RGBA
 	lastAt    time.Time
@@ -635,7 +662,8 @@ func (p *MacPoller) ensureCapturerLocked() error {
 	if time.Now().Before(p.initBackoffUntil) {
 		return fmt.Errorf("macOS capturer unavailable (retry scheduled)")
 	}
-	c, err := NewCGCapturer()
+	d := p.resolveDisplayLocked()
+	c, err := NewCGCapturer(uint32(d.ID))
 	if err != nil {
 		p.initFails++
 		p.initBackoffUntil = time.Now().Add(macInitRetryBackoffFor(p.initFails))
@@ -648,8 +676,110 @@ func (p *MacPoller) ensureCapturerLocked() error {
 	}
 	p.initFails = 0
 	p.capturer = c
+	p.current = d
 	p.w, p.h = c.Width(), c.Height()
 	return nil
 }
 
-var _ ScreenCapturer = (*MacPoller)(nil)
+// resolveDisplayLocked picks the display to capture: the selected one, or
+// the main display when none is selected or the selected one is gone.
+// Caller holds p.mu.
+func (p *MacPoller) resolveDisplayLocked() Display {
+	d, found := pickDisplay(macDisplays(), p.selected)
+	if p.selected != DisplayAll && !found {
+		log.Infof("macOS display %d is gone, showing display %d", p.selected, d.ID)
+		p.selected = DisplayAll
+	}
+	if d.ID == DisplayAll {
+		// The display list is unavailable: keep the main display.
+		d = macDisplay(cgMainDisplayID())
+	}
+	return d
+}
+
+// Displays reports the active displays and the ID of the one captured.
+func (p *MacPoller) Displays() ([]Display, DisplayID, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ensureCapturerLocked(); err != nil {
+		return nil, 0, err
+	}
+	displays := macDisplays()
+	if len(displays) == 0 {
+		return nil, 0, errors.New("no active displays")
+	}
+	return displays, p.current.ID, nil
+}
+
+// SelectDisplay switches capture to the display with the given
+// CoreGraphics display ID.
+func (p *MacPoller) SelectDisplay(id DisplayID) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return fmt.Errorf("poller closed")
+	}
+	if _, ok := findDisplay(macDisplays(), id); !ok {
+		return errUnknownDisplay
+	}
+	p.selected = id
+	if p.capturer != nil && p.current.ID == id {
+		return nil
+	}
+	p.capturer = nil
+	p.lastFrame = nil
+	p.initBackoffUntil = time.Time{}
+	return p.ensureCapturerLocked()
+}
+
+// macDisplays lists the active displays in global display coordinates
+// (points). Returns nil when CoreGraphics cannot list them.
+func macDisplays() []Display {
+	initDarwinCapture()
+	if !darwinCaptureReady {
+		return nil
+	}
+	var ids [maxMacDisplays]uint32
+	var n uint32
+	if rc := cgGetActiveDisplayList(maxMacDisplays, &ids[0], &n); rc != 0 {
+		log.Debugf("CGGetActiveDisplayList: error %d", rc)
+		return nil
+	}
+	mons := make([]monitorInfo, 0, n)
+	for _, id := range ids[:min(n, maxMacDisplays)] {
+		mons = append(mons, macMonitor(id))
+	}
+	return monitorDisplays(mons)
+}
+
+// macDisplay describes one display, named or not.
+func macDisplay(id uint32) Display {
+	m := macMonitor(id)
+	if m.name == "" {
+		m.name = "Main display"
+	}
+	ds := monitorDisplays([]monitorInfo{m})
+	if len(ds) == 0 {
+		return Display{ID: DisplayID(id), Name: m.name, Primary: m.primary}
+	}
+	return ds[0]
+}
+
+func macMonitor(id uint32) monitorInfo {
+	b := cgDisplayBounds(id)
+	x, y := int(b.X), int(b.Y)
+	m := monitorInfo{
+		id:      DisplayID(id),
+		rect:    image.Rect(x, y, x+int(b.W), y+int(b.H)),
+		primary: cgDisplayIsMain(id) != 0,
+	}
+	if cgDisplayIsBuiltin(id) != 0 {
+		m.name = "Built-in display"
+	}
+	return m
+}
+
+var (
+	_ ScreenCapturer  = (*MacPoller)(nil)
+	_ displaySelector = (*MacPoller)(nil)
+)

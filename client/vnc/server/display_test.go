@@ -235,3 +235,26 @@ func TestDisplayListNeedsTwoDisplays(t *testing.T) {
 	n, _ := client.Read(make([]byte, 1))
 	assert.Equal(t, 0, n, "single display must not be advertised")
 }
+
+func TestMapPointerToDisplay(t *testing.T) {
+	right := Display{X: 1920, Y: 0, Width: 1280, Height: 1024}
+	tests := []struct {
+		name           string
+		px, py, sw, sh int
+		d              Display
+		wantX, wantY   int
+	}{
+		{"whole root 1:1", 100, 50, 3200, 1080, Display{Width: 3200, Height: 1080}, 100, 50},
+		{"origin of right monitor", 0, 0, 1280, 1024, right, 1920, 0},
+		{"far corner of right monitor", 1279, 1023, 1280, 1024, right, 3199, 1023},
+		{"client framebuffer scaled", 640, 512, 640, 512, right, 3200, 1024},
+		{"negative origin", 10, 10, 100, 100, Display{X: -100, Y: -50, Width: 100, Height: 100}, -90, -40},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			x, y := mapPointerToDisplay(tc.px, tc.py, tc.sw, tc.sh, tc.d)
+			assert.Equal(t, tc.wantX, x, "x")
+			assert.Equal(t, tc.wantY, y, "y")
+		})
+	}
+}

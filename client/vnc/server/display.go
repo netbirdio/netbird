@@ -165,3 +165,53 @@ func encodeDisplayListBody(displays []Display, cur DisplayID) []byte {
 	}
 	return buf
 }
+
+func findDisplay(displays []Display, id DisplayID) (Display, bool) {
+	for _, d := range displays {
+		if d.ID == id {
+			return d, true
+		}
+	}
+	return Display{}, false
+}
+
+// pickDisplay returns the display with ID want, falling back to the primary
+// display and then to the first one. The bool reports whether want itself
+// was found. An empty list yields a zero Display.
+func pickDisplay(displays []Display, want DisplayID) (Display, bool) {
+	if d, ok := findDisplay(displays, want); ok {
+		return d, true
+	}
+	for _, d := range displays {
+		if d.Primary {
+			return d, false
+		}
+	}
+	if len(displays) > 0 {
+		return displays[0], false
+	}
+	return Display{}, false
+}
+
+// mapPointerToDisplay converts a framebuffer position into desktop
+// coordinates for a framebuffer that shows display d.
+func mapPointerToDisplay(px, py, serverW, serverH int, d Display) (int, int) {
+	return d.X + px*d.Width/serverW, d.Y + py*d.Height/serverH
+}
+
+// mapPointerToDisplayF is mapPointerToDisplay without rounding, for
+// platforms that take fractional desktop coordinates.
+func mapPointerToDisplayF(px, py, serverW, serverH int, d Display) (float64, float64) {
+	return float64(d.X) + float64(px)*float64(d.Width)/float64(serverW),
+		float64(d.Y) + float64(py)*float64(d.Height)/float64(serverH)
+}
+
+// mapDesktopToFrame converts a desktop position into the pixel grid of a
+// frameW x frameH framebuffer showing display d. It is the inverse of
+// mapPointerToDisplay. Positions outside d map outside the framebuffer.
+func mapDesktopToFrame(x, y, frameW, frameH int, d Display) (int, int) {
+	if d.Width <= 0 || d.Height <= 0 {
+		return x - d.X, y - d.Y
+	}
+	return (x - d.X) * frameW / d.Width, (y - d.Y) * frameH / d.Height
+}

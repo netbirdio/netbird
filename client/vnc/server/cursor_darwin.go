@@ -175,10 +175,10 @@ func (c *CGCapturer) CursorPos() (int, int, error) {
 	defer cfRelease(ev)
 	pt := cgEventGetLocation(ev)
 
-	if c.logicalW <= 0 || c.logicalH <= 0 {
-		return int(pt.X), int(pt.Y), nil
-	}
-	return int(pt.X) * c.w / c.logicalW, int(pt.Y) * c.h / c.logicalH, nil
+	// The location is global; the framebuffer starts at this display's origin.
+	d := Display{X: c.originX, Y: c.originY, Width: c.logicalW, Height: c.logicalH}
+	x, y := mapDesktopToFrame(int(pt.X), int(pt.Y), c.w, c.h, d)
+	return x, y, nil
 }
 
 // Cursor on MacPoller forwards to the lazy CGCapturer. ensureCapturerLocked
