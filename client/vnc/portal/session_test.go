@@ -42,6 +42,8 @@ func TestParseResponseRejectsMalformedBodies(t *testing.T) {
 	assert.Error(t, err, "a non-numeric code must be rejected")
 	_, err = parseResponse("M", []any{uint32(1), map[string]dbus.Variant{}})
 	assert.Error(t, err, "a denied request must be an error")
+	_, err = parseResponse("M", []any{uint32(0), "bad"})
+	assert.Error(t, err, "results that are not a{sv} must be rejected")
 
 	res, err := parseResponse("M", []any{uint32(0), map[string]dbus.Variant{"k": dbus.MakeVariant(1)}})
 	require.NoError(t, err)

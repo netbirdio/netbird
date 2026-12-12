@@ -276,7 +276,10 @@ func parseResponse(method string, body []any) (map[string]dbus.Variant, error) {
 	if code != 0 {
 		return nil, fmt.Errorf("%s: the user denied or cancelled the request (code %d)", method, code)
 	}
-	res, _ := body[1].(map[string]dbus.Variant)
+	res, ok := body[1].(map[string]dbus.Variant)
+	if !ok {
+		return nil, fmt.Errorf("%s: malformed results of type %T", method, body[1])
+	}
 	return res, nil
 }
 
