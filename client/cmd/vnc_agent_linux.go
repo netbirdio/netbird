@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	log "github.com/sirupsen/logrus"
 
@@ -16,6 +18,12 @@ import (
 // newAgentResources builds the capturer and injector for the session the agent
 // was started in.
 func newAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, error) {
+	// The agent's stdout and stderr are pipes to the daemon, which can close
+	// them before it stops the agent. A write to a closed stdout or stderr
+	// kills a Go program with SIGPIPE unless the signal is handled, which
+	// would skip the cleanups below.
+	signal.Ignore(syscall.SIGPIPE)
+
 	if exe, err := os.Executable(); err != nil {
 		log.Debugf("VNC agent: resolve own executable for the desktop entry: %v", err)
 	} else if err := vncserver.EnsureAgentDesktopEntry(exe); err != nil {
