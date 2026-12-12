@@ -9,8 +9,6 @@ import (
 	"os/signal"
 	"syscall"
 
-	log "github.com/sirupsen/logrus"
-
 	"github.com/netbirdio/netbird/client/internal"
 	vncserver "github.com/netbirdio/netbird/client/vnc/server"
 )
@@ -24,11 +22,6 @@ func newAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, err
 	// would skip the agent's shutdown.
 	signal.Ignore(syscall.SIGPIPE)
 
-	if exe, err := os.Executable(); err != nil {
-		log.Debugf("VNC agent: resolve own executable for the desktop entry: %v", err)
-	} else if err := vncserver.EnsureAgentDesktopEntry(exe); err != nil {
-		log.Debugf("VNC agent: write desktop entry, the portal dialog will not name it: %v", err)
-	}
 	capturer, injector, ok := internal.NewVNCAgentResources()
 	if !ok {
 		return nil, nil, errors.New("no screen capture available in this session")

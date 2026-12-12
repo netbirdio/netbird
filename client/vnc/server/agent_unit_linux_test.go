@@ -3,9 +3,7 @@
 package server
 
 import (
-	"os"
 	"path"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,30 +34,4 @@ func TestAgentUnitArgs(t *testing.T) {
 		"--setenv=WAYLAND_DISPLAY=wayland-0",
 		"--", "/usr/bin/netbird", "vnc-agent", "--socket", "/s",
 	}, got)
-}
-
-func TestEnsureAgentDesktopEntry(t *testing.T) {
-	data := t.TempDir()
-	t.Setenv("XDG_DATA_HOME", data)
-
-	require.NoError(t, EnsureAgentDesktopEntry("/opt/netbird/netbird"))
-	path := filepath.Join(data, "applications", AgentAppID+".desktop")
-	got, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Contains(t, string(got), "Name=NetBird VNC Agent")
-	assert.Contains(t, string(got), "Exec=/opt/netbird/netbird vnc-agent")
-	assert.Contains(t, string(got), "NoDisplay=true")
-
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	before := info.ModTime()
-	require.NoError(t, EnsureAgentDesktopEntry("/opt/netbird/netbird"))
-	info, err = os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, before, info.ModTime(), "an up to date entry is not rewritten")
-
-	require.NoError(t, EnsureAgentDesktopEntry("/usr/bin/netbird"))
-	got, err = os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Contains(t, string(got), "Exec=/usr/bin/netbird vnc-agent", "a moved binary updates the entry")
 }
