@@ -86,6 +86,24 @@ func TestLoadTokenIgnoresUnusableFiles(t *testing.T) {
 	assert.NoError(t, saveToken("", "x"), "no path means nothing to persist")
 }
 
+func TestTokenOfMaximumLengthRoundTrips(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	tok := strings.Repeat("a", maxTokenLen)
+	require.NoError(t, saveToken(path, tok))
+	assert.Equal(t, tok, loadToken(path), "a token saveToken accepts must load back")
+}
+
+// Tokens are single use: a start that returned none leaves no usable token, so
+// the one it consumed must not stay on disk.
+func TestSaveEmptyTokenRemovesTheOldOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, saveToken(path, "abc"))
+	require.NoError(t, saveToken(path, ""))
+	_, err := os.Stat(path)
+	assert.True(t, os.IsNotExist(err), "the consumed token is removed")
+	require.NoError(t, saveToken(path, ""), "removing a missing token is not an error")
+}
+
 func TestPickTextMime(t *testing.T) {
 	assert.Equal(t, textMime, pickTextMime([]string{"image/png", "text/plain", textMime}))
 	assert.Equal(t, "text/plain", pickTextMime([]string{"text/plain", "text/html"}))

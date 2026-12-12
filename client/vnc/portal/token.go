@@ -5,6 +5,7 @@ package portal
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,21 +35,35 @@ func loadToken(path string) string {
 	if path == "" {
 		return ""
 	}
-	b, err := os.ReadFile(path)
-	if err != nil || len(b) > maxTokenLen {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	// One byte past the longest file saveToken writes, the token and its
+	// newline, tells an oversized file apart without reading all of it.
+	b, err := io.ReadAll(io.LimitReader(f, maxTokenLen+2))
+	if err != nil || len(b) > maxTokenLen+1 {
 		return ""
 	}
 	tok := strings.TrimSpace(string(b))
-	if strings.ContainsAny(tok, "\r\n\x00") {
+	if len(tok) > maxTokenLen || strings.ContainsAny(tok, "\r\n\x00") {
 		return ""
 	}
 	return tok
 }
 
 // saveToken replaces the saved token. Tokens are single-use, so every start
-// must store the one it just received.
+// must store the one it just received, and an empty token removes the one it
+// consumed.
 func saveToken(path, token string) error {
-	if path == "" || token == "" {
+	if path == "" {
+		return nil
+	}
+	if token == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove used token: %w", err)
+		}
 		return nil
 	}
 	if len(token) > maxTokenLen {
