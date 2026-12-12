@@ -52,6 +52,11 @@ func (s *session) processFBRequestSafe(req fbRequest) (err error) {
 }
 
 func (s *session) processFBRequest(req fbRequest) error {
+	// The display recheck can move the capturer to another display, so it
+	// runs first and handleResize picks up the new size in the same cycle.
+	if err := s.recheckDisplays(); err != nil {
+		return fmt.Errorf("send display list: %w", err)
+	}
 	// Watch for resolution changes between cycles. When the capturer
 	// reports a new size, tell the client via DesktopSize so it can
 	// reallocate its backing buffer; the next full update will then fill
@@ -59,9 +64,6 @@ func (s *session) processFBRequest(req fbRequest) error {
 	// with the original handshake size and just see clipping on resize.
 	if err := s.handleResize(); err != nil {
 		return err
-	}
-	if err := s.recheckDisplays(); err != nil {
-		return fmt.Errorf("send display list: %w", err)
 	}
 
 	busy := s.applyBackpressure()
