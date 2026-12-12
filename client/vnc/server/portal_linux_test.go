@@ -176,9 +176,9 @@ func TestPortalCapturerCursorOnlyFrameKeepsThePicture(t *testing.T) {
 	c.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
 	c.onFrame(pipewire.Frame{Cursor: &pipewire.Cursor{ID: 1, X: 9, Y: 8}})
 
-	img, err := c.Capture()
-	require.NoError(t, err)
-	assert.Equal(t, []byte{1, 2, 3, 0xff}, img.Pix, "a cursor-only frame must not touch the picture")
+	// Read the kept frame directly: Capture would watch a stream this capturer
+	// does not have.
+	assert.Equal(t, []byte{1, 2, 3, 0xff}, c.rgba, "a cursor-only frame must not touch the picture")
 	x, y, _ := c.CursorPos()
 	assert.Equal(t, [2]int{9, 8}, [2]int{x, y}, "a cursor-only frame moves the pointer")
 }
