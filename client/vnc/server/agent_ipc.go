@@ -96,6 +96,7 @@ func (s *Server) handleServiceConnection(conn net.Conn, sa sessionAgent) {
 	// part in it. Platforms without virtual sessions keep attaching.
 	if header.mode == ModeSession && s.vmgr != nil {
 		authedLog.Infof("VNC connection: virtual session for %q, served by the daemon", header.username)
+		markServedLocally(conn)
 		if s.serveInProcess(conn, header, authedLog, sessionUserID, decision.ViewOnly, false) {
 			authedLog.Infof("VNC connection closed (%dms)", time.Since(start).Milliseconds())
 		}
