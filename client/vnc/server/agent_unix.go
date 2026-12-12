@@ -58,11 +58,13 @@ func prepareAgentSocketDir(uid uint32) (string, error) {
 	}
 	defer f.Close()
 
-	if err := f.Chmod(0o700); err != nil {
-		return "", fmt.Errorf("chmod %s: %w", subdir, err)
-	}
+	// Owner first: while another user still owns a directory they created
+	// here, they could widen a mode applied before the chown.
 	if err := f.Chown(int(uid), -1); err != nil {
 		return "", fmt.Errorf("chown %s -> uid %d: %w", subdir, uid, err)
+	}
+	if err := f.Chmod(0o700); err != nil {
+		return "", fmt.Errorf("chmod %s: %w", subdir, err)
 	}
 	return subdir, nil
 }
@@ -101,7 +103,7 @@ func ensureAgentSocketParent(parent string) error {
 // sticky bit stops that, so a /tmp-style parent is accepted. It does not stop
 // another user creating vnc-<uid> first: prepareAgentSocketDir handles that by
 // taking the directory over through an O_NOFOLLOW descriptor, and the daemon
-// checks the agent's uid on the socket before it sends the token.
+// checks the agent's uid on the socket before the handshake.
 func writableByOthers(mode os.FileMode) bool {
 	const groupOtherWrite = 0o022
 	return mode.Perm()&groupOtherWrite != 0 && mode&os.ModeSticky == 0
