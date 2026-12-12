@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net"
 	"time"
 )
@@ -44,7 +45,13 @@ func (s *Server) waylandConsoleAgent() sessionAgent {
 	ctx, cancel := context.WithTimeout(s.ctx, consoleProbeTimeout)
 	defer cancel()
 	sess, err := activeGraphicalSession(ctx)
-	if err != nil || sess.Type != "wayland" {
+	if err != nil {
+		if !errors.Is(err, errNoConsoleUser) {
+			s.log.Debugf("console session probe failed, capturing in process: %v", err)
+		}
+		return nil
+	}
+	if sess.Type != "wayland" {
 		return nil
 	}
 	mgr := s.serviceAgent()
