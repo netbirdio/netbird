@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
+	"time"
 )
 
 // DisplayID identifies one display a capturer can show. The value is opaque
@@ -41,6 +43,10 @@ const displayFlagPrimary = 0x01
 
 // maxAdvertisedDisplays caps the number of entries sent to the client.
 const maxAdvertisedDisplays = 32
+
+// displayRecheckInterval is how often the encoder compares the capturer's
+// display layout with the one last applied to the session.
+const displayRecheckInterval = 2 * time.Second
 
 // displaySelector is implemented by capturers that can show one of several
 // displays. Selection is a property of the capturer, so every session sharing
@@ -98,10 +104,40 @@ func (s *session) applyPointerDisplay(displays []Display, cur DisplayID) {
 	}
 }
 
+// recheckDisplays compares the capturer's display layout with the one last
+// applied, at most once per displayRecheckInterval, and applies it again when
+// it changed. This catches changes that keep the framebuffer size, such as a
+// monitor added beside the captured one or another session switching the
+// shared capturer to a display of the same size. Encoder goroutine only.
+func (s *session) recheckDisplays() error {
+	sel, ok := s.capturer.(displaySelector)
+	if !ok {
+		return nil
+	}
+	now := time.Now()
+	if now.Sub(s.lastDisplayCheck) < displayRecheckInterval {
+		return nil
+	}
+	s.lastDisplayCheck = now
+
+	displays, cur, err := sel.Displays()
+	if err != nil {
+		s.log.Debugf("recheck displays: %v", err)
+		return nil
+	}
+	s.displayMu.Lock()
+	unchanged := cur == s.appliedDisplay && slices.Equal(displays, s.appliedDisplays)
+	s.displayMu.Unlock()
+	if unchanged {
+		return nil
+	}
+	s.log.Infof("display layout changed: %d displays, showing %d", len(displays), cur)
+	return s.applyDisplays(displays, cur)
+}
+
 // sendDisplayList syncs the injector with the capturer's selected display
 // and advertises the displays to a client that opted in with
-// pseudoEncNetbirdDisplayList. Nothing is sent when the client did not opt
-// in, or the capturer offers fewer than two displays.
+// pseudoEncNetbirdDisplayList.
 func (s *session) sendDisplayList() error {
 	sel, ok := s.capturer.(displaySelector)
 	if !ok {
@@ -112,12 +148,29 @@ func (s *session) sendDisplayList() error {
 		s.log.Debugf("list displays: %v", err)
 		return nil
 	}
+	return s.applyDisplays(displays, cur)
+}
+
+// applyDisplays hands the selected display to the injector and sends the
+// list to a client that opted in. A list goes out when there are at least
+// two displays, or when an earlier list did, so the client learns that the
+// choice is gone.
+func (s *session) applyDisplays(displays []Display, cur DisplayID) error {
 	s.applyPointerDisplay(displays, cur)
 
 	s.encMu.RLock()
 	supported := s.clientSupportsDisplayList
 	s.encMu.RUnlock()
-	if !supported || len(displays) < 2 {
+
+	s.displayMu.Lock()
+	s.appliedDisplays = slices.Clone(displays)
+	s.appliedDisplay = cur
+	send := supported && (len(displays) >= 2 || s.advertisedDisplays)
+	if send {
+		s.advertisedDisplays = true
+	}
+	s.displayMu.Unlock()
+	if !send {
 		return nil
 	}
 	header := make([]byte, 4)
@@ -130,7 +183,7 @@ func (s *session) sendDisplayList() error {
 	if _, err := s.conn.Write(header); err != nil {
 		return err
 	}
-	_, err = s.conn.Write(body)
+	_, err := s.conn.Write(body)
 	return err
 }
 

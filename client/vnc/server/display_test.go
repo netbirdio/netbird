@@ -236,6 +236,94 @@ func TestDisplayListNeedsTwoDisplays(t *testing.T) {
 	assert.Equal(t, 0, n, "single display must not be advertised")
 }
 
+// readDisplayListAsync reads one display list off the pipe in the background,
+// because net.Pipe blocks the writer until the reader takes the bytes.
+func readDisplayListAsync(t *testing.T, r io.Reader) <-chan []DisplayID {
+	t.Helper()
+	ch := make(chan []DisplayID, 1)
+	go func() {
+		_, ids := readDisplayList(t, r)
+		ch <- ids
+	}()
+	return ch
+}
+
+func awaitDisplayList(t *testing.T, ch <-chan []DisplayID, msg string) []DisplayID {
+	t.Helper()
+	select {
+	case ids := <-ch:
+		return ids
+	case <-time.After(2 * time.Second):
+		t.Fatal(msg)
+		return nil
+	}
+}
+
+// A monitor added beside the captured one keeps the framebuffer size, so the
+// resize path never fires. The periodic recheck must still resend the list.
+func TestRecheckDisplaysResendsOnSameSizeLayoutChange(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.clientSupportsDisplayList = true
+
+	ch := readDisplayListAsync(t, client)
+	require.NoError(t, s.sendDisplayList())
+	awaitDisplayList(t, ch, "no initial display list")
+
+	// Unchanged layout: the recheck writes nothing.
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+
+	c.displays = append(c.displays, Display{ID: 11, Name: "DP-2", X: 3840, Width: 1920, Height: 1080})
+	// Within the interval the change is not looked at yet.
+	s.lastDisplayCheck = time.Now()
+	require.NoError(t, s.recheckDisplays())
+
+	ch = readDisplayListAsync(t, client)
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+	ids := awaitDisplayList(t, ch, "no display list after the layout changed")
+	assert.Equal(t, []DisplayID{0, 7, 9, 11}, ids, "the resent list carries the new monitor")
+}
+
+// Another viewer switching the shared capturer to a display of the same size
+// leaves Width and Height alone. A session that never opted into the list
+// must still move its pointer mapping to the new display.
+func TestRecheckDisplaysMovesPointerWithoutOptIn(t *testing.T) {
+	c := twoMonitors()
+	c.cur = 7
+	inj := &fakePointerInjector{}
+	s, _ := pipeSession(t, c, inj)
+
+	require.NoError(t, s.recheckDisplays())
+	require.Equal(t, 0, inj.display.X, "pointer starts on DP-1")
+
+	require.NoError(t, c.SelectDisplay(9))
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+	assert.Equal(t, 1920, inj.display.X, "pointer follows the switch to HDMI-1")
+}
+
+// Once a client was shown a choice, losing the second monitor must reach it
+// as a one-entry list so it can drop the picker.
+func TestDisplayListSentWhenDroppingToOneDisplay(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.clientSupportsDisplayList = true
+
+	ch := readDisplayListAsync(t, client)
+	require.NoError(t, s.sendDisplayList())
+	awaitDisplayList(t, ch, "no initial display list")
+
+	c.displays = c.displays[1:2]
+	c.cur = 7
+	ch = readDisplayListAsync(t, client)
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+	ids := awaitDisplayList(t, ch, "no display list after dropping to one display")
+	assert.Equal(t, []DisplayID{7}, ids, "the client is told only one display is left")
+}
+
 func TestMapPointerToDisplay(t *testing.T) {
 	right := Display{X: 1920, Y: 0, Width: 1280, Height: 1024}
 	tests := []struct {

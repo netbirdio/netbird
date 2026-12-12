@@ -113,6 +113,20 @@ type session struct {
 	// displayListSent is set once the display list went out after the
 	// client opted in. Later lists follow switches and resizes.
 	displayListSent bool
+	// displayMu guards the display layout last applied to this session.
+	// The message loop (select, SetEncodings) and the encoder (resize,
+	// periodic recheck) both apply it.
+	displayMu sync.Mutex
+	// appliedDisplays and appliedDisplay are the layout and selection last
+	// handed to the injector, and to the client when it opted in.
+	appliedDisplays []Display
+	appliedDisplay  DisplayID
+	// advertisedDisplays is set once a list went out, so a later drop to
+	// one display still reaches the client.
+	advertisedDisplays bool
+	// lastDisplayCheck is when the encoder last compared the capturer's
+	// layout with appliedDisplays. Encoder goroutine only.
+	lastDisplayCheck time.Time
 	// lastCursorSerial is the serial of the cursor sprite last emitted.
 	// The encoder re-queries the source each cycle and only emits when
 	// the serial changes.

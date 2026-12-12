@@ -60,6 +60,9 @@ func (s *session) processFBRequest(req fbRequest) error {
 	if err := s.handleResize(); err != nil {
 		return err
 	}
+	if err := s.recheckDisplays(); err != nil {
+		return fmt.Errorf("send display list: %w", err)
+	}
 
 	busy := s.applyBackpressure()
 	if busy >= backpressureSkipThreshold {
