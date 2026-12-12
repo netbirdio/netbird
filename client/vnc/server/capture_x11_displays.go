@@ -75,6 +75,16 @@ func (c *X11Capturer) monitorsLocked() ([]x11Monitor, error) {
 	return out, nil
 }
 
+// rootSizeLocked queries the root window's current size, which grows and
+// shrinks as monitors come and go. Caller holds c.mu.
+func (c *X11Capturer) rootSizeLocked() (int, int, error) {
+	g, err := xproto.GetGeometry(c.conn, xproto.Drawable(c.screen.Root)).Reply()
+	if err != nil {
+		return 0, 0, fmt.Errorf("get root geometry: %w", err)
+	}
+	return int(g.Width), int(g.Height), nil
+}
+
 // setRegionLocked points capture at d, which must lie inside the root
 // window. Caller holds c.mu.
 func (c *X11Capturer) setRegionLocked(d Display) {
@@ -92,10 +102,44 @@ func (p *X11Poller) Displays() ([]Display, DisplayID, error) {
 	if err := p.ensureCapturerLocked(); err != nil {
 		return nil, 0, err
 	}
+	if err := p.reopenOnRootResizeLocked(); err != nil {
+		return nil, 0, err
+	}
 	p.capturer.mu.Lock()
 	displays := p.capturer.displaysLocked()
 	p.capturer.mu.Unlock()
+	if _, ok := findDisplay(displays, p.selected); !ok {
+		if !p.selectionChosen {
+			log.Infof("X11 display %d is no longer listed, picking the default", p.selected)
+		}
+		p.restoreSelectionLocked()
+	}
 	return displays, p.selected, nil
+}
+
+// reopenOnRootResizeLocked reopens the capturer when the root window changed
+// size since it was opened. The capture buffers and the monitor bounds check
+// are sized from the root at open time, so a grown root would otherwise hide
+// new monitors and a shrunk one would leave the crop outside it. Caller holds
+// p.mu and p.capturer is open.
+func (p *X11Poller) reopenOnRootResizeLocked() error {
+	c := p.capturer
+	c.mu.Lock()
+	w, h, err := c.rootSizeLocked()
+	oldW, oldH := c.rootW, c.rootH
+	c.mu.Unlock()
+	if err != nil {
+		log.Debugf("X11 root size check: %v", err)
+		return nil
+	}
+	if w == oldW && h == oldH {
+		return nil
+	}
+	log.Infof("X11 root window resized from %dx%d to %dx%d, reopening capture", oldW, oldH, w, h)
+	c.Close()
+	p.capturer = nil
+	p.lastFrame = nil
+	return p.ensureCapturerLocked()
 }
 
 // SelectDisplay crops capture to the monitor with the given ID, or shows the
