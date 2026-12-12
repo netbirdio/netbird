@@ -1,0 +1,362 @@
+//go:build linux && !android
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	log "github.com/sirupsen/logrus"
+)
+
+const (
+	agentReadyWait      = 5 * time.Second
+	agentStopGrace      = 2 * time.Second
+	sessionPollInterval = 2 * time.Second
+	agentDefaultPath    = "/usr/local/bin:/usr/bin:/bin"
+)
+
+// agentExecutable returns the binary the agent runs from. Tests replace it.
+var agentExecutable = os.Executable
+
+// linuxAgentManager spawns a VNC agent inside the graphical session at the
+// local console and keeps it alive only while connections are using it.
+// Concurrent connections share one agent; the last one to finish takes it down.
+//
+// The agent runs as the session's user, not as root, so it can reach that
+// user's runtime directory and session bus. Nothing is spawned until the first
+// connection arrives.
+type linuxAgentManager struct {
+	mu         sync.Mutex
+	authToken  string
+	socketPath string
+	session    logindSession
+	cmd        *exec.Cmd
+	exited     chan struct{}
+	// users counts the connections that resolved this agent and have not
+	// released it yet.
+	users int
+}
+
+func newLinuxAgentManager(ctx context.Context) *linuxAgentManager {
+	m := &linuxAgentManager{}
+	go m.watchSession(ctx)
+	return m
+}
+
+// watchSession stops the agent when the console moves to another session
+// (logout, fast user switch, a session of another type), so a connection never
+// lands on the screen of a user who is no longer at the machine. The next
+// connection spawns a fresh agent for whoever is there then.
+func (m *linuxAgentManager) watchSession(ctx context.Context) {
+	t := time.NewTicker(sessionPollInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			m.checkSession(ctx)
+		}
+	}
+}
+
+func (m *linuxAgentManager) checkSession(ctx context.Context) {
+	m.mu.Lock()
+	if !m.aliveLocked() {
+		m.mu.Unlock()
+		return
+	}
+	prev := m.session
+	m.mu.Unlock()
+
+	current, err := activeGraphicalSession(ctx)
+	if err != nil && !errors.Is(err, errNoConsoleUser) {
+		// logind unreachable is not evidence that the session changed.
+		log.Debugf("VNC agent session check: %v", err)
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.aliveLocked() || !m.session.sameSession(prev) {
+		return
+	}
+	if err == nil && current.sameSession(prev) {
+		return
+	}
+	m.killLocked()
+	if err != nil {
+		log.Infof("VNC agent stopped: no graphical session at the console anymore (was session %s, uid %d)", prev.ID, prev.UID)
+		return
+	}
+	log.Infof("VNC agent stopped: console session changed from %s (uid %d, %s) to %s (uid %d, %s)",
+		prev.ID, prev.UID, prev.Type, current.ID, current.UID, current.Type)
+}
+
+// Resolve spawns or respawns the agent as needed and returns its socket path,
+// the per-spawn token, and the uid the agent runs under, which the daemon
+// verifies against the kernel's record of the socket peer before it sends
+// anything. Calls are serialized so concurrent clients share one agent.
+func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32, error) {
+	sess, err := activeGraphicalSession(ctx)
+	if err != nil {
+		if errors.Is(err, errNoConsoleUser) {
+			return "", "", 0, fmt.Errorf("no console user: %w", err)
+		}
+		return "", "", 0, fmt.Errorf("find console session: %w", err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// A handler that outlived the server's shutdown must not start an agent:
+	// the manager it holds has been stopped and nothing would reap the child.
+	if err := ctx.Err(); err != nil {
+		return "", "", 0, fmt.Errorf("resolve agent: %w", err)
+	}
+	if m.aliveLocked() && m.session.sameSession(sess) {
+		m.users++
+		return m.socketPath, m.authToken, sess.UID, nil
+	}
+	// Connections already holding the old agent still owe a Release, so their
+	// claims carry over to the replacement rather than being dropped.
+	claims := m.users
+	m.killLocked()
+
+	socketDir, err := prepareAgentSocketDir(sess.UID)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("prepare agent socket dir: %w", err)
+	}
+	socketPath := socketDir + "/" + agentSocketName
+	if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Debugf("clear stale agent socket %s: %v", socketPath, err)
+	}
+
+	token, err := generateAuthToken()
+	if err != nil {
+		return "", "", 0, fmt.Errorf("generate agent auth token: %w", err)
+	}
+	cmd, exited, err := spawnAgentForSession(sess, socketPath, token)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if err := waitForAgent(ctx, socketPath, agentReadyWait); err != nil {
+		stopAgentProcess(cmd, exited)
+		return "", "", 0, fmt.Errorf("agent did not start listening: %w", err)
+	}
+
+	m.authToken = token
+	m.socketPath = socketPath
+	m.session = sess
+	m.cmd = cmd
+	m.exited = exited
+	m.users = claims + 1
+	log.Infof("spawned VNC agent for session %s (uid %d, %s) on %s", sess.ID, sess.UID, sess.Type, socketPath)
+	return socketPath, token, sess.UID, nil
+}
+
+// Release drops one connection's claim on the agent and stops it once none are
+// left, so the next connection starts a process that sees the session as it is
+// then rather than as it was when the first one connected.
+func (m *linuxAgentManager) Release() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.users > 0 {
+		m.users--
+	}
+	if m.users > 0 || !m.aliveLocked() {
+		return
+	}
+	m.killLocked()
+	log.Info("last VNC connection closed; agent stopped, a fresh one starts on the next connection")
+}
+
+// stop terminates the agent, if any. Intended for daemon shutdown.
+func (m *linuxAgentManager) stop() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.killLocked()
+}
+
+func (m *linuxAgentManager) aliveLocked() bool {
+	if m.cmd == nil {
+		return false
+	}
+	select {
+	case <-m.exited:
+		return false
+	default:
+		return true
+	}
+}
+
+func (m *linuxAgentManager) killLocked() {
+	if m.cmd == nil {
+		return
+	}
+	stopAgentProcess(m.cmd, m.exited)
+	if m.socketPath != "" {
+		if err := os.Remove(m.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Debugf("remove agent socket %s: %v", m.socketPath, err)
+		}
+	}
+	m.cmd = nil
+	m.exited = nil
+	m.authToken = ""
+	m.socketPath = ""
+	m.session = logindSession{}
+}
+
+// stopAgentProcess asks the agent to exit and kills it when it does not.
+func stopAgentProcess(cmd *exec.Cmd, exited <-chan struct{}) {
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		log.Debugf("signal VNC agent: %v", err)
+	}
+	select {
+	case <-exited:
+		return
+	case <-time.After(agentStopGrace):
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		log.Debugf("kill VNC agent: %v", err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(agentStopGrace):
+		log.Warnf("VNC agent pid %d did not exit after SIGKILL", cmd.Process.Pid)
+	}
+}
+
+// spawnAgentForSession starts the agent as the session's user. The returned
+// channel closes once the process has exited and been reaped.
+//
+// The token goes over stdin, not the environment or the command line: both stay
+// readable by the user's other processes for the agent's whole life, and
+// holding the token would let one of them drive the agent directly, past the
+// daemon's gates.
+func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.Cmd, chan struct{}, error) {
+	exe, err := agentExecutable()
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve own executable: %w", err)
+	}
+	u, err := user.LookupId(strconv.FormatUint(uint64(sess.UID), 10))
+	if err != nil {
+		return nil, nil, fmt.Errorf("look up uid %d: %w", sess.UID, err)
+	}
+	cred, err := credentialFor(u)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	cmd := exec.Command(exe, vncAgentSubcommand,
+		"--socket", socketPath,
+		"--target-uid", strconv.FormatUint(uint64(sess.UID), 10),
+		agentTokenStdinFlag,
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred, Setpgid: true}
+	cmd.Dir = "/"
+	cmd.Env = agentEnvironment(sess, u, findWaylandSocket(runtimeDirFor(sess.UID)))
+	cmd.Stdin = strings.NewReader(token + "\n")
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("agent stderr pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("start agent as uid %d: %w", sess.UID, err)
+	}
+
+	exited := make(chan struct{})
+	go func() {
+		defer stderr.Close()
+		relogAgentStream(stderr)
+	}()
+	go func() {
+		defer close(exited)
+		if err := cmd.Wait(); err != nil {
+			log.Debugf("VNC agent exited: %v", err)
+		}
+	}()
+	return cmd, exited, nil
+}
+
+func credentialFor(u *user.User) (*syscall.Credential, error) {
+	uid, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("parse uid %q: %w", u.Uid, err)
+	}
+	gid, err := strconv.ParseUint(u.Gid, 10, 32)
+	if err != nil {
+		return nil, fmt.Errorf("parse gid %q: %w", u.Gid, err)
+	}
+	groupIDs, err := u.GroupIds()
+	if err != nil {
+		return nil, fmt.Errorf("list groups of %s: %w", u.Username, err)
+	}
+	groups := make([]uint32, 0, len(groupIDs))
+	for _, g := range groupIDs {
+		id, err := strconv.ParseUint(g, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("parse group id %q: %w", g, err)
+		}
+		groups = append(groups, uint32(id))
+	}
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, nil
+}
+
+func runtimeDirFor(uid uint32) string {
+	return "/run/user/" + strconv.FormatUint(uint64(uid), 10)
+}
+
+// agentEnvironment is the whole environment the agent starts with: the
+// daemon's own is not passed on. waylandDisplay is the compositor socket name,
+// empty when there is none.
+func agentEnvironment(sess logindSession, u *user.User, waylandDisplay string) []string {
+	runtimeDir := runtimeDirFor(sess.UID)
+	env := []string{
+		"PATH=" + agentDefaultPath,
+		"HOME=" + u.HomeDir,
+		"USER=" + u.Username,
+		"LOGNAME=" + u.Username,
+		"XDG_RUNTIME_DIR=" + runtimeDir,
+		"XDG_SESSION_ID=" + sess.ID,
+		"XDG_SESSION_TYPE=" + sess.Type,
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + runtimeDir + "/bus",
+	}
+	if waylandDisplay != "" {
+		env = append(env, "WAYLAND_DISPLAY="+waylandDisplay)
+	}
+	return env
+}
+
+// findWaylandSocket returns the name of the compositor socket in runtimeDir,
+// or "" when there is none. Compositors name theirs wayland-0, wayland-1 and
+// so on, next to a wayland-N.lock file that is not the socket.
+func findWaylandSocket(runtimeDir string) string {
+	matches, err := filepath.Glob(filepath.Join(runtimeDir, "wayland-*"))
+	if err != nil {
+		return ""
+	}
+	sort.Strings(matches)
+	for _, m := range matches {
+		if strings.HasSuffix(m, ".lock") {
+			continue
+		}
+		info, err := os.Stat(m)
+		if err != nil || info.Mode()&os.ModeSocket == 0 {
+			continue
+		}
+		return filepath.Base(m)
+	}
+	return ""
+}

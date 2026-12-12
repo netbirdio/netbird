@@ -9,6 +9,21 @@ import (
 )
 
 func newPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
+	// The per-session agent owns capture and input in service mode, so this
+	// process needs neither.
+	if vncNeedsServiceMode() {
+		return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, true
+	}
+	return newLocalPlatformVNC()
+}
+
+// NewVNCAgentResources builds the capturer and injector for the VNC agent
+// process, which serves the session it was started in.
+func NewVNCAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
+	return newLocalPlatformVNC()
+}
+
+func newLocalPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
 	// Prefer X11 when an X server is reachable. NewX11InputInjector probes
 	// DISPLAY (and /proc) eagerly.
 	injector, err := vncserver.NewX11InputInjector("", "", "")
@@ -41,8 +56,4 @@ func newPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) 
 	log.Debugf("VNC: framebuffer console fallback unavailable: %v", err)
 
 	return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, false
-}
-
-func vncNeedsServiceMode() bool {
-	return false
 }

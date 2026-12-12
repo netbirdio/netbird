@@ -1,0 +1,122 @@
+//go:build linux && !android
+
+package server
+
+import (
+	"context"
+	"encoding/hex"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAgentEnvironmentIsExplicit(t *testing.T) {
+	t.Setenv("NB_SECRET_FROM_DAEMON", "leak")
+	sess := logindSession{ID: "c2", UID: 1000, Type: "wayland"}
+	u := &user.User{Uid: "1000", Username: "alice", HomeDir: "/home/alice"}
+
+	env := agentEnvironment(sess, u, "wayland-0")
+
+	assert.ElementsMatch(t, []string{
+		"PATH=" + agentDefaultPath,
+		"HOME=/home/alice",
+		"USER=alice",
+		"LOGNAME=alice",
+		"XDG_RUNTIME_DIR=/run/user/1000",
+		"XDG_SESSION_ID=c2",
+		"XDG_SESSION_TYPE=wayland",
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+		"WAYLAND_DISPLAY=wayland-0",
+	}, env, "the agent gets exactly the session's variables and nothing from the daemon")
+}
+
+func TestAgentEnvironmentOmitsWaylandDisplayWhenAbsent(t *testing.T) {
+	sess := logindSession{ID: "c2", UID: 1000, Type: "x11"}
+	u := &user.User{Uid: "1000", Username: "alice", HomeDir: "/home/alice"}
+
+	for _, kv := range agentEnvironment(sess, u, "") {
+		assert.NotContains(t, kv, "WAYLAND_DISPLAY")
+	}
+}
+
+func TestFindWaylandSocket(t *testing.T) {
+	dir := t.TempDir()
+	assert.Equal(t, "", findWaylandSocket(dir), "an empty runtime dir has no compositor")
+
+	// A lock file and a plain file named like a socket are not compositors.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "wayland-0.lock"), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "wayland-9"), nil, 0o600))
+	assert.Equal(t, "", findWaylandSocket(dir))
+
+	// Unix socket paths are short-limited, so bind in a short directory.
+	sockDir, err := os.MkdirTemp("", "wl")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	for _, name := range []string{"wayland-1", "wayland-0"} {
+		ln, err := net.Listen("unix", filepath.Join(sockDir, name))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+	}
+	assert.Equal(t, "wayland-0", findWaylandSocket(sockDir), "the lowest-numbered socket wins")
+}
+
+func TestCredentialForParsesIDs(t *testing.T) {
+	cur, err := user.Current()
+	require.NoError(t, err)
+
+	cred, err := credentialFor(cur)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(os.Getuid()), cred.Uid)
+	assert.Equal(t, uint32(os.Getgid()), cred.Gid)
+
+	_, err = credentialFor(&user.User{Uid: "not-a-number", Gid: "1"})
+	assert.Error(t, err)
+}
+
+// TestAgentManagerSpawnsAndStopsAgent runs the manager against the real logind
+// and a real netbird binary. It needs root, a graphical session at the console
+// and NB_TEST_NETBIRD_BIN pointing at a netbird built from this tree, so it is
+// skipped everywhere else.
+func TestAgentManagerSpawnsAndStopsAgent(t *testing.T) {
+	bin := os.Getenv("NB_TEST_NETBIRD_BIN")
+	if bin == "" || os.Getuid() != 0 {
+		t.Skip("needs root and NB_TEST_NETBIRD_BIN")
+	}
+	sess, err := activeGraphicalSession(context.Background())
+	if err != nil {
+		t.Skipf("no graphical session at the console: %v", err)
+	}
+	prev := agentExecutable
+	agentExecutable = func() (string, error) { return bin, nil }
+	t.Cleanup(func() { agentExecutable = prev })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	mgr := newLinuxAgentManager(ctx)
+	t.Cleanup(mgr.stop)
+
+	socketPath, token, peerUID, err := mgr.Resolve(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, sess.UID, peerUID)
+
+	conn, err := dialAgent(ctx, socketPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(t, validateAgentPeer(conn, peerUID), "the socket must belong to the session user")
+
+	tokenBytes, err := hex.DecodeString(token)
+	require.NoError(t, err)
+	require.NoError(t, agentClientHandshake(conn, tokenBytes, agentGrant{peerAddr: "test"}), "the agent must accept the token it was spawned with")
+
+	pid := mgr.cmd.Process.Pid
+	mgr.Release()
+	require.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 50*time.Millisecond,
+		"the agent must exit once the last connection is released")
+}
