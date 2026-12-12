@@ -79,13 +79,7 @@ func (s *session) handleSelectDisplay() error {
 		s.log.Warnf("select display %d: %v", id, err)
 		return nil
 	}
-	displays, cur, err := sel.Displays()
-	if err != nil {
-		s.log.Warnf("list displays after select: %v", err)
-		return nil
-	}
-	s.applyPointerDisplay(displays, cur)
-	s.log.Infof("switched to display %d", cur)
+	s.log.Infof("switched to display %d", id)
 	return s.sendDisplayList()
 }
 
@@ -104,16 +98,11 @@ func (s *session) applyPointerDisplay(displays []Display, cur DisplayID) {
 	}
 }
 
-// sendDisplayList advertises the capturer's displays to a client that opted
-// in with pseudoEncNetbirdDisplayList. Nothing is sent when the client did
-// not opt in, or the capturer offers fewer than two displays.
+// sendDisplayList syncs the injector with the capturer's selected display
+// and advertises the displays to a client that opted in with
+// pseudoEncNetbirdDisplayList. Nothing is sent when the client did not opt
+// in, or the capturer offers fewer than two displays.
 func (s *session) sendDisplayList() error {
-	s.encMu.RLock()
-	supported := s.clientSupportsDisplayList
-	s.encMu.RUnlock()
-	if !supported {
-		return nil
-	}
 	sel, ok := s.capturer.(displaySelector)
 	if !ok {
 		return nil
@@ -123,7 +112,12 @@ func (s *session) sendDisplayList() error {
 		s.log.Debugf("list displays: %v", err)
 		return nil
 	}
-	if len(displays) < 2 {
+	s.applyPointerDisplay(displays, cur)
+
+	s.encMu.RLock()
+	supported := s.clientSupportsDisplayList
+	s.encMu.RUnlock()
+	if !supported || len(displays) < 2 {
 		return nil
 	}
 	header := make([]byte, 4)

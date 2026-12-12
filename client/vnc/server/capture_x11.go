@@ -37,14 +37,22 @@ const (
 
 // X11Capturer captures the screen from an X11 display using the MIT-SHM extension.
 type X11Capturer struct {
-	mu      sync.Mutex
-	conn    *xgb.Conn
-	screen  *xproto.ScreenInfo
-	w, h    int
-	shmID   int
-	shmAddr []byte
-	shmSeg  uint32
-	useSHM  bool
+	mu     sync.Mutex
+	conn   *xgb.Conn
+	screen *xproto.ScreenInfo
+	w, h   int
+	// rootW/rootH are the root window size; ox/oy is the origin of the
+	// captured region, which is the whole root unless a single monitor is
+	// selected.
+	rootW, rootH int
+	ox, oy       int
+	// randrOK latches whether RandR 1.5 monitor queries are available.
+	randrOK  bool
+	randrErr error
+	shmID    int
+	shmAddr  []byte
+	shmSeg   uint32
+	useSHM   bool
 	// bufs double-buffers output images so the X11Poller's capture loop can
 	// overwrite one while the session is still encoding the other. Before
 	// this, a single reused buffer would race with the reader. Allocation
@@ -446,6 +454,7 @@ func NewX11Capturer(display, cookieHex string) (*X11Capturer, error) {
 		w:      int(screen.WidthInPixels),
 		h:      int(screen.HeightInPixels),
 	}
+	c.rootW, c.rootH = c.w, c.h
 
 	if err := c.initSHM(); err != nil {
 		log.Debugf("X11 SHM not available, using slow GetImage: %v", err)
@@ -552,7 +561,7 @@ func (c *X11Capturer) CaptureInto(dst *image.RGBA) error {
 func (c *X11Capturer) captureGetImageInto(dst *image.RGBA) error {
 	cookie := xproto.GetImage(c.conn, xproto.ImageFormatZPixmap,
 		xproto.Drawable(c.screen.Root),
-		0, 0, uint16(c.w), uint16(c.h), 0xFFFFFFFF)
+		int16(c.ox), int16(c.oy), uint16(c.w), uint16(c.h), 0xFFFFFFFF)
 	reply, err := cookie.Reply()
 	if err != nil {
 		return fmt.Errorf("GetImage: %w", err)
@@ -570,7 +579,7 @@ func (c *X11Capturer) captureGetImageInto(dst *image.RGBA) error {
 func (c *X11Capturer) captureGetImage() (*image.RGBA, error) {
 	cookie := xproto.GetImage(c.conn, xproto.ImageFormatZPixmap,
 		xproto.Drawable(c.screen.Root),
-		0, 0, uint16(c.w), uint16(c.h), 0xFFFFFFFF)
+		int16(c.ox), int16(c.oy), uint16(c.w), uint16(c.h), 0xFFFFFFFF)
 
 	reply, err := cookie.Reply()
 	if err != nil {
@@ -634,7 +643,10 @@ type X11Poller struct {
 	initBackoffUntil time.Time
 
 	clients atomic.Int32
-	display string
+	// selected is the display the capture is cropped to, kept across
+	// capturer reopen.
+	selected DisplayID
+	display  string
 	// cookieHex authenticates the X11 connection; empty falls back to XAUTHORITY env.
 	cookieHex string
 }
@@ -801,5 +813,6 @@ func (p *X11Poller) ensureCapturerLocked() error {
 	}
 	p.capturer = c
 	p.w, p.h = c.Width(), c.Height()
+	p.restoreSelectionLocked()
 	return nil
 }

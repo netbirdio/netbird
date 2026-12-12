@@ -101,8 +101,8 @@ const (
 	//	  i32 x, i32 y (origin in the platform desktop space)
 	//	  u16 width, u16 height
 	//	  u8  flags (bit 0: primary)
-	//	  u8  name length L
-	//	  L bytes UTF-8 name
+	//	  u8  name length (n)
+	//	  n bytes of UTF-8 name
 	pseudoEncNetbirdDisplayList = -0x4E424400
 
 	// Quality/Compression level pseudo-encodings. The client picks one

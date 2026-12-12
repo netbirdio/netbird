@@ -125,12 +125,13 @@ func (x *X11Capturer) Cursor() (*image.RGBA, int, int, uint64, error) {
 	return cur.Cursor()
 }
 
-// CursorPos on X11Capturer returns the screen position from the most
+// CursorPos on X11Capturer returns the framebuffer position from the most
 // recent successful Cursor() call. Sessions call Cursor() once per encode
 // cycle, so this stays current without a second X round-trip.
 func (x *X11Capturer) CursorPos() (int, int, error) {
 	x.mu.Lock()
 	cur := x.cursor
+	ox, oy := x.ox, x.oy
 	x.mu.Unlock()
 	if cur == nil {
 		return 0, 0, fmt.Errorf("cursor source not initialised")
@@ -140,5 +141,6 @@ func (x *X11Capturer) CursorPos() (int, int, error) {
 	if !cur.hasPos {
 		return 0, 0, fmt.Errorf("cursor position not sampled yet")
 	}
-	return cur.lastPosX, cur.lastPosY, nil
+	// The framebuffer starts at the selected monitor's origin.
+	return cur.lastPosX - ox, cur.lastPosY - oy, nil
 }

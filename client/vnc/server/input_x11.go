@@ -32,9 +32,12 @@ type X11InputInjector struct {
 	// it was first made.
 	cookieHex string
 	// lastLiveCheck paces the liveness probe in ensureConnLocked.
-	lastLiveCheck     time.Time
-	keysymMap         map[uint32]byte
-	lastButtons       uint16
+	lastLiveCheck time.Time
+	keysymMap     map[uint32]byte
+	lastButtons   uint16
+	// pointerDisplay is the display the framebuffer shows; zero size means
+	// the whole root window.
+	pointerDisplay    Display
 	clipboardTool     string
 	clipboardToolName string
 	// authFile points xclip/xsel at the per-session Xauthority via XAUTHORITY env.
@@ -205,11 +208,12 @@ func (x *X11InputInjector) InjectPointer(buttonMask uint16, px, py, serverW, ser
 	defer x.inputMu.Unlock()
 	x.ensureConnLocked()
 
-	// Scale to actual screen coordinates.
-	screenW := int(x.screen.WidthInPixels)
-	screenH := int(x.screen.HeightInPixels)
-	absX := px * screenW / serverW
-	absY := py * screenH / serverH
+	// Scale to root window coordinates, offset by the selected monitor.
+	d := x.pointerDisplay
+	if d.Width <= 0 || d.Height <= 0 {
+		d = Display{Width: int(x.screen.WidthInPixels), Height: int(x.screen.HeightInPixels)}
+	}
+	absX, absY := mapPointerToDisplay(px, py, serverW, serverH, d)
 
 	// Move pointer.
 	xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root, int16(absX), int16(absY), 0)
@@ -251,6 +255,13 @@ func (x *X11InputInjector) InjectPointer(buttonMask uint16, px, py, serverW, ser
 		}
 	}
 	x.lastButtons = buttonMask
+}
+
+// SetPointerDisplay maps later pointer events onto display d.
+func (x *X11InputInjector) SetPointerDisplay(d Display) {
+	x.inputMu.Lock()
+	defer x.inputMu.Unlock()
+	x.pointerDisplay = d
 }
 
 // cacheKeyboardMapping fetches the X11 keyboard mapping once and stores it
