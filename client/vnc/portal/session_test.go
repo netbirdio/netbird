@@ -56,7 +56,9 @@ func TestParseResponseRejectsMalformedBodies(t *testing.T) {
 // for it must close the session.
 func TestDispatchClosesOnSessionClosedWhilePathIsSet(t *testing.T) {
 	s := &Session{closed: make(chan struct{}), waiters: make(map[dbus.ObjectPath]chan *dbus.Signal)}
-	sigs := make(chan *dbus.Signal, 4)
+	// Unbuffered, so each send completes only once dispatch has taken it:
+	// dispatch is running when the path is set.
+	sigs := make(chan *dbus.Signal)
 	go s.dispatch(sigs)
 	t.Cleanup(func() { close(sigs) })
 
