@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -294,34 +295,50 @@ func spawnAgentForSession(sess logindSession, socketPath, token string) (*exec.C
 	cmd.Dir = "/"
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(token + "\n")
-	stderr, err := cmd.StderrPipe()
+	exited, err := startRelogged(cmd)
 	if err != nil {
-		return nil, nil, noop, fmt.Errorf("agent stderr pipe: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
 		return nil, nil, noop, fmt.Errorf("start agent as uid %d: %w", sess.UID, err)
 	}
 	if unit != "" {
 		log.Debugf("VNC agent runs in user unit %s", unit)
 	}
 
-	exited := make(chan struct{})
-	go func() {
-		defer stderr.Close()
-		relogAgentStream(stderr)
-	}()
-	go func() {
-		defer close(exited)
-		if err := cmd.Wait(); err != nil {
-			log.Debugf("VNC agent exited: %v", err)
-		}
-	}()
-
 	stopUnit := noop
 	if unit != "" {
 		stopUnit = func() { stopAgentUnit(unit, cred, env) }
 	}
 	return cmd, exited, stopUnit, nil
+}
+
+// startRelogged starts cmd with its stderr re-logged through this process.
+// The returned channel closes once the process has been reaped and its stderr
+// read to the end, or agentStopGrace after exit when a descendant still holds
+// the stream open.
+func startRelogged(cmd *exec.Cmd) (chan struct{}, error) {
+	pr, pw := io.Pipe()
+	cmd.Stderr = pw
+	cmd.WaitDelay = agentStopGrace
+	relogged := make(chan struct{})
+	go func() {
+		defer close(relogged)
+		relogAgentStream(pr)
+		// A stream the relogger gave up on must not block the writer.
+		_ = pr.Close()
+	}()
+	if err := cmd.Start(); err != nil {
+		_ = pw.Close()
+		return nil, err
+	}
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		if err := cmd.Wait(); err != nil {
+			log.Debugf("VNC agent exited: %v", err)
+		}
+		_ = pw.Close()
+		<-relogged
+	}()
+	return exited, nil
 }
 
 func credentialFor(u *user.User) (*syscall.Credential, error) {
