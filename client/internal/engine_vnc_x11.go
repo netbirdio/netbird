@@ -17,12 +17,6 @@ func newPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) 
 	return newLocalPlatformVNC()
 }
 
-// NewVNCAgentResources builds the capturer and injector for the VNC agent
-// process, which serves the session it was started in.
-func NewVNCAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
-	return newLocalPlatformVNC()
-}
-
 func newLocalPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
 	// Prefer X11 when an X server is reachable. NewX11InputInjector probes
 	// DISPLAY (and /proc) eagerly.

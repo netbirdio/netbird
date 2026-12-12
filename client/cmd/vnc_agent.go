@@ -103,9 +103,17 @@ var vncAgentCmd = &cobra.Command{
 		}
 		log.Infof("vnc-agent listening on %s, ready", vncAgentSocket)
 
-		<-ctx.Done()
-		log.Info("vnc-agent context cancelled, shutting down")
-		return srv.Stop()
+		select {
+		case <-ctx.Done():
+			log.Info("vnc-agent context cancelled, shutting down")
+		case <-captureEnded(capturer):
+			log.Info("vnc-agent capture ended, shutting down so the service starts a fresh agent")
+		}
+		err = srv.Stop()
+		if c, ok := capturer.(interface{ Close() }); ok {
+			c.Close()
+		}
+		return err
 	},
 	SilenceUsage: true,
 }
@@ -136,4 +144,14 @@ func readAgentToken() (string, error) {
 		log.Debugf("unset NB_VNC_AGENT_TOKEN: %v", err)
 	}
 	return token, nil
+}
+
+// captureEnded returns a channel that closes when the capturer reports that it
+// can no longer capture, for backends whose session can end under the agent.
+// Others return a nil channel, which never fires.
+func captureEnded(c vncserver.ScreenCapturer) <-chan struct{} {
+	if d, ok := c.(interface{ Done() <-chan struct{} }); ok {
+		return d.Done()
+	}
+	return nil
 }

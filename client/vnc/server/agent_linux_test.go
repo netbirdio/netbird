@@ -4,7 +4,9 @@ package server
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
+	"io"
 	"net"
 	"os"
 	"os/user"
@@ -115,8 +117,49 @@ func TestAgentManagerSpawnsAndStopsAgent(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, agentClientHandshake(conn, tokenBytes, agentGrant{peerAddr: "test"}), "the agent must accept the token it was spawned with")
 
+	w, h := readRFBServerInit(t, conn)
+	assert.Positive(t, w, "the agent must report a framebuffer width")
+	assert.Positive(t, h, "the agent must report a framebuffer height")
+	t.Logf("agent serves a %dx%d framebuffer", w, h)
+
 	pid := mgr.cmd.Process.Pid
 	mgr.Release()
 	require.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 50*time.Millisecond,
 		"the agent must exit once the last connection is released")
+}
+
+// readRFBServerInit walks an RFB 3.8 handshake with no security as far as
+// ServerInit and returns the framebuffer size.
+func readRFBServerInit(t *testing.T, conn net.Conn) (width, height int) {
+	t.Helper()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(15*time.Second)))
+
+	version := make([]byte, 12)
+	_, err := io.ReadFull(conn, version)
+	require.NoError(t, err)
+	require.Equal(t, "RFB 003.008\n", string(version))
+	_, err = conn.Write(version)
+	require.NoError(t, err)
+
+	nTypes := make([]byte, 1)
+	_, err = io.ReadFull(conn, nTypes)
+	require.NoError(t, err)
+	types := make([]byte, nTypes[0])
+	_, err = io.ReadFull(conn, types)
+	require.NoError(t, err)
+	require.Contains(t, types, byte(1), "security type none must be offered to the daemon")
+	_, err = conn.Write([]byte{1})
+	require.NoError(t, err)
+
+	result := make([]byte, 4)
+	_, err = io.ReadFull(conn, result)
+	require.NoError(t, err)
+	require.Equal(t, []byte{0, 0, 0, 0}, result, "security result")
+
+	_, err = conn.Write([]byte{1})
+	require.NoError(t, err)
+	init := make([]byte, 4)
+	_, err = io.ReadFull(conn, init)
+	require.NoError(t, err)
+	return int(binary.BigEndian.Uint16(init[0:2])), int(binary.BigEndian.Uint16(init[2:4]))
 }

@@ -1,0 +1,308 @@
+//go:build linux && !android
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"sync"
+	"time"
+
+	log "github.com/sirupsen/logrus"
+
+	"github.com/netbirdio/netbird/client/vnc/pipewire"
+	"github.com/netbirdio/netbird/client/vnc/portal"
+)
+
+const firstFrameWait = 5 * time.Second
+
+// PortalCapturer captures the screen of a Wayland session through the
+// xdg-desktop-portal ScreenCast stream.
+//
+// The compositor sends a frame only when something changes, so the latest one
+// is kept and served for as long as the screen stays still.
+type PortalCapturer struct {
+	session *portal.Session
+	stream  *pipewire.Stream
+
+	mu     sync.Mutex
+	rgba   []byte
+	width  int
+	height int
+	ready  chan struct{}
+	once   sync.Once
+}
+
+// portalInput is the part of a portal session the injector drives.
+type portalInput interface {
+	Stream() portal.Stream
+	PointerMotionAbsolute(x, y float64) error
+	PointerButton(button int32, down bool) error
+	PointerScroll(steps int32) error
+	KeyCode(code int32, down bool) error
+	KeySym(sym int32, down bool) error
+	SetClipboard(text string) error
+	Clipboard() string
+}
+
+// PortalInjector injects keyboard, pointer and clipboard input through the
+// portal session that PortalCapturer captures from.
+type PortalInjector struct {
+	session portalInput
+	mu      sync.Mutex
+	buttons uint16
+}
+
+// NewPortalBackend starts a portal session for the current user, asks for
+// screen and input access (the user sees a dialog unless a saved token is
+// accepted), and returns the capturer and injector that share it. The caller
+// closes both with CloseBackend semantics: closing the capturer ends the
+// session the injector uses.
+func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *PortalInjector, error) {
+	if !pipewire.Available() {
+		return nil, nil, pipewire.ErrUnavailable
+	}
+	session, err := portal.Start(ctx, portal.Options{TokenPath: tokenPath, Clipboard: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("start portal session: %w", err)
+	}
+
+	c := &PortalCapturer{session: session, ready: make(chan struct{})}
+	stream, err := pipewire.Open(session.TakePipeWireFD(), session.Stream().NodeID, c.onFrame)
+	if err != nil {
+		session.Close()
+		return nil, nil, fmt.Errorf("open pipewire stream: %w", err)
+	}
+	c.stream = stream
+
+	if session.Devices()&portal.DevicePointer == 0 || session.Devices()&portal.DeviceKeyboard == 0 {
+		log.Warnf("portal: remote input was not allowed (devices %#x), the session is view-only", session.Devices())
+	}
+	return c, &PortalInjector{session: session}, nil
+}
+
+func (c *PortalCapturer) onFrame(f pipewire.Frame) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f.Width != c.width || f.Height != c.height || len(c.rgba) != f.Width*f.Height*4 {
+		c.width, c.height = f.Width, f.Height
+		c.rgba = make([]byte, f.Width*f.Height*4)
+	}
+	convertFrame(c.rgba, f)
+	c.once.Do(func() { close(c.ready) })
+}
+
+// convertFrame writes f into dst as tightly packed opaque RGBA.
+func convertFrame(dst []byte, f pipewire.Frame) {
+	rowLen := f.Width * 4
+	for y := 0; y < f.Height; y++ {
+		src := f.Data[y*f.Stride : y*f.Stride+rowLen]
+		out := dst[y*rowLen : (y+1)*rowLen]
+		switch f.Format {
+		case pipewire.FormatBGRx, pipewire.FormatBGRA:
+			swizzleBGRAtoRGBA(out, src)
+		default:
+			copy(out, src)
+			for i := 3; i < len(out); i += 4 {
+				out[i] = 0xff
+			}
+		}
+	}
+}
+
+func (c *PortalCapturer) waitFirstFrame() error {
+	select {
+	case <-c.ready:
+		return nil
+	case <-c.Done():
+		return c.endedError()
+	case <-time.After(firstFrameWait):
+		return errors.New("no frame from the compositor yet")
+	}
+}
+
+func (c *PortalCapturer) endedError() error {
+	if err := c.stream.Err(); err != nil {
+		return fmt.Errorf("screen capture ended: %w", err)
+	}
+	return errors.New("screen sharing session ended")
+}
+
+// Width returns the captured width in pixels, or 0 before the first frame.
+func (c *PortalCapturer) Width() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.width
+}
+
+// Height returns the captured height in pixels, or 0 before the first frame.
+func (c *PortalCapturer) Height() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.height
+}
+
+// Capture returns a copy of the latest frame.
+func (c *PortalCapturer) Capture() (*image.RGBA, error) {
+	if err := c.waitFirstFrame(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	img := image.NewRGBA(image.Rect(0, 0, c.width, c.height))
+	copy(img.Pix, c.rgba)
+	return img, nil
+}
+
+// CaptureInto copies the latest frame into dst, which must match its size.
+func (c *PortalCapturer) CaptureInto(dst *image.RGBA) error {
+	if err := c.waitFirstFrame(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b := dst.Bounds()
+	if b.Dx() != c.width || b.Dy() != c.height {
+		return fmt.Errorf("destination is %dx%d, frame is %dx%d", b.Dx(), b.Dy(), c.width, c.height)
+	}
+	rowLen := c.width * 4
+	for y := 0; y < c.height; y++ {
+		copy(dst.Pix[y*dst.Stride:y*dst.Stride+rowLen], c.rgba[y*rowLen:(y+1)*rowLen])
+	}
+	return nil
+}
+
+// Done is closed when capture has ended: the stream failed or the portal
+// closed the session.
+func (c *PortalCapturer) Done() <-chan struct{} {
+	ch := make(chan struct{})
+	go func() {
+		defer close(ch)
+		select {
+		case <-c.stream.Done():
+		case <-c.session.Closed():
+		}
+	}()
+	return ch
+}
+
+// Close stops capture and ends the portal session.
+func (c *PortalCapturer) Close() {
+	c.stream.Close()
+	c.session.Close()
+}
+
+// RFB pointer button mask bits and the Linux button codes they map to.
+var portalButtons = []struct {
+	bit  uint16
+	code int32
+}{
+	{0x01, 0x110},   // left
+	{0x02, 0x112},   // middle
+	{0x04, 0x111},   // right
+	{1 << 7, 0x113}, // back
+	{1 << 8, 0x114}, // forward
+}
+
+const (
+	maskWheelUp   = 1 << 3
+	maskWheelDown = 1 << 4
+)
+
+// InjectKey presses or releases an X11 keysym.
+func (p *PortalInjector) InjectKey(keysym uint32, down bool) {
+	if err := p.session.KeySym(int32(keysym), down); err != nil {
+		log.Tracef("portal key: %v", err)
+	}
+}
+
+// InjectKeyScancode presses or releases a key by its QEMU scancode, which does
+// not depend on the keyboard layout, and falls back to the keysym when the
+// scancode has no Linux key code.
+func (p *PortalInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
+	code := qemuScancodeToLinuxKey(scancode)
+	if code == 0 {
+		p.InjectKey(keysym, down)
+		return
+	}
+	if err := p.session.KeyCode(int32(code), down); err != nil {
+		log.Tracef("portal key code: %v", err)
+	}
+}
+
+// InjectPointer moves the pointer and applies the change in the RFB button
+// mask since the previous call.
+func (p *PortalInjector) InjectPointer(buttonMask uint16, x, y, serverW, serverH int) {
+	if serverW <= 0 || serverH <= 0 {
+		return
+	}
+	// Pointer coordinates are in the stream's logical size, which can differ
+	// from the pixel size when the desktop is scaled.
+	w, h := serverW, serverH
+	if st := p.session.Stream(); st.Width > 0 && st.Height > 0 {
+		w, h = st.Width, st.Height
+	}
+	if err := p.session.PointerMotionAbsolute(float64(x*w)/float64(serverW), float64(y*h)/float64(serverH)); err != nil {
+		log.Tracef("portal pointer: %v", err)
+	}
+
+	p.mu.Lock()
+	prev := p.buttons
+	p.buttons = buttonMask
+	p.mu.Unlock()
+
+	for _, b := range portalButtons {
+		pressed, was := buttonMask&b.bit != 0, prev&b.bit != 0
+		if pressed != was {
+			if err := p.session.PointerButton(b.code, pressed); err != nil {
+				log.Tracef("portal button: %v", err)
+			}
+		}
+	}
+	// A wheel notch is a press of button 4 or 5; only the press edge scrolls.
+	if buttonMask&maskWheelUp != 0 && prev&maskWheelUp == 0 {
+		_ = p.session.PointerScroll(-1)
+	}
+	if buttonMask&maskWheelDown != 0 && prev&maskWheelDown == 0 {
+		_ = p.session.PointerScroll(1)
+	}
+}
+
+// SetClipboard offers text to the desktop clipboard.
+func (p *PortalInjector) SetClipboard(text string) {
+	if err := p.session.SetClipboard(text); err != nil {
+		log.Debugf("portal clipboard: %v", err)
+	}
+}
+
+// GetClipboard returns the text the desktop clipboard last offered.
+func (p *PortalInjector) GetClipboard() string {
+	return p.session.Clipboard()
+}
+
+// TypeText types text as key presses. Characters outside Latin-1 use the X11
+// Unicode keysym range, so any text the keyboard layout cannot produce still
+// arrives.
+func (p *PortalInjector) TypeText(text string) {
+	for _, r := range text {
+		sym := int32(r)
+		if r > 0xff {
+			sym = 0x01000000 | int32(r)
+		}
+		if r == '\n' {
+			sym = 0xff0d // Return
+		}
+		if p.session.KeySym(sym, true) != nil {
+			return
+		}
+		_ = p.session.KeySym(sym, false)
+	}
+}
+
+var (
+	_ ScreenCapturer = (*PortalCapturer)(nil)
+	_ captureIntoer  = (*PortalCapturer)(nil)
+	_ InputInjector  = (*PortalInjector)(nil)
+)

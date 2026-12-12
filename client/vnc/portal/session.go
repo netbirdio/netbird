@@ -1,0 +1,430 @@
+package portal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+	log "github.com/sirupsen/logrus"
+)
+
+const (
+	portalName = "org.freedesktop.portal.Desktop"
+	portalPath = "/org/freedesktop/portal/desktop"
+
+	ifaceRemote    = "org.freedesktop.portal.RemoteDesktop."
+	ifaceScreen    = "org.freedesktop.portal.ScreenCast."
+	ifaceClipboard = "org.freedesktop.portal.Clipboard."
+	ifaceRequest   = "org.freedesktop.portal.Request"
+	ifaceSession   = "org.freedesktop.portal.Session"
+
+	persistUntilRevoked = uint32(2)
+	sourceMonitor       = uint32(1)
+	cursorEmbedded      = uint32(2)
+
+	// responseWait bounds how long the user has to answer the consent dialog.
+	responseWait = 5 * time.Minute
+	clipboardMax = 1 << 20
+	clipboardIO  = 3 * time.Second
+	textMime     = "text/plain;charset=utf-8"
+	signalBuffer = 64
+)
+
+// Options configures a Session.
+type Options struct {
+	// TokenPath is where the restore token is kept, so a later start does not
+	// show the consent dialog again. Empty disables persistence.
+	TokenPath string
+	// Clipboard asks for clipboard access together with the session.
+	Clipboard bool
+}
+
+// Session is one live RemoteDesktop portal session.
+type Session struct {
+	conn *dbus.Conn
+	obj  dbus.BusObject
+	path dbus.ObjectPath
+
+	stream    Stream
+	devices   uint32
+	clipboard bool
+
+	fdMu sync.Mutex
+	fd   int
+
+	closed    chan struct{}
+	closeOnce sync.Once
+
+	waitMu  sync.Mutex
+	waiters map[dbus.ObjectPath]chan *dbus.Signal
+
+	clipMu     sync.Mutex
+	clipOffer  string
+	clipRemote string
+}
+
+// Start creates a RemoteDesktop session on the caller's session bus, shows the
+// consent dialog unless a saved token is accepted, and returns once the user
+// has answered. Cancelling ctx abandons the wait.
+func Start(ctx context.Context, opts Options) (*Session, error) {
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return nil, fmt.Errorf("connect to session bus: %w", err)
+	}
+	s := &Session{
+		conn:    conn,
+		obj:     conn.Object(portalName, portalPath),
+		fd:      -1,
+		closed:  make(chan struct{}),
+		waiters: make(map[dbus.ObjectPath]chan *dbus.Signal),
+	}
+	if err := s.negotiate(ctx, opts); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Session) negotiate(ctx context.Context, opts Options) error {
+	sigs := make(chan *dbus.Signal, signalBuffer)
+	s.conn.Signal(sigs)
+	for _, m := range []string{ifaceRequest, ifaceSession, strings.TrimSuffix(ifaceClipboard, ".")} {
+		if err := s.conn.AddMatchSignal(dbus.WithMatchInterface(m)); err != nil {
+			return fmt.Errorf("subscribe to %s: %w", m, err)
+		}
+	}
+	go s.dispatch(sigs)
+
+	res, err := s.request(ctx, ifaceRemote+"CreateSession", func(o map[string]dbus.Variant) []any {
+		o["session_handle_token"] = dbus.MakeVariant(token("session"))
+		return []any{o}
+	})
+	if err != nil {
+		return err
+	}
+	handle, ok := res["session_handle"].Value().(string)
+	if !ok {
+		return errors.New("portal returned no session handle")
+	}
+	s.path = dbus.ObjectPath(handle)
+
+	if opts.Clipboard {
+		if err := s.obj.CallWithContext(ctx, ifaceClipboard+"RequestClipboard", 0, s.path, map[string]dbus.Variant{}).Err; err != nil {
+			return fmt.Errorf("request clipboard: %w", err)
+		}
+	}
+	saved := loadToken(opts.TokenPath)
+	if _, err := s.request(ctx, ifaceRemote+"SelectDevices", func(o map[string]dbus.Variant) []any {
+		o["types"] = dbus.MakeVariant(DeviceKeyboard | DevicePointer)
+		o["persist_mode"] = dbus.MakeVariant(persistUntilRevoked)
+		if saved != "" {
+			o["restore_token"] = dbus.MakeVariant(saved)
+		}
+		return []any{s.path, o}
+	}); err != nil {
+		return err
+	}
+	if _, err := s.request(ctx, ifaceScreen+"SelectSources", func(o map[string]dbus.Variant) []any {
+		o["types"] = dbus.MakeVariant(sourceMonitor)
+		o["multiple"] = dbus.MakeVariant(false)
+		o["cursor_mode"] = dbus.MakeVariant(cursorEmbedded)
+		return []any{s.path, o}
+	}); err != nil {
+		return err
+	}
+
+	log.Infof("portal: starting session (saved token: %v), waiting for the user if a dialog is shown", saved != "")
+	res, err = s.request(ctx, ifaceRemote+"Start", func(o map[string]dbus.Variant) []any {
+		return []any{s.path, "", o}
+	})
+	if err != nil {
+		return err
+	}
+	start, err := parseStartResults(res)
+	if err != nil {
+		return fmt.Errorf("portal start response: %w", err)
+	}
+	s.stream, s.devices, s.clipboard = start.stream, start.devices, start.clipboardEnabled
+	if err := saveToken(opts.TokenPath, start.restoreToken); err != nil {
+		log.Warnf("portal: could not save the restore token, the next start will ask again: %v", err)
+	}
+
+	var fd dbus.UnixFD
+	if err := s.obj.CallWithContext(ctx, ifaceScreen+"OpenPipeWireRemote", 0, s.path, map[string]dbus.Variant{}).Store(&fd); err != nil {
+		return fmt.Errorf("open pipewire remote: %w", err)
+	}
+	s.fd = int(fd)
+	log.Infof("portal: session ready, node %d, devices %#x, clipboard %v", s.stream.NodeID, s.devices, s.clipboard)
+	return nil
+}
+
+// request calls a portal method that answers through a Request object and
+// waits for that answer. The response path is predictable from the caller's
+// unique name and the handle token, so the waiter is registered before the
+// call to rule out losing a fast answer.
+func (s *Session) request(ctx context.Context, method string, args func(map[string]dbus.Variant) []any) (map[string]dbus.Variant, error) {
+	tok := token("req")
+	sender := strings.ReplaceAll(strings.TrimPrefix(s.conn.Names()[0], ":"), ".", "_")
+	path := dbus.ObjectPath("/org/freedesktop/portal/desktop/request/" + sender + "/" + tok)
+
+	wait := make(chan *dbus.Signal, 1)
+	s.waitMu.Lock()
+	s.waiters[path] = wait
+	s.waitMu.Unlock()
+	defer func() {
+		s.waitMu.Lock()
+		delete(s.waiters, path)
+		s.waitMu.Unlock()
+	}()
+
+	opts := map[string]dbus.Variant{"handle_token": dbus.MakeVariant(tok)}
+	if err := s.obj.CallWithContext(ctx, method, 0, args(opts)...).Err; err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+
+	select {
+	case sig := <-wait:
+		code, ok := sig.Body[0].(uint32)
+		if !ok {
+			return nil, fmt.Errorf("%s: malformed response", method)
+		}
+		if code != 0 {
+			return nil, fmt.Errorf("%s: the user denied or cancelled the request (code %d)", method, code)
+		}
+		res, _ := sig.Body[1].(map[string]dbus.Variant)
+		return res, nil
+	case <-s.closed:
+		return nil, fmt.Errorf("%s: session closed", method)
+	case <-time.After(responseWait):
+		return nil, fmt.Errorf("%s: no answer from the user in %s", method, responseWait)
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%s: %w", method, ctx.Err())
+	}
+}
+
+func (s *Session) dispatch(sigs <-chan *dbus.Signal) {
+	for sig := range sigs {
+		switch sig.Name {
+		case ifaceRequest + ".Response":
+			s.waitMu.Lock()
+			w := s.waiters[sig.Path]
+			s.waitMu.Unlock()
+			if w != nil {
+				select {
+				case w <- sig:
+				default:
+				}
+			}
+		case ifaceSession + ".Closed":
+			if sig.Path == s.path {
+				s.markClosed()
+			}
+		case ifaceClipboard + "SelectionTransfer":
+			go s.serveClipboard(sig)
+		case ifaceClipboard + "SelectionOwnerChanged":
+			go s.readRemoteClipboard(sig)
+		}
+	}
+}
+
+func (s *Session) markClosed() {
+	s.closeOnce.Do(func() { close(s.closed) })
+}
+
+// Stream returns the monitor stream the session grants.
+func (s *Session) Stream() Stream { return s.stream }
+
+// Devices returns the device types the user allowed.
+func (s *Session) Devices() uint32 { return s.devices }
+
+// ClipboardEnabled reports whether the user allowed clipboard access.
+func (s *Session) ClipboardEnabled() bool { return s.clipboard }
+
+// Closed is closed when the portal ends the session, for instance because the
+// screen was locked or the user revoked it.
+func (s *Session) Closed() <-chan struct{} { return s.closed }
+
+// TakePipeWireFD hands over the descriptor of the PipeWire socket scoped to the
+// session's stream. The caller owns it. It returns -1 after the first call.
+func (s *Session) TakePipeWireFD() int {
+	s.fdMu.Lock()
+	defer s.fdMu.Unlock()
+	fd := s.fd
+	s.fd = -1
+	return fd
+}
+
+// Close ends the session and releases the bus connection. Safe to call twice.
+func (s *Session) Close() {
+	s.markClosed()
+	if s.path != "" {
+		_ = s.conn.Object(portalName, s.path).Call(ifaceSession+".Close", 0).Err
+	}
+	if fd := s.TakePipeWireFD(); fd >= 0 {
+		_ = os.NewFile(uintptr(fd), "pipewire-remote").Close()
+	}
+	_ = s.conn.Close()
+}
+
+func (s *Session) notify(device uint32, method string, args ...any) error {
+	if s.devices&device == 0 {
+		return ErrDeviceNotGranted
+	}
+	select {
+	case <-s.closed:
+		return errors.New("portal: session closed")
+	default:
+	}
+	all := append([]any{s.path, map[string]dbus.Variant{}}, args...)
+	if err := s.obj.Call(ifaceRemote+method, 0, all...).Err; err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	return nil
+}
+
+// PointerMotionAbsolute moves the pointer to x, y in the stream's coordinates.
+func (s *Session) PointerMotionAbsolute(x, y float64) error {
+	return s.notify(DevicePointer, "NotifyPointerMotionAbsolute", s.stream.NodeID, x, y)
+}
+
+// PointerButton presses or releases a Linux input event button code.
+func (s *Session) PointerButton(button int32, down bool) error {
+	return s.notify(DevicePointer, "NotifyPointerButton", button, state(down))
+}
+
+// PointerScroll scrolls by whole wheel steps, positive down.
+func (s *Session) PointerScroll(steps int32) error {
+	const axisVertical = uint32(0)
+	return s.notify(DevicePointer, "NotifyPointerAxisDiscrete", axisVertical, steps)
+}
+
+// KeyCode presses or releases a Linux input event key code.
+func (s *Session) KeyCode(code int32, down bool) error {
+	return s.notify(DeviceKeyboard, "NotifyKeyboardKeycode", code, state(down))
+}
+
+// KeySym presses or releases an X11 keysym.
+func (s *Session) KeySym(sym int32, down bool) error {
+	return s.notify(DeviceKeyboard, "NotifyKeyboardKeysym", sym, state(down))
+}
+
+func state(down bool) uint32 {
+	if down {
+		return 1
+	}
+	return 0
+}
+
+// SetClipboard offers text to the desktop. The text is delivered when an
+// application pastes it.
+func (s *Session) SetClipboard(text string) error {
+	if !s.clipboard {
+		return errors.New("portal: clipboard access was not granted")
+	}
+	s.clipMu.Lock()
+	s.clipOffer = text
+	s.clipMu.Unlock()
+	offer := map[string]dbus.Variant{"mime_types": dbus.MakeVariant([]string{textMime})}
+	return s.obj.Call(ifaceClipboard+"SetSelection", 0, s.path, offer).Err
+}
+
+// Clipboard returns the text the desktop last offered, or "".
+func (s *Session) Clipboard() string {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	return s.clipRemote
+}
+
+func (s *Session) serveClipboard(sig *dbus.Signal) {
+	if len(sig.Body) < 3 {
+		return
+	}
+	session, _ := sig.Body[0].(dbus.ObjectPath)
+	serial, ok := sig.Body[2].(uint32)
+	if !ok || session != s.path {
+		return
+	}
+	s.clipMu.Lock()
+	text := s.clipOffer
+	s.clipMu.Unlock()
+
+	var fd dbus.UnixFD
+	if err := s.obj.Call(ifaceClipboard+"SelectionWrite", 0, s.path, serial).Store(&fd); err != nil {
+		log.Debugf("portal: clipboard write: %v", err)
+		return
+	}
+	f := os.NewFile(uintptr(fd), "clipboard-write")
+	_ = f.SetWriteDeadline(time.Now().Add(clipboardIO))
+	_, werr := f.WriteString(text)
+	_ = f.Close()
+	if err := s.obj.Call(ifaceClipboard+"SelectionWriteDone", 0, s.path, serial, werr == nil).Err; err != nil {
+		log.Debugf("portal: clipboard write done: %v", err)
+	}
+}
+
+func (s *Session) readRemoteClipboard(sig *dbus.Signal) {
+	if len(sig.Body) < 2 {
+		return
+	}
+	session, _ := sig.Body[0].(dbus.ObjectPath)
+	opts, _ := sig.Body[1].(map[string]dbus.Variant)
+	if session != s.path {
+		return
+	}
+	if owner, _ := opts["session_is_owner"].Value().(bool); owner {
+		return
+	}
+	mimes, _ := opts["mime_types"].Value().([]string)
+	mime := pickTextMime(mimes)
+	if mime == "" {
+		return
+	}
+
+	var fd dbus.UnixFD
+	if err := s.obj.Call(ifaceClipboard+"SelectionRead", 0, s.path, mime).Store(&fd); err != nil {
+		log.Debugf("portal: clipboard read: %v", err)
+		return
+	}
+	f := os.NewFile(uintptr(fd), "clipboard-read")
+	defer f.Close()
+	_ = f.SetReadDeadline(time.Now().Add(clipboardIO))
+	b, err := io.ReadAll(io.LimitReader(f, clipboardMax))
+	if err != nil {
+		log.Debugf("portal: clipboard read: %v", err)
+		return
+	}
+	s.clipMu.Lock()
+	s.clipRemote = string(b)
+	s.clipMu.Unlock()
+}
+
+// pickTextMime chooses the plain-text type to read, preferring UTF-8.
+func pickTextMime(mimes []string) string {
+	for _, want := range []string{textMime, "text/plain"} {
+		for _, m := range mimes {
+			if m == want {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
+var tokenSeq struct {
+	sync.Mutex
+	n int
+}
+
+// token returns a handle token unique within this process.
+func token(kind string) string {
+	tokenSeq.Lock()
+	defer tokenSeq.Unlock()
+	tokenSeq.n++
+	return fmt.Sprintf("netbird_%s_%d", kind, tokenSeq.n)
+}

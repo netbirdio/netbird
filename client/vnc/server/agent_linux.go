@@ -21,7 +21,8 @@ import (
 )
 
 const (
-	agentReadyWait      = 5 * time.Second
+	// agentReadyWait covers a desktop portal consent dialog the user has to answer.
+	agentReadyWait      = 90 * time.Second
 	agentStopGrace      = 2 * time.Second
 	sessionPollInterval = 2 * time.Second
 	agentDefaultPath    = "/usr/local/bin:/usr/bin:/bin"
@@ -151,7 +152,7 @@ func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32
 	if err != nil {
 		return "", "", 0, err
 	}
-	if err := waitForAgent(ctx, socketPath, agentReadyWait); err != nil {
+	if err := waitForAgentOrExit(ctx, socketPath, agentReadyWait, exited); err != nil {
 		stopAgentProcess(cmd, exited)
 		return "", "", 0, fmt.Errorf("agent did not start listening: %w", err)
 	}
@@ -359,4 +360,33 @@ func findWaylandSocket(runtimeDir string) string {
 		return filepath.Base(m)
 	}
 	return ""
+}
+
+// waitForAgentOrExit waits for the agent's socket to answer, and gives up as
+// soon as the agent process exits instead of running out the clock.
+func waitForAgentOrExit(ctx context.Context, socketPath string, wait time.Duration, exited <-chan struct{}) error {
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		select {
+		case <-exited:
+			return errors.New("agent exited before it was ready")
+		default:
+		}
+		dialCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		c, err := dialAgent(dialCtx, socketPath)
+		cancel()
+		if err == nil {
+			_ = c.Close()
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		select {
+		case <-exited:
+			return errors.New("agent exited before it was ready")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("agent not ready after %s (waiting for the screen sharing dialog?)", wait)
 }
