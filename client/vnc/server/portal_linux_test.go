@@ -151,7 +151,7 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 		return pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatBGRx, Data: px[:4], Cursor: cur}
 	}
 
-	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 10, Y: 20, HotX: 1, HotY: 1, Sprite: sprite}))
+	c.frameHandler(c.active)(frame(&pipewire.Cursor{ID: 3, X: 10, Y: 20, HotX: 1, HotY: 1, Sprite: sprite}))
 	img, hx, hy, serial, err := c.Cursor()
 	require.NoError(t, err)
 	assert.Same(t, sprite, img)
@@ -163,7 +163,7 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 
 	// The pointer moves without a new bitmap: position follows, sprite stays.
 	// Mutter zeroes the hotspot in such position-only reports.
-	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40}))
+	c.frameHandler(c.active)(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40}))
 	img, hx, hy, _, err = c.Cursor()
 	require.NoError(t, err)
 	assert.Same(t, sprite, img, "a report without a bitmap keeps the shape already held")
@@ -173,7 +173,7 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 
 	// A new bitmap with the same id is a new shape: KWin keeps id 1 for all.
 	resize := image.NewRGBA(image.Rect(0, 0, 3, 3))
-	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40, Sprite: resize}))
+	c.frameHandler(c.active)(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40, Sprite: resize}))
 	img, _, _, serial, _ = c.Cursor()
 	assert.Same(t, resize, img)
 	assert.NotEqual(t, first, serial, "a new bitmap must change the serial so the client gets the shape")
@@ -181,7 +181,7 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 	assert.Equal(t, [2]int{30, 40}, [2]int{x, y})
 
 	// No cursor in the frame: the pointer is hidden, so it is not drawn in.
-	c.onFrame(frame(nil))
+	c.frameHandler(c.active)(frame(nil))
 	img, _, _, _, err = c.Cursor()
 	require.NoError(t, err, "a hidden pointer is not an error: errors latch the source as failed")
 	assert.Nil(t, img)
@@ -189,8 +189,8 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 
 func TestPortalCapturerCursorOnlyFrameKeepsThePicture(t *testing.T) {
 	c := &PortalCapturer{ready: make(chan struct{})}
-	c.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
-	c.onFrame(pipewire.Frame{Cursor: &pipewire.Cursor{ID: 1, X: 9, Y: 8}})
+	c.frameHandler(c.active)(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
+	c.frameHandler(c.active)(pipewire.Frame{Cursor: &pipewire.Cursor{ID: 1, X: 9, Y: 8}})
 
 	// Read the kept frame directly: Capture would watch a stream this capturer
 	// does not have.
@@ -204,7 +204,7 @@ func TestPortalCapturerCursorOnlyFrameKeepsThePicture(t *testing.T) {
 // so any watch would dereference it.
 func TestPortalCapturerCaptureAfterFirstFrameDoesNotWatchTheStream(t *testing.T) {
 	c := &PortalCapturer{ready: make(chan struct{})}
-	c.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
+	c.frameHandler(c.active)(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
 
 	for range 100 {
 		img, err := c.Capture()

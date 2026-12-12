@@ -43,14 +43,25 @@ var portalKeysymCodes = sync.OnceValue(func() map[uint32]uint16 { return keymapB
 // is kept and served for as long as the screen stays still.
 type PortalCapturer struct {
 	session *portal.Session
-	stream  *pipewire.Stream
 
-	mu     sync.Mutex
-	rgba   []byte
-	width  int
-	height int
-	ready  chan struct{}
-	once   sync.Once
+	// switchMu serialises display switches.
+	switchMu sync.Mutex
+
+	mu sync.Mutex
+	// stream is the PipeWire stream of the selected monitor, and active the
+	// token its frame handler carries: frames from a stream being replaced
+	// are dropped.
+	stream *pipewire.Stream
+	active *streamToken
+	// streamEnded is closed when the selected stream fails, as opposed to a
+	// stream closed on a display switch.
+	streamEnded     chan struct{}
+	streamEndedOnce sync.Once
+	rgba            []byte
+	width           int
+	height          int
+	ready           chan struct{}
+	once            sync.Once
 
 	doneOnce sync.Once
 	done     <-chan struct{}
@@ -135,13 +146,16 @@ func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *
 		return nil, nil, fmt.Errorf("start portal session: %w", err)
 	}
 
-	c := &PortalCapturer{session: session, ready: make(chan struct{})}
-	stream, err := pipewire.Open(session.TakePipeWireFD(), session.Stream().NodeID, c.onFrame)
+	c := &PortalCapturer{session: session, ready: make(chan struct{}), streamEnded: make(chan struct{})}
+	tok := &streamToken{}
+	c.active = tok
+	stream, err := pipewire.Open(session.TakePipeWireFD(), session.Stream().NodeID, c.frameHandler(tok))
 	if err != nil {
 		session.Close()
 		return nil, nil, fmt.Errorf("open pipewire stream: %w", err)
 	}
 	c.stream = stream
+	go c.watchStream(stream)
 
 	if session.Devices()&portal.DevicePointer == 0 || session.Devices()&portal.DeviceKeyboard == 0 {
 		log.Warnf("portal: remote input was not allowed (devices %#x), the session is view-only", session.Devices())
@@ -164,9 +178,31 @@ func portalDialogRequired() bool {
 	return required
 }
 
-func (c *PortalCapturer) onFrame(f pipewire.Frame) {
+// frameHandler returns the frame callback for the stream carrying tok.
+func (c *PortalCapturer) frameHandler(tok *streamToken) func(pipewire.Frame) {
+	return func(f pipewire.Frame) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.active != tok {
+			return
+		}
+		c.onFrameLocked(f)
+	}
+}
+
+// watchStream closes streamEnded when st ends while it is still the selected
+// stream.
+func (c *PortalCapturer) watchStream(st *pipewire.Stream) {
+	<-st.Done()
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	current := c.stream == st
+	c.mu.Unlock()
+	if current {
+		c.streamEndedOnce.Do(func() { close(c.streamEnded) })
+	}
+}
+
+func (c *PortalCapturer) onFrameLocked(f pipewire.Frame) {
 	c.updateCursorLocked(f.Cursor)
 	if f.Data == nil {
 		return
@@ -262,7 +298,10 @@ func (c *PortalCapturer) waitFirstFrame() error {
 }
 
 func (c *PortalCapturer) endedError() error {
-	if err := c.stream.Err(); err != nil {
+	c.mu.Lock()
+	st := c.stream
+	c.mu.Unlock()
+	if err := st.Err(); err != nil {
 		return fmt.Errorf("screen capture ended: %w", err)
 	}
 	return errors.New("screen sharing session ended")
@@ -316,14 +355,17 @@ func (c *PortalCapturer) CaptureInto(dst *image.RGBA) error {
 // closed the session. Every call returns the same channel.
 func (c *PortalCapturer) Done() <-chan struct{} {
 	c.doneOnce.Do(func() {
-		c.done = firstClosed(c.stream.Done(), c.session.Closed())
+		c.done = firstClosed(c.streamEnded, c.session.Closed())
 	})
 	return c.done
 }
 
 // Close stops capture and ends the portal session.
 func (c *PortalCapturer) Close() {
-	c.stream.Close()
+	c.mu.Lock()
+	st := c.stream
+	c.mu.Unlock()
+	st.Close()
 	c.session.Close()
 }
 
