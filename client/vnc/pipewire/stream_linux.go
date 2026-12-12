@@ -150,9 +150,8 @@ func (s *Stream) onFrame(fr native.Frame, handler func(Frame)) {
 	})
 }
 
-// buildBuffersParam returns the Buffers param offered once a format is set: CPU
-// readable memory (memfd or plain memory, never DMA-BUF) in one block per
-// buffer.
+// buildBuffersParam returns the Buffers param offered once a format is set:
+// memfd memory, the only kind the native client maps, in one block per buffer.
 func buildBuffersParam(format []byte) ([]byte, error) {
 	f, err := parseFormat(format)
 	if err != nil {
@@ -166,7 +165,7 @@ func buildBuffersParam(format []byte) ([]byte, error) {
 	w.intProp(keyBuffersBlocks, 1)
 	w.choiceProp(keyBuffersSize, choiceRange, 4, podTypeInt, size, size, 0x7fffffff)
 	w.intProp(keyBuffersAlign, 16)
-	w.intProp(keyBuffersDataType, 1<<dataMemFd|1<<dataMemPtr)
+	w.intProp(keyBuffersDataType, 1<<dataMemFd)
 	putBodySize(w)
 	return w.b, nil
 }

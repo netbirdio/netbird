@@ -107,23 +107,15 @@ func (s *Stream) onTransport(msg *Message, r *Reader) error {
 	if err != nil {
 		return err
 	}
-	readfd, err := msg.TakeFD(ridx)
+	readfd, writefd, err := takeTransportFDs(msg, ridx, widx)
 	if err != nil {
 		return err
 	}
-	writefd, err := msg.TakeFD(widx)
+	act, err := mapActivation(s.core, memid, off, size)
 	if err != nil {
+		_ = unix.Close(readfd)
+		_ = unix.Close(writefd)
 		return err
-	}
-	if readfd < 0 || writefd < 0 {
-		return fmt.Errorf("transport without fds")
-	}
-	if int(size) < int(unsafe.Sizeof(Activation{})) || off < 0 || off%8 != 0 {
-		return fmt.Errorf("activation window %d+%d is not an activation record", off, size)
-	}
-	act, err := s.core.MapMem(uint32(memid), uint32(off), uint32(size))
-	if err != nil {
-		return fmt.Errorf("map activation: %w", err)
 	}
 
 	// clean_transport: only a transport that was already set up is torn down.
@@ -178,7 +170,13 @@ func (s *Stream) onSetIO(r *Reader) error {
 	if id != ioTypeClock && id != ioTypePosition {
 		return nil
 	}
-	if off < 0 || size <= 0 {
+	// The window is read with atomics through the struct it holds, so its
+	// offset must keep that struct's alignment.
+	align := int32(unsafe.Alignof(IOClock{}))
+	if id == ioTypePosition {
+		align = int32(unsafe.Alignof(IOPosition{}))
+	}
+	if off < 0 || size <= 0 || off%align != 0 {
 		return fmt.Errorf("io window %d+%d", off, size)
 	}
 	m, err := s.core.MapMem(uint32(memid), uint32(off), uint32(size))
@@ -403,7 +401,7 @@ func (s *Stream) onPortSetIO(r *Reader) error {
 	if uint32(memid) == spaIDInvalid {
 		return nil
 	}
-	if off < 0 || int(size) < int(unsafe.Sizeof(IOBuffers{})) {
+	if off < 0 || off%int32(unsafe.Alignof(IOBuffers{})) != 0 || int(size) < int(unsafe.Sizeof(IOBuffers{})) {
 		return fmt.Errorf("io buffers window %d+%d", off, size)
 	}
 	m.io, err = s.core.MapMem(uint32(memid), uint32(off), uint32(size))
@@ -472,4 +470,41 @@ func (s *Stream) onSetActivation(msg *Message, r *Reader) error {
 	}
 	s.targets[uint32(nodeID)] = &target{id: uint32(nodeID), mem: mem, fd: fd}
 	return nil
+}
+
+// takeTransportFDs claims the read and write eventfds of a Transport. Both
+// must be present; on error neither stays claimed.
+func takeTransportFDs(msg *Message, ridx, widx int64) (readfd, writefd int, err error) {
+	readfd, err = msg.TakeFD(ridx)
+	if err != nil {
+		return -1, -1, err
+	}
+	writefd, err = msg.TakeFD(widx)
+	if err != nil {
+		if readfd >= 0 {
+			_ = unix.Close(readfd)
+		}
+		return -1, -1, err
+	}
+	if readfd < 0 || writefd < 0 {
+		for _, fd := range []int{readfd, writefd} {
+			if fd >= 0 {
+				_ = unix.Close(fd)
+			}
+		}
+		return -1, -1, fmt.Errorf("transport without fds")
+	}
+	return readfd, writefd, nil
+}
+
+// mapActivation maps the node's activation record announced by a Transport.
+func mapActivation(core *Core, memid, off, size int32) (*Mapping, error) {
+	if int(size) < int(unsafe.Sizeof(Activation{})) || off < 0 || off%8 != 0 {
+		return nil, fmt.Errorf("activation window %d+%d is not an activation record", off, size)
+	}
+	act, err := core.MapMem(uint32(memid), uint32(off), uint32(size))
+	if err != nil {
+		return nil, fmt.Errorf("map activation: %w", err)
+	}
+	return act, nil
 }

@@ -115,7 +115,8 @@ type Message struct {
 }
 
 // TakeFD returns the fd at index, claiming ownership of it. An index of
-// SPA_IDX_INVALID yields -1. Fds nobody claims are closed by the dispatcher.
+// SPA_IDX_INVALID yields -1. An index already taken is a protocol error, so an
+// fd never has two owners. Fds nobody claims are closed by the dispatcher.
 func (m *Message) TakeFD(index int64) (int, error) {
 	// pw_protocol_native_connection_get_fd takes a uint32, so -1 and
 	// SPA_IDX_INVALID both mean "no fd".
@@ -127,6 +128,9 @@ func (m *Message) TakeFD(index int64) (int, error) {
 	}
 	if m.taken == nil {
 		m.taken = make([]bool, len(m.FDs))
+	}
+	if m.taken[index] {
+		return -1, fmt.Errorf("%w: fd index %d referenced twice", ErrProtocol, index)
 	}
 	m.taken[index] = true
 	return m.FDs[index], nil
@@ -257,8 +261,14 @@ func (c *Conn) pop() (msg *Message, ok bool, err error) {
 		return nil, false, err
 	}
 	total := HeaderSize + int(h.Size)
-	if len(c.in) < total || len(c.fds) < int(h.NFds) {
+	if len(c.in) < total {
 		return nil, false, nil
+	}
+	// The kernel delivers SCM_RIGHTS with the first byte of the sendmsg that
+	// carried them, and fill buffers them before the bytes, so a complete
+	// payload means every fd the sender attached has arrived.
+	if len(c.fds) < int(h.NFds) {
+		return nil, false, fmt.Errorf("%w: message announces %d fds, %d arrived", ErrProtocol, h.NFds, len(c.fds))
 	}
 	msg = &Message{
 		ID:      h.ID,

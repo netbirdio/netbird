@@ -68,6 +68,9 @@ func TestParseFormatRejectsBadInput(t *testing.T) {
 		{name: "unsupported pixel format", pod: formatPod(14, 1280, 800, true)},
 		{name: "zero width", pod: formatPod(spaFormatBGRx, 0, 800, true)},
 		{name: "zero height", pod: formatPod(spaFormatBGRx, 1280, 0, true)},
+		{name: "width beyond the offered maximum", pod: formatPod(spaFormatBGRx, maxDim+1, 800, true)},
+		{name: "height beyond the offered maximum", pod: formatPod(spaFormatBGRx, 1280, maxDim+1, true)},
+		{name: "width that overflows int32 stride math", pod: formatPod(spaFormatBGRx, 0x40000000, 1, true)},
 		{name: "not an object", pod: withU32(good, 4, podTypeId)},
 		{name: "not a format object", pod: withU32(good, 8, 0x40004)},
 		{name: "object body shorter than its header", pod: append(withU32(good[:16], 0, 4), 0, 0, 0, 0, 0, 0, 0, 0)},
@@ -81,6 +84,12 @@ func TestParseFormatRejectsBadInput(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+func TestParseFormatAcceptsTheOfferedMaximum(t *testing.T) {
+	got, err := parseFormat(formatPod(spaFormatBGRx, maxDim, maxDim, true))
+	require.NoError(t, err)
+	assert.Equal(t, [2]int{maxDim, maxDim}, [2]int{got.width, got.height}, "the size the EnumFormat offers must be accepted")
 }
 
 func withU32(b []byte, off int, v uint32) []byte {

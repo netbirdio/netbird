@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -289,4 +290,53 @@ func TestTakeFDInvalidIndexMeansNoFd(t *testing.T) {
 	}
 	_, err := m.TakeFD(5)
 	assert.Error(t, err, "an index past the table is a protocol error")
+}
+
+// Fds travel with the first bytes of the sendmsg that carries them, so once a
+// message's payload is complete every fd it announced has arrived. A header
+// that claims more fds than that is a protocol error, as in prepare_packet,
+// not a reason to wait for data that never comes.
+func TestConnRejectsMissingFdsOnceThePayloadIsComplete(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Skipf("AF_UNIX not available: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fds[0]) })
+	f := os.NewFile(uintptr(fds[1]), "rx")
+	c, err := net.FileConn(f)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	rx := NewConn(c.(*net.UnixConn))
+	t.Cleanup(func() { _ = c.Close() })
+
+	msg, err := AppendMessage(nil, Header{ID: 1, Opcode: 1, NFds: 1}, le32(0, 1))
+	require.NoError(t, err)
+	_, err = unix.Write(fds[0], msg)
+	require.NoError(t, err)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := rx.Recv()
+		errCh <- err
+	}()
+	select {
+	case err := <-errCh:
+		assert.ErrorIs(t, err, ErrProtocol)
+	case <-time.After(2 * time.Second):
+		_ = c.Close()
+		t.Logf("Recv after close: %v", <-errCh)
+		t.Fatal("Recv waited for fds that can no longer arrive")
+	}
+}
+
+func TestTakeFDRefusesAnIndexTakenTwice(t *testing.T) {
+	m := &Message{FDs: []int{9, 10}}
+	fd, err := m.TakeFD(0)
+	require.NoError(t, err)
+	assert.Equal(t, 9, fd)
+	_, err = m.TakeFD(0)
+	assert.ErrorIs(t, err, ErrProtocol, "one fd must not get two owners")
+	fd, err = m.TakeFD(1)
+	assert.NoError(t, err)
+	assert.Equal(t, 10, fd)
 }

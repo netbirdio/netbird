@@ -418,6 +418,12 @@ func (c *Core) onRemoveID(r *Reader) error {
 	if uint32(id) <= clientProxyID {
 		return fmt.Errorf("%w: remove of core proxy %d", ErrProtocol, id)
 	}
+	// Only an id with a live proxy goes back on the free list: freeing an
+	// unknown or already removed id would hand one number to two proxies.
+	if _, ok := c.handlers[uint32(id)]; !ok {
+		log.Debugf("pipewire: server removed unknown proxy id %d", id)
+		return nil
+	}
 	log.Debugf("pipewire: server removed proxy id %d", id)
 	delete(c.handlers, uint32(id))
 	c.freeIDs = append(c.freeIDs, uint32(id))
@@ -502,13 +508,23 @@ func (c *Core) allocID() uint32 {
 }
 
 // CreateObject asks the server to create an object from a factory and returns
-// the proxy id allocated for it. handler receives the events for that id.
-func (c *Core) CreateObject(factory, typ string, version int32, props Props, handler proxyHandler) (uint32, error) {
+// the proxy id allocated for it. bind is called with that id before the
+// request is sent and before any event for the id can be dispatched; the
+// handler it returns receives the events for the id. A nil bind, or a nil
+// handler, drops them.
+func (c *Core) CreateObject(factory, typ string, version int32, props Props, bind func(id uint32) proxyHandler) (uint32, error) {
 	c.mu.Lock()
 	id := c.allocID()
+	c.mu.Unlock()
+
+	var handler proxyHandler
+	if bind != nil {
+		handler = bind(id)
+	}
 	if handler == nil {
 		handler = func(*Message) error { return nil }
 	}
+	c.mu.Lock()
 	c.handlers[id] = handler
 	c.mu.Unlock()
 

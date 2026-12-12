@@ -206,11 +206,15 @@ func NewStream(core *Core, cfg Config) (*Stream, error) {
 		mixes:   make(map[int32]*mix),
 		done:    make(chan struct{}),
 	}
-	id, err := core.CreateObject("client-node", TypeClientNode, VersionClientNode, cfg.Props, s.handle)
-	if err != nil {
+	// s.id is set in bind, before the handler is registered, so an event the
+	// server sends as soon as it sees the request already finds it.
+	bind := func(id uint32) proxyHandler {
+		s.id = id
+		return s.handle
+	}
+	if _, err := core.CreateObject("client-node", TypeClientNode, VersionClientNode, cfg.Props, bind); err != nil {
 		return nil, fmt.Errorf("create client node: %w", err)
 	}
-	s.id = id
 
 	if err := s.sendNodeUpdate(); err != nil {
 		return nil, fmt.Errorf("send node update: %w", err)

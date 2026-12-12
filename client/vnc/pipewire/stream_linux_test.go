@@ -3,6 +3,7 @@
 package pipewire
 
 import (
+	"encoding/binary"
 	"os"
 	"testing"
 	"time"
@@ -77,4 +78,25 @@ func TestOnFrameCorruptedChunkCarriesOnlyTheCursor(t *testing.T) {
 	s.onFrame(native.Frame{Data: stale, Stride: 4}, handler)
 	require.Len(t, got, 2)
 	assert.Equal(t, stale, got[1].Data, "an intact chunk delivers the picture")
+}
+
+// The client maps only memfd buffers. Offering MemPtr would let PipeWire pick
+// it when it allocates the buffers itself, and every use_buffers would fail.
+func TestBuffersParamOffersOnlyMemFd(t *testing.T) {
+	raw, err := buildBuffersParam(formatPod(spaFormatBGRx, 64, 32, true))
+	require.NoError(t, err)
+
+	props := raw[podHeaderLen+8:]
+	var dataType []byte
+	for len(props) >= 8+podHeaderLen {
+		key := binary.LittleEndian.Uint32(props[0:4])
+		_, val, used, err := readValue(props[8:])
+		require.NoError(t, err)
+		if key == keyBuffersDataType {
+			dataType = val
+		}
+		props = props[8+used:]
+	}
+	require.Len(t, dataType, 4, "the Buffers param must carry a data type")
+	assert.Equal(t, uint32(1<<dataMemFd), binary.LittleEndian.Uint32(dataType), "only memfd buffers can be mapped")
 }

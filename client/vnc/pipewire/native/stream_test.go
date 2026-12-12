@@ -358,6 +358,28 @@ func startStream(t *testing.T, cfg Config) (*Stream, *nodeServer, *[]Frame, *syn
 // handshakeNode plays the server's activation setup and waits for SetActive.
 func (s *nodeServer) handshakeNode(t *testing.T) {
 	t.Helper()
+	s.prepareTransport(t)
+	s.transport(s.readfd, s.writefd, 0, 0, int32(unsafe.Sizeof(Activation{})))
+
+	act := s.recv()
+	require.Equal(t, s.nodeProxy, act.ID)
+	require.Equal(t, uint8(nodeMethodSetActive), act.Opcode)
+	r, err := NewReader(act.Payload)
+	require.NoError(t, err)
+	active, err := r.Bool()
+	require.NoError(t, err)
+	assert.True(t, active)
+
+	s.setIO(ioTypeClock, 0, int32(unsafe.Offsetof(Activation{}.Position)), int32(unsafe.Sizeof(IOClock{})))
+	s.setIO(ioTypePosition, 0, int32(unsafe.Offsetof(Activation{}.Position)), int32(unsafe.Sizeof(IOPosition{})))
+	s.barrier(t)
+}
+
+// prepareTransport plays everything the server sends before Transport: it
+// consumes the node and port updates, shares the activation block as mem 0 and
+// sends the node's own activation.
+func (s *nodeServer) prepareTransport(t *testing.T) {
+	t.Helper()
 	upd := s.recv()
 	require.Equal(t, s.nodeProxy, upd.ID)
 	require.Equal(t, uint8(nodeMethodUpdate), upd.Opcode)
@@ -374,20 +396,36 @@ func (s *nodeServer) handshakeNode(t *testing.T) {
 	s.addMem(0, s.act.fd, 3)
 	s.setActivation(s.nodeID, newEventfd(t), 0, 0, int32(unsafe.Sizeof(Activation{})))
 	s.boundProps(int32(s.nodeProxy), s.nodeID)
-	s.transport(s.readfd, s.writefd, 0, 0, int32(unsafe.Sizeof(Activation{})))
+}
 
-	act := s.recv()
-	require.Equal(t, s.nodeProxy, act.ID)
-	require.Equal(t, uint8(nodeMethodSetActive), act.Opcode)
-	r, err := NewReader(act.Payload)
-	require.NoError(t, err)
-	active, err := r.Bool()
-	require.NoError(t, err)
-	assert.True(t, active)
-
-	s.setIO(ioTypeClock, 0, int32(unsafe.Offsetof(Activation{}.Position)), int32(unsafe.Sizeof(IOClock{})))
-	s.setIO(ioTypePosition, 0, int32(unsafe.Offsetof(Activation{}.Position)), int32(unsafe.Sizeof(IOPosition{})))
-	s.barrier(t)
+// proxyErrors sends a barrier and returns the proxy ids named by the Core
+// Errors the client sent before answering it, which is how the client reports
+// an event it rejected.
+func (s *nodeServer) proxyErrors(t *testing.T) []uint32 {
+	t.Helper()
+	var ping Msg
+	ping.PushStruct()
+	ping.Int(77)
+	ping.Int(1234)
+	ping.Pop()
+	s.send(coreProxyID, coreEventPing, &ping)
+	var ids []uint32
+	for {
+		m := s.recv()
+		if m.ID != coreProxyID {
+			continue
+		}
+		switch m.Opcode {
+		case coreMethodPong:
+			return ids
+		case coreMethodError:
+			r, err := NewReader(m.Payload)
+			require.NoError(t, err)
+			id, err := r.Int()
+			require.NoError(t, err)
+			ids = append(ids, uint32(id))
+		}
+	}
 }
 
 func TestStreamExportsNodeAndPort(t *testing.T) {
@@ -860,4 +898,204 @@ func TestStreamOffersMetaParams(t *testing.T) {
 		ids = append(ids, parseObjectID(t, raw))
 	}
 	assert.Contains(t, ids, uint32(paramMeta), "the port advertises the Meta param, so the producer allocates the cursor meta")
+}
+
+// The server may answer CreateObject before the request call has returned in
+// the client. An event dispatched in that window must already address the
+// node by its proxy id: a reply on id 0 would be a Core Error instead.
+func TestStreamEventsRightAfterCreateUseTheNodeID(t *testing.T) {
+	uc, srv := newPair(t)
+	core, err := NewCore(uc, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = core.Close() })
+	srv.handshake()
+
+	// Holding the send lock parks NewStream inside CreateObject, after the
+	// handler is registered but before the request has gone out.
+	core.conn.sendMu.Lock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			core.conn.sendMu.Unlock()
+		}
+	}
+	t.Cleanup(unlock)
+
+	created := make(chan *Stream, 1)
+	go func() {
+		st, err := NewStream(core, Config{
+			EnumFormats:  [][]byte{enumFormatPod()},
+			BuffersParam: func([]byte) ([]byte, error) { return buffersPod(4096), nil },
+			OnFormat:     func([]byte) error { return nil },
+			OnFrame:      func(Frame) {},
+		})
+		if err != nil {
+			created <- nil
+			return
+		}
+		created <- st
+	}()
+	ns := &nodeServer{fakeServer: srv, nodeProxy: 2}
+	waitFor(t, "handler registered", func() bool {
+		core.mu.Lock()
+		defer core.mu.Unlock()
+		return core.handlers[ns.nodeProxy] != nil
+	})
+
+	// AddPort is refused, and the refusal names the proxy it came from.
+	var m Msg
+	m.PushStruct()
+	m.Int(0)
+	m.Int(0)
+	m.Pop()
+	seq, err := srv.conn.Send(ns.nodeProxy, nodeEvAddPort, m.Bytes(), nil)
+	require.NoError(t, err)
+	waitFor(t, "event dispatched", func() bool {
+		core.mu.Lock()
+		defer core.mu.Unlock()
+		return core.recvSeq == seq
+	})
+	// The handler builds its refusal right after dispatch and then waits for
+	// the send lock; give it time to get there.
+	time.Sleep(50 * time.Millisecond)
+	unlock()
+
+	var errIDs []uint32
+	for len(errIDs) == 0 {
+		msg := srv.recv()
+		if msg.ID != coreProxyID || msg.Opcode != coreMethodError {
+			continue
+		}
+		r, err := NewReader(msg.Payload)
+		require.NoError(t, err)
+		id, err := r.Int()
+		require.NoError(t, err)
+		errIDs = append(errIDs, uint32(id))
+	}
+	assert.Equal(t, []uint32{ns.nodeProxy}, errIDs, "the refusal must name the node proxy")
+	st := <-created
+	require.NotNil(t, st)
+	t.Cleanup(func() { _ = st.Close() })
+}
+
+// nonblockingPipe returns a pipe whose read end reports EOF once every copy of
+// the write end, including any the client received, is closed.
+func nonblockingPipe(t *testing.T) (r, w int) {
+	t.Helper()
+	var p [2]int
+	require.NoError(t, unix.Pipe2(p[:], unix.O_CLOEXEC|unix.O_NONBLOCK))
+	t.Cleanup(func() { _ = unix.Close(p[0]) })
+	return p[0], p[1]
+}
+
+// assertAllWritersClosed closes the test's write end and checks that no other
+// copy of it is still open in the process.
+func assertAllWritersClosed(t *testing.T, r, w int, what string) {
+	t.Helper()
+	require.NoError(t, unix.Close(w))
+	var b [1]byte
+	n, err := unix.Read(r, b[:])
+	assert.NoError(t, err, "%s: the client still holds the fd it was sent", what)
+	assert.Equal(t, 0, n, "%s: expected EOF", what)
+}
+
+func (s *nodeServer) transportIdx(fds []int, ridx, widx int64, memid, off, size int32) {
+	var m Msg
+	m.PushStruct()
+	for _, fd := range fds {
+		m.AddFd(fd)
+	}
+	m.Fd(ridx)
+	m.Fd(widx)
+	m.Int(memid)
+	m.Int(off)
+	m.Int(size)
+	m.Pop()
+	s.sendNode(nodeEvTransport, &m)
+}
+
+// A Transport the client rejects must not keep the fds it claimed, and the
+// same fd table entry must not serve as both ends: releasing the transport
+// would close that number twice.
+func TestStreamRejectedTransportReleasesItsFds(t *testing.T) {
+	actSize := int32(unsafe.Sizeof(Activation{}))
+	tests := []struct {
+		name  string
+		send  func(ns *nodeServer, w1, w2 int)
+		pipes int
+	}{
+		{
+			name:  "activation window too small",
+			pipes: 2,
+			send:  func(ns *nodeServer, w1, w2 int) { ns.transport(w1, w2, 0, 0, 8) },
+		},
+		{
+			name:  "activation window unaligned",
+			pipes: 2,
+			send:  func(ns *nodeServer, w1, w2 int) { ns.transport(w1, w2, 0, 4, actSize-8) },
+		},
+		{
+			name:  "unknown activation memory",
+			pipes: 2,
+			send:  func(ns *nodeServer, w1, w2 int) { ns.transport(w1, w2, 42, 0, actSize) },
+		},
+		{
+			name:  "no write fd",
+			pipes: 1,
+			send: func(ns *nodeServer, w1, _ int) {
+				ns.transportIdx([]int{w1}, 0, int64(spaIDInvalid), 0, 0, actSize)
+			},
+		},
+		{
+			name:  "one fd for both ends",
+			pipes: 1,
+			send: func(ns *nodeServer, w1, _ int) {
+				ns.transportIdx([]int{w1}, 0, 0, 0, 0, actSize)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ns, _, _ := startStream(t, Config{})
+			ns.prepareTransport(t)
+
+			r1, w1 := nonblockingPipe(t)
+			r2, w2 := -1, -1
+			if tt.pipes == 2 {
+				r2, w2 = nonblockingPipe(t)
+			}
+			tt.send(ns, w1, w2)
+
+			assert.Equal(t, []uint32{ns.nodeProxy}, ns.proxyErrors(t), "the transport must be refused")
+			assertAllWritersClosed(t, r1, w1, "first fd")
+			if r2 >= 0 {
+				assertAllWritersClosed(t, r2, w2, "second fd")
+			}
+		})
+	}
+}
+
+// Shared io areas are read with atomics through the struct they hold, so a
+// window whose offset breaks that struct's alignment is refused.
+func TestStreamRejectsUnalignedIOWindows(t *testing.T) {
+	_, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	area := newMemfd(t, 8192)
+	ns.addMem(5, area.fd, 3)
+
+	ns.setIO(ioTypePosition, 5, 4, int32(unsafe.Sizeof(IOPosition{})))
+	assert.Equal(t, []uint32{ns.nodeProxy}, ns.proxyErrors(t), "unaligned position window")
+
+	ns.setIO(ioTypeClock, 5, 4, int32(unsafe.Sizeof(IOClock{})))
+	assert.Equal(t, []uint32{ns.nodeProxy}, ns.proxyErrors(t), "unaligned clock window")
+
+	ns.portSetMixInfo(0, 60)
+	ns.portSetIO(0, ioTypeBuffers, 5, 2, int32(unsafe.Sizeof(IOBuffers{})))
+	assert.Equal(t, []uint32{ns.nodeProxy}, ns.proxyErrors(t), "unaligned io buffers window")
+
+	ns.setIO(ioTypePosition, 5, 8, int32(unsafe.Sizeof(IOPosition{})))
+	ns.portSetIO(0, ioTypeBuffers, 5, 4, int32(unsafe.Sizeof(IOBuffers{})))
+	assert.Empty(t, ns.proxyErrors(t), "aligned windows are accepted")
 }

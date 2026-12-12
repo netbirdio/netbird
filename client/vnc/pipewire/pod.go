@@ -39,8 +39,7 @@ const (
 	// maxDim bounds the picture size offered to the compositor.
 	maxDim = 16384
 
-	// spa_data_type values and SPA_CHUNK_FLAG_CORRUPTED (spa/buffer/buffer.h).
-	dataMemPtr       = 1
+	// SPA_DATA_MemFd and SPA_CHUNK_FLAG_CORRUPTED (spa/buffer/buffer.h).
 	dataMemFd        = 2
 	chunkFlagCorrupt = 1 << 0
 	keyMediaType     = 1
@@ -182,6 +181,9 @@ func parseFormat(pod []byte) (videoFormat, error) {
 	}
 	if f.width <= 0 || f.height <= 0 {
 		return f, errors.New("negotiated size is empty")
+	}
+	if f.width > maxDim || f.height > maxDim {
+		return f, fmt.Errorf("negotiated size %dx%d exceeds %d", f.width, f.height, maxDim)
 	}
 	return f, nil
 }

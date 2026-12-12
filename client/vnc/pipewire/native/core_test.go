@@ -504,7 +504,7 @@ func TestEventsBeforeTheHandshakeSyncAreDropped(t *testing.T) {
 	require.NoError(t, err)
 
 	got := make(chan int32, 4)
-	id, err := core.CreateObject("client-node", TypeClientNode, 4, nil, func(m *Message) error {
+	handler := func(m *Message) error {
 		r, err := NewReader(m.Payload)
 		if err != nil {
 			return err
@@ -515,7 +515,8 @@ func TestEventsBeforeTheHandshakeSyncAreDropped(t *testing.T) {
 		}
 		got <- v
 		return nil
-	})
+	}
+	id, err := core.CreateObject("client-node", TypeClientNode, 4, nil, func(uint32) proxyHandler { return handler })
 	require.NoError(t, err)
 	require.Equal(t, uint32(2), id)
 	srv.recv() // CreateObject
@@ -542,4 +543,47 @@ func TestEventsBeforeTheHandshakeSyncAreDropped(t *testing.T) {
 		t.Fatalf("unexpected event %d", v)
 	case <-time.After(100 * time.Millisecond):
 	}
+}
+
+// RemoveId frees only an id that belongs to a live proxy, as
+// core_event_remove_id does. A repeated RemoveId, or one for an id the client
+// never allocated, must not put that number on the free list, or two live
+// proxies would end up sharing it.
+func TestRemoveIDOfUnknownProxyIsIgnored(t *testing.T) {
+	uc, srv := newPair(t)
+	core, err := NewCore(uc, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = core.Close() })
+	srv.handshake()
+
+	a, err := core.CreateObject("f", "t", 1, nil, nil)
+	require.NoError(t, err)
+	srv.recv() // CreateObject
+
+	removeID := func(id int32) {
+		var rm Msg
+		rm.PushStruct()
+		rm.Int(id)
+		rm.Pop()
+		srv.send(0, coreEventRemoveID, &rm)
+	}
+	removeID(int32(a))
+	removeID(int32(a))
+	removeID(9)
+	removeID(-5)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, core.Sync(ctx2(t, srv, ctx)))
+
+	seen := map[uint32]bool{}
+	for range 5 {
+		id, err := core.CreateObject("f", "t", 1, nil, nil)
+		require.NoError(t, err)
+		assert.False(t, seen[id], "id %d handed to two live proxies", id)
+		seen[id] = true
+	}
+	assert.True(t, seen[a], "the id freed by the first RemoveId is reused")
+	assert.False(t, seen[9], "an id the client never allocated is not handed out")
+	assert.False(t, seen[uint32(0xfffffffb)], "a negative id is not handed out")
 }
