@@ -5,7 +5,9 @@ package server
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
@@ -119,4 +121,32 @@ func TestLogindSessionGone(t *testing.T) {
 	assert.True(t, logindSessionGone(&dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownObject"}))
 	assert.False(t, logindSessionGone(dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply"}))
 	assert.False(t, logindSessionGone(context.DeadlineExceeded))
+}
+
+// A system bus whose setup hangs must not gain one stuck goroutine per probe:
+// probes that time out share the one setup already in flight.
+func TestSystemBusSharesOneSetup(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	prev := connectSystemBus
+	connectSystemBus = func() (*dbus.Conn, error) {
+		calls.Add(1)
+		<-release
+		return nil, errors.New("no bus")
+	}
+	t.Cleanup(func() { connectSystemBus = prev })
+
+	for range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		_, err := systemBus(ctx)
+		cancel()
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	}
+	assert.Equal(t, int32(1), calls.Load(), "timed out probes wait on the same setup")
+
+	close(release)
+	require.Eventually(t, func() bool {
+		_, err := systemBus(context.Background())
+		return err != nil && err.Error() == "no bus"
+	}, 5*time.Second, 10*time.Millisecond, "the setup's result reaches later probes")
 }

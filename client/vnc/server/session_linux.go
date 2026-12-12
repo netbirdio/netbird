@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -58,24 +59,44 @@ func pickGraphicalSession(sessions []logindSession) (logindSession, error) {
 	return logindSession{}, errNoConsoleUser
 }
 
+// connectSystemBus sets up or returns the process-wide system bus connection.
+// Tests replace it.
+var connectSystemBus = dbus.SystemBus
+
+// sysBus holds the one system bus setup in flight and the last result.
+var sysBus struct {
+	mu      sync.Mutex
+	pending chan struct{}
+	conn    *dbus.Conn
+	err     error
+}
+
 // systemBus returns the process-wide system bus connection, which must not be
 // closed. Setting it up has no deadline of its own, and a bus that accepts the
 // socket but never answers authentication would hold the caller forever, so
-// the wait ends with ctx. The setup keeps running in the background then and
-// later calls reuse its result once it finishes.
+// the wait ends with ctx. At most one setup runs at a time: callers that give
+// up leave it running and later callers wait on the same one.
 func systemBus(ctx context.Context) (*dbus.Conn, error) {
-	type result struct {
-		conn *dbus.Conn
-		err  error
+	sysBus.mu.Lock()
+	done := sysBus.pending
+	if done == nil {
+		done = make(chan struct{})
+		sysBus.pending = done
+		go func() {
+			conn, err := connectSystemBus()
+			sysBus.mu.Lock()
+			sysBus.conn, sysBus.err, sysBus.pending = conn, err, nil
+			sysBus.mu.Unlock()
+			close(done)
+		}()
 	}
-	ch := make(chan result, 1)
-	go func() {
-		conn, err := dbus.SystemBus()
-		ch <- result{conn, err}
-	}()
+	sysBus.mu.Unlock()
+
 	select {
-	case r := <-ch:
-		return r.conn, r.err
+	case <-done:
+		sysBus.mu.Lock()
+		defer sysBus.mu.Unlock()
+		return sysBus.conn, sysBus.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
