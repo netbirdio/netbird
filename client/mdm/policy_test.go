@@ -173,6 +173,44 @@ func TestJSONLoader_BoolFromNumber(t *testing.T) {
 	assert.False(t, got)
 }
 
+// Mobile payloads come straight from the MDM console, so a key copied from the
+// ADMX template ("ManagementURL") must resolve like it does on desktop.
+func TestJSONLoader_KeysAreCaseInsensitive(t *testing.T) {
+	p := NewJSONLoader(func() string {
+		return `{"ManagementURL":"https://mdm.example.com:443","BLOCKINBOUND":true,"notAKey":true}`
+	}).Load()
+
+	url, ok := p.GetString(KeyManagementURL)
+	assert.True(t, ok, "mis-cased managementURL should be managed")
+	assert.Equal(t, "https://mdm.example.com:443", url, "managementURL value")
+
+	blocked, ok := p.GetBool(KeyBlockInbound)
+	assert.True(t, ok, "mis-cased blockInbound should be managed")
+	assert.True(t, blocked, "blockInbound value")
+
+	assert.False(t, p.HasKey("notAKey"), "unknown keys should be dropped")
+}
+
+// When several spellings of one key are present the canonical one wins, then
+// the lowest name, so the result does not depend on map iteration order.
+func TestJSONLoader_CanonicalSpellingWins(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		p := NewJSONLoader(func() string {
+			return `{"ManagementURL":"https://wrong.example.com","managementURL":"https://right.example.com"}`
+		}).Load()
+		url, ok := p.GetString(KeyManagementURL)
+		require.True(t, ok)
+		assert.Equal(t, "https://right.example.com", url, "canonical spelling should win")
+
+		p = NewJSONLoader(func() string {
+			return `{"managementUrl":"https://second.example.com","ManagementURL":"https://first.example.com"}`
+		}).Load()
+		url, ok = p.GetString(KeyManagementURL)
+		require.True(t, ok)
+		assert.Equal(t, "https://first.example.com", url, "lowest non-canonical spelling should win")
+	}
+}
+
 func TestLoader_NilFetcherReturnsEmpty(t *testing.T) {
 	// Loader.Load with no fetcher (desktop construction) must degrade
 	// gracefully and never return nil; on linux loadPlatform is a stub
