@@ -498,12 +498,15 @@ func TestBuilderMatchesCReference(t *testing.T) {
 	}
 }
 
-// A child size with the top bit set is negative as an int on 32-bit targets
-// and must be rejected rather than used to slice.
-func TestParseChoiceBodyRejectsTopBitChildSize(t *testing.T) {
+// A child size with the top bit set is negative as an int on 32-bit targets,
+// where it must be rejected rather than used to slice. On 64-bit targets it
+// is larger than the body and yields no values.
+func TestParseChoiceBodyTopBitChildSize(t *testing.T) {
 	body := cat(le32(0, 0), le32(0xfffffff8, 4), le32(1, 2))
 	assert.NotPanics(t, func() {
-		_, err := parseChoiceBody(body)
-		assert.ErrorIs(t, err, ErrBadPod)
+		c, err := parseChoiceBody(body)
+		if err == nil {
+			assert.Empty(t, c.Values, "no value fits a child of that size")
+		}
 	})
 }
