@@ -18,6 +18,12 @@ import (
 
 const firstFrameWait = 5 * time.Second
 
+// modifierKeyCodes are the Linux key codes of Shift, Ctrl, Alt and Meta.
+var modifierKeyCodes = []int32{
+	keyLeftShift, keyRightShift, keyLeftCtrl, keyRightCtrl,
+	keyLeftAlt, keyRightAlt, keyLeftMeta, keyRightMeta,
+}
+
 // portalKeysymCodes maps keysyms to Linux key codes for releasing a key that
 // was pressed by scancode.
 var portalKeysymCodes = sync.OnceValue(func() map[uint32]uint16 { return keymapByKeysym(nil) })
@@ -450,8 +456,16 @@ func (p *PortalInjector) GetClipboard() string {
 
 // TypeText types text as key presses, through InjectKey. Characters outside
 // Latin-1 use the X11 Unicode keysym range, so any text the keyboard layout
-// cannot produce still arrives.
+// cannot produce still arrives. Modifiers the client holds, such as the Ctrl of
+// the Ctrl+V that asked for the paste, are released for the duration and
+// pressed again afterwards, or each character would land as a shortcut.
 func (p *PortalInjector) TypeText(text string) {
+	held := p.releaseModifiers()
+	defer func() {
+		for _, code := range held {
+			p.sendCode(code, true)
+		}
+	}()
 	for _, r := range text {
 		sym := uint32(r)
 		if r > 0xff {
@@ -463,6 +477,23 @@ func (p *PortalInjector) TypeText(text string) {
 		p.InjectKey(sym, true)
 		p.InjectKey(sym, false)
 	}
+}
+
+// releaseModifiers releases every modifier key this injector holds and returns
+// their key codes.
+func (p *PortalInjector) releaseModifiers() []int32 {
+	var held []int32
+	p.mu.Lock()
+	for _, code := range modifierKeyCodes {
+		if _, ok := p.held[heldKey{code: code}]; ok {
+			held = append(held, code)
+		}
+	}
+	p.mu.Unlock()
+	for _, code := range held {
+		p.sendCode(code, false)
+	}
+	return held
 }
 
 // keysymKey returns the US keyboard key code for a keysym and whether it needs

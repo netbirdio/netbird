@@ -239,3 +239,21 @@ func TestPortalKeysymKeepsClientShift(t *testing.T) {
 	p.InjectKey('B', false)
 	assert.Equal(t, [][2]int32{{42, 1}, {48, 1}, {48, 0}}, f.codes)
 }
+
+// Ctrl+V asks for a paste with Ctrl already down on the host. The typed text
+// must not arrive as Ctrl shortcuts, and Ctrl must be held again afterwards so
+// the client's own release still lands.
+func TestPortalTypeTextReleasesHeldModifiers(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKeyScancode(0x1d, 0xffe3, true) // Control_L down
+	p.TypeText("a")
+	p.InjectKeyScancode(0x1d, 0xffe3, false)
+
+	assert.Equal(t, [][2]int32{
+		{29, 1},
+		{29, 0}, {30, 1}, {30, 0}, {29, 1},
+		{29, 0},
+	}, f.codes, "Ctrl is lifted around the typed text and restored")
+}
