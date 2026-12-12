@@ -646,7 +646,10 @@ type X11Poller struct {
 	// selected is the display the capture is cropped to, kept across
 	// capturer reopen.
 	selected DisplayID
-	display  string
+	// selectionChosen is set once a client picked a display. Until then
+	// the capture follows the default: the primary monitor, else the first.
+	selectionChosen bool
+	display         string
 	// cookieHex authenticates the X11 connection; empty falls back to XAUTHORITY env.
 	cookieHex string
 }

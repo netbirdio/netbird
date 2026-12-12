@@ -45,3 +45,43 @@ func TestX11DisplaysSingleMonitorIsNotAChoice(t *testing.T) {
 	assert.Equal(t, DisplayAll, got[0].ID, "whole-root entry")
 	assert.Len(t, x11Displays(nil, 1920, 1080), 1, "no RandR yields the whole-root entry")
 }
+
+func TestDefaultX11Display(t *testing.T) {
+	tests := []struct {
+		name     string
+		monitors []x11Monitor
+		want     DisplayID
+	}{
+		{
+			name: "primary monitor wins over the first",
+			monitors: []x11Monitor{
+				{name: 101, label: "DP-1", x: 0, w: 1920, h: 1080},
+				{name: 102, label: "HDMI-1", x: 1920, w: 1920, h: 1080, primary: true},
+			},
+			want: 102,
+		},
+		{
+			name: "first monitor without a primary",
+			monitors: []x11Monitor{
+				{name: 101, label: "left", x: 0, w: 640, h: 800},
+				{name: 102, label: "right", x: 640, w: 640, h: 800},
+			},
+			want: 101,
+		},
+		{
+			name:     "single monitor shows the whole root",
+			monitors: []x11Monitor{{name: 101, label: "DP-1", w: 3840, h: 1080}},
+			want:     DisplayAll,
+		},
+		{
+			name: "no monitors shows the whole root",
+			want: DisplayAll,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := defaultX11Display(x11Displays(tt.monitors, 3840, 1080))
+			assert.Equal(t, tt.want, got, "default display")
+		})
+	}
+}

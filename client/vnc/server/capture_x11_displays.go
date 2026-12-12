@@ -110,6 +110,7 @@ func (p *X11Poller) SelectDisplay(id DisplayID) error {
 		return errUnknownDisplay
 	}
 	p.selected = id
+	p.selectionChosen = true
 	return nil
 }
 
@@ -130,17 +131,23 @@ func (p *X11Poller) applySelectionLocked(id DisplayID) bool {
 }
 
 // restoreSelectionLocked re-applies the remembered selection to a freshly
-// opened capturer, falling back to the whole root window when the monitor
-// is gone. Caller holds p.mu.
+// opened capturer. Before any client chose, or when the chosen monitor is
+// gone, it applies the default from defaultX11Display. Caller holds p.mu.
 func (p *X11Poller) restoreSelectionLocked() {
-	if p.selected == DisplayAll {
+	if p.selectionChosen && p.applySelectionLocked(p.selected) {
 		return
 	}
-	if p.applySelectionLocked(p.selected) {
-		return
+	p.capturer.mu.Lock()
+	id := defaultX11Display(p.capturer.displaysLocked())
+	p.capturer.mu.Unlock()
+	if p.selectionChosen {
+		log.Infof("X11 display %d is gone, showing display %d", p.selected, id)
+		p.selectionChosen = false
 	}
-	log.Infof("X11 display %d is gone, showing all displays", p.selected)
-	p.selected = DisplayAll
+	if !p.applySelectionLocked(id) {
+		id = DisplayAll
+	}
+	p.selected = id
 }
 
 // x11Displays builds the display list from the root size and RandR
@@ -170,4 +177,22 @@ func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 		return []Display{all}
 	}
 	return out
+}
+
+// defaultX11Display picks the display shown before a client chooses one: the
+// primary monitor, else the first monitor. The whole root window is the
+// default only when it is the sole entry, so a multi-monitor desktop does not
+// open as one wide framebuffer.
+func defaultX11Display(displays []Display) DisplayID {
+	var monitors []Display
+	for _, d := range displays {
+		if d.ID != DisplayAll {
+			monitors = append(monitors, d)
+		}
+	}
+	if len(monitors) == 0 {
+		return DisplayAll
+	}
+	d, _ := pickDisplay(monitors, DisplayAll)
+	return d.ID
 }
