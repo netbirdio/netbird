@@ -622,12 +622,15 @@ func TestStreamDeliversFramesAndTriggersPeers(t *testing.T) {
 	assert.Equal(t, payload, f.Data, "frame data is the chunk window of the buffer's data block")
 	assert.Equal(t, int32(128), f.Stride)
 
+	// Waking the peer is the last step of the cycle, so once its eventfd is
+	// readable every field the cycle writes has been written.
+	waitFor(t, "peer woken", func() bool { return eventfdReadable(t, p.tfd) })
+
 	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
-	waitFor(t, "buffer recycled", func() bool { return atomic.LoadInt32(&io.Status) == StatusNeedData })
+	assert.Equal(t, StatusNeedData, atomic.LoadInt32(&io.Status), "the io area asks for more data")
 	assert.Equal(t, uint32(1), io.BufferID, "the consumed buffer is handed back for reuse, as pw_stream_queue_buffer does")
 
 	act := ns.act.activation()
-	waitFor(t, "cycle finished", func() bool { return atomic.LoadUint32(&act.Status) == ActivationFinished })
 	assert.Equal(t, ActivationFinished, atomic.LoadUint32(&act.Status), "process_node ends with AWAKE -> FINISHED")
 	assert.NotZero(t, act.AwakeTime)
 	assert.GreaterOrEqual(t, act.FinishTime, act.AwakeTime)
@@ -635,7 +638,6 @@ func TestStreamDeliversFramesAndTriggersPeers(t *testing.T) {
 	// trigger_target_v1: the driver's pending count dropped to zero, so its
 	// status became TRIGGERED and its eventfd was written.
 	ta := p.target.activation()
-	waitFor(t, "peer triggered", func() bool { return atomic.LoadInt32(&ta.State[0].Pending) == 0 })
 	assert.Equal(t, int32(0), atomic.LoadInt32(&ta.State[0].Pending))
 	assert.Equal(t, ActivationTriggered, atomic.LoadUint32(&ta.Status))
 	n, ok := readEventfd(p.tfd)
@@ -689,6 +691,10 @@ func TestStreamRejectsBufferIDOutOfRange(t *testing.T) {
 
 	p.publish(t, 0, []byte("x"), 1)
 	waitFor(t, "first frame", func() bool { mu.Lock(); defer mu.Unlock(); return len(*frames) == 1 })
+	// The first cycle hands the io area back before it wakes the peer, so
+	// once the peer is woken the area is free to publish the next id in.
+	waitFor(t, "first cycle finished", func() bool { return eventfdReadable(t, p.tfd) })
+	_, _ = readEventfd(p.tfd)
 
 	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
 	io.BufferID = 99
@@ -703,6 +709,7 @@ func TestStreamRejectsBufferIDOutOfRange(t *testing.T) {
 	mu.Lock()
 	assert.Len(t, *frames, 1, "a buffer id the server never announced must not be dereferenced")
 	mu.Unlock()
+	assert.Equal(t, spaIDInvalid, io.BufferID, "the cycle saw id 99 and handed back no buffer")
 }
 
 func TestStreamRejectsChunkOutsideTheBuffer(t *testing.T) {
