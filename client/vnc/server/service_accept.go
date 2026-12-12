@@ -1,4 +1,4 @@
-//go:build (darwin && !ios) || (linux && !android)
+//go:build windows || (darwin && !ios) || (linux && !android)
 
 package server
 
@@ -10,6 +10,8 @@ import (
 
 // serviceAcceptLoop proxies each VNC connection to the per-user agent that the
 // platform's agent manager spawns inside the user's session.
+// handleServiceConnection checks the source and runs the Noise_IK handshake
+// before anything reaches the agent.
 func (s *Server) serviceAcceptLoop(ln net.Listener) {
 	if ln == nil {
 		return
@@ -21,7 +23,7 @@ func (s *Server) serviceAcceptLoop(ln net.Listener) {
 		return
 	}
 
-	log.Info("service mode, proxying connections to per-user agent over Unix socket")
+	log.Info("service mode, proxying connections to the per-user agent")
 
 	for {
 		conn, err := ln.Accept()
