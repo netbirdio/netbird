@@ -406,6 +406,25 @@ func (c *Core) onError(r *Reader) error {
 		return err
 	}
 	log.Warnf("pipewire: server error on proxy %d seq %d: %s (%d)", id, seq, text, res)
+	if uint32(id) <= clientProxyID {
+		return nil
+	}
+	// libpipewire moves a proxy that receives an error into its error state.
+	// The proxies this client creates are what the connection exists for, so
+	// an error on one ends the connection with the server's reason.
+	c.mu.Lock()
+	_, owned := c.handlers[uint32(id)]
+	if owned && c.err == nil {
+		c.err = fmt.Errorf("%w: server error on proxy %d: %s (%d)", ErrClosed, id, text, res)
+	}
+	c.mu.Unlock()
+	if owned {
+		// The read loop is the caller, so the connection is closed without
+		// waiting for the loop to finish.
+		if err := c.conn.Close(); err != nil {
+			log.Debugf("pipewire: close connection after server error: %v", err)
+		}
+	}
 	return nil
 }
 

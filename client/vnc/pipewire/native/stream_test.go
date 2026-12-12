@@ -1196,3 +1196,39 @@ func TestStreamRejectsMalformedBufferDescriptors(t *testing.T) {
 		assert.Empty(t, ns.proxyErrors(t), "a descriptor within its block is accepted")
 	})
 }
+
+func (s *nodeServer) coreError(id int32, text string) {
+	var m Msg
+	m.PushStruct()
+	m.Int(id)
+	m.Int(0)
+	m.Int(-int32(unix.EPERM))
+	m.String(text)
+	m.Pop()
+	s.send(coreProxyID, coreEventError, &m)
+}
+
+// libpipewire puts a stream into its error state when the server reports an
+// error on the stream's node, so the stream must end with the server's reason
+// rather than wait for frames that will not come.
+func TestStreamEndsOnServerErrorForItsNode(t *testing.T) {
+	st, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	// An error on the core proxy itself, such as a failed ping, is not fatal.
+	ns.coreError(coreProxyID, "unrelated")
+	ns.barrier(t)
+	select {
+	case <-st.Done():
+		t.Fatal("an error on the core proxy ended the stream")
+	default:
+	}
+
+	ns.coreError(int32(ns.nodeProxy), "target node not found")
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not end after a server error on its node")
+	}
+	assert.ErrorContains(t, st.Err(), "target node not found")
+}
