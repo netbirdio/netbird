@@ -352,25 +352,34 @@ func TestReaderChoiceAndObject(t *testing.T) {
 // send. None of it may panic, loop forever or allocate from a size field.
 
 func TestReaderRejectsTruncation(t *testing.T) {
+	const str = "a long enough string to cut"
 	var b Builder
 	b.PushStruct()
 	b.Int(1)
-	b.String("a long enough string to cut")
+	b.String(str)
 	b.Pop()
-	full := b.Bytes()
+	inner := b.Bytes()[podHeader:]
+	// The Int pod takes 16 bytes, the String pod a header and the string with
+	// its NUL. Only the String pod's padding may be cut without losing data.
+	contentEnd := 16 + podHeader + len(str) + 1
 
-	for n := 0; n < len(full); n++ {
-		_, err := NewReader(full[:n])
-		if err != nil {
-			continue
-		}
-		// A reader may open a prefix only if every later read reports the
-		// truncation instead of running past the slice.
-		r, _ := NewReader(full[:n])
+	for n := 0; n < contentEnd; n++ {
+		// A well-formed outer Struct whose children are cut short: every read
+		// must report the truncation instead of running past the slice.
+		r, err := NewReader(cat(le32(uint32(n), typeStruct), inner[:n]))
+		require.NoError(t, err, "the outer struct of %d bytes is intact", n)
 		_, e1 := r.Int()
 		_, e2 := r.String()
-		assert.True(t, e1 != nil || e2 != nil, "prefix of %d bytes parsed as complete", n)
+		assert.True(t, e1 != nil || e2 != nil, "children cut to %d bytes parsed as complete", n)
 	}
+
+	r, err := NewReader(cat(le32(uint32(contentEnd), typeStruct), inner[:contentEnd]))
+	require.NoError(t, err)
+	v, err := r.Int()
+	require.NoError(t, err)
+	got, err := r.String()
+	require.NoError(t, err, "a String pod without its padding is complete")
+	assert.Equal(t, [2]any{int32(1), str}, [2]any{v, got})
 }
 
 func TestReaderRejectsOversizedBody(t *testing.T) {
@@ -380,13 +389,14 @@ func TestReaderRejectsOversizedBody(t *testing.T) {
 }
 
 func TestReaderRejectsStringWithoutNul(t *testing.T) {
-	bad := cat(le32(8, 14), le32(2, 8), []byte{'a', 'b', 0, 0, 0, 0, 0, 0})
-	// Size 2 means two bytes, "ab", with no terminating NUL.
-	r, err := NewReader(bad[:16+8])
-	if err == nil {
-		_, err = r.String()
-	}
+	// A String pod of size 2 holds "ab" with no terminating NUL, inside a
+	// Struct whose size covers all of it.
+	bad := cat(le32(16, typeStruct), le32(2, typeString), []byte{'a', 'b', 0, 0, 0, 0, 0, 0})
+	r, err := NewReader(bad)
+	require.NoError(t, err)
+	_, err = r.String()
 	assert.ErrorIs(t, err, ErrBadPod)
+	assert.ErrorContains(t, err, "not a terminated string")
 }
 
 func TestReaderRejectsZeroSizeChoiceChild(t *testing.T) {
