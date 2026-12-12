@@ -22,11 +22,18 @@ type WgInterface interface {
 	LastActivities() map[string]monotime.Time
 }
 
+type interestedPeer struct {
+	cfg *lazyconn.PeerConfig
+	// addedAt is when the peer started being watched. Activity older than this does not
+	// count against the peer, so it gets a full threshold from the moment it is added.
+	addedAt monotime.Time
+}
+
 type Manager struct {
 	inactivePeersChan chan map[string]struct{}
 
 	iface               WgInterface
-	interestedPeers     map[string]*lazyconn.PeerConfig
+	interestedPeers     map[string]interestedPeer
 	inactivityThreshold time.Duration
 }
 
@@ -41,7 +48,7 @@ func NewManager(iface WgInterface, configuredThreshold *time.Duration) *Manager 
 	return &Manager{
 		inactivePeersChan:   make(chan map[string]struct{}, 1),
 		iface:               iface,
-		interestedPeers:     make(map[string]*lazyconn.PeerConfig),
+		interestedPeers:     make(map[string]interestedPeer),
 		inactivityThreshold: inactivityThreshold,
 	}
 }
@@ -65,7 +72,7 @@ func (m *Manager) AddPeer(peerCfg *lazyconn.PeerConfig) {
 	}
 
 	peerCfg.Log.Infof("adding peer to inactivity manager")
-	m.interestedPeers[peerCfg.PublicKey] = peerCfg
+	m.interestedPeers[peerCfg.PublicKey] = interestedPeer{cfg: peerCfg, addedAt: monotime.Now()}
 }
 
 func (m *Manager) RemovePeer(peer string) {
@@ -78,7 +85,7 @@ func (m *Manager) RemovePeer(peer string) {
 		return
 	}
 
-	pi.Log.Debugf("remove peer from inactivity manager")
+	pi.cfg.Log.Debugf("remove peer from inactivity manager")
 	delete(m.interestedPeers, peer)
 }
 
@@ -126,17 +133,22 @@ func (m *Manager) checkStats() (map[string]struct{}, error) {
 	idlePeers := make(map[string]struct{})
 
 	checkTime := time.Now()
-	for peerID, peerCfg := range m.interestedPeers {
+	for peerID, peer := range m.interestedPeers {
 		lastActive, ok := lastActivities[peerID]
 		if !ok {
 			// when peer is in connecting state
-			peerCfg.Log.Warnf("peer not found in wg stats")
+			peer.cfg.Log.Warnf("peer not found in wg stats")
 			continue
+		}
+
+		if lastActive < peer.addedAt {
+			peer.cfg.Log.Tracef("last activity predates watch start, measuring inactivity from watch start")
+			lastActive = peer.addedAt
 		}
 
 		since := monotime.Since(lastActive)
 		if since > m.inactivityThreshold {
-			peerCfg.Log.Infof("peer is inactive since time: %s", checkTime.Add(-since).String())
+			peer.cfg.Log.Infof("peer is inactive since time: %s", checkTime.Add(-since).String())
 			idlePeers[peerID] = struct{}{}
 		}
 	}
