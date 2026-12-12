@@ -339,9 +339,14 @@ func (s *Stream) deliver(b *buffer) {
 		return
 	}
 	data := b.planes[0].Data
-	off := le32At(b.chunks, 0)
-	size := le32At(b.chunks, 4)
-	if uint64(off) > uint64(len(data)) || uint64(size) > uint64(len(data))-uint64(off) {
+	if len(data) == 0 {
+		return
+	}
+	// spa_chunk: the offset is taken modulo the plane size and the size is
+	// clamped to it. What remains must still fit after the offset.
+	off := uint64(le32At(b.chunks, 0)) % uint64(len(data))
+	size := min(uint64(le32At(b.chunks, 4)), uint64(len(data)))
+	if size > uint64(len(data))-off {
 		log.Debugf("pipewire: chunk %d+%d outside a %d byte buffer", off, size, len(data))
 		return
 	}

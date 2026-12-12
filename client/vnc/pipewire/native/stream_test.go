@@ -729,6 +729,34 @@ func TestStreamRejectsChunkOutsideTheBuffer(t *testing.T) {
 	mu.Unlock()
 }
 
+// spa_chunk takes its offset modulo the plane size and clamps its size to the
+// plane: offset 256 of a 256 byte plane is offset 0.
+func TestStreamNormalizesChunkOffsetAndSize(t *testing.T) {
+	_, ns, frames, mu := startStream(t, Config{})
+	ns.handshakeNode(t)
+	p := setupPipeline(t, ns, 1, 256)
+
+	copy(p.bufs[0].data, "abcd")
+	chunk := p.metas.data[8:]
+	binary.LittleEndian.PutUint32(chunk[0:], 256)
+	binary.LittleEndian.PutUint32(chunk[4:], 1000)
+	binary.LittleEndian.PutUint32(chunk[8:], 4)
+	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
+	atomic.StoreInt32(&io.Status, StatusHaveData)
+	io.BufferID = 0
+	atomic.StoreUint32(&ns.act.activation().Status, ActivationTriggered)
+	writeEventfd(t, ns.readfd)
+
+	waitFor(t, "cycle finished", func() bool {
+		return atomic.LoadInt32(&p.target.activation().State[0].Pending) == 0
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, *frames, 1)
+	assert.Len(t, (*frames)[0].Data, 256, "the whole plane, read from its start")
+	assert.Equal(t, []byte("abcd"), (*frames)[0].Data[:4])
+}
+
 func TestStreamCloseStopsTheDataLoop(t *testing.T) {
 	st, ns, _, _ := startStream(t, Config{})
 	ns.handshakeNode(t)
