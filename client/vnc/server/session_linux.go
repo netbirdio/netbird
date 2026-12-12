@@ -58,14 +58,36 @@ func pickGraphicalSession(sessions []logindSession) (logindSession, error) {
 	return logindSession{}, errNoConsoleUser
 }
 
+// systemBus returns the process-wide system bus connection, which must not be
+// closed. Setting it up has no deadline of its own, and a bus that accepts the
+// socket but never answers authentication would hold the caller forever, so
+// the wait ends with ctx. The setup keeps running in the background then and
+// later calls reuse its result once it finishes.
+func systemBus(ctx context.Context) (*dbus.Conn, error) {
+	type result struct {
+		conn *dbus.Conn
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		conn, err := dbus.SystemBus()
+		ch <- result{conn, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.conn, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // activeGraphicalSession asks logind for the session currently at the local
 // console.
 func activeGraphicalSession(ctx context.Context) (logindSession, error) {
 	ctx, cancel := context.WithTimeout(ctx, logindQueryWindow)
 	defer cancel()
 
-	// The system bus connection is shared process-wide and must not be closed.
-	conn, err := dbus.SystemBus()
+	conn, err := systemBus(ctx)
 	if err != nil {
 		return logindSession{}, fmt.Errorf("connect to system bus: %w", err)
 	}
