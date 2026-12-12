@@ -41,6 +41,10 @@ const (
 	cursorEmbedded      = uint32(2)
 	cursorMetadata      = uint32(4)
 
+	// closeWait bounds the portal's answer to Session.Close, so local cleanup
+	// still runs when the portal stopped responding.
+	closeWait = 2 * time.Second
+
 	// responseWait bounds how long the user has to answer the consent dialog.
 	responseWait = 5 * time.Minute
 	clipboardMax = 1 << 20
@@ -95,6 +99,9 @@ type Session struct {
 	clipMu     sync.Mutex
 	clipOffer  string
 	clipRemote string
+	// clipGen counts desktop clipboard changes, so a read started for an
+	// older change cannot replace the text of a newer one.
+	clipGen uint64
 }
 
 // Start creates a RemoteDesktop session on the caller's session bus, or a
@@ -350,7 +357,7 @@ func (s *Session) dispatch(sigs <-chan *dbus.Signal) {
 		case ifaceClipboard + "SelectionTransfer":
 			go s.serveClipboard(sig)
 		case ifaceClipboard + "SelectionOwnerChanged":
-			go s.readRemoteClipboard(sig)
+			go s.readRemoteClipboard(sig, s.nextClipGen())
 		}
 	}
 }
@@ -438,7 +445,11 @@ func (s *Session) TakePipeWireFD() int {
 func (s *Session) Close() {
 	s.markClosed()
 	if p := s.sessionPath(); p != "" {
-		_ = s.conn.Object(portalName, p).Call(ifaceSession+".Close", 0).Err
+		ctx, cancel := context.WithTimeout(context.Background(), closeWait)
+		if err := s.conn.Object(portalName, p).CallWithContext(ctx, ifaceSession+".Close", 0).Err; err != nil {
+			log.Debugf("portal: close session: %v", err)
+		}
+		cancel()
 	}
 	if fd := s.TakePipeWireFD(); fd >= 0 {
 		_ = os.NewFile(uintptr(fd), "pipewire-remote").Close()
@@ -555,7 +566,27 @@ func (s *Session) serveClipboard(sig *dbus.Signal) {
 	}
 }
 
-func (s *Session) readRemoteClipboard(sig *dbus.Signal) {
+// nextClipGen records a desktop clipboard change and returns its number.
+func (s *Session) nextClipGen() uint64 {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	s.clipGen++
+	return s.clipGen
+}
+
+// storeRemoteClipboard keeps text read for change gen unless a newer change
+// has arrived since, and reports whether it did.
+func (s *Session) storeRemoteClipboard(gen uint64, text string) bool {
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	if gen != s.clipGen {
+		return false
+	}
+	s.clipRemote = text
+	return true
+}
+
+func (s *Session) readRemoteClipboard(sig *dbus.Signal, gen uint64) {
 	if len(sig.Body) < 2 {
 		return
 	}
@@ -592,9 +623,10 @@ func (s *Session) readRemoteClipboard(sig *dbus.Signal) {
 		log.Debugf("portal: clipboard read: %v", err)
 		return
 	}
-	s.clipMu.Lock()
-	s.clipRemote = string(b)
-	s.clipMu.Unlock()
+	if !s.storeRemoteClipboard(gen, string(b)) {
+		log.Debugf("portal: dropped a desktop clipboard read overtaken by a newer change")
+		return
+	}
 	log.Debugf("portal: read %d bytes of %s from the desktop clipboard", len(b), mime)
 }
 

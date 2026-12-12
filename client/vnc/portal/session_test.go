@@ -78,3 +78,15 @@ func TestWithRestoreToken(t *testing.T) {
 	withRestoreToken(o, "tok")
 	assert.Equal(t, "tok", o["restore_token"].Value(), "a saved token must be offered")
 }
+
+// Each desktop clipboard change is read on its own goroutine. A read that
+// finishes after a newer change was announced must not replace its text.
+func TestRemoteClipboardKeepsTheNewestChange(t *testing.T) {
+	s := &Session{}
+	older := s.nextClipGen()
+	newer := s.nextClipGen()
+
+	assert.True(t, s.storeRemoteClipboard(newer, "new"))
+	assert.False(t, s.storeRemoteClipboard(older, "old"), "an overtaken read is dropped")
+	assert.Equal(t, "new", s.Clipboard())
+}
