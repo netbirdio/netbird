@@ -10,8 +10,6 @@ import (
 
 // serviceAcceptLoop proxies each VNC connection to the per-user agent that the
 // platform's agent manager spawns inside the user's session.
-// handleServiceConnection checks the source and runs the Noise_IK handshake
-// before anything reaches the agent.
 func (s *Server) serviceAcceptLoop(ln net.Listener) {
 	if ln == nil {
 		return
