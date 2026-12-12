@@ -188,6 +188,42 @@ func TestSelectDisplayUnknownIDKeepsSession(t *testing.T) {
 	assert.Equal(t, 0, inj.set, "injector untouched")
 }
 
+func TestSelectDisplayIgnoredForViewOnly(t *testing.T) {
+	// The selection is shared by every session on the desktop, so a viewer
+	// limited to watching must not change what the others see.
+	c := twoMonitors()
+	inj := &fakePointerInjector{}
+	s, client := pipeSession(t, c, inj)
+	s.clientSupportsDisplayList = true
+	s.viewOnly = true
+
+	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 9}) }()
+	require.NoError(t, s.handleSelectDisplay())
+	assert.Equal(t, DisplayAll, c.cur, "view-only session must not switch the display")
+	assert.Equal(t, 0, inj.set, "injector untouched")
+}
+
+func TestSelectDisplayThrottled(t *testing.T) {
+	// A second select right after the first is dropped: each switch rebuilds
+	// capture for every viewer of the desktop.
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+
+	go func() {
+		_, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 9})
+		_, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 7})
+	}()
+	require.NoError(t, s.handleSelectDisplay())
+	require.Equal(t, DisplayID(9), c.cur, "first select applies")
+	require.NoError(t, s.handleSelectDisplay())
+	assert.Equal(t, DisplayID(9), c.cur, "select within the minimum interval is dropped")
+
+	s.lastDisplaySelect = time.Now().Add(-displaySelectMinInterval)
+	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 7}) }()
+	require.NoError(t, s.handleSelectDisplay())
+	assert.Equal(t, DisplayID(7), c.cur, "select after the interval applies")
+}
+
 func TestSelectDisplayWithoutSelectorIsIgnored(t *testing.T) {
 	s, client := pipeSession(t, &testCapturer{}, &fakePointerInjector{})
 	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, 1}) }()

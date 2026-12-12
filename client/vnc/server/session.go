@@ -127,6 +127,11 @@ type session struct {
 	// lastDisplayCheck is when the encoder last compared the capturer's
 	// layout with appliedDisplays. Encoder goroutine only.
 	lastDisplayCheck time.Time
+	// lastDisplaySelect is when the client's last honoured display switch
+	// ran, and selectErrorLogged is set once a failed one was logged at
+	// Warn. Message loop only.
+	lastDisplaySelect time.Time
+	selectErrorLogged bool
 	// lastCursorSerial is the serial of the cursor sprite last emitted.
 	// The encoder re-queries the source each cycle and only emits when
 	// the serial changes.

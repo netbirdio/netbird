@@ -48,6 +48,10 @@ const maxAdvertisedDisplays = 32
 // display layout with the one last applied to the session.
 const displayRecheckInterval = 2 * time.Second
 
+// displaySelectMinInterval is the shortest gap between two display switches
+// a session gets honoured. Each switch rebuilds capture for every viewer.
+const displaySelectMinInterval = 500 * time.Millisecond
+
 // displaySelector is implemented by capturers that can show one of several
 // displays. Selection is a property of the capturer, so every session sharing
 // it follows a switch: Width and Height report the selected display, and the
@@ -76,17 +80,37 @@ func (s *session) handleSelectDisplay() error {
 		return fmt.Errorf("read SelectDisplay: %w", err)
 	}
 	id := DisplayID(binary.BigEndian.Uint32(data[3:7]))
+	if s.viewOnly {
+		s.log.Debugf("select display %d ignored: view-only session", id)
+		return nil
+	}
 	sel, ok := s.capturer.(displaySelector)
 	if !ok {
 		s.log.Debugf("select display %d ignored: capturer has a single display", id)
 		return nil
 	}
+	if since := time.Since(s.lastDisplaySelect); since < displaySelectMinInterval {
+		s.log.Debugf("select display %d ignored: %v since the last switch", id, since)
+		return nil
+	}
+	s.lastDisplaySelect = time.Now()
 	if err := sel.SelectDisplay(id); err != nil {
-		s.log.Warnf("select display %d: %v", id, err)
+		s.logSelectError(id, err)
 		return nil
 	}
 	s.log.Infof("switched to display %d", id)
 	return s.sendDisplayList()
+}
+
+// logSelectError reports a failed switch at Warn the first time and at Debug
+// after that, so a client repeating a bad request cannot flood the log.
+func (s *session) logSelectError(id DisplayID, err error) {
+	if s.selectErrorLogged {
+		s.log.Debugf("select display %d: %v", id, err)
+		return
+	}
+	s.selectErrorLogged = true
+	s.log.Warnf("select display %d: %v", id, err)
 }
 
 // applyPointerDisplay hands the selected display to an injector that maps
