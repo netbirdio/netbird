@@ -355,3 +355,31 @@ func TestTakeFDRefusesAnIndexTakenTwice(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, 10, fd)
 }
+
+// A peer that stops reading must not hold a sender forever: the write gives
+// up, and the connection is closed so no later message follows a partial one.
+func TestConnSendGivesUpOnAPeerThatStopsReading(t *testing.T) {
+	prev := sendTimeout
+	sendTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { sendTimeout = prev })
+
+	a, _ := socketPair(t)
+	payload := make([]byte, 1<<20)
+	done := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := a.Send(1, 1, payload, nil); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("send to a peer that stopped reading never returned")
+	}
+	_, err := a.Send(1, 1, []byte{0, 0, 0, 0}, nil)
+	assert.Error(t, err, "the connection is closed after a failed write")
+}

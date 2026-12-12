@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -31,6 +32,10 @@ const (
 
 	maxPayload = 0xffffff
 )
+
+// sendTimeout bounds one write to the daemon. A daemon that stops reading
+// for this long is treated as gone. Tests shorten it.
+var sendTimeout = 10 * time.Second
 
 // ErrProtocol reports a peer that broke the wire protocol.
 var ErrProtocol = errors.New("pipewire: protocol error")
@@ -205,7 +210,8 @@ func (c *Conn) SendWith(id uint32, opcode uint8, build func(seq uint32) ([]byte,
 
 // write mirrors pw_protocol_native_connection_flush: more than MaxFDsPerSend
 // fds are split over several sendmsg calls, the first carrying only four bytes
-// of the header.
+// of the header. Each call is bounded by sendTimeout, and a failed one closes
+// the connection.
 func (c *Conn) write(data []byte, fds []int) error {
 	for len(data) > 0 {
 		outfds, outsize := len(fds), len(data)
@@ -216,8 +222,14 @@ func (c *Conn) write(data []byte, fds []int) error {
 		if outfds > 0 {
 			oob = unix.UnixRights(fds[:outfds]...)
 		}
+		if err := c.uc.SetWriteDeadline(time.Now().Add(sendTimeout)); err != nil {
+			return fmt.Errorf("set write deadline: %w", err)
+		}
 		n, _, err := c.uc.WriteMsgUnix(data[:outsize], oob, nil)
 		if err != nil {
+			// Part of a message may have gone out, so nothing sent after it
+			// could be framed correctly.
+			_ = c.uc.Close()
 			return err
 		}
 		data = data[n:]
