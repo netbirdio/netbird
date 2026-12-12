@@ -3,12 +3,25 @@
 package internal
 
 import (
+	"os"
+	"runtime"
+	"strings"
+
 	log "github.com/sirupsen/logrus"
 
 	vncserver "github.com/netbirdio/netbird/client/vnc/server"
 )
 
 func newPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
+	// The per-session agent owns capture and input in service mode, so this
+	// process needs neither.
+	if vncNeedsServiceMode() {
+		return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, true
+	}
+	return newLocalPlatformVNC()
+}
+
+func newLocalPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
 	// Prefer X11 when an X server is reachable. NewX11InputInjector probes
 	// DISPLAY (and /proc) eagerly.
 	injector, err := vncserver.NewX11InputInjector("", "", "")
@@ -40,9 +53,34 @@ func newPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) 
 	}
 	log.Debugf("VNC: framebuffer console fallback unavailable: %v", err)
 
+	// A Linux console running Wayland has nothing to capture in process, but
+	// each connection is handed to an agent inside that session, so the server
+	// still has to listen. A host without a Wayland desktop keeps it closed.
+	if runtime.GOOS == "linux" && waylandSessionsInstalled() {
+		log.Info("VNC: nothing to capture in process, serving Wayland console sessions through the per-session agent only")
+		return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, true
+	}
 	return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, false
 }
 
-func vncNeedsServiceMode() bool {
+// waylandSessionDirs are where desktops install the session entries a display
+// manager offers at login.
+var waylandSessionDirs = []string{"/usr/share/wayland-sessions", "/usr/local/share/wayland-sessions"}
+
+// waylandSessionsInstalled reports whether a Wayland desktop is installed, so a
+// Wayland console session can appear on this host.
+func waylandSessionsInstalled() bool {
+	for _, dir := range waylandSessionDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".desktop") {
+				return true
+			}
+		}
+	}
+	log.Debugf("VNC: no Wayland session entries in %v", waylandSessionDirs)
 	return false
 }

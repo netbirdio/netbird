@@ -1020,6 +1020,9 @@ func (s *Server) acceptLoop(ln net.Listener) {
 		go func(c net.Conn) {
 			defer s.endHandler()
 			defer s.releaseConnSlot()
+			if s.serveThroughWaylandAgent(c) {
+				return
+			}
 			defer s.untrackConn(c)
 			s.handleConnection(c)
 		}(conn)
@@ -1171,17 +1174,29 @@ func (s *Server) handleConnection(conn net.Conn) {
 		connLog.Info("VNC connection approved by user")
 	}
 
+	if !s.serveInProcess(conn, header, connLog, sessionUserID, decision.ViewOnly || grant.viewOnly, true) {
+		return
+	}
+	connLog.Infof("VNC connection closed (%dms)", time.Since(start).Milliseconds())
+}
+
+// serveInProcess runs an authorized and approved connection against a
+// capturer and injector in this process: the attached display, or the virtual
+// session the header asks for. meter wraps conn for session metrics, which a
+// caller that already meters the connection turns off. It returns false when
+// the connection was rejected, after reporting why.
+func (s *Server) serveInProcess(conn net.Conn, header *connectionHeader, connLog *log.Entry, sessionUserID string, viewOnly, meter bool) bool {
 	capturer, injector, sessionCleanup, ok := s.acquireSessionResources(conn, header, &connLog)
 	if !ok {
 		connLog.Warn("VNC connection rejected: capturer/injector unavailable")
-		return
+		return false
 	}
 	defer sessionCleanup()
 
 	if err := s.validateCapturer(capturer); err != nil {
 		rejectConnection(conn, codeMessage(RejectCodeCapturerError, fmt.Sprintf("screen capturer: %v", err)))
 		connLog.Warnf("VNC connection rejected: capturer not ready: %v", err)
-		return
+		return false
 	}
 
 	// Validate framebuffer dimensions BEFORE registering the active
@@ -1192,7 +1207,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 	if w <= 0 || h <= 0 || w > maxFramebufferDim || h > maxFramebufferDim {
 		rejectConnection(conn, codeMessage(RejectCodeCapturerError, fmt.Sprintf("framebuffer dimensions out of range: %dx%d", w, h)))
 		connLog.Warnf("VNC connection rejected: framebuffer %dx%d outside [1, %d]", w, h, maxFramebufferDim)
-		return
+		return false
 	}
 
 	var initiator string
@@ -1215,7 +1230,9 @@ func (s *Server) handleConnection(conn net.Conn) {
 		injector = f.ForSession()
 	}
 
-	conn = newMetricsConn(conn, s.sessionRecorder)
+	if meter {
+		conn = newMetricsConn(conn, s.sessionRecorder)
+	}
 	sess := &session{
 		conn:     conn,
 		capturer: capturer,
@@ -1223,10 +1240,28 @@ func (s *Server) handleConnection(conn net.Conn) {
 		serverW:  w,
 		serverH:  h,
 		log:      connLog,
-		viewOnly: decision.ViewOnly || grant.viewOnly,
+		viewOnly: viewOnly || !injectorAcceptsInput(injector, connLog),
 	}
 	sess.serve()
-	connLog.Infof("VNC connection closed (%dms)", time.Since(start).Milliseconds())
+	return true
+}
+
+// inputGate is implemented by injectors whose input can be refused by the
+// desktop, such as a portal session the user shared without remote control.
+type inputGate interface {
+	InputAllowed() bool
+}
+
+// injectorAcceptsInput reports whether input sent to injector can take
+// effect. A session whose input cannot is served view-only, so the client
+// shows it as such instead of sending input that is dropped.
+func injectorAcceptsInput(injector InputInjector, connLog *log.Entry) bool {
+	g, ok := injector.(inputGate)
+	if !ok || g.InputAllowed() {
+		return true
+	}
+	connLog.Info("serving view-only: the desktop did not grant remote input")
+	return false
 }
 
 // codeMessage formats a stable reject code with a human-readable message.

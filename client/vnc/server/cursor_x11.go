@@ -61,6 +61,11 @@ func (c *xfixesCursor) Cursor() (*image.RGBA, int, int, uint64, error) {
 		return nil, 0, 0, 0, fmt.Errorf("xfixes GetCursorImage: %w", err)
 	}
 	c.lastPosX, c.lastPosY, c.hasPos = int(reply.X), int(reply.Y), true
+	// The serial changes whenever the cursor shape does, so an unchanged one
+	// reuses the sprite already decoded instead of converting it again.
+	if c.lastImg != nil && uint64(reply.CursorSerial) == c.lastSerial {
+		return c.lastImg, c.lastHotX, c.lastHotY, c.lastSerial, nil
+	}
 	w, h := int(reply.Width), int(reply.Height)
 	if w <= 0 || h <= 0 {
 		if c.lastImg != nil {

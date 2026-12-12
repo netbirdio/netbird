@@ -47,7 +47,7 @@ type metricsConn struct {
 	recorder func(SessionTick)
 	// framed is true when the session writing through this connection marks
 	// its FramebufferUpdate boundaries with beginFBU/endFBU.
-	framed bool
+	framed atomic.Bool
 
 	bytesOut   atomic.Uint64
 	writes     atomic.Uint64
@@ -95,14 +95,23 @@ func newProxyMetricsConn(c net.Conn, recorder func(SessionTick)) net.Conn {
 	return newMetricsConnFramed(c, recorder, false)
 }
 
+// markServedLocally records that a connection wrapped by newProxyMetricsConn
+// is served by this process's own encoder after all, which marks its
+// FramebufferUpdates. Other connections are left as they are.
+func markServedLocally(c net.Conn) {
+	if m, ok := c.(*metricsConn); ok {
+		m.framed.Store(true)
+	}
+}
+
 func newMetricsConnFramed(c net.Conn, recorder func(SessionTick), framed bool) net.Conn {
 	m := &metricsConn{
 		Conn:      c,
 		recorder:  recorder,
-		framed:    framed,
 		tickStart: time.Now(),
 		done:      make(chan struct{}),
 	}
+	m.framed.Store(framed)
 	if recorder != nil {
 		go m.tickLoop()
 	}
@@ -162,7 +171,7 @@ func (m *metricsConn) flushTick(final bool) {
 		MaxFBURects:   maxRects,
 		MaxWriteBytes: maxPkt,
 		WriteNanos:    dns,
-		FBUsTracked:   m.framed,
+		FBUsTracked:   m.framed.Load(),
 	})
 }
 

@@ -33,6 +33,7 @@ func (s *session) clipboardPoll(done <-chan struct{}) {
 			s.encMu.RLock()
 			ext := s.clientSupportsExtClipboard
 			s.encMu.RUnlock()
+			s.log.Debugf("host clipboard changed (%d bytes), offering it to the client (extended: %v)", len(text), ext)
 			if ext {
 				if err := s.writeExtClipMessage(buildExtClipNotify(extClipFormatText)); err != nil {
 					s.log.Debugf("send ext clipboard notify: %v", err)
@@ -157,6 +158,7 @@ func (s *session) handleExtCutText(payloadLen uint32) error {
 
 	switch action {
 	case extClipActionRequest:
+		s.log.Debugf("client requested the host clipboard (formats %#x)", formats)
 		if formats&extClipFormatText != 0 {
 			return s.sendExtClipProvideText()
 		}

@@ -74,3 +74,33 @@ func TestMetricsConn_ProxyReportsFBUsUntracked(t *testing.T) {
 	require.NotEmpty(t, got)
 	assert.False(t, got[len(got)-1].FBUsTracked, "a proxied connection's FBU fields are unknown, not zero")
 }
+
+// A connection first wrapped for proxying and then served by this process's
+// own encoder reports its FramebufferUpdates.
+func TestMetricsConn_ProxyServedLocallyTracksFBUs(t *testing.T) {
+	local, remote := net.Pipe()
+	t.Cleanup(func() { _ = remote.Close() })
+	go func() { buf := make([]byte, 64); _, _ = remote.Read(buf) }()
+
+	var got []SessionTick
+	var mu sync.Mutex
+	conn := newProxyMetricsConn(local, func(tick SessionTick) {
+		mu.Lock()
+		got = append(got, tick)
+		mu.Unlock()
+	})
+	markServedLocally(conn)
+	m, ok := conn.(fbuMarker)
+	require.True(t, ok)
+	m.beginFBU(1)
+	_, _ = conn.Write([]byte("x"))
+	m.endFBU()
+	require.NoError(t, conn.Close())
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, got)
+	last := got[len(got)-1]
+	assert.True(t, last.FBUsTracked, "a locally encoded session marks its updates")
+	assert.Equal(t, uint64(1), last.FBUs, "the update is counted")
+}
