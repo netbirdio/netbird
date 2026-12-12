@@ -3,9 +3,11 @@
 package server
 
 import (
+	"image"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/client/vnc/pipewire"
 	"github.com/netbirdio/netbird/client/vnc/portal"
@@ -135,4 +137,36 @@ func TestPortalInjectPointerIgnoresEmptyServerSize(t *testing.T) {
 	f := &fakePortal{}
 	(&PortalInjector{session: f}).InjectPointer(1, 1, 1, 0, 0)
 	assert.Empty(t, f.motions)
+}
+
+func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
+	c := &PortalCapturer{ready: make(chan struct{})}
+	sprite := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	px := []byte{0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff}
+	frame := func(cur *pipewire.Cursor) pipewire.Frame {
+		return pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatBGRx, Data: px[:4], Cursor: cur}
+	}
+
+	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 10, Y: 20, HotX: 1, HotY: 1, Sprite: sprite}))
+	img, hx, hy, serial, err := c.Cursor()
+	require.NoError(t, err)
+	assert.Same(t, sprite, img)
+	assert.Equal(t, [3]int{1, 1, 3}, [3]int{hx, hy, int(serial)})
+	x, y, err := c.CursorPos()
+	require.NoError(t, err)
+	assert.Equal(t, [2]int{10, 20}, [2]int{x, y})
+
+	// The pointer moves without a new bitmap: position follows, sprite stays.
+	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40, HotX: 1, HotY: 1}))
+	img, _, _, _, err = c.Cursor()
+	require.NoError(t, err)
+	assert.Same(t, sprite, img, "a report without a bitmap keeps the shape already held")
+	x, y, _ = c.CursorPos()
+	assert.Equal(t, [2]int{30, 40}, [2]int{x, y})
+
+	// No cursor in the frame: the pointer is hidden, so it is not drawn in.
+	c.onFrame(frame(nil))
+	img, _, _, _, err = c.Cursor()
+	require.NoError(t, err, "a hidden pointer is not an error: errors latch the source as failed")
+	assert.Nil(t, img)
 }

@@ -103,8 +103,20 @@ const (
 	dataMemID  = 4
 )
 
-// Frame is one captured buffer. Data is only valid during the OnFrame call.
+// Meta is one metadata block attached to a buffer.
+type Meta struct {
+	Type uint32
+	Data []byte
+}
+
+// MetaCursor is SPA_META_Cursor.
+const MetaCursor = 5
+
+// Frame is one captured buffer. Data and Metas are only valid during the
+// OnFrame call.
 type Frame struct {
+	// Metas are the buffer's metadata blocks in the order the server declared.
+	Metas []Meta
 	// Data is the window of the buffer selected by its chunk.
 	Data []byte
 	// Stride is the row stride the producer reported, in bytes.
@@ -122,6 +134,9 @@ type Config struct {
 	// BuffersParam returns the Buffers param pod to offer once the server has
 	// set a format.
 	BuffersParam func(format []byte) ([]byte, error)
+	// MetaParams are Meta param pods the input port offers, asking the
+	// producer for buffer metadata such as the cursor.
+	MetaParams [][]byte
 	// OnFormat is called with the Format pod the server selected. Returning
 	// an error rejects it.
 	OnFormat func(format []byte) error
@@ -170,6 +185,7 @@ type mix struct {
 
 type buffer struct {
 	meta   *Mapping
+	metas  []Meta
 	chunks []byte
 	datas  []*Mapping
 }
@@ -268,6 +284,9 @@ func (s *Stream) portParamInfos() [][2]uint32 {
 		{paramEnumFormat, paramInfoSerial | paramInfoRead},
 		{paramIO, paramInfoSerial | paramInfoRead},
 	}
+	if len(s.cfg.MetaParams) > 0 {
+		infos = append(infos, [2]uint32{paramMeta, paramInfoSerial | paramInfoRead})
+	}
 	if s.format != nil {
 		return append(infos,
 			[2]uint32{paramFormat, paramInfoSerial | paramInfoRead | paramInfoWrite},
@@ -332,6 +351,7 @@ func (s *Stream) writeNodeInfo(b *Builder, changeMask int64) {
 // appended after the EnumFormat pods.
 func (s *Stream) sendPortUpdate(extra [][]byte) error {
 	params := append([][]byte(nil), s.cfg.EnumFormats...)
+	params = append(params, s.cfg.MetaParams...)
 	params = append(params, extra...)
 	params = append(params, ioBuffersParam())
 

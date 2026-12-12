@@ -71,6 +71,7 @@ func Open(fd int, nodeID uint32, handler func(Frame)) (*Stream, error) {
 			{Key: "port.group", Value: "stream.0"},
 		},
 		EnumFormats:  [][]byte{buildEnumFormat(maxDim, maxDim)},
+		MetaParams:   [][]byte{buildCursorMetaParam()},
 		BuffersParam: buildBuffersParam,
 		OnFormat:     s.onFormat,
 		OnFrame:      func(fr native.Frame) { s.onFrame(fr, handler) },
@@ -132,6 +133,7 @@ func (s *Stream) onFrame(fr native.Frame, handler func(Frame)) {
 		return
 	}
 	handler(Frame{
+		Cursor: frameCursor(fr.Metas),
 		Width:  f.width,
 		Height: f.height,
 		Stride: int(fr.Stride),
@@ -159,4 +161,17 @@ func buildBuffersParam(format []byte) ([]byte, error) {
 	w.intProp(keyBuffersDataType, 1<<dataMemFd|1<<dataMemPtr)
 	putBodySize(w)
 	return w.b, nil
+}
+
+// frameCursor returns the cursor reported in the buffer's metas, if any.
+func frameCursor(metas []native.Meta) *Cursor {
+	for _, m := range metas {
+		if m.Type != native.MetaCursor {
+			continue
+		}
+		if c, ok := parseCursorMeta(m.Data); ok {
+			return &c
+		}
+	}
+	return nil
 }

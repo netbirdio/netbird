@@ -90,10 +90,13 @@ func (s *Stream) readBuffer(r *Reader) (*buffer, error) {
 		return nil, fmt.Errorf("buffer window %d+%d with %d metas", off, size, nMetas)
 	}
 	metaSizes := make([]uint32, nMetas)
+	metaTypes := make([]uint32, nMetas)
 	for i := range metaSizes {
-		if _, err := r.ID(); err != nil {
+		typ, err := r.ID()
+		if err != nil {
 			return nil, err
 		}
+		metaTypes[i] = typ
 		sz, err := r.Int()
 		if err != nil {
 			return nil, err
@@ -118,7 +121,12 @@ func (s *Stream) readBuffer(r *Reader) (*buffer, error) {
 	b := &buffer{meta: meta}
 
 	var used uint32
-	for _, sz := range metaSizes {
+	for i, sz := range metaSizes {
+		if uint64(used)+uint64(sz) > uint64(size) {
+			_ = meta.Close()
+			return nil, fmt.Errorf("metas overflow the %d byte buffer block", size)
+		}
+		b.metas = append(b.metas, Meta{Type: metaTypes[i], Data: meta.Data[used : used+sz : used+sz]})
 		used += alignUp8(sz)
 		if uint64(used) > uint64(size) {
 			_ = meta.Close()
@@ -307,6 +315,7 @@ func (s *Stream) deliver(b *buffer) {
 		return
 	}
 	s.cfg.OnFrame(Frame{
+		Metas:  b.metas,
 		Data:   data[off : off+size],
 		Stride: int32(le32At(b.chunks, 8)),
 		Flags:  int32(le32At(b.chunks, 12)),

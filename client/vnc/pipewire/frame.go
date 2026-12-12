@@ -6,7 +6,10 @@
 // without PipeWire (see Available) get ErrUnavailable from Open.
 package pipewire
 
-import "errors"
+import (
+	"errors"
+	"image"
+)
 
 // ErrUnavailable is returned by Open on platforms that have no PipeWire.
 var ErrUnavailable = errors.New("pipewire is not available")
@@ -32,4 +35,20 @@ type Frame struct {
 	Stride int
 	Format PixelFormat
 	Data   []byte
+	// Cursor is the pointer the compositor reported with this frame. It is nil
+	// when the compositor sent none, or when the cursor is drawn into Data.
+	Cursor *Cursor
+}
+
+// Cursor is the pointer a compositor reports next to the picture when the
+// stream was requested without the cursor drawn into it.
+type Cursor struct {
+	// ID identifies the shape; it changes when the sprite does.
+	ID uint32
+	// X and Y are the pointer position in stream pixels, HotX and HotY the
+	// hotspot inside the sprite.
+	X, Y, HotX, HotY int
+	// Sprite is premultiplied RGBA. It is nil when this buffer carried no new
+	// bitmap, in which case the caller keeps the last one for the same ID.
+	Sprite *image.RGBA
 }

@@ -28,7 +28,9 @@ const (
 
 	persistUntilRevoked = uint32(2)
 	sourceMonitor       = uint32(1)
+	cursorHidden        = uint32(1)
 	cursorEmbedded      = uint32(2)
+	cursorMetadata      = uint32(4)
 
 	// responseWait bounds how long the user has to answer the consent dialog.
 	responseWait = 5 * time.Minute
@@ -53,9 +55,10 @@ type Session struct {
 	obj  dbus.BusObject
 	path dbus.ObjectPath
 
-	stream    Stream
-	devices   uint32
-	clipboard bool
+	stream         Stream
+	cursorMetadata bool
+	devices        uint32
+	clipboard      bool
 
 	fdMu sync.Mutex
 	fd   int
@@ -132,10 +135,13 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	}); err != nil {
 		return err
 	}
+	mode := s.pickCursorMode()
+	s.cursorMetadata = mode == cursorMetadata
+	log.Debugf("portal: cursor mode %d", mode)
 	if _, err := s.request(ctx, ifaceScreen+"SelectSources", func(o map[string]dbus.Variant) []any {
 		o["types"] = dbus.MakeVariant(sourceMonitor)
 		o["multiple"] = dbus.MakeVariant(false)
-		o["cursor_mode"] = dbus.MakeVariant(cursorEmbedded)
+		o["cursor_mode"] = dbus.MakeVariant(mode)
 		return []any{s.path, o}
 	}); err != nil {
 		return err
@@ -165,6 +171,35 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	log.Infof("portal: session ready, node %d, devices %#x, clipboard %v", s.stream.NodeID, s.devices, s.clipboard)
 	return nil
 }
+
+// pickCursorMode asks for the cursor delivered as stream metadata, so the
+// picture carries no pointer and the server decides whether to draw it. A
+// portal that cannot do that gets the embedded cursor instead.
+func (s *Session) pickCursorMode() uint32 {
+	v, err := s.obj.GetProperty(strings.TrimSuffix(ifaceScreen, ".") + ".AvailableCursorModes")
+	if err != nil {
+		log.Debugf("portal: read available cursor modes: %v", err)
+		return cursorEmbedded
+	}
+	avail, _ := v.Value().(uint32)
+	return chooseCursorMode(avail)
+}
+
+// chooseCursorMode picks from the portal's AvailableCursorModes bitmask.
+func chooseCursorMode(avail uint32) uint32 {
+	switch {
+	case avail&cursorMetadata != 0:
+		return cursorMetadata
+	case avail&cursorEmbedded != 0:
+		return cursorEmbedded
+	default:
+		return cursorHidden
+	}
+}
+
+// CursorMetadata reports whether the portal delivers the cursor as stream
+// metadata rather than drawn into the picture.
+func (s *Session) CursorMetadata() bool { return s.cursorMetadata }
 
 // request calls a portal method that answers through a Request object and
 // waits for that answer. The response path is predictable from the caller's

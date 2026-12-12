@@ -33,6 +33,19 @@ type PortalCapturer struct {
 	height int
 	ready  chan struct{}
 	once   sync.Once
+
+	// cursor is the pointer the compositor last reported, kept apart from the
+	// picture so the session can send it as a sprite or draw it in.
+	cursor cursorState
+}
+
+// cursorState is the latest pointer reported next to the stream.
+type cursorState struct {
+	visible    bool
+	x, y       int
+	hotX, hotY int
+	serial     uint64
+	sprite     *image.RGBA
 }
 
 // portalInput is the part of a portal session the injector drives.
@@ -88,7 +101,43 @@ func (c *PortalCapturer) onFrame(f pipewire.Frame) {
 		c.rgba = make([]byte, f.Width*f.Height*4)
 	}
 	convertFrame(c.rgba, f)
+	c.updateCursorLocked(f.Cursor)
 	c.once.Do(func() { close(c.ready) })
+}
+
+// updateCursorLocked folds a frame's cursor report into the kept state. A frame
+// without one means the compositor reports no pointer. A report without a new
+// bitmap keeps the sprite already held for the same shape.
+func (c *PortalCapturer) updateCursorLocked(rep *pipewire.Cursor) {
+	if rep == nil {
+		c.cursor.visible = false
+		return
+	}
+	c.cursor.visible = true
+	c.cursor.x, c.cursor.y = rep.X, rep.Y
+	c.cursor.hotX, c.cursor.hotY = rep.HotX, rep.HotY
+	if rep.Sprite != nil {
+		c.cursor.sprite = rep.Sprite
+	}
+	c.cursor.serial = uint64(rep.ID)
+}
+
+// Cursor implements cursorSource. A hidden pointer is a nil sprite, not an
+// error: the session counts errors towards giving up on the source for good.
+func (c *PortalCapturer) Cursor() (*image.RGBA, int, int, uint64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.cursor.visible {
+		return nil, 0, 0, 0, nil
+	}
+	return c.cursor.sprite, c.cursor.hotX, c.cursor.hotY, c.cursor.serial, nil
+}
+
+// CursorPos implements cursorPositionSource.
+func (c *PortalCapturer) CursorPos() (int, int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cursor.x, c.cursor.y, nil
 }
 
 // convertFrame writes f into dst as tightly packed opaque RGBA.

@@ -24,8 +24,12 @@ const (
 	paramEnumFmt = 3
 	paramFormat  = 4
 	paramBuffers = 5
+	paramMeta    = 6
 
 	objectParamBuffers = 0x40004
+	objectParamMeta    = 0x40005
+	keyMetaType        = 1
+	keyMetaSize        = 2
 	keyBuffersCount    = 1
 	keyBuffersBlocks   = 2
 	keyBuffersSize     = 3

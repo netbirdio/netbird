@@ -195,11 +195,18 @@ func (s *nodeServer) portSetIO(mixID int32, id uint32, memid, off, size int32) {
 	s.sendNode(nodeEvPortSetIO, &m)
 }
 
+type metaSpec struct {
+	typ  uint32
+	size int32
+}
+
 type bufSpec struct {
 	metaMem  int32
 	metaOff  int32
 	dataMem  int32
 	dataSize int32
+	// metas defaults to one 8 byte Busy meta.
+	metas []metaSpec
 }
 
 func (s *nodeServer) portUseBuffers(mixID int32, bufs []bufSpec) {
@@ -211,12 +218,22 @@ func (s *nodeServer) portUseBuffers(mixID int32, bufs []bufSpec) {
 	m.Int(0) // flags: the server allocated, the client does not
 	m.Int(int32(len(bufs)))
 	for _, b := range bufs {
+		metas := b.metas
+		if metas == nil {
+			metas = []metaSpec{{7, 8}} // Busy
+		}
+		size := int32(16) // one chunk
+		for _, ms := range metas {
+			size += (ms.size + 7) &^ 7
+		}
 		m.Int(b.metaMem)
 		m.Int(b.metaOff)
-		m.Int(24)
-		m.Int(1) // one meta: Busy, 8 bytes
-		m.ID(7)
-		m.Int(8)
+		m.Int(size)
+		m.Int(int32(len(metas)))
+		for _, ms := range metas {
+			m.ID(ms.typ)
+			m.Int(ms.size)
+		}
 		m.Int(1) // one data block
 		m.ID(4)  // SPA_DATA_MemId
 		m.Int(b.dataMem)
@@ -766,4 +783,81 @@ func TestStreamWakeupBeforeStartIsIgnored(t *testing.T) {
 	mu.Unlock()
 	assert.Equal(t, ActivationTriggered, atomic.LoadUint32(&ns.act.activation().Status),
 		"a node that is not in the graph must not consume the trigger")
+}
+
+func TestStreamDeliversBufferMetasWithTheFrame(t *testing.T) {
+	// A compositor in cursor metadata mode attaches the cursor to each buffer
+	// as a meta. The frame callback must see it, with the type, in the order
+	// the server declared them and with each meta aligned to 8 bytes.
+	_, ns, frames, mu := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	p := &pipeline{ns: ns, io: newMemfd(t, 4096), metas: newMemfd(t, 4096)}
+	ns.portSetMixInfo(0, 60)
+	ns.portSetParam(paramFormat, formatPod(32, 32))
+	ns.recv()
+	ns.addMem(1, p.metas.fd, 3)
+	d := newMemfd(t, 4096)
+	p.bufs = append(p.bufs, d)
+	ns.addMem(2, d.fd, 3)
+	ns.portUseBuffers(0, []bufSpec{{metaMem: 1, metaOff: 0, dataMem: 2, dataSize: 4096,
+		metas: []metaSpec{{7, 8}, {5, 28}}}})
+	ns.addMem(3, p.io.fd, 3)
+	ns.portSetIO(0, ioTypeBuffers, 3, 0, int32(unsafe.Sizeof(IOBuffers{})))
+	(*IOBuffers)(unsafe.Pointer(&p.io.data[0])).BufferID = spaIDInvalid
+	ns.startCommand()
+	ns.barrier(t)
+
+	// Busy at 0..8, Cursor at 8..36 (padded to 40), chunk after at 40.
+	copy(p.metas.data[8:], []byte("cursor-meta-bytes-0123456789"))
+	binary.LittleEndian.PutUint32(p.metas.data[40:], 0)
+	binary.LittleEndian.PutUint32(p.metas.data[44:], 4)
+	binary.LittleEndian.PutUint32(p.metas.data[48:], 16)
+	copy(d.data, "data")
+	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
+	io.BufferID = 0
+	atomic.StoreInt32(&io.Status, StatusHaveData)
+	atomic.StoreUint32(&ns.act.activation().Status, ActivationTriggered)
+	writeEventfd(t, ns.readfd)
+
+	waitFor(t, "frame", func() bool { mu.Lock(); defer mu.Unlock(); return len(*frames) == 1 })
+	mu.Lock()
+	f := (*frames)[0]
+	mu.Unlock()
+	assert.Equal(t, []byte("data"), f.Data)
+	require.Len(t, f.Metas, 2)
+	assert.Equal(t, uint32(7), f.Metas[0].Type)
+	assert.Equal(t, uint32(5), f.Metas[1].Type)
+	assert.Equal(t, []byte("cursor-meta-bytes-0123456789"), f.Metas[1].Data)
+}
+
+func TestStreamOffersMetaParams(t *testing.T) {
+	meta := func() []byte {
+		var b Builder
+		b.PushObject(0x40005, paramMeta)
+		b.Prop(1, 0)
+		b.ID(5)
+		b.Prop(2, 0)
+		b.Int(1000)
+		b.Pop()
+		return b.Bytes()
+	}()
+	_, ns, _, _ := startStream(t, Config{MetaParams: [][]byte{meta}})
+	upd := ns.recv()
+	require.Equal(t, uint8(nodeMethodUpdate), upd.Opcode)
+	pu := ns.recv()
+	r, err := NewReader(pu.Payload)
+	require.NoError(t, err)
+	for range 3 {
+		_, _ = r.Int()
+	}
+	n, err := r.Int()
+	require.NoError(t, err)
+	var ids []uint32
+	for range n {
+		raw, err := r.Pod()
+		require.NoError(t, err)
+		ids = append(ids, parseObjectID(t, raw))
+	}
+	assert.Contains(t, ids, uint32(paramMeta), "the port advertises the Meta param, so the producer allocates the cursor meta")
 }

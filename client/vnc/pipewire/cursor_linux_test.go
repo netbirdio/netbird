@@ -1,0 +1,86 @@
+//go:build linux && !android
+
+package pipewire
+
+import (
+	"encoding/binary"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// cursorMeta builds a struct spa_meta_cursor (28 bytes) followed by a struct
+// spa_meta_bitmap (20 bytes) and its pixels, as spa/buffer/meta.h lays them out.
+func cursorMeta(id uint32, x, y, hx, hy int32, bitmapOffset uint32, format uint32, w, h uint32, pix []byte) []byte {
+	b := make([]byte, 28)
+	binary.LittleEndian.PutUint32(b[0:], id)
+	binary.LittleEndian.PutUint32(b[8:], uint32(x))
+	binary.LittleEndian.PutUint32(b[12:], uint32(y))
+	binary.LittleEndian.PutUint32(b[16:], uint32(hx))
+	binary.LittleEndian.PutUint32(b[20:], uint32(hy))
+	binary.LittleEndian.PutUint32(b[24:], bitmapOffset)
+	if bitmapOffset < 28 {
+		return b
+	}
+	bm := make([]byte, 20)
+	binary.LittleEndian.PutUint32(bm[0:], format)
+	binary.LittleEndian.PutUint32(bm[4:], w)
+	binary.LittleEndian.PutUint32(bm[8:], h)
+	binary.LittleEndian.PutUint32(bm[12:], w*4)
+	binary.LittleEndian.PutUint32(bm[16:], 20)
+	return append(append(b, bm...), pix...)
+}
+
+func TestParseCursorMetaWithBitmap(t *testing.T) {
+	// One BGRA pixel, half transparent red: straight alpha as SPA delivers it.
+	meta := cursorMeta(7, 100, 50, 1, 2, 28, spaFormatBGRA, 1, 1, []byte{0, 0, 200, 128})
+
+	c, ok := parseCursorMeta(meta)
+	require.True(t, ok)
+	assert.Equal(t, uint32(7), c.ID)
+	assert.Equal(t, [4]int{100, 50, 1, 2}, [4]int{c.X, c.Y, c.HotX, c.HotY})
+	require.NotNil(t, c.Sprite)
+	assert.Equal(t, 1, c.Sprite.Rect.Dx())
+	// Premultiplied RGBA: the compositor in the server blends premultiplied
+	// sprites. 200 * 128/255 is about 100.
+	assert.Equal(t, []byte{100, 0, 0, 128}, c.Sprite.Pix[:4])
+}
+
+func TestParseCursorMetaWithoutBitmapKeepsPosition(t *testing.T) {
+	// Producers send the bitmap only when the shape changes. The position
+	// still updates every frame.
+	c, ok := parseCursorMeta(cursorMeta(7, 5, 6, 0, 0, 0, 0, 0, 0, nil))
+	require.True(t, ok)
+	assert.Equal(t, [2]int{5, 6}, [2]int{c.X, c.Y})
+	assert.Nil(t, c.Sprite)
+}
+
+func TestParseCursorMetaIDZeroMeansNoCursor(t *testing.T) {
+	_, ok := parseCursorMeta(cursorMeta(0, 5, 6, 0, 0, 0, 0, 0, 0, nil))
+	assert.False(t, ok, "id 0 is an invalid cursor: the pointer is hidden")
+}
+
+func TestParseCursorMetaRejectsHostileBitmaps(t *testing.T) {
+	tests := map[string][]byte{
+		"short":             make([]byte, 10),
+		"bitmap offset oob": cursorMeta(1, 0, 0, 0, 0, 4000, spaFormatBGRA, 1, 1, nil),
+		"pixels truncated":  cursorMeta(1, 0, 0, 0, 0, 28, spaFormatBGRA, 8, 8, []byte{1, 2, 3, 4}),
+		"huge size":         cursorMeta(1, 0, 0, 0, 0, 28, spaFormatBGRA, 1<<20, 1<<20, []byte{1, 2, 3, 4}),
+	}
+	for name, meta := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, ok := parseCursorMeta(meta)
+			if ok {
+				assert.Nil(t, c.Sprite, "a bad bitmap must not produce a sprite")
+			}
+		})
+	}
+}
+
+func TestBuildCursorMetaParam(t *testing.T) {
+	p := buildCursorMetaParam()
+	require.GreaterOrEqual(t, len(p), 16)
+	assert.Equal(t, uint32(podTypeObject), binary.LittleEndian.Uint32(p[4:8]))
+	assert.Equal(t, uint32(paramMeta), binary.LittleEndian.Uint32(p[12:16]))
+}
