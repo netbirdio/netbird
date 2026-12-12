@@ -42,7 +42,8 @@ builds:
       - load_wgnt_from_rsrc
 
   # deb and rpm packages target glibc distributions, so on amd64 and arm64, the only
-  # architectures with a PKCS#11 driver, they carry the PKCS#11 store, which links libc.
+  # architectures with a PKCS#11 driver, they carry the PKCS#11 store and the PipeWire
+  # screen capture, which both load shared libraries through libc.
   # Tarballs, the Alpine-based images and the other architectures keep the static build.
   - id: netbird-pkcs11
     dir: client
@@ -59,6 +60,7 @@ builds:
     tags:
       - load_wgnt_from_rsrc
       - pkcs11
+      - pipewire
 
   # The 32-bit deb architectures, which have no PKCS#11 driver.
   - id: netbird-deb-32bit
@@ -91,6 +93,7 @@ builds:
     tags:
       - load_wgnt_from_rsrc
       - pkcs11
+      - pipewire
 
   - <<: *netbird_rpm_build
     id: netbird-rpm-arm64

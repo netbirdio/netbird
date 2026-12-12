@@ -236,7 +236,7 @@ jobs:
           SOFTHSM2_CONF="$RUNNER_TEMP/softhsm/softhsm2.conf" softhsm2-util --init-token --free --label netbird --pin 1234 --so-pin 1234
 
       - name: Vet
-        run: CGO_ENABLED=0 go vet -tags pkcs11 ./client/internal/pkcs11/... ./client/internal/certproof/...
+        run: CGO_ENABLED=0 go vet -tags 'pkcs11 pipewire' ./client/internal/pkcs11/... ./client/internal/certproof/... ./client/vnc/pipewire/...
 
       - name: Test
         env:
