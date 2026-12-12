@@ -425,3 +425,51 @@ func TestPortalInputAllowedFollowsGrantedDevices(t *testing.T) {
 		assert.Equal(t, tc.want, injectorAcceptsInput(p, log.WithField("test", t.Name())), "devices %#x", tc.devices)
 	}
 }
+
+// Pasting while a keysym holds the Shift this injector added must type the
+// pasted text unshifted, then put that Shift back for the held key.
+func TestPortalTypeTextSuspendsAddedShift(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('A', true)
+	f.codes = nil
+	p.TypeText("b")
+	assert.Equal(t, [][2]int32{{42, 0}, {48, 1}, {48, 0}, {42, 1}}, f.codes,
+		"Shift is lifted around the pasted text and restored after it")
+
+	f.codes = nil
+	p.InjectKey('A', false)
+	assert.Equal(t, [][2]int32{{30, 0}, {42, 0}}, f.codes, "the held key still ends with its Shift")
+}
+
+// A viewer that disconnects while holding a key that needed Shift leaves
+// neither the key nor the added Shift down.
+func TestPortalReleaseAllInputLiftsAddedShift(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('A', true)
+	p.InjectKeyScancode(0x1d, 0xffe3, true) // Control_L
+	f.codes = nil
+	p.ReleaseAllInput()
+	assert.ElementsMatch(t, [][2]int32{{30, 0}, {29, 0}, {42, 0}}, f.codes)
+
+	f.codes = nil
+	p.InjectKey('b', true)
+	p.InjectKey('b', false)
+	assert.Equal(t, [][2]int32{{48, 1}, {48, 0}}, f.codes, "later typing is not shifted")
+}
+
+// Two viewers on one agent each own what they press: one releasing Ctrl it
+// never pressed does not lift the other's Ctrl.
+func TestPortalSessionsOwnTheirInput(t *testing.T) {
+	f := &fakePortal{}
+	shared := newPortalInjector(f)
+	a := shared.ForSession()
+	b := shared.ForSession()
+
+	a.InjectKeyScancode(0x1d, 0xffe3, true)
+	b.InjectKeyScancode(0x1d, 0xffe3, false)
+	assert.Equal(t, [][2]int32{{29, 1}}, f.codes, "b's release of a key it never pressed is dropped")
+}

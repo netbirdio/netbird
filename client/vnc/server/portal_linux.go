@@ -588,12 +588,8 @@ func (p *PortalInjector) GetClipboard() string {
 // the Ctrl+V that asked for the paste, are released for the duration and
 // pressed again afterwards, or each character would land as a shortcut.
 func (p *PortalInjector) TypeText(text string) {
-	held := p.releaseModifiers()
-	defer func() {
-		for _, code := range held {
-			p.sendCode(code, true)
-		}
-	}()
+	held := p.suspendModifiers()
+	defer p.resumeModifiers(held)
 	for _, r := range text {
 		sym := uint32(r)
 		if r > 0xff {
@@ -613,21 +609,88 @@ func (p *PortalInjector) TypeText(text string) {
 	}
 }
 
-// releaseModifiers releases every modifier key this injector holds and returns
-// their key codes.
-func (p *PortalInjector) releaseModifiers() []int32 {
-	var held []int32
+// suspendedModifiers is what suspendModifiers lifted for TypeText.
+type suspendedModifiers struct {
+	codes []int32
+	// addedShift is the count of keysym presses holding the Shift this
+	// injector added, and rawShift whether that Shift had to be lifted on its
+	// own because the client does not hold Left Shift as well.
+	addedShift int
+	rawShift   bool
+}
+
+// suspendModifiers releases every modifier key the client holds and the Shift
+// this injector added for held keysyms, so text types unmodified.
+func (p *PortalInjector) suspendModifiers() suspendedModifiers {
+	var sm suspendedModifiers
 	p.mu.Lock()
 	for _, code := range modifierKeyCodes {
 		if _, ok := p.held[heldKey{code: code}]; ok {
-			held = append(held, code)
+			sm.codes = append(sm.codes, code)
 		}
 	}
+	_, clientLeft := p.held[heldKey{code: keyLeftShift}]
+	sm.addedShift = p.addedShift
+	sm.rawShift = sm.addedShift > 0 && !clientLeft
+	p.addedShift = 0
 	p.mu.Unlock()
-	for _, code := range held {
+	for _, code := range sm.codes {
 		p.sendCode(code, false)
 	}
-	return held
+	if sm.rawShift {
+		p.sendRawCode(keyLeftShift, false)
+	}
+	return sm
+}
+
+// resumeModifiers presses again what suspendModifiers lifted.
+func (p *PortalInjector) resumeModifiers(sm suspendedModifiers) {
+	for _, code := range sm.codes {
+		p.sendCode(code, true)
+	}
+	p.mu.Lock()
+	p.addedShift += sm.addedShift
+	p.mu.Unlock()
+	if sm.rawShift {
+		p.sendRawCode(keyLeftShift, true)
+	}
+}
+
+// ForSession implements sessionInputFactory: each viewer gets its own record
+// of what it holds, over the same portal session.
+func (p *PortalInjector) ForSession() InputInjector {
+	return newPortalInjector(p.session)
+}
+
+// ReleaseAllInput releases every key this injector holds, including the Shift
+// it added for keysyms, and forgets them. It is for a viewer that goes away
+// mid-press.
+func (p *PortalInjector) ReleaseAllInput() {
+	var codes, syms []int32
+	p.mu.Lock()
+	for k := range p.held {
+		if k.isSym {
+			syms = append(syms, k.code)
+		} else {
+			codes = append(codes, k.code)
+		}
+	}
+	_, clientLeft := p.held[heldKey{code: keyLeftShift}]
+	rawShift := p.addedShift > 0 && !clientLeft
+	p.held, p.symKeys, p.addedShift = nil, nil, 0
+	p.mu.Unlock()
+
+	for _, code := range codes {
+		p.sendRawCode(code, false)
+	}
+	for _, sym := range syms {
+		if err := p.session.KeySym(sym, false); err != nil {
+			log.Tracef("portal key: %v", err)
+		}
+	}
+	if rawShift {
+		p.sendRawCode(keyLeftShift, false)
+	}
 }
 
 // keysymKey returns the US keyboard key code for a keysym and whether it needs
@@ -641,9 +704,11 @@ func keysymKey(keysym uint32) (code uint16, shift, ok bool) {
 }
 
 var (
-	_ ScreenCapturer = (*PortalCapturer)(nil)
-	_ captureIntoer  = (*PortalCapturer)(nil)
-	_ InputInjector  = (*PortalInjector)(nil)
+	_ ScreenCapturer      = (*PortalCapturer)(nil)
+	_ captureIntoer       = (*PortalCapturer)(nil)
+	_ InputInjector       = (*PortalInjector)(nil)
+	_ sessionInputFactory = (*PortalInjector)(nil)
+	_ heldInputReleaser   = (*PortalInjector)(nil)
 )
 
 // firstClosed returns a channel that is closed once a or b is closed.

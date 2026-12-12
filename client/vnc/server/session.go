@@ -701,6 +701,13 @@ var stickyModifierKeysyms = [...]uint32{
 	0xffe5, // Caps_Lock (release if user dropped mid-press)
 }
 
+// heldInputReleaser is implemented by injectors that track what a client
+// holds and can release all of it, including keys they pressed on the
+// client's behalf.
+type heldInputReleaser interface {
+	ReleaseAllInput()
+}
+
 // releaseStickyInput synthesizes key-up for modifier keysyms and a
 // zero-button PointerEvent so the host doesn't end up with stuck input
 // when the client disconnects mid-press. Mouse coordinates are reused
@@ -709,8 +716,12 @@ func (s *session) releaseStickyInput() {
 	if s.viewOnly {
 		return
 	}
-	for _, ks := range stickyModifierKeysyms {
-		s.injector.InjectKey(ks, false)
+	if r, ok := s.injector.(heldInputReleaser); ok {
+		r.ReleaseAllInput()
+	} else {
+		for _, ks := range stickyModifierKeysyms {
+			s.injector.InjectKey(ks, false)
+		}
 	}
 	s.pointerMu.Lock()
 	x, y := s.lastPointerX, s.lastPointerY
