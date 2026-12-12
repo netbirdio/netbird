@@ -143,3 +143,15 @@ func TestReadValueUnwrapsFirstChoiceValue(t *testing.T) {
 		props = props[8+used:]
 	}
 }
+
+// A size field with the top bit set is negative as an int on 32-bit targets
+// and must be rejected rather than used to slice.
+func TestReadValueRejectsTopBitSize(t *testing.T) {
+	b := make([]byte, 16)
+	binary.LittleEndian.PutUint32(b[0:], 0xfffffff8)
+	binary.LittleEndian.PutUint32(b[4:], podTypeInt)
+	assert.NotPanics(t, func() {
+		_, _, _, err := readValue(b)
+		assert.Error(t, err)
+	})
+}

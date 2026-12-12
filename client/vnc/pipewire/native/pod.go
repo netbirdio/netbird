@@ -526,8 +526,8 @@ func parseChoiceBody(body []byte) (Choice, error) {
 	}
 	childSize := int(binary.LittleEndian.Uint32(body[8:]))
 	c.ChildType = binary.LittleEndian.Uint32(body[12:])
-	if childSize == 0 {
-		return Choice{}, fmt.Errorf("%w: choice child of size 0", ErrBadPod)
+	if childSize <= 0 {
+		return Choice{}, fmt.Errorf("%w: choice child of size %d", ErrBadPod, childSize)
 	}
 	vals := body[16:]
 	for len(vals) >= childSize {

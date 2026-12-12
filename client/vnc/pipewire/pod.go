@@ -198,7 +198,7 @@ func readValue(b []byte) (typ uint32, val []byte, used int, err error) {
 	size := int(binary.LittleEndian.Uint32(b[0:4]))
 	typ = binary.LittleEndian.Uint32(b[4:8])
 	padded := (size + 7) &^ 7
-	if size > maxPodLen || podHeaderLen+padded > len(b) {
+	if size < 0 || size > maxPodLen || podHeaderLen+padded > len(b) {
 		return 0, nil, 0, fmt.Errorf("pod size %d exceeds %d bytes available", size, len(b)-podHeaderLen)
 	}
 	val = b[podHeaderLen : podHeaderLen+size]
