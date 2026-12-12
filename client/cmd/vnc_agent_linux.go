@@ -21,19 +21,13 @@ func newAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, err
 	// The agent's stdout and stderr are pipes to the daemon, which can close
 	// them before it stops the agent. A write to a closed stdout or stderr
 	// kills a Go program with SIGPIPE unless the signal is handled, which
-	// would skip the cleanups below.
+	// would skip the agent's shutdown.
 	signal.Ignore(syscall.SIGPIPE)
 
 	if exe, err := os.Executable(); err != nil {
 		log.Debugf("VNC agent: resolve own executable for the desktop entry: %v", err)
 	} else if err := vncserver.EnsureAgentDesktopEntry(exe); err != nil {
 		log.Debugf("VNC agent: write desktop entry, the portal dialog will not name it: %v", err)
-	} else {
-		addAgentCleanup(func() {
-			if err := vncserver.RemoveAgentDesktopEntry(); err != nil {
-				log.Debugf("VNC agent: %v", err)
-			}
-		})
 	}
 	capturer, injector, ok := internal.NewVNCAgentResources()
 	if !ok {

@@ -3,7 +3,6 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,7 +12,9 @@ import (
 // name the agent in its consent dialog, under the calling user's data dir. It
 // runs inside the agent, as the user, so the file is never written by root into
 // a directory the user controls. An entry that already has the right content is
-// left alone.
+// left alone. The entry stays after the agent exits: the portal looks the name
+// up when the agent registers, and an entry written moments before is not seen
+// in time. NoDisplay keeps it out of application menus.
 func EnsureAgentDesktopEntry(exe string) error {
 	dir, err := userApplicationsDir()
 	if err != nil {
@@ -44,19 +45,6 @@ func EnsureAgentDesktopEntry(exe string) error {
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("install desktop entry: %w", err)
-	}
-	return nil
-}
-
-// RemoveAgentDesktopEntry deletes the entry EnsureAgentDesktopEntry wrote, so
-// the user's launcher data holds it only while an agent runs.
-func RemoveAgentDesktopEntry() error {
-	dir, err := userApplicationsDir()
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(filepath.Join(dir, AgentAppID+".desktop")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove desktop entry: %w", err)
 	}
 	return nil
 }
