@@ -1099,3 +1099,86 @@ func TestStreamRejectsUnalignedIOWindows(t *testing.T) {
 	ns.portSetIO(0, ioTypeBuffers, 5, 4, int32(unsafe.Sizeof(IOBuffers{})))
 	assert.Empty(t, ns.proxyErrors(t), "aligned windows are accepted")
 }
+
+// rawBuffer is one buffer descriptor of port_use_buffers, sent as given.
+type rawBuffer struct {
+	off, size int32
+	nMetas    int32
+	metas     []metaSpec
+	nDatas    int32
+}
+
+func (s *nodeServer) portUseRawBuffer(b rawBuffer) {
+	var m Msg
+	m.PushStruct()
+	m.Int(0)
+	m.Int(0)
+	m.Int(0) // mix
+	m.Int(0) // flags
+	m.Int(1)
+	m.Int(1) // meta memory
+	m.Int(b.off)
+	m.Int(b.size)
+	m.Int(b.nMetas)
+	for _, ms := range b.metas {
+		m.ID(ms.typ)
+		m.Int(ms.size)
+	}
+	m.Int(b.nDatas)
+	for range b.nDatas {
+		m.ID(4)
+		m.Int(2)
+		m.Int(0xb)
+		m.Int(0)
+		m.Int(4096)
+	}
+	m.Pop()
+	s.sendNode(nodeEvPortUseBuffers, &m)
+}
+
+// Buffer descriptors come from the server and are checked before anything is
+// mapped or sliced: each malformed one is refused with a proxy error.
+func TestStreamRejectsMalformedBufferDescriptors(t *testing.T) {
+	busy := []metaSpec{{7, 8}}
+	tests := []struct {
+		name string
+		buf  rawBuffer
+	}{
+		{"negative meta count", rawBuffer{off: 0, size: 64, nMetas: -1, nDatas: 1}},
+		{"too many metas", rawBuffer{off: 0, size: 64, nMetas: maxMetas + 1, nDatas: 1}},
+		{"negative offset", rawBuffer{off: -8, size: 64, nMetas: 1, metas: busy, nDatas: 1}},
+		{"empty block", rawBuffer{off: 0, size: 0, nMetas: 1, metas: busy, nDatas: 1}},
+		{"negative meta size", rawBuffer{off: 0, size: 64, nMetas: 1, metas: []metaSpec{{7, -8}}, nDatas: 1}},
+		{"negative data count", rawBuffer{off: 0, size: 64, nMetas: 1, metas: busy, nDatas: -1}},
+		{"too many datas", rawBuffer{off: 0, size: 64, nMetas: 1, metas: busy, nDatas: maxDatas + 1}},
+		{"metas overflow the block", rawBuffer{off: 0, size: 16, nMetas: 1, metas: []metaSpec{{7, 24}}, nDatas: 1}},
+		{"chunks overflow the block", rawBuffer{off: 0, size: 24, nMetas: 1, metas: busy, nDatas: 2}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, ns, _, _ := startStream(t, Config{})
+			ns.handshakeNode(t)
+			ns.portSetMixInfo(0, 60)
+			ns.portSetParam(paramFormat, formatPod(32, 32))
+			ns.recv()
+			ns.addMem(1, newMemfd(t, 4096).fd, 3)
+			ns.addMem(2, newMemfd(t, 4096).fd, 3)
+
+			ns.portUseRawBuffer(tt.buf)
+			assert.Equal(t, []uint32{ns.nodeProxy}, ns.proxyErrors(t), "the descriptor must be refused")
+		})
+	}
+
+	t.Run("well formed", func(t *testing.T) {
+		_, ns, _, _ := startStream(t, Config{})
+		ns.handshakeNode(t)
+		ns.portSetMixInfo(0, 60)
+		ns.portSetParam(paramFormat, formatPod(32, 32))
+		ns.recv()
+		ns.addMem(1, newMemfd(t, 4096).fd, 3)
+		ns.addMem(2, newMemfd(t, 4096).fd, 3)
+
+		ns.portUseRawBuffer(rawBuffer{off: 0, size: 24, nMetas: 1, metas: busy, nDatas: 1})
+		assert.Empty(t, ns.proxyErrors(t), "a descriptor within its block is accepted")
+	})
+}
