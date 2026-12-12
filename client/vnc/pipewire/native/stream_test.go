@@ -55,6 +55,15 @@ func readEventfd(fd int) (uint64, bool) {
 	return binary.LittleEndian.Uint64(b[:]), true
 }
 
+// eventfdReadable reports whether fd has a wakeup nobody has read yet.
+func eventfdReadable(t *testing.T, fd int) bool {
+	t.Helper()
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	n, err := unix.Poll(fds, 0)
+	require.NoError(t, err)
+	return n > 0
+}
+
 func writeEventfd(t *testing.T, fd int) {
 	t.Helper()
 	var b [8]byte
@@ -309,8 +318,9 @@ func buffersPod(size int32) []byte {
 	return b.Bytes()
 }
 
-// startStream builds a Core and a Stream against a fake daemon and completes
-// the node export handshake up to (and including) SetActive.
+// startStream builds a Core and a Stream against a fake daemon and consumes
+// the CreateObject request; handshakeNode completes the transport and the
+// SetActive exchange.
 func startStream(t *testing.T, cfg Config) (*Stream, *nodeServer, *[]Frame, *sync.Mutex) {
 	t.Helper()
 	uc, srv := newPair(t)
@@ -642,7 +652,11 @@ func TestStreamIgnoresWakeupWithoutTrigger(t *testing.T) {
 	// the wakeup is ignored: no frame and no peer trigger.
 	atomic.StoreUint32(&ns.act.activation().Status, ActivationNotTriggered)
 	writeEventfd(t, ns.readfd)
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, "first wakeup read", func() bool { return !eventfdReadable(t, ns.readfd) })
+	// The loop reads the next wakeup only once it has finished with the first,
+	// so once the second is read the first has been fully handled.
+	writeEventfd(t, ns.readfd)
+	waitFor(t, "second wakeup read", func() bool { return !eventfdReadable(t, ns.readfd) })
 
 	mu.Lock()
 	assert.Empty(t, *frames)
