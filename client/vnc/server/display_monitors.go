@@ -69,3 +69,23 @@ func windowsMonitorID(device string, index int) (DisplayID, string) {
 	}
 	return DisplayID(windowsFallbackIDBase + index), strings.TrimPrefix(device, `\\.\`)
 }
+
+// normalizeAbsolute converts a desktop coordinate into the 0..65535 range
+// SendInput takes for absolute pointer moves, spanning size pixels from
+// origin. Windows maps a normalized value n back to origin+n*size/65536
+// rounded down, so the value is rounded up to land on pixel v itself.
+// Coordinates outside the span are clamped to it.
+func normalizeAbsolute(v, origin, size int) int32 {
+	if size <= 0 {
+		return 0
+	}
+	off := v - origin
+	if off <= 0 {
+		return 0
+	}
+	n := (off*65536 + size - 1) / size
+	if n > 65535 {
+		n = 65535
+	}
+	return int32(n)
+}

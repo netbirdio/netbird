@@ -24,17 +24,23 @@ const (
 	inputMouse    = 0
 	inputKeyboard = 1
 
-	mouseeventfMove       = 0x0001
-	mouseeventfLeftDown   = 0x0002
-	mouseeventfLeftUp     = 0x0004
-	mouseeventfRightDown  = 0x0008
-	mouseeventfRightUp    = 0x0010
-	mouseeventfMiddleDown = 0x0020
-	mouseeventfMiddleUp   = 0x0040
-	mouseeventfXDown      = 0x0080
-	mouseeventfXUp        = 0x0100
-	mouseeventfWheel      = 0x0800
-	mouseeventfAbsolute   = 0x8000
+	mouseeventfMove        = 0x0001
+	mouseeventfLeftDown    = 0x0002
+	mouseeventfLeftUp      = 0x0004
+	mouseeventfRightDown   = 0x0008
+	mouseeventfRightUp     = 0x0010
+	mouseeventfMiddleDown  = 0x0020
+	mouseeventfMiddleUp    = 0x0040
+	mouseeventfXDown       = 0x0080
+	mouseeventfXUp         = 0x0100
+	mouseeventfWheel       = 0x0800
+	mouseeventfVirtualDesk = 0x4000
+	mouseeventfAbsolute    = 0x8000
+
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCxVirtualScreen = 78
+	smCyVirtualScreen = 79
 
 	// X-button identifiers carried in the dwData field of MOUSEEVENTF_X*
 	// events. XBUTTON1 is mouse-back, XBUTTON2 is mouse-forward.
@@ -123,7 +129,10 @@ type inputCmd struct {
 	x, y        int
 	serverW     int
 	serverH     int
-	clipText    string
+	// display is the display the framebuffer showed when the pointer
+	// event was queued; zero size means the primary monitor.
+	display  Display
+	clipText string
 	// st is the input state of the client that sent this command.
 	st *windowsInputState
 }
@@ -147,6 +156,9 @@ type windowsInputState struct {
 	queueMu              sync.Mutex
 	lastQueuedButtonMask uint16
 	lastQueuedMaskValid  bool
+	// pointerDisplay is the display this client's framebuffer shows, in
+	// virtual-screen coordinates. Guarded by queueMu.
+	pointerDisplay Display
 }
 
 // WindowsInputInjector delivers input events from a dedicated OS thread that
@@ -278,7 +290,7 @@ func (w *WindowsInputInjector) dispatch(cmd inputCmd) {
 	case cmd.isKey:
 		cmd.st.doInjectKey(cmd.keysym, cmd.down)
 	default:
-		cmd.st.doInjectPointer(cmd.buttonMask, cmd.x, cmd.y, cmd.serverW, cmd.serverH)
+		cmd.st.doInjectPointer(cmd.buttonMask, cmd.x, cmd.y, cmd.serverW, cmd.serverH, cmd.display)
 	}
 }
 
@@ -328,6 +340,7 @@ func (w *WindowsInputInjector) injectPointer(st *windowsInputState, buttonMask u
 	transition := !st.lastQueuedMaskValid || st.lastQueuedButtonMask != buttonMask
 	st.lastQueuedButtonMask = buttonMask
 	st.lastQueuedMaskValid = true
+	cmd.display = st.pointerDisplay
 	st.queueMu.Unlock()
 	if transition {
 		w.enqueueReliable(cmd)
@@ -415,15 +428,42 @@ func signalSAS() {
 	}
 }
 
-func (st *windowsInputState) doInjectPointer(buttonMask uint16, x, y, serverW, serverH int) {
+// setPointerDisplay maps this client's later pointer events onto d.
+func (st *windowsInputState) setPointerDisplay(d Display) {
+	st.queueMu.Lock()
+	defer st.queueMu.Unlock()
+	st.pointerDisplay = d
+}
+
+// pointerAbsolute converts a framebuffer position into SendInput absolute
+// coordinates and the flags that go with them. With a display set the
+// position is placed on that monitor and normalized over the virtual screen.
+// Without one it is normalized over the primary monitor, which is where
+// absolute coordinates land when MOUSEEVENTF_VIRTUALDESK is not set.
+func pointerAbsolute(x, y, serverW, serverH int, d Display) (int32, int32, uint32) {
+	if d.Width <= 0 || d.Height <= 0 {
+		return int32(x * 65535 / serverW), int32(y * 65535 / serverH), mouseeventfAbsolute
+	}
+	vx, _, _ := procGetSystemMetrics.Call(uintptr(smXVirtualScreen))
+	vy, _, _ := procGetSystemMetrics.Call(uintptr(smYVirtualScreen))
+	vw, _, _ := procGetSystemMetrics.Call(uintptr(smCxVirtualScreen))
+	vh, _, _ := procGetSystemMetrics.Call(uintptr(smCyVirtualScreen))
+	dx, dy := mapPointerToDisplay(x, y, serverW, serverH, d)
+	// The virtual screen origin can be negative; GetSystemMetrics returns it
+	// as a C int in the low 32 bits.
+	return normalizeAbsolute(dx, int(int32(vx)), int(int32(vw))),
+		normalizeAbsolute(dy, int(int32(vy)), int(int32(vh))),
+		mouseeventfAbsolute | mouseeventfVirtualDesk
+}
+
+func (st *windowsInputState) doInjectPointer(buttonMask uint16, x, y, serverW, serverH int, d Display) {
 	if serverW == 0 || serverH == 0 {
 		return
 	}
 
-	absX := int32(x * 65535 / serverW)
-	absY := int32(y * 65535 / serverH)
+	absX, absY, abs := pointerAbsolute(x, y, serverW, serverH, d)
 
-	sendMouseInput(mouseeventfMove|mouseeventfAbsolute, absX, absY, 0)
+	sendMouseInput(mouseeventfMove|abs, absX, absY, 0)
 
 	changed := buttonMask ^ st.prevButtonMask
 	st.prevButtonMask = buttonMask
@@ -448,15 +488,15 @@ func (st *windowsInputState) doInjectPointer(buttonMask uint16, x, y, serverW, s
 		} else {
 			flags = b.up
 		}
-		sendMouseInput(flags|mouseeventfAbsolute, absX, absY, 0)
+		sendMouseInput(flags|abs, absX, absY, 0)
 	}
 
 	negWheelDelta := ^uint32(wheelDelta - 1)
 	if changed&0x08 != 0 && buttonMask&0x08 != 0 {
-		sendMouseInput(mouseeventfWheel|mouseeventfAbsolute, absX, absY, wheelDelta)
+		sendMouseInput(mouseeventfWheel|abs, absX, absY, wheelDelta)
 	}
 	if changed&0x10 != 0 && buttonMask&0x10 != 0 {
-		sendMouseInput(mouseeventfWheel|mouseeventfAbsolute, absX, absY, negWheelDelta)
+		sendMouseInput(mouseeventfWheel|abs, absX, absY, negWheelDelta)
 	}
 
 	// XBUTTON1/back at bit 7, XBUTTON2/forward at bit 8. SendInput
@@ -476,7 +516,7 @@ func (st *windowsInputState) doInjectPointer(buttonMask uint16, x, y, serverW, s
 		if buttonMask&b.bit != 0 {
 			flags = mouseeventfXDown
 		}
-		sendMouseInput(flags|mouseeventfAbsolute, absX, absY, b.data)
+		sendMouseInput(flags|abs, absX, absY, b.data)
 	}
 }
 
@@ -760,6 +800,10 @@ var _ InputInjector = (*WindowsInputInjector)(nil)
 
 var _ ScreenCapturer = (*DesktopCapturer)(nil)
 
+// SetPointerDisplay maps later pointer events from callers without a
+// per-session view onto d.
+func (w *WindowsInputInjector) SetPointerDisplay(d Display) { w.st.setPointerDisplay(d) }
+
 // ForSession returns an injector for one client that shares w's input thread
 // and queue but keeps that client's buttons and modifiers to itself.
 func (w *WindowsInputInjector) ForSession() InputInjector {
@@ -782,6 +826,9 @@ func (s *windowsSessionInjector) InjectPointer(buttonMask uint16, x, y, serverW,
 	s.w.injectPointer(s.st, buttonMask, x, y, serverW, serverH)
 }
 
+// SetPointerDisplay maps this session's later pointer events onto d.
+func (s *windowsSessionInjector) SetPointerDisplay(d Display) { s.st.setPointerDisplay(d) }
+
 // SetClipboard sets the shared clipboard; there is only one per desktop.
 func (s *windowsSessionInjector) SetClipboard(text string) { s.w.SetClipboard(text) }
 
@@ -792,4 +839,8 @@ func (s *windowsSessionInjector) GetClipboard() string { return s.w.GetClipboard
 // state, so it needs no per-session view.
 func (s *windowsSessionInjector) TypeText(text string) { s.w.TypeText(text) }
 
-var _ InputInjector = (*windowsSessionInjector)(nil)
+var (
+	_ InputInjector        = (*windowsSessionInjector)(nil)
+	_ pointerDisplaySetter = (*windowsSessionInjector)(nil)
+	_ pointerDisplaySetter = (*WindowsInputInjector)(nil)
+)

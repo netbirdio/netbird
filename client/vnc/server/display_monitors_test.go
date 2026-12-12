@@ -114,3 +114,26 @@ func TestMapPointerToDisplayF(t *testing.T) {
 	assert.InDelta(t, -1439.5, x, 1e-9, "x keeps the half point")
 	assert.InDelta(t, 1.5, y, 1e-9, "y keeps the half point")
 }
+
+func TestNormalizeAbsoluteRoundTrips(t *testing.T) {
+	// Windows turns a normalized value n back into origin + n*size/65536,
+	// rounded down. Every pixel must survive the round trip.
+	for _, span := range []struct{ origin, size int }{
+		{0, 1920}, {-1920, 3840}, {0, 1366}, {-2560, 7040}, {-16384, 32767},
+	} {
+		for v := span.origin; v < span.origin+span.size; v++ {
+			n := normalizeAbsolute(v, span.origin, span.size)
+			back := span.origin + int(n)*span.size/65536
+			if back != v {
+				t.Fatalf("origin %d size %d: pixel %d normalized to %d maps back to %d",
+					span.origin, span.size, v, n, back)
+			}
+		}
+	}
+}
+
+func TestNormalizeAbsoluteClamps(t *testing.T) {
+	assert.Equal(t, int32(0), normalizeAbsolute(-5000, -1920, 3840), "left of the span")
+	assert.Equal(t, int32(65535), normalizeAbsolute(5000, -1920, 3840), "right of the span")
+	assert.Equal(t, int32(0), normalizeAbsolute(10, 0, 0), "empty span")
+}
