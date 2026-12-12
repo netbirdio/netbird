@@ -10,7 +10,9 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // hostCursorCapturer reports a fixed 1x1 opaque red cursor at a settable spot.
@@ -123,4 +125,34 @@ func TestHostCursorDrawnWhenPositionComesFromTheSpriteSample(t *testing.T) {
 	img = blankFrame()
 	s.maybeCompositeCursor(img)
 	assert.True(t, drawnAt(img, 6, 6), "the host user's pointer is drawn")
+}
+
+// hiddenThenFailingCursor reports a hidden pointer first, then an error.
+type hiddenThenFailingCursor struct {
+	hostCursorCapturer
+	calls int
+}
+
+func (c *hiddenThenFailingCursor) Cursor() (*image.RGBA, int, int, uint64, error) {
+	c.calls++
+	if c.calls == 1 {
+		return nil, 0, 0, 0, nil
+	}
+	return nil, 0, 0, 0, errors.New("cursor source broke")
+}
+
+// A hidden pointer is normal and must not use up the one warning a real
+// failure gets.
+func TestHostCursorHiddenPointerDoesNotWarn(t *testing.T) {
+	hook := logtest.NewGlobal()
+	t.Cleanup(hook.Reset)
+	c := &hiddenThenFailingCursor{hostCursorCapturer: hostCursorCapturer{x: 1, y: 1}}
+	s := &session{capturer: c, log: log.WithField("test", t.Name()), showRemoteCursor: true}
+
+	s.maybeCompositeCursor(blankFrame())
+	assert.Empty(t, hook.AllEntries(), "a hidden pointer is not a failure")
+
+	s.maybeCompositeCursor(blankFrame())
+	require.Len(t, hook.AllEntries(), 1)
+	assert.Contains(t, hook.LastEntry().Message, "cursor source broke")
 }

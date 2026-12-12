@@ -64,7 +64,8 @@ func (s *session) maybeCompositeCursor(img *image.RGBA) {
 	// position in the same call and report none until it has run.
 	cursorImg, hotX, hotY, _, err := src.Cursor()
 	if err != nil || cursorImg == nil {
-		if always {
+		// A nil sprite without an error is a hidden pointer, not a failure.
+		if always && err != nil {
 			s.cursorWarnOnce.Do(func() {
 				s.log.Warnf("remote cursor unavailable: %v", err)
 			})
