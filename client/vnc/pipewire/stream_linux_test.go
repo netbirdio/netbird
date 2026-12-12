@@ -119,3 +119,27 @@ func TestStreamEndsWhenTheFormatIsRejected(t *testing.T) {
 	s.mu.Unlock()
 	assert.ErrorContains(t, failed, "negotiated format")
 }
+
+func TestOpenRejectsANegativeDescriptor(t *testing.T) {
+	var s *Stream
+	var err error
+	assert.NotPanics(t, func() { s, err = Open(-1, 1, func(Frame) {}) })
+	assert.Error(t, err)
+	assert.Nil(t, s)
+}
+
+// A chunk holds every visible pixel without the stride padding after the last
+// row. That is a complete frame.
+func TestOnFrameAcceptsAFrameWithoutPaddingAfterTheLastRow(t *testing.T) {
+	s := &Stream{format: videoFormat{width: 3, height: 2, pixel: FormatBGRx}}
+	var got []Frame
+	data := make([]byte, 16+12)
+	s.onFrame(native.Frame{Data: data, Stride: 16}, func(f Frame) { got = append(got, f) })
+	require.Len(t, got, 1)
+	assert.Len(t, got[0].Data, 28, "the frame carries both rows")
+
+	got = nil
+	s.onFrame(native.Frame{Data: data[:27], Stride: 16}, func(f Frame) { got = append(got, f) })
+	require.Len(t, got, 1)
+	assert.Nil(t, got[0].Data, "a chunk ending inside the last row is dropped")
+}

@@ -54,6 +54,9 @@ func Available() bool { return true }
 // Data aliases shared memory and is valid only until handler returns: copy what
 // has to outlive the call.
 func Open(fd int, nodeID uint32, handler func(Frame)) (*Stream, error) {
+	if fd < 0 {
+		return nil, fmt.Errorf("pipewire: invalid socket descriptor %d", fd)
+	}
 	f := os.NewFile(uintptr(fd), "pipewire")
 	conn, err := net.FileConn(f)
 	_ = f.Close()
@@ -158,7 +161,8 @@ func (s *Stream) onFrame(fr native.Frame, handler func(Frame)) {
 	if f.width == 0 {
 		return
 	}
-	need := uint64(fr.Stride) * uint64(f.height)
+	// The last row needs only its pixels, not the stride padding after them.
+	need := uint64(fr.Stride)*uint64(f.height-1) + uint64(f.width)*4
 	if fr.Stride < int32(f.width*4) || uint64(len(fr.Data)) < need {
 		log.Debugf("PipeWire frame dropped: stride %d size %d for %dx%d", fr.Stride, len(fr.Data), f.width, f.height)
 		handler(Frame{Cursor: cursor})
