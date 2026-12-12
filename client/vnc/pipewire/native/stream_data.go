@@ -285,20 +285,25 @@ func (s *Stream) process(nsec uint64, readfd int) {
 }
 
 // processMix is impl_node_process_input: consume a buffer the producer
-// published, then hand the io area back asking for more data.
+// published, then hand the io area back asking for more data. The consumed
+// buffer's id goes back in the io area, which is how the producer gets the
+// buffer for reuse; without it the pool drains and the producer ends up
+// rewriting buffers it still believes are in flight.
 func (s *Stream) processMix(m *mix) {
 	if m.io == nil {
 		return
 	}
 	io := (*IOBuffers)(unsafe.Pointer(&m.io.Data[0]))
 	status := atomic.LoadInt32(&io.Status)
+	recycle := spaIDInvalid
 	if status == StatusHaveData {
 		if id := io.BufferID; int64(id) < int64(len(m.buffers)) {
 			s.deliver(m.buffers[id])
+			recycle = id
 		}
 	}
 	if status != StatusNeedData || io.BufferID == spaIDInvalid {
-		io.BufferID = spaIDInvalid
+		io.BufferID = recycle
 		atomic.StoreInt32(&io.Status, StatusNeedData)
 	}
 }

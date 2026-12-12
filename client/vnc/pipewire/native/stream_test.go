@@ -576,7 +576,7 @@ func TestStreamDeliversFramesAndTriggersPeers(t *testing.T) {
 
 	io := (*IOBuffers)(unsafe.Pointer(&p.io.data[0]))
 	waitFor(t, "buffer recycled", func() bool { return atomic.LoadInt32(&io.Status) == StatusNeedData })
-	assert.Equal(t, spaIDInvalid, io.BufferID, "nothing queued for recycling: INVALID, as impl_node_process_input does")
+	assert.Equal(t, uint32(1), io.BufferID, "the consumed buffer is handed back for reuse, as pw_stream_queue_buffer does")
 
 	act := ns.act.activation()
 	waitFor(t, "cycle finished", func() bool { return atomic.LoadUint32(&act.Status) == ActivationFinished })
