@@ -3,6 +3,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -92,4 +94,29 @@ func TestParseLogindSessionProps(t *testing.T) {
 		_, err = parseLogindSessionProps(mistyped)
 		assert.Error(t, err, "mistyped %s must be rejected", key)
 	}
+}
+
+func TestSelectConsoleSessionKeepsAnUnreadSessionInconclusive(t *testing.T) {
+	user := logindSession{ID: "2", UID: 1000, Seat: "seat0", Type: "wayland", Class: "user", Active: true}
+	readErr := errors.New("timeout")
+
+	_, err := selectConsoleSession(nil, readErr)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, errNoConsoleUser, "an unread session is not a logout")
+	assert.ErrorIs(t, err, readErr)
+
+	_, err = selectConsoleSession(nil, nil)
+	assert.ErrorIs(t, err, errNoConsoleUser, "with every session read, an empty console is a logout")
+
+	got, err := selectConsoleSession([]logindSession{user}, readErr)
+	require.NoError(t, err)
+	assert.Equal(t, user, got, "a session that was read still wins")
+}
+
+func TestLogindSessionGone(t *testing.T) {
+	assert.True(t, logindSessionGone(dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownObject"}))
+	assert.True(t, logindSessionGone(dbus.Error{Name: "org.freedesktop.login1.NoSuchSession"}))
+	assert.True(t, logindSessionGone(&dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownObject"}))
+	assert.False(t, logindSessionGone(dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply"}))
+	assert.False(t, logindSessionGone(context.DeadlineExceeded))
 }

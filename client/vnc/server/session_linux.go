@@ -105,21 +105,59 @@ func activeGraphicalSession(ctx context.Context) (logindSession, error) {
 	}
 
 	var sessions []logindSession
+	var unread error
 	for _, l := range listed {
 		if l.Seat != logindSeat0 {
 			continue
 		}
 		s, err := readLogindSession(ctx, conn, l.Path)
 		if err != nil {
-			// A session can end between the listing and the read. Skipping it
-			// can only make the console look empty, which refuses the connection.
 			log.Debugf("skip logind session %s: %v", l.ID, err)
+			// A session can end between the listing and the read; that one is
+			// simply gone. Any other failure leaves the console unknown.
+			if unread == nil && !logindSessionGone(err) {
+				unread = fmt.Errorf("read logind session %s: %w", l.ID, err)
+			}
 			continue
 		}
 		s.ID, s.UID, s.Seat = l.ID, l.UID, l.Seat
 		sessions = append(sessions, s)
 	}
-	return pickGraphicalSession(sessions)
+	return selectConsoleSession(sessions, unread)
+}
+
+// selectConsoleSession picks the console session from those that could be
+// read. When none qualifies but a session could not be read, the answer is
+// unknown rather than "nobody is at the console", so unread is returned instead
+// of errNoConsoleUser: callers treat the latter as a logout.
+func selectConsoleSession(sessions []logindSession, unread error) (logindSession, error) {
+	sess, err := pickGraphicalSession(sessions)
+	if errors.Is(err, errNoConsoleUser) && unread != nil {
+		return logindSession{}, unread
+	}
+	return sess, err
+}
+
+// logindSessionGone reports whether err says the session object no longer
+// exists.
+func logindSessionGone(err error) bool {
+	var name string
+	var dbusErr dbus.Error
+	var dbusErrPtr *dbus.Error
+	switch {
+	case errors.As(err, &dbusErr):
+		name = dbusErr.Name
+	case errors.As(err, &dbusErrPtr):
+		name = dbusErrPtr.Name
+	default:
+		return false
+	}
+	switch name {
+	case "org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.login1.NoSuchSession":
+		return true
+	default:
+		return false
+	}
 }
 
 func readLogindSession(ctx context.Context, conn *dbus.Conn, path dbus.ObjectPath) (logindSession, error) {
