@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"testing"
@@ -87,4 +88,39 @@ func TestHostCursorNotDrawnInViewOnlyWithoutRequest(t *testing.T) {
 	img := blankFrame()
 	s.maybeCompositeCursor(img)
 	assert.False(t, drawnAt(img, 7, 7), "view-only follows the explicit setting only")
+}
+
+// sampledPosCapturer reports a position only after Cursor() has sampled it,
+// the way the X11 capturer reads both from one XFixes reply.
+type sampledPosCapturer struct {
+	hostCursorCapturer
+	sampled bool
+}
+
+func (c *sampledPosCapturer) Cursor() (*image.RGBA, int, int, uint64, error) {
+	c.sampled = true
+	return c.hostCursorCapturer.Cursor()
+}
+
+func (c *sampledPosCapturer) CursorPos() (int, int, error) {
+	if !c.sampled {
+		return 0, 0, errors.New("cursor position not sampled yet")
+	}
+	return c.x, c.y, nil
+}
+
+func TestHostCursorDrawnWhenPositionComesFromTheSpriteSample(t *testing.T) {
+	c := &sampledPosCapturer{hostCursorCapturer: hostCursorCapturer{x: 5, y: 5}}
+	s := &session{capturer: c, log: log.WithField("test", t.Name()), showRemoteCursor: true}
+
+	img := blankFrame()
+	s.maybeCompositeCursor(img)
+	assert.True(t, drawnAt(img, 5, 5), "show remote cursor draws it on the first frame")
+
+	// Without show remote cursor, the host user's movement is still detected.
+	s = &session{capturer: &sampledPosCapturer{hostCursorCapturer: hostCursorCapturer{x: 6, y: 6}}, log: log.WithField("test", t.Name())}
+	s.lastPointerX, s.lastPointerY, s.lastPointerAt = 1, 1, time.Now().Add(-time.Second)
+	img = blankFrame()
+	s.maybeCompositeCursor(img)
+	assert.True(t, drawnAt(img, 6, 6), "the host user's pointer is drawn")
 }

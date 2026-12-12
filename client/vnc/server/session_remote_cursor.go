@@ -60,6 +60,17 @@ func (s *session) maybeCompositeCursor(img *image.RGBA) {
 	if !ok {
 		return
 	}
+	// The sprite comes first: some sources, X11 among them, sample the
+	// position in the same call and report none until it has run.
+	cursorImg, hotX, hotY, _, err := src.Cursor()
+	if err != nil || cursorImg == nil {
+		if always {
+			s.cursorWarnOnce.Do(func() {
+				s.log.Warnf("remote cursor unavailable: %v", err)
+			})
+		}
+		return
+	}
 	posX, posY, err := pos.CursorPos()
 	if err != nil {
 		if always {
@@ -70,15 +81,6 @@ func (s *session) maybeCompositeCursor(img *image.RGBA) {
 		return
 	}
 	if !always && !s.hostMovedPointer(posX, posY) {
-		return
-	}
-	cursorImg, hotX, hotY, _, err := src.Cursor()
-	if err != nil || cursorImg == nil {
-		if always {
-			s.cursorWarnOnce.Do(func() {
-				s.log.Warnf("remote cursor unavailable: %v", err)
-			})
-		}
 		return
 	}
 	compositeCursor(img, cursorImg, posX-hotX, posY-hotY)
