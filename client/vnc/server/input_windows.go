@@ -499,6 +499,12 @@ func keysym2VK(keysym uint32) (vk uint16, scan uint16, extended bool) {
 		return
 	}
 
+	if keysym >= 0xff7f && keysym <= 0xffb9 {
+		if vk, extended = keypadVK(keysym); vk != 0 {
+			return
+		}
+	}
+
 	switch keysym {
 	case 0xff08:
 		vk = 0x08 // Backspace
@@ -548,6 +554,55 @@ func keysym2VK(keysym uint32) (vk uint16, scan uint16, extended bool) {
 		vk = 0x91 // ScrollLock
 	}
 	return
+}
+
+// keypadVK maps the numeric keypad keysyms to virtual keys. Viewers send
+// KP_0..KP_9 while Num Lock is on and the KP_ navigation keysyms while it is
+// off. The navigation keys are not extended, which is what tells them apart
+// from the dedicated cursor block. KP_Delete is handled with Delete.
+func keypadVK(keysym uint32) (vk uint16, extended bool) {
+	if keysym >= 0xffb0 && keysym <= 0xffb9 {
+		return uint16(0x60 + keysym - 0xffb0), false // VK_NUMPAD0..9
+	}
+	switch keysym {
+	case 0xff7f:
+		return 0x90, true // Num_Lock
+	case 0xff8d:
+		return 0x0d, true // KP_Enter
+	case 0xff95:
+		return 0x24, false // KP_Home
+	case 0xff96:
+		return 0x25, false // KP_Left
+	case 0xff97:
+		return 0x26, false // KP_Up
+	case 0xff98:
+		return 0x27, false // KP_Right
+	case 0xff99:
+		return 0x28, false // KP_Down
+	case 0xff9a:
+		return 0x21, false // KP_Prior
+	case 0xff9b:
+		return 0x22, false // KP_Next
+	case 0xff9c:
+		return 0x23, false // KP_End
+	case 0xff9d:
+		return 0x0c, false // KP_Begin -> VK_CLEAR
+	case 0xff9e:
+		return 0x2d, false // KP_Insert
+	case 0xffaa:
+		return 0x6a, false // KP_Multiply
+	case 0xffab:
+		return 0x6b, false // KP_Add
+	case 0xffac:
+		return 0x6c, false // KP_Separator
+	case 0xffad:
+		return 0x6d, false // KP_Subtract
+	case 0xffae:
+		return 0x6e, false // KP_Decimal
+	case 0xffaf:
+		return 0x6f, true // KP_Divide
+	}
+	return 0, false
 }
 
 var (
