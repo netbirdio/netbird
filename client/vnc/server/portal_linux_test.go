@@ -5,6 +5,7 @@ package server
 import (
 	"image"
 	"testing"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -196,6 +197,36 @@ func TestPortalCapturerCursorOnlyFrameKeepsThePicture(t *testing.T) {
 	assert.Equal(t, [2]int{9, 8}, [2]int{x, y}, "a cursor-only frame moves the pointer")
 }
 
+// Capture runs on every encoded frame. Once the first frame arrived it must
+// read the picture without watching the stream: this capturer has no stream,
+// so any watch would dereference it.
+func TestPortalCapturerCaptureAfterFirstFrameDoesNotWatchTheStream(t *testing.T) {
+	c := &PortalCapturer{ready: make(chan struct{})}
+	c.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
+
+	for range 100 {
+		img, err := c.Capture()
+		require.NoError(t, err)
+		require.Equal(t, []byte{1, 2, 3, 0xff}, img.Pix)
+	}
+}
+
+func TestFirstClosedFollowsEitherChannel(t *testing.T) {
+	a, b := make(chan struct{}), make(chan struct{})
+	done := firstClosed(a, b)
+	select {
+	case <-done:
+		t.Fatal("closed before either input")
+	default:
+	}
+	close(b)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("not closed after the second input closed")
+	}
+}
+
 // A Caps Lock release the client never pressed (the disconnect cleanup sends
 // one blindly) must not reach the compositor, which can treat it as a toggle.
 func TestPortalDropsReleaseOfKeyNotPressed(t *testing.T) {
@@ -251,6 +282,63 @@ func TestPortalKeysymKeepsClientShift(t *testing.T) {
 	p.InjectKey('B', true)
 	p.InjectKey('B', false)
 	assert.Equal(t, [][2]int32{{42, 1}, {48, 1}, {48, 0}}, f.codes)
+}
+
+// Auto-repeat sends further presses of the held keysym. The Shift added for
+// the first press must still be released with the key, or every later key
+// arrives shifted.
+func TestPortalKeysymAutoRepeatReleasesAddedShift(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('A', true)
+	p.InjectKey('A', true)
+	p.InjectKey('A', false)
+	p.InjectKey('b', true)
+	p.InjectKey('b', false)
+	assert.Equal(t, [][2]int32{
+		{42, 1}, {30, 1}, {30, 1}, {30, 0}, {42, 0},
+		{48, 1}, {48, 0},
+	}, f.codes)
+}
+
+// A key pressed as 'A' can be released as 'a' when the client's view of Shift
+// changed in between. The release still ends the press and its added Shift.
+func TestPortalKeysymReleasedUnderOtherCaseEndsThePress(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('A', true)
+	p.InjectKey('a', false)
+	assert.Equal(t, [][2]int32{{42, 1}, {30, 1}, {30, 0}, {42, 0}}, f.codes)
+}
+
+// The client presses its own Shift while a keysym holds an added Shift. The
+// keysym release must leave the client's Shift down until the client lifts it.
+func TestPortalAddedShiftKeepsShiftThatClientPressedLater(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('A', true)
+	p.InjectKeyScancode(0x2a, 0xffe1, true) // Shift_L
+	p.InjectKey('A', false)
+	p.InjectKeyScancode(0x2a, 0xffe1, false)
+	assert.Equal(t, [][2]int32{{42, 1}, {30, 1}, {42, 1}, {30, 0}, {42, 0}}, f.codes)
+}
+
+// Pasted text keeps its tabs, and a CRLF line end types a single Return.
+func TestPortalTypeTextTabAndLineEnds(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.TypeText("a\tb\r\n")
+	assert.Equal(t, [][2]int32{
+		{30, 1}, {30, 0},
+		{15, 1}, {15, 0},
+		{48, 1}, {48, 0},
+		{28, 1}, {28, 0},
+	}, f.codes)
+	assert.Empty(t, f.syms, "no character may fall back to a raw keysym")
 }
 
 // Ctrl+V asks for a paste with Ctrl already down on the host. The typed text

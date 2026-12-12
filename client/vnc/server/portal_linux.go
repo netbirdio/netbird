@@ -52,6 +52,9 @@ type PortalCapturer struct {
 	ready  chan struct{}
 	once   sync.Once
 
+	doneOnce sync.Once
+	done     <-chan struct{}
+
 	// cursor is the pointer the compositor last reported, kept apart from the
 	// picture so the session can send it as a sprite or draw it in.
 	cursor cursorState
@@ -92,6 +95,10 @@ type PortalInjector struct {
 	held map[heldKey]struct{}
 	// symKeys maps a keysym the client holds to the key code it went out as.
 	symKeys map[uint32]symPress
+	// addedShift counts the held keysyms that Shift was pressed for. That
+	// Shift is kept apart from a Shift the client holds, so it is pressed for
+	// the first such keysym and released with the last.
+	addedShift int
 }
 
 // symPress is how a keysym press was sent: its key code and whether Shift
@@ -233,9 +240,17 @@ func (c *PortalCapturer) waitFirstFrame() error {
 	select {
 	case <-c.ready:
 		return nil
+	default:
+	}
+
+	timer := time.NewTimer(firstFrameWait)
+	defer timer.Stop()
+	select {
+	case <-c.ready:
+		return nil
 	case <-c.Done():
 		return c.endedError()
-	case <-time.After(firstFrameWait):
+	case <-timer.C:
 		return errors.New("no frame from the compositor yet")
 	}
 }
@@ -292,17 +307,12 @@ func (c *PortalCapturer) CaptureInto(dst *image.RGBA) error {
 }
 
 // Done is closed when capture has ended: the stream failed or the portal
-// closed the session.
+// closed the session. Every call returns the same channel.
 func (c *PortalCapturer) Done() <-chan struct{} {
-	ch := make(chan struct{})
-	go func() {
-		defer close(ch)
-		select {
-		case <-c.stream.Done():
-		case <-c.session.Closed():
-		}
-	}()
-	return ch
+	c.doneOnce.Do(func() {
+		c.done = firstClosed(c.stream.Done(), c.session.Closed())
+	})
+	return c.done
 }
 
 // Close stops capture and ends the portal session.
@@ -380,30 +390,43 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 		return
 	}
 	p.mu.Lock()
-	_, shiftL := p.held[heldKey{code: keyLeftShift}]
-	_, shiftR := p.held[heldKey{code: keyRightShift}]
-	addShift := shift && !shiftL && !shiftR
+	if sp, repeat := p.symKeys[keysym]; repeat {
+		// Auto-repeat arrives as further presses: repeat the key and keep the
+		// Shift decision of the first press.
+		p.mu.Unlock()
+		p.sendCode(sp.code, true)
+		return
+	}
+	addShift := shift && !p.clientHoldsShiftLocked()
+	pressShift := addShift && p.addedShift == 0
+	if addShift {
+		p.addedShift++
+	}
 	if p.symKeys == nil {
 		p.symKeys = make(map[uint32]symPress)
 	}
 	p.symKeys[keysym] = symPress{code: int32(code), addedShift: addShift}
 	p.mu.Unlock()
 
-	if addShift {
-		p.sendCode(keyLeftShift, true)
+	if pressShift {
+		p.sendRawCode(keyLeftShift, true)
 	}
 	p.sendCode(int32(code), true)
 }
 
 func (p *PortalInjector) releaseKeysym(keysym uint32) {
 	p.mu.Lock()
-	sp, ok := p.symKeys[keysym]
-	delete(p.symKeys, keysym)
+	sp, ok := p.takeSymPressLocked(keysym)
+	releaseShift := false
+	if ok && sp.addedShift {
+		p.addedShift--
+		releaseShift = p.addedShift == 0 && !p.clientHoldsShiftLocked()
+	}
 	p.mu.Unlock()
 	if ok {
 		p.sendCode(sp.code, false)
-		if sp.addedShift {
-			p.sendCode(keyLeftShift, false)
+		if releaseShift {
+			p.sendRawCode(keyLeftShift, false)
 		}
 		return
 	}
@@ -416,6 +439,43 @@ func (p *PortalInjector) releaseKeysym(keysym uint32) {
 	// A client that pressed by scancode may release by keysym.
 	if code, ok := portalKeysymCodes()[keysym]; ok {
 		p.sendCode(int32(code), false)
+	}
+}
+
+// takeSymPressLocked removes and returns the press a keysym release ends. A
+// client can release a key under another keysym than it pressed it with, such
+// as 'A' pressed and 'a' released once Shift is up, so a release falls back
+// to the press sent as the same key code.
+func (p *PortalInjector) takeSymPressLocked(keysym uint32) (symPress, bool) {
+	if sp, ok := p.symKeys[keysym]; ok {
+		delete(p.symKeys, keysym)
+		return sp, true
+	}
+	code, _, ok := keysymKey(keysym)
+	if !ok {
+		return symPress{}, false
+	}
+	for sym, sp := range p.symKeys {
+		if sp.code == int32(code) {
+			delete(p.symKeys, sym)
+			return sp, true
+		}
+	}
+	return symPress{}, false
+}
+
+// clientHoldsShiftLocked reports whether the client holds a Shift key.
+func (p *PortalInjector) clientHoldsShiftLocked() bool {
+	_, left := p.held[heldKey{code: keyLeftShift}]
+	_, right := p.held[heldKey{code: keyRightShift}]
+	return left || right
+}
+
+// sendRawCode presses or releases a key code outside the client's held set,
+// for the Shift this injector adds around keysyms that need it.
+func (p *PortalInjector) sendRawCode(code int32, down bool) {
+	if err := p.session.KeyCode(code, down); err != nil {
+		log.Tracef("portal key code: %v", err)
 	}
 }
 
@@ -509,8 +569,14 @@ func (p *PortalInjector) TypeText(text string) {
 		if r > 0xff {
 			sym = 0x01000000 | uint32(r)
 		}
-		if r == '\n' {
+		switch r {
+		case '\r':
+			// CRLF line ends type one Return, from the '\n'.
+			continue
+		case '\n':
 			sym = 0xff0d // Return
+		case '\t':
+			sym = 0xff09 // Tab
 		}
 		p.InjectKey(sym, true)
 		p.InjectKey(sym, false)
@@ -549,3 +615,16 @@ var (
 	_ captureIntoer  = (*PortalCapturer)(nil)
 	_ InputInjector  = (*PortalInjector)(nil)
 )
+
+// firstClosed returns a channel that is closed once a or b is closed.
+func firstClosed(a, b <-chan struct{}) <-chan struct{} {
+	ch := make(chan struct{})
+	go func() {
+		defer close(ch)
+		select {
+		case <-a:
+		case <-b:
+		}
+	}()
+	return ch
+}
