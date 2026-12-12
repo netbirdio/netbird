@@ -3,7 +3,9 @@
 package internal
 
 import (
+	"os"
 	"runtime"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 
@@ -53,10 +55,32 @@ func newLocalPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, b
 
 	// A Linux console running Wayland has nothing to capture in process, but
 	// each connection is handed to an agent inside that session, so the server
-	// still has to listen.
-	if runtime.GOOS == "linux" {
+	// still has to listen. A host without a Wayland desktop keeps it closed.
+	if runtime.GOOS == "linux" && waylandSessionsInstalled() {
 		log.Info("VNC: nothing to capture in process, serving Wayland console sessions through the per-session agent only")
 		return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, true
 	}
 	return &vncserver.StubCapturer{}, &vncserver.StubInputInjector{}, false
+}
+
+// waylandSessionDirs are where desktops install the session entries a display
+// manager offers at login.
+var waylandSessionDirs = []string{"/usr/share/wayland-sessions", "/usr/local/share/wayland-sessions"}
+
+// waylandSessionsInstalled reports whether a Wayland desktop is installed, so a
+// Wayland console session can appear on this host.
+func waylandSessionsInstalled() bool {
+	for _, dir := range waylandSessionDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".desktop") {
+				return true
+			}
+		}
+	}
+	log.Debugf("VNC: no Wayland session entries in %v", waylandSessionDirs)
+	return false
 }
