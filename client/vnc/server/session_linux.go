@@ -106,7 +106,13 @@ func readLogindSession(ctx context.Context, conn *dbus.Conn, path dbus.ObjectPat
 	if err := call.Store(&props); err != nil {
 		return logindSession{}, err
 	}
+	return parseLogindSessionProps(props)
+}
 
+// parseLogindSessionProps reads the session properties logind reported. A
+// missing or mistyped property is an error, so a session is never judged on a
+// zero value.
+func parseLogindSessionProps(props map[string]dbus.Variant) (logindSession, error) {
 	var s logindSession
 	var ok1, ok2, ok3, ok4 bool
 	s.Type, ok1 = props["Type"].Value().(string)

@@ -5,6 +5,7 @@ package server
 import (
 	"testing"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -66,3 +67,29 @@ func withID(s logindSession, v string) logindSession    { s.ID = v; return s }
 func withUID(s logindSession, v uint32) logindSession   { s.UID = v; return s }
 func withActive(s logindSession, v bool) logindSession  { s.Active = v; return s }
 func withRemote(s logindSession) logindSession          { s.Remote = true; return s }
+
+func TestParseLogindSessionProps(t *testing.T) {
+	valid := func() map[string]dbus.Variant {
+		return map[string]dbus.Variant{
+			"Type":   dbus.MakeVariant("wayland"),
+			"Class":  dbus.MakeVariant("user"),
+			"Active": dbus.MakeVariant(true),
+			"Remote": dbus.MakeVariant(false),
+		}
+	}
+	s, err := parseLogindSessionProps(valid())
+	require.NoError(t, err)
+	assert.Equal(t, logindSession{Type: "wayland", Class: "user", Active: true}, s)
+
+	for _, key := range []string{"Type", "Class", "Active", "Remote"} {
+		missing := valid()
+		delete(missing, key)
+		_, err := parseLogindSessionProps(missing)
+		assert.Error(t, err, "missing %s must be rejected", key)
+
+		mistyped := valid()
+		mistyped[key] = dbus.MakeVariant(uint32(1))
+		_, err = parseLogindSessionProps(mistyped)
+		assert.Error(t, err, "mistyped %s must be rejected", key)
+	}
+}
