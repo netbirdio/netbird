@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,6 +32,12 @@ type portalStream struct {
 	// monitor; both are guarded by the capturer's mu.
 	stream *pipewire.Stream
 	views  int
+	// done is the stream's Done channel, nil without a stream.
+	done <-chan struct{}
+	// ended is closed when the stream can deliver no more frames, created
+	// once so the views of one stream share a single waiter.
+	endedOnce sync.Once
+	ended     <-chan struct{}
 
 	mu     sync.Mutex
 	rgba   []byte
@@ -178,27 +185,42 @@ func (ps *portalStream) captureInto(dst *image.RGBA, ended func() <-chan struct{
 }
 
 // Displays reports the monitors the portal session grants, each identified
-// by its PipeWire node, and the first one, which a new viewer starts on.
+// by its PipeWire node, and the first one, which a new viewer starts on. A
+// monitor whose stream ended is left out.
 func (c *PortalCapturer) Displays() ([]Display, DisplayID, error) {
-	return portalDisplays(c.session.Streams()), DisplayID(c.first), nil
+	return portalDisplays(c.liveStreams(c.session.Streams())), DisplayID(c.first), nil
 }
 
 // ViewDisplay returns a view of the monitor stream with the given node.
 // Viewers of one monitor share its stream. A monitor other than the first
 // gets a stream of its own on a fresh PipeWire socket, closed once nobody
-// views it.
+// views it. The view is returned once the stream delivered a frame, so a
+// monitor that cannot be captured fails here.
 func (c *PortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 	node := uint32(id)
-	if !portalHasStream(c.session.Streams(), node) {
+	if !portalHasStream(c.liveStreams(c.session.Streams()), node) {
 		return nil, errUnknownDisplay
 	}
+	ps, err := c.acquireStream(node)
+	if err != nil {
+		return nil, err
+	}
+	if node != c.first {
+		if err := ps.waitFirstFrame(func() <-chan struct{} { return c.endedFor(ps) }); err != nil {
+			c.releaseStream(ps)
+			return nil, fmt.Errorf("monitor %d: %w", node, err)
+		}
+	}
+	return &portalView{c: c, ps: ps}, nil
+}
+
+// acquireStream adds a view to the stream of node, opening the stream when
+// none is open.
+func (c *PortalCapturer) acquireStream(node uint32) (*portalStream, error) {
 	c.openMu.Lock()
 	defer c.openMu.Unlock()
 	if ps, err := c.claimStream(node); ps != nil || err != nil {
-		if err != nil {
-			return nil, err
-		}
-		return &portalView{c: c, ps: ps}, nil
+		return ps, err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), portalOpenTimeout)
@@ -213,6 +235,7 @@ func (c *PortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 		return nil, fmt.Errorf("open pipewire stream for node %d: %w", node, err)
 	}
 	ps.stream = stream
+	ps.done = stream.Done()
 
 	c.mu.Lock()
 	if c.closed {
@@ -224,21 +247,29 @@ func (c *PortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 	c.streams[node] = ps
 	c.mu.Unlock()
 	log.Infof("portal: capturing node %d", node)
-	return &portalView{c: c, ps: ps}, nil
+	return ps, nil
 }
 
 // claimStream adds a view to the open stream of node, returning nil when no
-// stream is open for it.
+// stream is open for it. A stream that ended is not handed out again.
 func (c *PortalCapturer) claimStream(node uint32) (*portalStream, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return nil, errors.New("portal capturer closed")
 	}
-	ps := c.streams[node]
-	if ps != nil {
-		ps.views++
+	if _, gone := c.gone[node]; gone {
+		return nil, fmt.Errorf("the stream of monitor %d ended", node)
 	}
+	ps := c.streams[node]
+	if ps == nil {
+		return nil, nil
+	}
+	if c.endedOnItsOwnLocked(ps) {
+		c.markGoneLocked(node)
+		return nil, fmt.Errorf("the stream of monitor %d ended", node)
+	}
+	ps.views++
 	return ps, nil
 }
 
@@ -247,8 +278,11 @@ func (c *PortalCapturer) claimStream(node uint32) (*portalStream, error) {
 func (c *PortalCapturer) releaseStream(ps *portalStream) {
 	c.mu.Lock()
 	ps.views--
-	closeIt := ps.views <= 0 && ps.node != c.first && c.streams[ps.node] == ps
-	if closeIt {
+	closeIt := ps.views <= 0 && ps.node != c.first
+	if closeIt && c.endedOnItsOwnLocked(ps) {
+		c.markGoneLocked(ps.node)
+	}
+	if closeIt && c.streams[ps.node] == ps {
 		delete(c.streams, ps.node)
 	}
 	c.mu.Unlock()
@@ -258,29 +292,86 @@ func (c *PortalCapturer) releaseStream(ps *portalStream) {
 	}
 }
 
-// endedFor returns the channel closed when ps can deliver no more frames.
-func (c *PortalCapturer) endedFor(ps *portalStream) <-chan struct{} {
-	if ps.node == c.first || ps.stream == nil {
-		return c.Done()
+// endedOnItsOwnLocked reports whether the stream of ps, a monitor other than
+// the first, ended while still in use. The first monitor's stream ending
+// ends the capturer instead. Caller holds c.mu.
+func (c *PortalCapturer) endedOnItsOwnLocked(ps *portalStream) bool {
+	if ps.node == c.first || ps.done == nil {
+		return false
 	}
-	return firstClosed(ps.stream.Done(), c.session.Closed())
+	select {
+	case <-ps.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// markGoneLocked records that the monitor of node can no longer be
+// captured. Caller holds c.mu.
+func (c *PortalCapturer) markGoneLocked(node uint32) {
+	if _, gone := c.gone[node]; gone {
+		return
+	}
+	if c.gone == nil {
+		c.gone = make(map[uint32]struct{})
+	}
+	c.gone[node] = struct{}{}
+	log.Infof("portal: the stream of node %d ended, dropping the monitor", node)
+}
+
+// liveStreams returns the granted streams without the monitors whose stream
+// ended.
+func (c *PortalCapturer) liveStreams(streams []portal.Stream) []portal.Stream {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, ps := range c.streams {
+		if c.endedOnItsOwnLocked(ps) {
+			c.markGoneLocked(ps.node)
+		}
+	}
+	return slices.DeleteFunc(streams, func(st portal.Stream) bool {
+		_, gone := c.gone[st.NodeID]
+		return gone
+	})
+}
+
+// endedFor returns the channel closed when ps can deliver no more frames.
+// Every call for one stream returns the same channel.
+func (c *PortalCapturer) endedFor(ps *portalStream) <-chan struct{} {
+	ps.endedOnce.Do(func() {
+		if ps.node == c.first || ps.done == nil {
+			ps.ended = c.Done()
+			return
+		}
+		ps.ended = firstClosed(ps.done, c.session.Closed())
+	})
+	return ps.ended
+}
+
+// checkLive returns an error once the stream of ps, a monitor other than the
+// first, ended, so its last frame is not served as if the monitor were still
+// there.
+func (c *PortalCapturer) checkLive(ps *portalStream) error {
+	c.mu.Lock()
+	ended := c.endedOnItsOwnLocked(ps)
+	c.mu.Unlock()
+	if ended {
+		return ps.endedError()
+	}
+	return nil
 }
 
 // portalView is one session's view of a single monitor stream.
 type portalView struct {
 	c        *PortalCapturer
 	ps       *portalStream
-	ended    <-chan struct{}
 	released bool
 }
 
-// endedCh returns the channel closed when the view's stream ends, created on
-// first use.
+// endedCh returns the channel closed when the view's stream ends.
 func (v *portalView) endedCh() <-chan struct{} {
-	if v.ended == nil {
-		v.ended = v.c.endedFor(v.ps)
-	}
-	return v.ended
+	return v.c.endedFor(v.ps)
 }
 
 // Width returns the monitor's width in pixels, or 0 before its first frame.
@@ -298,11 +389,17 @@ func (v *portalView) Height() int {
 
 // Capture returns a copy of the monitor's latest frame.
 func (v *portalView) Capture() (*image.RGBA, error) {
+	if err := v.c.checkLive(v.ps); err != nil {
+		return nil, err
+	}
 	return v.ps.capture(v.endedCh)
 }
 
 // CaptureInto copies the monitor's latest frame into dst.
 func (v *portalView) CaptureInto(dst *image.RGBA) error {
+	if err := v.c.checkLive(v.ps); err != nil {
+		return err
+	}
 	return v.ps.captureInto(dst, v.endedCh)
 }
 

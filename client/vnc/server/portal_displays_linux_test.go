@@ -3,7 +3,9 @@
 package server
 
 import (
+	"image"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,12 +39,77 @@ func TestPortalViewsReadTheirOwnStream(t *testing.T) {
 	secondView := &portalView{c: c, ps: second}
 
 	first.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
-	second.onFrame(pipewire.Frame{Width: 2, Height: 1, Stride: 8, Format: pipewire.FormatRGBx, Data: make([]byte, 8)})
+	second.onFrame(pipewire.Frame{Width: 2, Height: 1, Stride: 8, Format: pipewire.FormatRGBx, Data: []byte{10, 20, 30, 0, 40, 50, 60, 0}})
 
 	assert.Equal(t, 1, c.Width(), "the capturer reads the first monitor")
 	assert.Equal(t, 1, firstView.Width(), "first view reads the first monitor")
 	assert.Equal(t, 2, secondView.Width(), "second view reads its own monitor")
 	assert.Equal(t, DisplayID(2), secondView.DisplayID(), "view reports its node")
+
+	want := []byte{10, 20, 30, 0xff, 40, 50, 60, 0xff}
+	img, err := secondView.Capture()
+	require.NoError(t, err)
+	assert.Equal(t, want, img.Pix, "Capture returns the second monitor's pixels")
+	dst := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	require.NoError(t, secondView.CaptureInto(dst))
+	assert.Equal(t, want, dst.Pix, "CaptureInto returns the second monitor's pixels")
+
+	img, err = firstView.Capture()
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1, 2, 3, 0xff}, img.Pix, "the first view keeps the first monitor's pixels")
+}
+
+// A monitor other than the first whose stream ends, as when it is
+// unplugged, leaves the display list, is not handed to new viewers, and
+// stops serving its last frame. It stays gone after its last view closes.
+func TestPortalEndedStreamIsDropped(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	second := newPortalStream(2)
+	done := make(chan struct{})
+	second.done = done
+	second.views = 1
+	c.streams[2] = second
+	second.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: make([]byte, 4)})
+	view := &portalView{c: c, ps: second}
+	granted := func() []portal.Stream { return []portal.Stream{{NodeID: 1}, {NodeID: 2}} }
+
+	assert.Len(t, c.liveStreams(granted()), 2, "a live stream is listed")
+	_, err := view.Capture()
+	require.NoError(t, err, "a live stream serves its frame")
+
+	close(done)
+	assert.Equal(t, []portal.Stream{{NodeID: 1}}, c.liveStreams(granted()), "the ended monitor leaves the list")
+	_, err = view.Capture()
+	assert.Error(t, err, "the last frame of an ended stream is not served")
+	ps, err := c.claimStream(2)
+	assert.Nil(t, ps, "an ended stream is not handed out")
+	assert.Error(t, err, "claiming an ended stream fails")
+
+	view.Release()
+	assert.NotContains(t, c.streams, uint32(2), "the last view closes the ended stream")
+	assert.Equal(t, []portal.Stream{{NodeID: 1}}, c.liveStreams(granted()), "the monitor stays off the list")
+	_, err = c.claimStream(2)
+	assert.Error(t, err, "the monitor is not reopened")
+}
+
+// A stream's views share one termination waiter, however often viewers
+// switch to it.
+func TestPortalViewsShareTheEndedChannel(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	c.session = &portal.Session{}
+	second := newPortalStream(2)
+	done := make(chan struct{})
+	second.done = done
+	a, b := &portalView{c: c, ps: second}, &portalView{c: c, ps: second}
+
+	ended := a.endedCh()
+	assert.Equal(t, ended, b.endedCh(), "views of one stream share the channel")
+	close(done)
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ended channel not closed after the stream ended")
+	}
 }
 
 // The stream of a monitor other than the first closes with its last view;
