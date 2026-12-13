@@ -109,6 +109,13 @@ type capturePreparer interface {
 	PrepareCapture() error
 }
 
+// prepareCanceler is implemented by capture preparers whose PrepareCapture can
+// wait a long time, so Stop can end the wait instead of the handler drain
+// timing out on it.
+type prepareCanceler interface {
+	CancelPrepare()
+}
+
 // errServerStopped is returned by Start on a Server that has been stopped.
 var errServerStopped = errors.New("VNC server was stopped and cannot be restarted; build a new one")
 
@@ -953,6 +960,9 @@ func (s *Server) Stop() error {
 	// session does is release the modifiers and buttons the client left held:
 	// closing the injector first would drop those and leave the host with a
 	// stuck Shift or mouse button.
+	if c, ok := s.capturer.(prepareCanceler); ok {
+		c.CancelPrepare()
+	}
 	s.awaitHandlers(drained)
 
 	// After the drain, not before: a service-mode handler holds the agent

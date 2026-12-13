@@ -29,8 +29,10 @@ func TestLazyPortalOpensOnlyWhenAConnectionIsPrepared(t *testing.T) {
 	_, err := c.Capture()
 	assert.ErrorIs(t, err, errNoPortalSession, "capture without a session must fail")
 	i.InjectKey(0x61, true)
-	assert.IsType(t, &StubInputInjector{}, i.ForSession(), "input without a session is dropped")
+	viewer := i.ForSession()
+	assert.NotPanics(t, func() { viewer.InjectKey(0x61, true) }, "input without a session is dropped")
 	assert.False(t, i.InputAllowed(), "no session grants no input")
+	assert.False(t, viewer.(inputGate).InputAllowed(), "no session grants a viewer no input")
 	assert.Zero(t, opens.Load(), "nothing but a prepared connection may open the portal")
 
 	assert.Error(t, c.PrepareCapture(), "a refused portal fails the connection")
@@ -51,7 +53,11 @@ func TestLazyPortalCloseCancelsAPendingOpen(t *testing.T) {
 
 	errc := make(chan error, 1)
 	go func() { errc <- c.PrepareCapture() }()
-	<-started
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the portal open did not start")
+	}
 
 	closed := make(chan struct{})
 	go func() {
@@ -65,4 +71,126 @@ func TestLazyPortalCloseCancelsAPendingOpen(t *testing.T) {
 	}
 	assert.ErrorIs(t, <-errc, context.Canceled, "the pending open must end with the cancellation")
 	require.Error(t, c.PrepareCapture(), "a closed backend must not open again")
+}
+
+// blockingOpen returns an opener that blocks until release is closed and then
+// fails, and counts its calls.
+func blockingOpen(opens *atomic.Int32, started, release chan struct{}) func(context.Context) (*PortalCapturer, *PortalInjector, error) {
+	return func(context.Context) (*PortalCapturer, *PortalInjector, error) {
+		if opens.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return nil, nil, errors.New("user refused")
+	}
+}
+
+// An open waiting on the consent dialog must not block the calls that capture
+// and inject for connections already being served.
+func TestLazyPortalOpenDoesNotBlockOtherCalls(t *testing.T) {
+	var opens atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	l := newLazyPortal(blockingOpen(&opens, started, release))
+	c, i := &LazyPortalCapturer{portal: l}, &LazyPortalInjector{portal: l}
+	t.Cleanup(c.Close)
+	t.Cleanup(func() { close(release) })
+
+	go func() { _ = c.PrepareCapture() }()
+	<-started
+
+	done := make(chan struct{})
+	go func() {
+		_ = c.Width()
+		_, _ = c.Capture()
+		i.ForSession().InjectKey(0x61, true)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture and input calls blocked behind a pending open")
+	}
+}
+
+// Connections that queue behind an open share its result: one refused dialog
+// fails them all instead of each showing its own.
+func TestLazyPortalWaitersShareAFailedOpen(t *testing.T) {
+	var opens atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	l := newLazyPortal(blockingOpen(&opens, started, release))
+	c := &LazyPortalCapturer{portal: l}
+	t.Cleanup(c.Close)
+
+	first := make(chan error, 1)
+	go func() { first <- c.PrepareCapture() }()
+	<-started
+
+	second := make(chan error, 1)
+	go func() { second <- c.PrepareCapture() }()
+	// Give the second caller time to queue. Had it started an open of its
+	// own, the count below would show it.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	for _, ch := range []chan error{first, second} {
+		select {
+		case err := <-ch:
+			assert.EqualError(t, err, "user refused", "every waiter gets the attempt's error")
+		case <-time.After(5 * time.Second):
+			t.Fatal("PrepareCapture did not return")
+		}
+	}
+	assert.Equal(t, int32(1), opens.Load(), "one attempt serves every queued connection")
+}
+
+// A viewer's input follows the open session the way its capture does: after a
+// replacement session opens, events go to the new session, not the ended one.
+func TestLazySessionInjectorFollowsTheOpenSession(t *testing.T) {
+	l := newLazyPortal(nil)
+	t.Cleanup(l.cancel)
+	old, replacement := &fakePortal{}, &fakePortal{}
+
+	l.injector, l.gen = newPortalInjector(old), 1
+	viewer := (&LazyPortalInjector{portal: l}).ForSession()
+	viewer.InjectKeyScancode(0x1e, 'a', true)
+	require.Len(t, old.codes, 1, "input goes to the open session")
+
+	l.injector, l.gen = newPortalInjector(replacement), 2
+	viewer.InjectKeyScancode(0x1e, 'a', false)
+	viewer.InjectKeyScancode(0x30, 'b', true)
+	assert.Len(t, old.codes, 1, "nothing more may reach the ended session")
+	assert.Equal(t, [][2]int32{{48, 1}}, replacement.codes,
+		"the replacement session gets new presses, and no release of a key it never saw pressed")
+}
+
+// Stop ends an open still waiting on the user, without closing the backend the
+// draining handlers still release input through.
+func TestLazyPortalCancelPrepareEndsAPendingOpen(t *testing.T) {
+	started := make(chan struct{})
+	l := newLazyPortal(func(ctx context.Context) (*PortalCapturer, *PortalInjector, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	})
+	c := &LazyPortalCapturer{portal: l}
+	t.Cleanup(c.Close)
+
+	errc := make(chan error, 1)
+	go func() { errc <- c.PrepareCapture() }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the portal open did not start")
+	}
+	c.CancelPrepare()
+	select {
+	case err := <-errc:
+		assert.ErrorIs(t, err, context.Canceled, "the pending open must end with the cancellation")
+	case <-time.After(5 * time.Second):
+		t.Fatal("CancelPrepare did not end the pending open")
+	}
+	l.mu.Lock()
+	closed := l.closed
+	l.mu.Unlock()
+	assert.False(t, closed, "cancelling a pending open must not close the backend")
 }
