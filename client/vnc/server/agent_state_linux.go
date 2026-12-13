@@ -18,6 +18,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	nberrors "github.com/netbirdio/netbird/client/errors"
+	"github.com/netbirdio/netbird/client/internal/statemanager"
 )
 
 // Cleanup stops the agents a previous daemon run left behind: every agent unit
@@ -28,6 +29,10 @@ import (
 // agent is known to be gone, so on error s keeps only the ones that may still
 // run.
 func (s *AgentState) Cleanup() error {
+	if ownerRunning(s.Owner) {
+		log.Debugf("VNC agent cleanup: agents belong to running process %d, keeping them", s.Owner.PID)
+		return statemanager.ErrStateRetained
+	}
 	var merr *multierror.Error
 	failedUIDs := make(map[uint32]bool)
 	for _, uid := range recordedUIDs(s.Units) {
@@ -78,15 +83,22 @@ func stopLeftoverUnits(uid uint32) error {
 	}
 	env := userManagerEnvironment(u, uid)
 
-	units, err := listAgentUnits(cred, env)
+	listed, err := listAgentUnits(cred, env)
 	if err != nil {
 		return err
 	}
+	units := slices.DeleteFunc(listed, func(unit string) bool {
+		if !ownsAgent(func(s *AgentState) bool { _, ok := s.Units[unit]; return ok }) {
+			return false
+		}
+		log.Debugf("VNC agent cleanup: unit %s belongs to this process, keeping it", unit)
+		return true
+	})
 	if len(units) == 0 {
 		log.Debugf("VNC agent cleanup: no agent unit left for uid %d", uid)
 		return nil
 	}
-	if err := stopAgentUnit(staleAgentUnits, cred, env); err != nil {
+	if err := stopAgentUnits(cred, env, units...); err != nil {
 		return err
 	}
 	log.Infof("VNC agent cleanup: stopped agent units %v left by a previous run for uid %d", units, uid)
@@ -212,4 +224,13 @@ func (t *agentTracker) addProcess(desc string, proc sessionProcess) {
 
 func (t *agentTracker) removeProcess(desc string) {
 	t.update(func(s *AgentState) { delete(s.Processes, desc) })
+}
+
+// processOwner identifies the process pid by its start time.
+func processOwner(pid int) (agentOwner, error) {
+	start, err := processStartTime(pid)
+	if err != nil {
+		return agentOwner{}, err
+	}
+	return agentOwner{PID: pid, StartTime: start}, nil
 }

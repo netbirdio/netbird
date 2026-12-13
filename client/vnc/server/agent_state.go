@@ -8,7 +8,11 @@ package server
 //
 // The state is registered whether or not VNC is enabled, so a daemon restarted
 // with VNC turned off still cleans up what the previous run left behind.
+// Residual state cleanup also runs while a daemon is up, so Cleanup leaves
+// alone the agents of a process that is still running, this one included.
 type AgentState struct {
+	// Owner is the daemon process that recorded the agents.
+	Owner agentOwner `json:"owner"`
 	// Units maps the name of a transient systemd user unit running an agent to
 	// the uid whose user manager runs it. Linux only.
 	Units map[string]uint32 `json:"units,omitempty"`
@@ -18,6 +22,13 @@ type AgentState struct {
 	// Spawned is set while an agent started by the daemon may be running.
 	// macOS only.
 	Spawned bool `json:"spawned,omitempty"`
+}
+
+// agentOwner identifies a daemon process. The start time tells it apart from a
+// later process that reuses its PID.
+type agentOwner struct {
+	PID       int    `json:"pid,omitempty"`
+	StartTime uint64 `json:"startTime,omitempty"`
 }
 
 // Name returns the state name for the state manager.

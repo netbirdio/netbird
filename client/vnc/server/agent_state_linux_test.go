@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netbirdio/netbird/client/internal/statemanager"
 )
 
 // fakeSystemctl stands in for systemctl --user and records each call.
@@ -173,7 +176,7 @@ func TestAgentStateCleanupStopsResidualUnits(t *testing.T) {
 	calls := f.verbs()
 	require.Len(t, calls, 2, "cleanup must list and then stop: %v", calls)
 	assert.True(t, strings.HasPrefix(calls[0], "list-units"), "first call lists the agent units: %v", calls)
-	assert.Equal(t, "stop "+staleAgentUnits, calls[1], "every agent unit of the user must be stopped")
+	assert.Equal(t, "stop app-io.netbird.vncagent@12-1.service", calls[1], "every leftover agent unit of the user must be stopped")
 	assert.True(t, state.Empty(), "a cleaned state must hold no record")
 }
 
@@ -258,7 +261,9 @@ func TestAgentStateCleanupKillsResidualChild(t *testing.T) {
 	release := trackAgentProcess(tr, cmd.Process.Pid, exited)
 	require.Len(t, last().Processes, 1, "a direct-child agent must be recorded when it starts")
 
+	// The record as a previous daemon process would have left it.
 	state := last()
+	state.Owner.StartTime++
 	require.NoError(t, state.Cleanup())
 	select {
 	case <-exited:
@@ -336,4 +341,60 @@ func TestIsLeftoverAgentRequiresAgentCommand(t *testing.T) {
 	}
 	assert.False(t, isLeftoverAgent(describeProcess(os.Getpid())), "the test binary is not an agent")
 	assert.False(t, isLeftoverAgent(sessionProcess{PID: os.Getpid()}), "a record with no start time is refused")
+}
+
+// Residual state cleanup also runs while the daemon is up. A record written by
+// this process names agents it is serving with, so cleanup must keep the
+// record and touch nothing, and the state manager must keep it in the file.
+func TestAgentStateCleanupKeepsRecordsOfARunningOwner(t *testing.T) {
+	f := &fakeSystemctl{reachable: true, listOut: "app-io.netbird.vncagent@12-1.service loaded active running x\n"}
+	f.install(t)
+	require.NotZero(t, thisOwner().StartTime, "this process must be identifiable")
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	writer := statemanager.New(path)
+	writer.RegisterState(&AgentState{})
+	require.NoError(t, writer.UpdateState(&AgentState{
+		Owner: thisOwner(),
+		Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": uint32(os.Getuid())},
+	}))
+	require.NoError(t, writer.PersistState(context.Background()))
+
+	cleaner := statemanager.New(path)
+	cleaner.RegisterState(&AgentState{})
+	require.NoError(t, cleaner.PerformCleanup(), "records of a running owner are not a cleanup failure")
+	require.NoError(t, cleaner.PersistState(context.Background()))
+	assert.Empty(t, f.verbs(), "no agent of a running owner may be stopped")
+
+	reader := statemanager.New(path)
+	reader.RegisterState(&AgentState{})
+	require.NoError(t, reader.LoadState(&AgentState{}))
+	got, ok := reader.GetState(&AgentState{}).(*AgentState)
+	require.True(t, ok, "the record must still be in the state file")
+	assert.Contains(t, got.Units, "app-io.netbird.vncagent@12-1.service", "the live unit must stay recorded")
+}
+
+// A record whose owner is gone is cleaned up, but a unit of the same user that
+// this process runs now is not stopped with it.
+func TestAgentStateCleanupSparesUnitsOfThisProcess(t *testing.T) {
+	f := &fakeSystemctl{
+		reachable: true,
+		listOut: "app-io.netbird.vncagent@12-1.service loaded active running x\n" +
+			"app-io.netbird.vncagent@99-1.service loaded active running x\n",
+	}
+	f.install(t)
+
+	live := newAgentTracker(nil)
+	live.addUnit("app-io.netbird.vncagent@99-1.service", uint32(os.Getuid()))
+	t.Cleanup(func() { live.removeUnit("app-io.netbird.vncagent@99-1.service") })
+
+	state := &AgentState{
+		Owner: agentOwner{PID: thisOwner().PID, StartTime: thisOwner().StartTime + 1},
+		Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": uint32(os.Getuid())},
+	}
+	require.NoError(t, state.Cleanup())
+	calls := f.verbs()
+	require.Len(t, calls, 2, "cleanup must list and then stop: %v", calls)
+	assert.Equal(t, "stop app-io.netbird.vncagent@12-1.service", calls[1], "only the leftover unit may be stopped")
+	assert.True(t, state.Empty(), "the leftover record must be dropped")
 }

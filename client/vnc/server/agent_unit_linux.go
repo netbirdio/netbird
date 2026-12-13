@@ -95,17 +95,22 @@ func fileExists(path string) bool {
 // unit that outlives its client. A unit that is not loaded anymore has already
 // stopped and counts as success.
 func stopAgentUnit(unit string, cred *syscall.Credential, env []string) error {
+	return stopAgentUnits(cred, env, unit)
+}
+
+// stopAgentUnits stops units, names or glob patterns, as stopAgentUnit does.
+func stopAgentUnits(cred *syscall.Credential, env []string, units ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), unitStopTimeout)
 	defer cancel()
-	out, err := userSystemctl(ctx, cred, env, "stop", unit)
+	out, err := userSystemctl(ctx, cred, env, append([]string{"stop"}, units...)...)
 	switch {
 	case err == nil:
 		return nil
 	case unitNotLoaded(err):
-		log.Debugf("VNC agent unit %s already gone", unit)
+		log.Debugf("VNC agent units %v already gone", units)
 		return nil
 	default:
-		return fmt.Errorf("stop unit %s: %w: %s", unit, err, bytes.TrimSpace(out))
+		return fmt.Errorf("stop units %v: %w: %s", units, err, bytes.TrimSpace(out))
 	}
 }
 

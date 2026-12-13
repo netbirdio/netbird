@@ -3,6 +3,7 @@ package statemanager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -19,6 +20,12 @@ const (
 	errStateNotRegistered = "state %s not registered"
 	errLoadStateFile      = "load state file: %w"
 )
+
+// ErrStateRetained is returned by a CleanableState's Cleanup when part of the
+// state is still in use and must not be cleaned up yet. The manager keeps the
+// state as Cleanup left it, persists it with the next save and does not report
+// a failure.
+var ErrStateRetained = errors.New("state retained")
 
 // State interface defines the methods that all state types must implement
 type State interface {
@@ -387,7 +394,14 @@ func (m *Manager) cleanupSingleState(name string, rawState json.RawMessage) erro
 
 	// Perform cleanup
 	log.Infof("cleaning up state %s", name)
-	if err := cleanableState.Cleanup(); err != nil {
+	err = cleanableState.Cleanup()
+	if errors.Is(err, ErrStateRetained) {
+		log.Debugf("state %s is still in use, keeping it", name)
+		m.states[name] = loadedState
+		m.dirty[name] = struct{}{}
+		return nil
+	}
+	if err != nil {
 		// On cleanup error, preserve the state
 		m.states[name] = loadedState
 		return fmt.Errorf("cleanup state: %w", err)
