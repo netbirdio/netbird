@@ -66,3 +66,20 @@ func TestLazyPortalCloseCancelsAPendingOpen(t *testing.T) {
 	assert.ErrorIs(t, <-errc, context.Canceled, "the pending open must end with the cancellation")
 	require.Error(t, c.PrepareCapture(), "a closed backend must not open again")
 }
+
+// Display selection goes to the open session; without one it fails rather
+// than offering a picker for a desktop nobody can see yet.
+func TestLazyPortalDisplaySelectionNeedsASession(t *testing.T) {
+	l := newLazyPortal(func(context.Context) (*PortalCapturer, *PortalInjector, error) {
+		return nil, nil, errors.New("not opened in this test")
+	})
+	c, i := &LazyPortalCapturer{portal: l}, &LazyPortalInjector{portal: l}
+	t.Cleanup(c.Close)
+
+	_, _, err := c.Displays()
+	assert.ErrorIs(t, err, errNoPortalSession, "no display list before a session opens")
+	_, err = c.ViewDisplay(1)
+	assert.ErrorIs(t, err, errNoPortalSession, "no view before a session opens")
+	assert.NotPanics(t, func() { i.InjectPointerOnDisplay(1, 10, 10, 100, 100, Display{ID: 1}) },
+		"pointer input without a session is dropped")
+}

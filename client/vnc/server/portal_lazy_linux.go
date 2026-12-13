@@ -250,3 +250,35 @@ var (
 	_ inputGate            = (*LazyPortalInjector)(nil)
 	_ heldInputReleaser    = (*LazyPortalInjector)(nil)
 )
+
+// Displays implements displaySelector for the open session's monitors.
+func (c *LazyPortalCapturer) Displays() ([]Display, DisplayID, error) {
+	pc, _ := c.portal.current()
+	if pc == nil {
+		return nil, 0, errNoPortalSession
+	}
+	return pc.Displays()
+}
+
+// ViewDisplay implements displaySelector with a view of one of the open
+// session's monitors.
+func (c *LazyPortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
+	pc, _ := c.portal.current()
+	if pc == nil {
+		return nil, errNoPortalSession
+	}
+	return pc.ViewDisplay(id)
+}
+
+// InjectPointerOnDisplay implements displayPointerInjector for the open
+// session.
+func (i *LazyPortalInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW, serverH int, d Display) {
+	if _, pi := i.portal.current(); pi != nil {
+		pi.InjectPointerOnDisplay(buttonMask, x, y, serverW, serverH, d)
+	}
+}
+
+var (
+	_ displaySelector        = (*LazyPortalCapturer)(nil)
+	_ displayPointerInjector = (*LazyPortalInjector)(nil)
+)
