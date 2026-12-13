@@ -180,8 +180,24 @@ func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32
 	m.exited = exited
 	m.release = release
 	m.users = claims + 1
+	go m.releaseOnExit(cmd, exited)
 	log.Infof("spawned VNC agent for session %s (uid %d, %s) on %s", sess.ID, sess.UID, sess.Type, socketPath)
 	return socketPath, token, sess.UID, nil
+}
+
+// releaseOnExit waits for the agent cmd to exit and, if it is still the
+// manager's agent, tears it down: an agent that exits on its own, by crashing
+// or because its portal session ended, otherwise keeps its unit and its
+// crash-recovery record until the next spawn or daemon stop.
+func (m *linuxAgentManager) releaseOnExit(cmd *exec.Cmd, exited <-chan struct{}) {
+	<-exited
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cmd != cmd {
+		return
+	}
+	log.Infof("VNC agent for session %s (uid %d) exited on its own, releasing it", m.session.ID, m.session.UID)
+	m.killLocked()
 }
 
 // consoleSession returns the graphical session at the console.
