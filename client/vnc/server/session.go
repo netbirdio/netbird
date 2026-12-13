@@ -134,6 +134,10 @@ type session struct {
 	viewOpen          bool
 	pendingDisplay    DisplayID
 	hasPendingDisplay bool
+	// displayListPending is set when a list could not be built for lack
+	// of a display layout, so the next recheck applies one even when the
+	// layout looks unchanged.
+	displayListPending bool
 	// view is the session's capturer for its display, nil when the capturer
 	// has no display selection. Owned by the encoder goroutine once it runs.
 	view displayView
@@ -230,6 +234,9 @@ type session struct {
 	lastPointerW      int
 	lastPointerH      int
 	hasLastPointer    bool
+	// lastPointerMask is the button mask the last injected event carried.
+	// Guarded by pointerMu.
+	lastPointerMask uint16
 
 	// hostCursorDrawn records whether the encoder last drew the host cursor
 	// because the host user moved it. Only the encoder goroutine uses it.
@@ -754,7 +761,7 @@ func (s *session) handlePointerEvent() error {
 	s.pointerMu.Lock()
 	t := s.pointer
 	if t.blocked {
-		s.pointerMu.Unlock()
+		s.releaseBlockedLocked(mask)
 		return nil
 	}
 	s.lastPointerX = x
@@ -763,9 +770,27 @@ func (s *session) handlePointerEvent() error {
 	s.lastPointerTarget = t
 	s.lastPointerW, s.lastPointerH = w, h
 	s.hasLastPointer = true
+	s.lastPointerMask = mask
 	s.pointerMu.Unlock()
 	s.injectPointer(mask, x, y, w, h, t)
 	return nil
+}
+
+// releaseBlockedLocked handles a pointer event while pointer input is
+// blocked: buttons the event releases are released where the last event
+// was placed, while motion and new presses are dropped. Called with
+// pointerMu held; unlocks it.
+func (s *session) releaseBlockedLocked(mask uint16) {
+	held := s.lastPointerMask & mask
+	if !s.hasLastPointer || held == s.lastPointerMask {
+		s.pointerMu.Unlock()
+		return
+	}
+	s.lastPointerMask = held
+	x, y := s.lastPointerX, s.lastPointerY
+	t, w, h := s.lastPointerTarget, s.lastPointerW, s.lastPointerH
+	s.pointerMu.Unlock()
+	s.injectPointer(held, x, y, w, h, t)
 }
 
 // stickyModifierKeysyms are the X11 keysyms we send "up" events for on

@@ -235,11 +235,13 @@ func (s *session) switchView(sel displaySelector, id DisplayID, displays []Displ
 func (s *session) applyPendingDisplay() error {
 	s.displayMu.Lock()
 	id, pending := s.pendingDisplay, s.hasPendingDisplay
-	s.hasPendingDisplay = false
 	s.displayMu.Unlock()
 	if !pending {
 		return nil
 	}
+	// The request stays pending while the switch runs, so a request for the
+	// display still shown is not taken for a no-op meanwhile.
+	defer s.finishPendingDisplay(id)
 	sel, ok := s.capturer.(displaySelector)
 	if !ok {
 		return nil
@@ -261,6 +263,16 @@ func (s *session) applyPendingDisplay() error {
 	}
 	s.log.Infof("switched to display %d", id)
 	return s.applyDisplays(displays, id)
+}
+
+// finishPendingDisplay clears the pending switch to id once the encoder
+// handled it, unless the client asked for another display meanwhile.
+func (s *session) finishPendingDisplay(id DisplayID) {
+	s.displayMu.Lock()
+	if s.hasPendingDisplay && s.pendingDisplay == id {
+		s.hasPendingDisplay = false
+	}
+	s.displayMu.Unlock()
 }
 
 // logSelectError reports a failed switch at Warn the first time and at Debug
@@ -367,8 +379,8 @@ func (s *session) recheckDisplays() error {
 		}
 	}
 	s.displayMu.Lock()
-	unchanged := s.viewOpen == s.appliedViewOpen && cur == s.appliedDisplay &&
-		slices.Equal(displays, s.appliedDisplays)
+	unchanged := !s.displayListPending && s.viewOpen == s.appliedViewOpen &&
+		cur == s.appliedDisplay && slices.Equal(displays, s.appliedDisplays)
 	s.displayMu.Unlock()
 	if unchanged {
 		return nil
@@ -389,6 +401,10 @@ func (s *session) sendDisplayList() error {
 	defer s.displayApplyMu.Unlock()
 	displays, def, err := sel.Displays()
 	if err != nil {
+		// The recheck retries, so a client that opted in still gets a list.
+		s.displayMu.Lock()
+		s.displayListPending = true
+		s.displayMu.Unlock()
 		s.log.Debugf("list displays: %v", err)
 		return nil
 	}
@@ -416,6 +432,7 @@ func (s *session) applyDisplays(displays []Display, cur DisplayID) error {
 	s.appliedDisplays = slices.Clone(displays)
 	s.appliedDisplay = cur
 	s.appliedViewOpen = viewOpen
+	s.displayListPending = false
 	send := supported && (len(displays) >= 2 || s.advertisedDisplays)
 	if send {
 		s.advertisedDisplays = true

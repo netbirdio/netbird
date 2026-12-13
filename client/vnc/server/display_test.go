@@ -26,6 +26,10 @@ type fakeDisplayCapturer struct {
 	released int
 	// failView makes ViewDisplay fail for these displays.
 	failView map[DisplayID]bool
+	// listErr makes Displays fail.
+	listErr error
+	// onView runs at the start of ViewDisplay, standing in for a slow open.
+	onView func(DisplayID)
 }
 
 func (f *fakeDisplayCapturer) Width() int  { return f.lookup(f.def).Width }
@@ -40,10 +44,16 @@ func (f *fakeDisplayCapturer) lookup(id DisplayID) Display {
 }
 
 func (f *fakeDisplayCapturer) Displays() ([]Display, DisplayID, error) {
+	if f.listErr != nil {
+		return nil, 0, f.listErr
+	}
 	return f.displays, f.def, nil
 }
 
 func (f *fakeDisplayCapturer) ViewDisplay(id DisplayID) (displayView, error) {
+	if f.onView != nil {
+		f.onView(id)
+	}
 	if _, ok := findDisplay(f.displays, id); !ok {
 		return nil, errUnknownDisplay
 	}
@@ -77,12 +87,14 @@ type fakePointerInjector struct {
 	desktopEvents int
 	// last holds the arguments of the last event placed on a display.
 	lastX, lastY, lastW, lastH int
+	lastMask                   uint16
 }
 
-func (f *fakePointerInjector) InjectPointerOnDisplay(_ uint16, x, y, w, h int, d Display) {
+func (f *fakePointerInjector) InjectPointerOnDisplay(mask uint16, x, y, w, h int, d Display) {
 	f.display = d
 	f.events++
 	f.lastX, f.lastY, f.lastW, f.lastH = x, y, w, h
+	f.lastMask = mask
 }
 
 func (f *fakePointerInjector) InjectPointer(uint16, int, int, int, int) {
@@ -185,7 +197,13 @@ func writeSelect(client net.Conn, id DisplayID) {
 // sendPointer runs one PointerEvent at x, y through the session.
 func sendPointer(t *testing.T, s *session, client net.Conn, x, y uint16) {
 	t.Helper()
-	msg := []byte{0, byte(x >> 8), byte(x), byte(y >> 8), byte(y)}
+	sendPointerMask(t, s, client, 0, x, y)
+}
+
+// sendPointerMask runs one PointerEvent with button mask through the session.
+func sendPointerMask(t *testing.T, s *session, client net.Conn, mask byte, x, y uint16) {
+	t.Helper()
+	msg := []byte{mask, byte(x >> 8), byte(x), byte(y >> 8), byte(y)}
 	go func() { _, _ = client.Write(msg) }()
 	require.NoError(t, s.handlePointerEvent())
 }
@@ -745,4 +763,75 @@ func TestInitialViewSizeIsTheDefaultDisplays(t *testing.T) {
 	view, _, w, h = initialView(c, log.WithField("test", t.Name()))
 	assert.Nil(t, view, "no view when the default display cannot open")
 	assert.Equal(t, [2]int{3 * 3840, 2160}, [2]int{w, h}, "size falls back to the capturer's")
+}
+
+// A request for the display still shown, arriving while a switch away from
+// it is still opening, is a real request: the session ends up back on it.
+func TestSelectDisplayDuringSwitchIsKept(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	c.onView = func(id DisplayID) {
+		if id != 9 {
+			return
+		}
+		// The viewer changes its mind while display 9 opens.
+		s.lastDisplaySelect = time.Time{}
+		writeSelect(client, 7)
+		require.NoError(t, s.handleSelectDisplay())
+	}
+	require.NoError(t, s.applyPendingDisplay())
+	require.Equal(t, DisplayID(9), s.view.DisplayID(), "the first switch completes")
+
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "the request made during the switch applies next")
+}
+
+// A display list that could not be built when the client opted in goes out
+// at the next recheck, even though the layout did not change.
+func TestDisplayListRetriedAfterListError(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+	// The layout is applied before the client opts in, as a recheck would.
+	require.NoError(t, s.sendDisplayList())
+	s.clientSupportsDisplayList = true
+
+	c.listErr = errors.New("enumeration failed")
+	require.NoError(t, s.sendDisplayList())
+
+	c.listErr = nil
+	ch := readDisplayListAsync(t, client)
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+	_, ids := awaitDisplayList(t, ch, "no display list after the failed attempt")
+	assert.Equal(t, []DisplayID{0, 7, 9}, ids, "the pending list goes out")
+}
+
+// While pointer input is blocked, a button release still reaches the
+// injector, at the last event's position and display, and nothing else does.
+func TestBlockedPointerStillReleasesButtons(t *testing.T) {
+	c := twoMonitors()
+	inj := &fakePointerInjector{}
+	s, client := pipeSession(t, c, inj)
+	s.openInitialView()
+	s.serverW, s.serverH = 1920, 1080
+	sendPointerMask(t, s, client, 0x01, 100, 200)
+	require.Equal(t, 1, inj.events)
+
+	s.pointToDisplay(c.displays, 42, true)
+	sendPointerMask(t, s, client, 0x05, 300, 300)
+	assert.Equal(t, 1, inj.events, "motion and a new press are dropped")
+
+	sendPointerMask(t, s, client, 0x00, 300, 300)
+	assert.Equal(t, 2, inj.events, "the release is injected")
+	assert.Equal(t, uint16(0), inj.lastMask, "left button released")
+	assert.Equal(t, [2]int{100, 200}, [2]int{inj.lastX, inj.lastY}, "release at the last position, no motion")
+	assert.Equal(t, DisplayID(7), inj.display.ID, "release on the last event's display")
+
+	sendPointerMask(t, s, client, 0x00, 400, 400)
+	assert.Equal(t, 2, inj.events, "nothing more once no button is held")
 }
