@@ -516,7 +516,7 @@ func keysym2VK(keysym uint32) (vk uint16, scan uint16, extended bool) {
 		vk = 0x1b // Escape
 	case 0xff63:
 		vk, extended = 0x2d, true // Insert
-	case 0xff9f, 0xffff:
+	case 0xffff:
 		vk, extended = 0x2e, true // Delete
 	case 0xff50:
 		vk, extended = 0x24, true // Home
@@ -559,14 +559,22 @@ func keysym2VK(keysym uint32) (vk uint16, scan uint16, extended bool) {
 // keypadVK maps the numeric keypad keysyms to virtual keys. Viewers send
 // KP_0..KP_9 while Num Lock is on and the KP_ navigation keysyms while it is
 // off. The navigation keys are not extended, which is what tells them apart
-// from the dedicated cursor block. KP_Delete is handled with Delete.
+// from the dedicated cursor block. KP_Equal stays unmapped: Windows has no
+// virtual key for a keypad '=' outside NEC layouts.
 func keypadVK(keysym uint32) (vk uint16, extended bool) {
 	if keysym >= 0xffb0 && keysym <= 0xffb9 {
 		return uint16(0x60 + keysym - 0xffb0), false // VK_NUMPAD0..9
 	}
+	if keysym >= 0xff91 && keysym <= 0xff94 {
+		return uint16(0x70 + keysym - 0xff91), false // KP_F1..KP_F4 -> VK_F1..VK_F4
+	}
 	switch keysym {
 	case 0xff7f:
 		return 0x90, true // Num_Lock
+	case 0xff80:
+		return 0x20, false // KP_Space
+	case 0xff89:
+		return 0x09, false // KP_Tab
 	case 0xff8d:
 		return 0x0d, true // KP_Enter
 	case 0xff95:
@@ -589,6 +597,8 @@ func keypadVK(keysym uint32) (vk uint16, extended bool) {
 		return 0x0c, false // KP_Begin -> VK_CLEAR
 	case 0xff9e:
 		return 0x2d, false // KP_Insert
+	case 0xff9f:
+		return 0x2e, false // KP_Delete
 	case 0xffaa:
 		return 0x6a, false // KP_Multiply
 	case 0xffab:
