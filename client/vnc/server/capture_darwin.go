@@ -125,10 +125,7 @@ func initDarwinCapture() {
 // CGCapturer captures one macOS display using Core Graphics.
 type CGCapturer struct {
 	displayID uint32
-	// originX/originY are the display's top-left corner in global display
-	// coordinates (points), where the main display starts at 0,0.
-	originX, originY int
-	w, h             int
+	w, h      int
 	// downscale is 1 for pixel-perfect, 2 for Retina 2:1 box-filter downscale.
 	downscale int
 	// logicalW/logicalH are the display's size in logical points, the unit
@@ -200,8 +197,6 @@ func NewCGCapturer(displayID uint32) (*CGCapturer, error) {
 	}
 
 	c := &CGCapturer{displayID: displayID, downscale: 1, hashSeed: maphash.MakeSeed()}
-	b := cgDisplayBounds(displayID)
-	c.originX, c.originY = int(b.X), int(b.Y)
 
 	img, err := c.Capture()
 	if err != nil {
@@ -524,9 +519,12 @@ type MacPoller struct {
 	lastFrame *image.RGBA
 	lastAt    time.Time
 
-	clients          atomic.Int32
-	initFails        int
-	initBackoffUntil time.Time
+	clients atomic.Int32
+	// initFails and initBackoffUntil hold each display's consecutive open
+	// failures and the earliest next attempt, so a display that cannot be
+	// opened does not hold off the others.
+	initFails        map[DisplayID]int
+	initBackoffUntil map[DisplayID]time.Time
 	closed           bool
 }
 
@@ -695,21 +693,27 @@ func (p *MacPoller) capturerLocked(id DisplayID) (*CGCapturer, error) {
 	if c := p.caps[id]; c != nil {
 		return c, nil
 	}
-	if time.Now().Before(p.initBackoffUntil) {
-		return nil, fmt.Errorf("macOS capturer unavailable (retry scheduled)")
+	if time.Now().Before(p.initBackoffUntil[id]) {
+		return nil, fmt.Errorf("macOS capturer for display %d unavailable (retry scheduled)", id)
 	}
 	c, err := NewCGCapturer(uint32(id))
 	if err != nil {
-		p.initFails++
-		p.initBackoffUntil = time.Now().Add(macInitRetryBackoffFor(p.initFails))
-		if p.initFails == 1 || p.initFails%10 == 0 {
-			log.Warnf("macOS capturer for display %d: %v (attempt %d)", id, err, p.initFails)
+		if p.initFails == nil {
+			p.initFails = make(map[DisplayID]int)
+			p.initBackoffUntil = make(map[DisplayID]time.Time)
+		}
+		p.initFails[id]++
+		fails := p.initFails[id]
+		p.initBackoffUntil[id] = time.Now().Add(macInitRetryBackoffFor(fails))
+		if fails == 1 || fails%10 == 0 {
+			log.Warnf("macOS capturer for display %d: %v (attempt %d)", id, err, fails)
 		} else {
-			log.Debugf("macOS capturer for display %d: %v (attempt %d)", id, err, p.initFails)
+			log.Debugf("macOS capturer for display %d: %v (attempt %d)", id, err, fails)
 		}
 		return nil, err
 	}
-	p.initFails = 0
+	delete(p.initFails, id)
+	delete(p.initBackoffUntil, id)
 	if p.caps == nil {
 		p.caps = make(map[DisplayID]*CGCapturer)
 	}
@@ -731,10 +735,16 @@ func (p *MacPoller) Displays() ([]Display, DisplayID, error) {
 }
 
 // ViewDisplay returns a view of the display with the given CoreGraphics
-// display ID. Views of the same display share its capturer.
+// display ID. Views of the same display share its capturer, which is opened
+// here so a display that cannot be captured fails the call.
 func (p *MacPoller) ViewDisplay(id DisplayID) (displayView, error) {
 	if _, ok := findDisplay(macDisplays(), id); !ok {
 		return nil, errUnknownDisplay
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, err := p.capturerLocked(id); err != nil {
+		return nil, err
 	}
 	return &macView{p: p, id: id}, nil
 }

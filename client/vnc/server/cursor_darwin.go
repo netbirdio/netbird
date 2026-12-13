@@ -175,8 +175,11 @@ func (c *CGCapturer) CursorPos() (int, int, error) {
 	defer cfRelease(ev)
 	pt := cgEventGetLocation(ev)
 
-	// The location is global; the framebuffer starts at this display's origin.
-	d := Display{X: c.originX, Y: c.originY, Width: c.logicalW, Height: c.logicalH}
+	// The location is global; the framebuffer starts at this display's
+	// origin, read again on each call because the display can be moved in
+	// the arrangement while its capturer stays open.
+	b := cgDisplayBounds(c.displayID)
+	d := Display{X: int(b.X), Y: int(b.Y), Width: c.logicalW, Height: c.logicalH}
 	x, y := mapDesktopToFrame(int(pt.X), int(pt.Y), c.w, c.h, d)
 	return x, y, nil
 }
