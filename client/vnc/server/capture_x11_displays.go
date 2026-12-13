@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"slices"
@@ -219,11 +220,18 @@ func (v *x11View) CaptureInto(dst *image.RGBA) error {
 	if err := p.ensureCapturerLocked(); err != nil {
 		return err
 	}
-	if err := p.capturer.CaptureRegionInto(dst, v.displayLocked()); err != nil {
+	err := p.capturer.CaptureRegionInto(dst, v.displayLocked())
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errDstSizeMismatch):
+		// The display changed size since the session sized dst. The shared
+		// connection is fine; the session picks up the new size and retries.
+		return fmt.Errorf("x11 capture: %w", err)
+	default:
 		p.dropCapturerLocked()
 		return fmt.Errorf("x11 capture: %w", err)
 	}
-	return nil
 }
 
 // Cursor forwards to the poller: the sprite does not depend on the display.
@@ -254,11 +262,13 @@ func (v *x11View) Release() {
 // x11Displays builds the display list from the root size and RandR
 // monitors. Monitors that do not fit inside the root window are dropped, so
 // a crop never asks the X server for pixels outside it. With fewer than two
-// usable monitors only the whole-root entry is returned.
+// usable monitors only the whole-root entry is returned. With two or more,
+// the whole-root entry leads the list when the root fits the framebuffer
+// limit.
 func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 	all := Display{ID: DisplayAll, Name: allDisplaysName, Width: rootW, Height: rootH}
-	out := []Display{all}
 	root := image.Rect(0, 0, rootW, rootH)
+	var out []Display
 	for _, m := range monitors {
 		r := image.Rect(m.x, m.y, m.x+m.w, m.y+m.h)
 		if m.name == 0 || r.Empty() || !r.In(root) {
@@ -266,7 +276,7 @@ func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 		}
 		name := m.label
 		if name == "" {
-			name = fmt.Sprintf("Monitor %d", len(out))
+			name = fmt.Sprintf("Monitor %d", len(out)+1)
 		}
 		out = append(out, Display{
 			ID: DisplayID(m.name), Name: name,
@@ -274,10 +284,13 @@ func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 			Primary: m.primary,
 		})
 	}
-	if len(out) < 3 {
+	if len(out) < 2 {
 		return []Display{all}
 	}
-	return out
+	if rootW > maxFramebufferDim || rootH > maxFramebufferDim {
+		return out
+	}
+	return append([]Display{all}, out...)
 }
 
 // defaultX11Display picks the display shown before a client chooses one: the

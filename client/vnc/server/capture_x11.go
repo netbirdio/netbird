@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -573,11 +574,16 @@ func (c *X11Capturer) CaptureRegionInto(dst *image.RGBA, d Display) error {
 	return c.captureIntoLocked(dst)
 }
 
+// errDstSizeMismatch is returned by CaptureInto and CaptureRegionInto when
+// dst does not have the region's size. Nothing reached the X server, so the
+// connection is still good.
+var errDstSizeMismatch = errors.New("dst size mismatch")
+
 // captureIntoLocked fills dst with the current region. Caller holds c.mu.
 func (c *X11Capturer) captureIntoLocked(dst *image.RGBA) error {
 	if dst.Rect.Dx() != c.w || dst.Rect.Dy() != c.h {
-		return fmt.Errorf("dst size mismatch: dst=%dx%d capturer=%dx%d",
-			dst.Rect.Dx(), dst.Rect.Dy(), c.w, c.h)
+		return fmt.Errorf("%w: dst=%dx%d capturer=%dx%d",
+			errDstSizeMismatch, dst.Rect.Dx(), dst.Rect.Dy(), c.w, c.h)
 	}
 	if c.useSHM {
 		return c.captureSHMInto(dst)

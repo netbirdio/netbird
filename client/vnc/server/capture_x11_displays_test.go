@@ -3,6 +3,7 @@
 package server
 
 import (
+	"image"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -84,4 +85,30 @@ func TestDefaultX11Display(t *testing.T) {
 			assert.Equal(t, tt.want, got, "default display")
 		})
 	}
+}
+
+// A root wider than the framebuffer limit cannot be shown whole: the list
+// offers only the monitors, and a new viewer starts on the primary one.
+func TestX11DisplaysOmitsAllOverFramebufferLimit(t *testing.T) {
+	monitors := []x11Monitor{
+		{name: 101, label: "DP-1", w: 3840, h: 2160},
+		{name: 102, label: "DP-2", x: 3840, w: 3840, h: 2160, primary: true},
+		{name: 103, label: "DP-3", x: 7680, w: 3840, h: 2160},
+	}
+	got := x11Displays(monitors, 11520, 2160)
+	ids := make([]DisplayID, 0, len(got))
+	for _, d := range got {
+		ids = append(ids, d.ID)
+	}
+	assert.Equal(t, []DisplayID{101, 102, 103}, ids, "no whole-root entry")
+	assert.Equal(t, DisplayID(102), defaultX11Display(got), "primary monitor is the default")
+}
+
+// A destination of the wrong size is refused before any X request, with an
+// error the caller can tell apart from a failed capture.
+func TestX11CaptureRegionIntoSizeMismatch(t *testing.T) {
+	c := &X11Capturer{rootW: 3840, rootH: 1080}
+	dst := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	err := c.CaptureRegionInto(dst, Display{X: 1920, Width: 1280, Height: 1024})
+	assert.ErrorIs(t, err, errDstSizeMismatch, "size mismatch is reported as such")
 }
