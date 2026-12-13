@@ -211,17 +211,12 @@ func monotonicNS() uint64 {
 	return uint64(ts.Sec)*uint64(time.Second) + uint64(ts.Nsec)
 }
 
-// startLoop launches the data goroutine for the current transport. The caller
-// holds mu.
-func (s *Stream) startLoop() error {
-	stop, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
-	if err != nil {
-		return fmt.Errorf("create stop eventfd: %w", err)
-	}
+// startLoop launches the data goroutine for the current transport, handing it
+// ownership of readfd and the stop eventfd. The caller holds mu.
+func (s *Stream) startLoop(stop int) {
 	s.loopStop = stop
 	s.loopWG.Add(1)
 	go s.dataLoop(s.readfd, stop)
-	return nil
 }
 
 // dataLoop is node_on_fd_events: block on the node's eventfd and run one
