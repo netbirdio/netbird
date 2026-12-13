@@ -15,3 +15,9 @@ func NewVNCAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, 
 func vncNeedsServiceMode() bool {
 	return false
 }
+
+// newInProcessWaylandVNC reports that no in-process Wayland capture exists:
+// FreeBSD has no desktop portal backend.
+func newInProcessWaylandVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
+	return nil, nil, false
+}
