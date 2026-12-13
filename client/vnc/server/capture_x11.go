@@ -8,6 +8,7 @@ import (
 	"image"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,37 +103,35 @@ type xorgCandidate struct {
 	vt int
 }
 
-// detectX11FromProc scans /proc/*/cmdline for X servers (Linux) and attaches to
-// the one on the active virtual terminal.
+// detectX11FromProc lists the running processes for X servers (Linux) and
+// attaches to the one on the active virtual terminal.
 //
 // A host can be running several at once: multi-seat, a fast-user-switch that
 // left the previous session's server up, an Xvfb next to the real one. Taking
-// whichever /proc entry readdir happened to return first would attach the VNC
-// session to an arbitrary one of those, showing that user's screen and
-// delivering the remote user's input to it. /sys/class/tty/tty0/active names the
-// session actually on the console and X records its own VT in argv, so the two
-// can be matched.
+// whichever process happened to be listed first would attach the VNC session
+// to an arbitrary one of those, showing that user's screen and delivering the
+// remote user's input to it. /sys/class/tty/tty0/active names the session
+// actually on the console and X records its own VT in argv, so the two can be
+// matched. Other systems report not found and fall back to the socket scan.
 func detectX11FromProc() x11Detection {
-	entries, err := os.ReadDir("/proc")
+	if runtime.GOOS != "linux" {
+		return x11NotFound
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), xorgAuthScanTimeout)
+	defer cancel()
+	procs, err := listProcesses(ctx)
 	if err != nil {
+		log.Debugf("scan processes for X servers: %v", err)
 		return x11NotFound
 	}
 
 	var candidates []xorgCandidate
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		cmdline, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
-		if err != nil {
-			continue
-		}
-		args := splitCmdline(cmdline)
-		display, auth := parseXorgArgs(args)
+	for _, p := range procs {
+		display, auth := parseXorgArgs(p.args)
 		if display == "" {
 			continue
 		}
-		candidates = append(candidates, xorgCandidate{display: display, auth: auth, vt: parseXorgVT(args)})
+		candidates = append(candidates, xorgCandidate{display: display, auth: auth, vt: parseXorgVT(p.args)})
 	}
 
 	best, outcome := pickXorgCandidate(candidates, activeVT())
@@ -325,7 +324,7 @@ func detectX11FromSockets() bool {
 	return true
 }
 
-// xorgAuthScanTimeout bounds the process scan in findXorgAuth.
+// xorgAuthScanTimeout bounds each scan of the process list for X servers.
 const xorgAuthScanTimeout = 2 * time.Second
 
 // runningProcess is a process's pid and argv.
@@ -411,31 +410,6 @@ func setDisplayEnv(display, auth string) {
 		return
 	}
 	log.Infof("auto-detected DISPLAY=%s", display)
-}
-
-func splitCmdline(data []byte) []string {
-	var args []string
-	for _, b := range splitNull(data) {
-		if len(b) > 0 {
-			args = append(args, string(b))
-		}
-	}
-	return args
-}
-
-func splitNull(data []byte) [][]byte {
-	var parts [][]byte
-	start := 0
-	for i, b := range data {
-		if b == 0 {
-			parts = append(parts, data[start:i])
-			start = i + 1
-		}
-	}
-	if start < len(data) {
-		parts = append(parts, data[start:])
-	}
-	return parts
 }
 
 // NewX11Capturer connects to the X11 display and sets up shared memory capture.
