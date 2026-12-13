@@ -20,8 +20,8 @@ func newPlatformVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) 
 	}
 	// Checked before X11, which would otherwise find Xwayland and serve its
 	// empty root window.
-	if capturer, injector, ok := newInProcessWaylandVNC(); ok {
-		return capturer, injector, true
+	if capturesWaylandInProcess() {
+		return newInProcessWaylandVNC()
 	}
 	return newLocalPlatformVNC()
 }

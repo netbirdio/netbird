@@ -52,18 +52,22 @@ func NewVNCAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, 
 	return newLocalPlatformVNC()
 }
 
+// capturesWaylandInProcess reports whether this process captures its own
+// Wayland session: a daemon that is not root runs as that session's user, so
+// it cannot start an agent, and does not need one.
+func capturesWaylandInProcess() bool {
+	return os.Geteuid() != 0 && inWaylandSession()
+}
+
 // newInProcessWaylandVNC captures the Wayland session this process runs in
-// through the desktop portal, for a daemon that is not root and therefore runs
-// as that session's user: such a daemon cannot start an agent, and does not
-// need one. ok is false when this does not apply or the portal is unavailable,
-// and the caller then tries the other backends.
+// through the desktop portal. A Wayland session has no other path, so ok is
+// false when the portal is unavailable or the user refuses: X11 would serve
+// Xwayland's empty root window, a black screen the viewer cannot tell from a
+// working one.
 func newInProcessWaylandVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
-	if os.Geteuid() == 0 || !inWaylandSession() {
-		return nil, nil, false
-	}
 	capturer, injector, err := newPortalVNC()
 	if err != nil {
-		log.Warnf("VNC: desktop portal capture of this Wayland session failed, trying other backends: %v", err)
+		log.Errorf("VNC: desktop portal capture of this Wayland session failed, no screen to serve: %v", err)
 		return nil, nil, false
 	}
 	log.Info("VNC: not running as root, capturing this Wayland session in process through the desktop portal")
