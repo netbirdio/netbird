@@ -49,12 +49,15 @@ func newDXGICapturer(device string) (*dxgiCapturer, error) {
 		return nil, fmt.Errorf("create output duplication: %w", err)
 	}
 
-	w, h := dxgiOutputSize(dup)
-	if w == 0 || h == 0 {
+	w, h, err := dxgiOutputSize(dup, device)
+	if err == nil && (w == 0 || h == 0) {
+		err = errors.New("screen dimensions are zero")
+	}
+	if err != nil {
 		dup.Release()
 		dev.Release()
 		deviceCtx.Release()
-		return nil, fmt.Errorf("screen dimensions are zero")
+		return nil, err
 	}
 
 	rect := image.Rect(0, 0, w, h)
@@ -144,11 +147,17 @@ func dxgiDeviceFor(device string) (*d3d11.ID3D11Device, *d3d11.ID3D11DeviceConte
 		}
 		return dev, deviceCtx, 0, nil
 	}
-	adapter, idx, err := findDXGIOutput(device)
+	adapter, idx, desc, err := findDXGIOutput(device)
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	defer adapter.Release()
+	// Duplication hands out a rotated output's frames in the panel's own
+	// orientation, which would not match the desktop rectangle; GDI captures
+	// those outputs instead.
+	if desc.Rotation != dxgiRotationUnspecified && desc.Rotation != dxgiRotationIdentity {
+		return nil, nil, 0, fmt.Errorf("output %s is rotated (DXGI rotation %d)", device, desc.Rotation)
+	}
 	dev, deviceCtx, err := newD3D11DeviceOn(adapter)
 	if err != nil {
 		return nil, nil, 0, fmt.Errorf("create D3D11 device: %w", err)
@@ -157,13 +166,18 @@ func dxgiDeviceFor(device string) (*d3d11.ID3D11Device, *d3d11.ID3D11DeviceConte
 }
 
 // dxgiOutputSize returns the size of the duplicated output's desktop
-// area, which is the size of the frames it hands out. Falls back to the
-// primary monitor size when the output cannot be described.
-func dxgiOutputSize(dup *outputduplication.OutputDuplicator) (int, int) {
+// area, which is the size of the frames it hands out. When the output cannot
+// be described, the primary monitor's size stands in for the default output
+// (empty device), and any other output fails so GDI captures it instead.
+func dxgiOutputSize(dup *outputduplication.OutputDuplicator, device string) (int, int, error) {
 	bounds, err := dup.GetBounds()
-	if err != nil || bounds.Empty() {
-		log.Debugf("DXGI output bounds unavailable, using primary monitor size: %v", err)
-		return screenSize()
+	if err == nil && !bounds.Empty() {
+		return bounds.Dx(), bounds.Dy(), nil
 	}
-	return bounds.Dx(), bounds.Dy()
+	if device != "" {
+		return 0, 0, fmt.Errorf("bounds of output %s unavailable: %v", device, err)
+	}
+	log.Debugf("DXGI output bounds unavailable, using primary monitor size: %v", err)
+	w, h := screenSize()
+	return w, h, nil
 }

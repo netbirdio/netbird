@@ -107,12 +107,12 @@ func windowsMonitors() ([]Display, map[DisplayID]string, error) {
 }
 
 // findDXGIOutput locates the DXGI output driving the GDI display device
-// and returns its adapter, which the caller must release, and the output's
-// index on that adapter.
-func findDXGIOutput(device string) (*dxgi.IDXGIAdapter1, uint, error) {
+// and returns its adapter, which the caller must release, the output's
+// index on that adapter and its description.
+func findDXGIOutput(device string) (*dxgi.IDXGIAdapter1, uint, dxgi.DXGI_OUTPUT_DESC, error) {
 	var factory *dxgi.IDXGIFactory1
 	if err := dxgi.CreateDXGIFactory1(&factory); err != nil {
-		return nil, 0, fmt.Errorf("create DXGI factory: %w", err)
+		return nil, 0, dxgi.DXGI_OUTPUT_DESC{}, fmt.Errorf("create DXGI factory: %w", err)
 	}
 	defer factory.Release()
 
@@ -121,42 +121,52 @@ func findDXGIOutput(device string) (*dxgi.IDXGIAdapter1, uint, error) {
 		if hr := d3d.HRESULT(factory.EnumAdapters1(ai, &adapter)); hr.Failed() {
 			break
 		}
-		if idx, ok := adapterOutputIndex(adapter, device); ok {
-			return adapter, idx, nil
+		if idx, desc, ok := adapterOutput(adapter, device); ok {
+			return adapter, idx, desc, nil
 		}
 		adapter.Release()
 	}
-	return nil, 0, fmt.Errorf("no DXGI output for %s", device)
+	return nil, 0, dxgi.DXGI_OUTPUT_DESC{}, fmt.Errorf("no DXGI output for %s", device)
 }
 
-// adapterOutputIndex reports the index of the adapter output whose device
-// name matches device.
-func adapterOutputIndex(adapter *dxgi.IDXGIAdapter1, device string) (uint, bool) {
+// adapterOutput reports the index and description of the adapter output
+// whose device name matches device.
+func adapterOutput(adapter *dxgi.IDXGIAdapter1, device string) (uint, dxgi.DXGI_OUTPUT_DESC, bool) {
 	for oi := uint32(0); ; oi++ {
 		var output *dxgi.IDXGIOutput
 		if hr := d3d.HRESULT(adapter.EnumOutputs(oi, &output)); hr.Failed() {
-			return 0, false
+			return 0, dxgi.DXGI_OUTPUT_DESC{}, false
 		}
-		name, err := dxgiOutputDeviceName(output)
+		desc, err := dxgiOutputDesc(output)
 		output.Release()
-		if err == nil && strings.EqualFold(name, device) {
-			return uint(oi), true
+		if err == nil && strings.EqualFold(windows.UTF16ToString(desc.DeviceName[:]), device) {
+			return uint(oi), desc, true
 		}
 	}
 }
 
-func dxgiOutputDeviceName(output *dxgi.IDXGIOutput) (string, error) {
+// dxgiOutputDesc describes an output. It goes through IDXGIOutput5, the only
+// interface go-d3d binds GetDesc on; desktop duplication needs it too.
+func dxgiOutputDesc(output *dxgi.IDXGIOutput) (dxgi.DXGI_OUTPUT_DESC, error) {
+	var desc dxgi.DXGI_OUTPUT_DESC
 	var output5 *dxgi.IDXGIOutput5
 	if hr := d3d.HRESULT(output.QueryInterface(dxgi.IID_IDXGIOutput5, &output5)); hr.Failed() {
-		return "", fmt.Errorf("query IDXGIOutput5: %w", hr)
+		return desc, fmt.Errorf("query IDXGIOutput5: %w", hr)
 	}
 	defer output5.Release()
-	var desc dxgi.DXGI_OUTPUT_DESC
 	if hr := d3d.HRESULT(output5.GetDesc(&desc)); hr.Failed() {
-		return "", fmt.Errorf("get output desc: %w", hr)
+		return desc, fmt.Errorf("get output desc: %w", hr)
 	}
-	return windows.UTF16ToString(desc.DeviceName[:]), nil
+	return desc, nil
 }
+
+// dxgiRotationIdentity and dxgiRotationUnspecified are the DXGI_MODE_ROTATION
+// values of an output whose duplicated surface has the desktop's
+// orientation.
+const (
+	dxgiRotationUnspecified dxgi.DXGI_MODE_ROTATION = 0
+	dxgiRotationIdentity    dxgi.DXGI_MODE_ROTATION = 1
+)
 
 // newD3D11DeviceOn creates a D3D11 device on the given adapter. Desktop
 // duplication only works for outputs of the adapter the device runs on.

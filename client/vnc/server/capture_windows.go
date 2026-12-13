@@ -332,8 +332,8 @@ type ctrlReq struct {
 	done chan struct{}
 }
 
-// ctrlTimeout bounds how long a display call waits for the worker, which
-// only serves requests while a client is connected.
+// ctrlTimeout bounds how long a display call waits for the worker to take
+// it. The worker only serves requests while a client is connected.
 const ctrlTimeout = 5 * time.Second
 
 // NewDesktopCapturer creates an on-demand capturer for the active desktop.
@@ -357,9 +357,20 @@ func (c *DesktopCapturer) ClientConnect() {
 	}
 }
 
-// ClientDisconnect decrements the active client count.
+// ClientDisconnect decrements the active client count. The last disconnect
+// wakes the worker so it closes the capturers right away.
 func (c *DesktopCapturer) ClientDisconnect() {
-	c.clients.Add(-1)
+	if c.clients.Add(-1) <= 0 {
+		c.kick()
+	}
+}
+
+// kick wakes the worker without blocking.
+func (c *DesktopCapturer) kick() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
 }
 
 // Close stops the capture loop and releases resources.
@@ -484,7 +495,9 @@ func (c *DesktopCapturer) Displays() ([]Display, DisplayID, error) {
 }
 
 // ViewDisplay returns a view of the monitor with the given ID. Views of one
-// monitor share its capturer, which closes once nobody views it.
+// monitor share its capturer, which closes once nobody views it. While a
+// client is connected the capturer is opened here, so a monitor that cannot
+// be captured fails the call.
 func (c *DesktopCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 	displays, _, err := c.Displays()
 	if err != nil {
@@ -500,7 +513,16 @@ func (c *DesktopCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 	}
 	c.views[id]++
 	c.mu.Unlock()
-	return &windowsView{c: c, id: id, disp: d}, nil
+	v := &windowsView{c: c, id: id, disp: d}
+	// The worker serves captures only while a client is connected.
+	if c.clients.Load() <= 0 {
+		return v, nil
+	}
+	if err := c.captureInto(captureReq{display: id}); err != nil && !errors.Is(err, errFrameNotReady) {
+		v.Release()
+		return nil, fmt.Errorf("open display %d: %w", id, err)
+	}
+	return v, nil
 }
 
 // viewedLocked reports whether a view of monitor id is open. Caller holds
@@ -580,20 +602,30 @@ func (v *windowsView) CursorPos() (int, int, error) {
 // DisplayID reports the monitor the view shows.
 func (v *windowsView) DisplayID() DisplayID { return v.id }
 
-// Release drops the view's claim on its monitor's capturer.
+// Release drops the view's claim on its monitor's capturer. The last view
+// of a monitor wakes the worker, which closes the capturer unless a new view
+// claimed it in the meantime.
 func (v *windowsView) Release() {
 	v.c.mu.Lock()
-	defer v.c.mu.Unlock()
 	if v.released {
+		v.c.mu.Unlock()
 		return
 	}
 	v.released = true
 	if v.c.views[v.id] > 0 {
 		v.c.views[v.id]--
 	}
+	last := v.c.views[v.id] == 0
+	v.c.mu.Unlock()
+	if last {
+		v.c.kick()
+	}
 }
 
 // runOnWorker runs fn on the OS-locked worker goroutine and waits for it.
+// Only the hand-off is bounded by ctrlTimeout: once the worker took fn it
+// runs to completion, writing the caller's results, so the wait for it ends
+// only when fn returns or the capturer closes.
 func (c *DesktopCapturer) runOnWorker(fn func(*captureWorker)) error {
 	req := ctrlReq{fn: fn, done: make(chan struct{})}
 	timer := time.NewTimer(ctrlTimeout)
@@ -715,11 +747,20 @@ func (w *captureWorker) handleNextRequest() bool {
 		req.fn(w)
 		close(req.done)
 		return true
+	case <-w.c.wake:
+		// A view was released or the last client left.
+		w.closeAllUnviewed()
+		return true
 	}
 }
 
-// displays lists the monitors and the primary one.
+// displays lists the monitors of the input desktop and the primary one. A
+// monitor that is gone or moved has its capturer closed, so the next capture
+// opens one for the monitor's current rectangle.
 func (w *captureWorker) displays() ([]Display, DisplayID, error) {
+	if err := w.refreshDesktop(); err != nil {
+		return nil, 0, err
+	}
 	displays, _, err := windowsMonitors()
 	if err != nil {
 		return nil, 0, err
@@ -727,8 +768,21 @@ func (w *captureWorker) displays() ([]Display, DisplayID, error) {
 	if len(displays) == 0 {
 		return nil, 0, errors.New("no monitors")
 	}
+	w.closeChanged(displays)
 	d, _ := pickDisplay(displays, DisplayAll)
 	return displays, d.ID, nil
+}
+
+// closeChanged closes the capturers of monitors missing from displays or
+// listed with other geometry than they were opened with.
+func (w *captureWorker) closeChanged(displays []Display) {
+	for id, mc := range w.caps {
+		if d, ok := findDisplay(displays, id); ok && d == mc.disp {
+			continue
+		}
+		log.Debugf("closing capturer of display %d: the monitor is gone or changed", id)
+		w.closeCapturer(id)
+	}
 }
 
 // resolveDisplay finds the monitor a request asks for and its GDI device
@@ -872,10 +926,21 @@ func (w *captureWorker) setRetry(id DisplayID, d time.Duration) {
 // closeUnviewed closes the capturers of monitors nobody views, except keep,
 // the one just captured.
 func (w *captureWorker) closeUnviewed(keep DisplayID) {
+	w.closeUnviewedIf(func(id DisplayID) bool { return id != keep })
+}
+
+// closeAllUnviewed closes the capturers of every monitor nobody views.
+func (w *captureWorker) closeAllUnviewed() {
+	w.closeUnviewedIf(func(DisplayID) bool { return true })
+}
+
+// closeUnviewedIf closes the capturers of monitors nobody views for which
+// eligible reports true.
+func (w *captureWorker) closeUnviewedIf(eligible func(DisplayID) bool) {
 	w.c.mu.Lock()
 	var unviewed []DisplayID
 	for id := range w.caps {
-		if id != keep && !w.c.viewedLocked(id) {
+		if eligible(id) && !w.c.viewedLocked(id) {
 			unviewed = append(unviewed, id)
 		}
 	}
