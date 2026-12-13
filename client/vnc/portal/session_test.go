@@ -4,6 +4,10 @@ package portal
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,20 +116,53 @@ func TestRemoteDesktopMissing(t *testing.T) {
 	assert.False(t, remoteDesktopMissing(context.DeadlineExceeded))
 }
 
-// stalledBus answers no method call until the caller gives up on it.
+// stalledBus answers no method call until the caller gives up on it, and
+// counts the calls that reached it.
 type stalledBus struct {
 	dbus.BusObject
+	calls *atomic.Int32
 }
 
-func (stalledBus) CallWithContext(ctx context.Context, method string, _ dbus.Flags, _ ...any) *dbus.Call {
+func (b stalledBus) CallWithContext(ctx context.Context, method string, _ dbus.Flags, _ ...any) *dbus.Call {
+	if b.calls != nil {
+		b.calls.Add(1)
+	}
 	<-ctx.Done()
 	return &dbus.Call{Method: method, Err: ctx.Err()}
+}
+
+// recoveringBus stalls while stalled is set and otherwise answers at once,
+// recording the method and arguments of every answered call.
+type recoveringBus struct {
+	dbus.BusObject
+	stalled atomic.Bool
+	mu      sync.Mutex
+	calls   []string
+}
+
+func (b *recoveringBus) CallWithContext(ctx context.Context, method string, _ dbus.Flags, args ...any) *dbus.Call {
+	if b.stalled.Load() {
+		<-ctx.Done()
+		return &dbus.Call{Method: method, Err: ctx.Err()}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// The first two arguments are the session path and the options.
+	b.calls = append(b.calls, fmt.Sprint(method, args[2:]))
+	return &dbus.Call{Method: method}
+}
+
+func (b *recoveringBus) answered() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.calls)
 }
 
 // An input event to a portal that never answers must fail after a bounded
 // wait instead of blocking its caller.
 func TestNotifyGivesUpOnAStalledPortal(t *testing.T) {
 	s := &Session{obj: stalledBus{}, devices: DeviceKeyboard, closed: make(chan struct{})}
+	t.Cleanup(func() { close(s.closed) })
 
 	errc := make(chan error, 1)
 	go func() { errc <- s.KeyCode(30, false) }()
@@ -141,12 +178,49 @@ func TestNotifyGivesUpOnAStalledPortal(t *testing.T) {
 // once, so releasing several held keys on a stalled portal waits once rather
 // than once per key.
 func TestNotifyFailsFastWhileThePortalIsStalled(t *testing.T) {
-	s := &Session{obj: stalledBus{}, devices: DeviceKeyboard | DevicePointer, closed: make(chan struct{})}
+	var calls atomic.Int32
+	s := &Session{obj: stalledBus{calls: &calls}, devices: DeviceKeyboard | DevicePointer, closed: make(chan struct{})}
+	t.Cleanup(func() { close(s.closed) })
 
 	require.ErrorIs(t, s.KeyCode(30, false), context.DeadlineExceeded, "the first event waits out its deadline")
 
-	start := time.Now()
 	assert.ErrorIs(t, s.KeyCode(31, false), ErrPortalStalled, "an event right after a stall must fail at once")
 	assert.ErrorIs(t, s.PointerButton(272, false), ErrPortalStalled, "every input device shares the stall")
-	assert.Less(t, time.Since(start), notifyWait/2, "events during a stall must not wait for the portal")
+	assert.Equal(t, int32(1), calls.Load(), "events during a stall must not reach the portal")
+}
+
+// A release refused during a stall is sent again once the stall is over, so
+// the key does not stay down on the desktop.
+func TestReleaseRefusedDuringAStallIsResent(t *testing.T) {
+	bus := &recoveringBus{}
+	bus.stalled.Store(true)
+	s := &Session{obj: bus, devices: DeviceKeyboard | DevicePointer, closed: make(chan struct{})}
+	t.Cleanup(func() { close(s.closed) })
+
+	require.ErrorIs(t, s.PointerMotionAbsolute(1, 1), context.DeadlineExceeded, "the stall starts")
+	bus.stalled.Store(false)
+	require.ErrorIs(t, s.KeyCode(30, false), ErrPortalStalled, "a release during the stall fails at once")
+	require.ErrorIs(t, s.PointerButton(272, false), ErrPortalStalled)
+
+	require.Eventually(t, func() bool { return len(bus.answered()) == 2 }, notifyWait+5*time.Second, 50*time.Millisecond,
+		"both releases must be resent after the stall")
+	assert.ElementsMatch(t, []string{ifaceRemote + "NotifyKeyboardKeycode[30 0]", ifaceRemote + "NotifyPointerButton[272 0]"}, bus.answered(),
+		"the resent events must be the releases")
+}
+
+// A press after a refused release supersedes it: resending the release would
+// let go of a key the viewer is holding again.
+func TestPressSupersedesAPendingRelease(t *testing.T) {
+	bus := &recoveringBus{}
+	bus.stalled.Store(true)
+	s := &Session{obj: bus, devices: DeviceKeyboard, closed: make(chan struct{})}
+	t.Cleanup(func() { close(s.closed) })
+
+	require.ErrorIs(t, s.KeyCode(29, true), context.DeadlineExceeded, "the stall starts")
+	bus.stalled.Store(false)
+	require.ErrorIs(t, s.KeyCode(30, false), ErrPortalStalled)
+	require.ErrorIs(t, s.KeyCode(30, true), ErrPortalStalled)
+
+	time.Sleep(notifyWait + 500*time.Millisecond)
+	assert.Empty(t, bus.answered(), "the superseded release must not be resent")
 }

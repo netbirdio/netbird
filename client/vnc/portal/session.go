@@ -118,9 +118,19 @@ type Session struct {
 	clipGen uint64
 
 	// stalledUntil is when the stall marked by the last input event that ran
-	// out notifyWait ends.
-	stallMu      sync.Mutex
-	stalledUntil time.Time
+	// out notifyWait ends. pendingReleases holds the key and button releases
+	// that got no answer during a stall, resent once it is over, so nothing
+	// the viewer let go of stays down on the desktop.
+	stallMu         sync.Mutex
+	stalledUntil    time.Time
+	pendingReleases map[pendingRelease]uint32
+	flushScheduled  bool
+}
+
+// pendingRelease names a key or button release by its portal method and code.
+type pendingRelease struct {
+	method string
+	code   int32
 }
 
 // Start creates a RemoteDesktop session on the caller's session bus, or a
@@ -583,7 +593,7 @@ func (s *Session) PointerMotionAbsoluteOn(node uint32, x, y float64) error {
 
 // PointerButton presses or releases a Linux input event button code.
 func (s *Session) PointerButton(button int32, down bool) error {
-	return s.notify(DevicePointer, "NotifyPointerButton", button, state(down))
+	return s.notifyPress(DevicePointer, "NotifyPointerButton", button, down)
 }
 
 // PointerScroll scrolls by whole wheel steps, positive down.
@@ -594,12 +604,70 @@ func (s *Session) PointerScroll(steps int32) error {
 
 // KeyCode presses or releases a Linux input event key code.
 func (s *Session) KeyCode(code int32, down bool) error {
-	return s.notify(DeviceKeyboard, "NotifyKeyboardKeycode", code, state(down))
+	return s.notifyPress(DeviceKeyboard, "NotifyKeyboardKeycode", code, down)
 }
 
 // KeySym presses or releases an X11 keysym.
 func (s *Session) KeySym(sym int32, down bool) error {
-	return s.notify(DeviceKeyboard, "NotifyKeyboardKeysym", sym, state(down))
+	return s.notifyPress(DeviceKeyboard, "NotifyKeyboardKeysym", sym, down)
+}
+
+// notifyPress sends a key or button press or release. A release that gets no
+// answer because the portal is stalled is kept and sent again once the stall
+// is over; a later press of the same key supersedes it.
+func (s *Session) notifyPress(device uint32, method string, code int32, down bool) error {
+	key := pendingRelease{method: method, code: code}
+	if down {
+		s.dropPendingRelease(key)
+	}
+	err := s.notify(device, method, code, state(down))
+	if !down && (errors.Is(err, ErrPortalStalled) || errors.Is(err, context.DeadlineExceeded)) {
+		s.queueRelease(key, device)
+	}
+	return err
+}
+
+func (s *Session) dropPendingRelease(key pendingRelease) {
+	s.stallMu.Lock()
+	defer s.stallMu.Unlock()
+	delete(s.pendingReleases, key)
+}
+
+// queueRelease keeps a release for resending and schedules the resend for the
+// end of the stall.
+func (s *Session) queueRelease(key pendingRelease, device uint32) {
+	s.stallMu.Lock()
+	defer s.stallMu.Unlock()
+	if s.pendingReleases == nil {
+		s.pendingReleases = make(map[pendingRelease]uint32)
+	}
+	s.pendingReleases[key] = device
+	if s.flushScheduled {
+		return
+	}
+	s.flushScheduled = true
+	time.AfterFunc(time.Until(s.stalledUntil), s.flushReleases)
+}
+
+// flushReleases resends the releases kept during a stall. One that meets a new
+// stall is kept again by notifyPress.
+func (s *Session) flushReleases() {
+	s.stallMu.Lock()
+	pending := s.pendingReleases
+	s.pendingReleases = nil
+	s.flushScheduled = false
+	s.stallMu.Unlock()
+
+	for key, device := range pending {
+		select {
+		case <-s.closed:
+			return
+		default:
+		}
+		if err := s.notifyPress(device, key.method, key.code, false); err != nil {
+			log.Debugf("portal: resend %s release of %d: %v", key.method, key.code, err)
+		}
+	}
 }
 
 func state(down bool) uint32 {

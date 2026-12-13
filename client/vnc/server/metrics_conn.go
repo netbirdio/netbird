@@ -143,10 +143,10 @@ func (m *metricsConn) flushTick(final bool) {
 
 	w := m.writes.Load()
 	if w == m.tickPrevW && !final {
-		// Nothing was written, so nothing is emitted. The other counters and
-		// maxima are left for the next emitted tick, which would otherwise
-		// lose an update begun here but written after this tick.
-		m.tickStart = time.Now()
+		// Nothing was written, so nothing is emitted. The counters, maxima and
+		// period start are left for the next emitted tick, so its deltas and
+		// its period cover the same window, and an update begun here but
+		// written after this tick is not lost.
 		return
 	}
 	b := m.bytesOut.Load()

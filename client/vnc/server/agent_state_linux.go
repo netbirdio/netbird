@@ -158,11 +158,12 @@ func signalAgent(pid int, sig syscall.Signal) error {
 	return fmt.Errorf("group: %w, process: %w", groupErr, err)
 }
 
-// agentGone polls until proc no longer names a running agent or grace expires,
-// and reports whether it is gone.
+// agentGone polls until proc no longer names a running agent and its process
+// group, which the agent leads, has no member left, or grace expires. It
+// reports whether both are gone.
 func agentGone(proc sessionProcess, grace time.Duration) bool {
 	deadline := time.Now().Add(grace)
-	for isLeftoverAgent(proc) {
+	for isLeftoverAgent(proc) || syscall.Kill(-proc.PID, 0) == nil {
 		if !time.Now().Before(deadline) {
 			return false
 		}
