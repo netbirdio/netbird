@@ -60,17 +60,19 @@ func capturesWaylandInProcess() bool {
 }
 
 // newInProcessWaylandVNC captures the Wayland session this process runs in
-// through the desktop portal. A Wayland session has no other path, so ok is
-// false when the portal is unavailable or the user refuses: X11 would serve
-// Xwayland's empty root window, a black screen the viewer cannot tell from a
-// working one.
+// through the desktop portal. The portal session opens when the first
+// connection is served, since opening may wait on a consent dialog for minutes
+// and the server is built while the engine applies its configuration. A
+// Wayland session has no other path, so ok is false when the portal cannot be
+// used: X11 would serve Xwayland's empty root window, a black screen the
+// viewer cannot tell from a working one.
 func newInProcessWaylandVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
-	capturer, injector, err := newPortalVNC()
+	capturer, injector, err := vncserver.NewLazyPortalBackend(portalTokenPath())
 	if err != nil {
 		log.Errorf("VNC: desktop portal capture of this Wayland session failed, no screen to serve: %v", err)
 		return nil, nil, false
 	}
-	log.Info("VNC: not running as root, capturing this Wayland session in process through the desktop portal")
+	log.Info("VNC: not running as root, capturing this Wayland session in process through the desktop portal, opened on the first connection")
 	return capturer, injector, true
 }
 
@@ -82,9 +84,15 @@ func inWaylandSession() bool {
 // newPortalVNC opens a desktop portal capture of the session this process
 // runs in, reusing a saved restore token when there is one.
 func newPortalVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, error) {
+	return vncserver.NewPortalBackend(context.Background(), portalTokenPath())
+}
+
+// portalTokenPath is where the portal restore token is kept, or "" when there
+// is no place for it.
+func portalTokenPath() string {
 	tokenPath, err := portal.TokenPath()
 	if err != nil {
 		log.Warnf("VNC: no place for the portal restore token: %v", err)
 	}
-	return vncserver.NewPortalBackend(context.Background(), tokenPath)
+	return tokenPath
 }
