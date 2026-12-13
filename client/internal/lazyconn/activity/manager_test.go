@@ -198,9 +198,9 @@ func TestManager_MultiPeerActivity(t *testing.T) {
 // deterministically hold open the window between ReadPackets returning and
 // waitForTraffic acquiring m.mu (no sleeps).
 type fakeChurnListener struct {
-	released chan struct{}  // closed by Close() (or by the test to simulate traffic)
-	proceed  chan struct{}  // test gate: ReadPackets returns only after this is closed
-	result   ActivityResult // reason ReadPackets reports (zero value = Closed)
+	released chan struct{} // closed by Close() (or by the test to simulate traffic)
+	proceed  chan struct{} // test gate: ReadPackets returns only after this is closed
+	result   Result        // reason ReadPackets reports (zero value = Closed)
 	captured []byte
 }
 
@@ -211,7 +211,7 @@ func newFakeChurnListener() *fakeChurnListener {
 	}
 }
 
-func (f *fakeChurnListener) ReadPackets() ActivityResult {
+func (f *fakeChurnListener) ReadPackets() Result {
 	<-f.released
 	<-f.proceed
 	return f.result
@@ -288,7 +288,7 @@ func TestManager_WaitForTraffic_StaleListenerMustNotDisarmReplacement(t *testing
 	// Step 5: B stays fully functional - traffic (released without Close,
 	// then proceed) delivers exactly one event and B removes itself.
 	b.captured = []byte{0x01}
-	b.result = ActivityResultTraffic
+	b.result = ResultTraffic
 	close(b.released)
 	close(b.proceed)
 	select {
@@ -325,7 +325,7 @@ func TestManager_WaitForTraffic_RealTrafficSurvivesRemoveRearm(t *testing.T) {
 
 	// Step 1: arm listener A; A will report real traffic.
 	a := newFakeChurnListener()
-	a.result = ActivityResultTraffic
+	a.result = ResultTraffic
 	a.captured = []byte{0x04, 0x00, 0x00, 0x00, 0xAA, 0xBB}
 	aDone := mgr.armListener(connID, a)
 

@@ -53,8 +53,8 @@ func NewUDPListener(wgIface WgInterface, cfg lazyconn.PeerConfig) (*UDPListener,
 // The first packet that triggers activity is captured so it can be reinjected through the real
 // transport once it is established. Without this, kernel WireGuard's handshake initiation would be
 // dropped and WG would only retry after REKEY_TIMEOUT.
-func (d *UDPListener) ReadPackets() ActivityResult {
-	result := ActivityResultClosed
+func (d *UDPListener) ReadPackets() Result {
+	result := ResultClosed
 	for {
 		buf := make([]byte, int(d.wgIface.MTU())+bufsize.WGBufferOverhead)
 		n, remoteAddr, err := d.conn.ReadFromUDP(buf)
@@ -73,7 +73,7 @@ func (d *UDPListener) ReadPackets() ActivityResult {
 		}
 		d.capturedPacket = slices.Clone(buf[:n])
 		d.peerCfg.Log.Infof("activity detected, captured %d bytes for reinjection", n)
-		result = ActivityResultTraffic
+		result = ResultTraffic
 		break
 	}
 

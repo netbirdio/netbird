@@ -300,5 +300,5 @@ func TestBindListener_QueuedActivitySurvivesClose(t *testing.T) {
 	_, err = conn.Write([]byte{1})
 	require.NoError(t, err)
 	require.NoError(t, conn.Close())
-	require.Equal(t, ActivityResultTraffic, l.ReadPackets())
+	require.Equal(t, ResultTraffic, l.ReadPackets())
 }
