@@ -160,6 +160,38 @@ func dxgiOutputDesc(output *dxgi.IDXGIOutput) (dxgi.DXGI_OUTPUT_DESC, error) {
 	return desc, nil
 }
 
+// defaultDXGIOutputDesc describes the first output of the first adapter,
+// the one duplicated for an empty device.
+func defaultDXGIOutputDesc() (dxgi.DXGI_OUTPUT_DESC, error) {
+	var factory *dxgi.IDXGIFactory1
+	if err := dxgi.CreateDXGIFactory1(&factory); err != nil {
+		return dxgi.DXGI_OUTPUT_DESC{}, fmt.Errorf("create DXGI factory: %w", err)
+	}
+	defer factory.Release()
+	var adapter *dxgi.IDXGIAdapter1
+	if hr := d3d.HRESULT(factory.EnumAdapters1(0, &adapter)); hr.Failed() {
+		return dxgi.DXGI_OUTPUT_DESC{}, fmt.Errorf("enumerate adapter 0: %w", hr)
+	}
+	defer adapter.Release()
+	var output *dxgi.IDXGIOutput
+	if hr := d3d.HRESULT(adapter.EnumOutputs(0, &output)); hr.Failed() {
+		return dxgi.DXGI_OUTPUT_DESC{}, fmt.Errorf("enumerate output 0: %w", hr)
+	}
+	defer output.Release()
+	return dxgiOutputDesc(output)
+}
+
+// checkUnrotated refuses an output whose duplicated frames would come in
+// the panel's own orientation, which does not match the desktop rectangle;
+// GDI captures those outputs instead.
+func checkUnrotated(desc dxgi.DXGI_OUTPUT_DESC) error {
+	if desc.Rotation != dxgiRotationUnspecified && desc.Rotation != dxgiRotationIdentity {
+		return fmt.Errorf("output %s is rotated (DXGI rotation %d)",
+			windows.UTF16ToString(desc.DeviceName[:]), desc.Rotation)
+	}
+	return nil
+}
+
 // dxgiRotationIdentity and dxgiRotationUnspecified are the DXGI_MODE_ROTATION
 // values of an output whose duplicated surface has the desktop's
 // orientation.

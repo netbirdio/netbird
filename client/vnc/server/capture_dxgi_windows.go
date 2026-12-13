@@ -141,6 +141,13 @@ func (c *dxgiCapturer) close() {
 // display device and returns the output's index on it.
 func dxgiDeviceFor(device string) (*d3d11.ID3D11Device, *d3d11.ID3D11DeviceContext, uint, error) {
 	if device == "" {
+		desc, err := defaultDXGIOutputDesc()
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		if err := checkUnrotated(desc); err != nil {
+			return nil, nil, 0, err
+		}
 		dev, deviceCtx, err := d3d11.NewD3D11Device()
 		if err != nil {
 			return nil, nil, 0, fmt.Errorf("create D3D11 device: %w", err)
@@ -152,11 +159,8 @@ func dxgiDeviceFor(device string) (*d3d11.ID3D11Device, *d3d11.ID3D11DeviceConte
 		return nil, nil, 0, err
 	}
 	defer adapter.Release()
-	// Duplication hands out a rotated output's frames in the panel's own
-	// orientation, which would not match the desktop rectangle; GDI captures
-	// those outputs instead.
-	if desc.Rotation != dxgiRotationUnspecified && desc.Rotation != dxgiRotationIdentity {
-		return nil, nil, 0, fmt.Errorf("output %s is rotated (DXGI rotation %d)", device, desc.Rotation)
+	if err := checkUnrotated(desc); err != nil {
+		return nil, nil, 0, err
 	}
 	dev, deviceCtx, err := newD3D11DeviceOn(adapter)
 	if err != nil {
