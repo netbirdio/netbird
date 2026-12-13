@@ -134,6 +134,9 @@ type session struct {
 	viewOpen          bool
 	pendingDisplay    DisplayID
 	hasPendingDisplay bool
+	// pendingDisplayGen counts switch requests, so the encoder clears only
+	// the request it handled and keeps a newer one for the same display.
+	pendingDisplayGen uint64
 	// displayListPending is set when a list could not be built for lack
 	// of a display layout, so the next recheck applies one even when the
 	// layout looks unchanged.
@@ -776,13 +779,19 @@ func (s *session) handlePointerEvent() error {
 	return nil
 }
 
+// rfbWheelButtons are the RFB pointer mask bits for wheel up, down, left
+// and right. Injectors emit a scroll step whenever one is set, so they carry
+// no held state.
+const rfbWheelButtons uint16 = 0x08 | 0x10 | 0x20 | 0x40
+
 // releaseBlockedLocked handles a pointer event while pointer input is
 // blocked: buttons the event releases are released where the last event
-// was placed, while motion and new presses are dropped. Called with
-// pointerMu held; unlocks it.
+// was placed, while motion, wheel steps and new presses are dropped. Called
+// with pointerMu held; unlocks it.
 func (s *session) releaseBlockedLocked(mask uint16) {
-	held := s.lastPointerMask & mask
-	if !s.hasLastPointer || held == s.lastPointerMask {
+	last := s.lastPointerMask &^ rfbWheelButtons
+	held := last & mask
+	if !s.hasLastPointer || held == last {
 		s.pointerMu.Unlock()
 		return
 	}

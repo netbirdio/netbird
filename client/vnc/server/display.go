@@ -114,6 +114,7 @@ func (s *session) handleSelectDisplay() error {
 	s.displayMu.Lock()
 	s.pendingDisplay = id
 	s.hasPendingDisplay = true
+	s.pendingDisplayGen++
 	s.displayMu.Unlock()
 	return nil
 }
@@ -234,14 +235,14 @@ func (s *session) switchView(sel displaySelector, id DisplayID, displays []Displ
 // capture.
 func (s *session) applyPendingDisplay() error {
 	s.displayMu.Lock()
-	id, pending := s.pendingDisplay, s.hasPendingDisplay
+	id, pending, gen := s.pendingDisplay, s.hasPendingDisplay, s.pendingDisplayGen
 	s.displayMu.Unlock()
 	if !pending {
 		return nil
 	}
 	// The request stays pending while the switch runs, so a request for the
 	// display still shown is not taken for a no-op meanwhile.
-	defer s.finishPendingDisplay(id)
+	defer s.finishPendingDisplay(gen)
 	sel, ok := s.capturer.(displaySelector)
 	if !ok {
 		return nil
@@ -265,11 +266,12 @@ func (s *session) applyPendingDisplay() error {
 	return s.applyDisplays(displays, id)
 }
 
-// finishPendingDisplay clears the pending switch to id once the encoder
-// handled it, unless the client asked for another display meanwhile.
-func (s *session) finishPendingDisplay(id DisplayID) {
+// finishPendingDisplay clears the pending switch request gen once the
+// encoder handled it, unless the client made a newer request meanwhile,
+// including one for the same display.
+func (s *session) finishPendingDisplay(gen uint64) {
 	s.displayMu.Lock()
-	if s.hasPendingDisplay && s.pendingDisplay == id {
+	if s.hasPendingDisplay && s.pendingDisplayGen == gen {
 		s.hasPendingDisplay = false
 	}
 	s.displayMu.Unlock()

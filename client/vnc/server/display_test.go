@@ -790,6 +790,31 @@ func TestSelectDisplayDuringSwitchIsKept(t *testing.T) {
 	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "the request made during the switch applies next")
 }
 
+// A repeated request for a display whose first open fails stays pending, so
+// the encoder retries it instead of dropping it with the failed attempt.
+func TestSelectSameDisplayDuringFailedSwitchIsRetried(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	c.failView = map[DisplayID]bool{9: true}
+	c.onView = func(id DisplayID) {
+		c.onView = nil
+		// The viewer asks for display 9 again while the first open runs.
+		s.lastDisplaySelect = time.Time{}
+		writeSelect(client, 9)
+		require.NoError(t, s.handleSelectDisplay())
+	}
+	require.NoError(t, s.applyPendingDisplay())
+	require.Equal(t, DisplayID(7), s.view.DisplayID(), "the failed open keeps the current view")
+
+	c.failView = nil
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Equal(t, DisplayID(9), s.view.DisplayID(), "the repeated request is retried")
+}
+
 // A display list that could not be built when the client opted in goes out
 // at the next recheck, even though the layout did not change.
 func TestDisplayListRetriedAfterListError(t *testing.T) {
@@ -834,4 +859,24 @@ func TestBlockedPointerStillReleasesButtons(t *testing.T) {
 
 	sendPointerMask(t, s, client, 0x00, 400, 400)
 	assert.Equal(t, 2, inj.events, "nothing more once no button is held")
+}
+
+// A wheel bit in the last event is not held state: while input is blocked,
+// an event keeping that bit set must not replay a scroll step.
+func TestBlockedPointerDropsWheelSteps(t *testing.T) {
+	c := twoMonitors()
+	inj := &fakePointerInjector{}
+	s, client := pipeSession(t, c, inj)
+	s.openInitialView()
+	s.serverW, s.serverH = 1920, 1080
+	sendPointerMask(t, s, client, 0x09, 100, 200)
+	require.Equal(t, 1, inj.events)
+
+	s.pointToDisplay(c.displays, 42, true)
+	sendPointerMask(t, s, client, 0x08, 100, 200)
+	assert.Equal(t, 2, inj.events, "the left button release is injected")
+	assert.Equal(t, uint16(0), inj.lastMask, "the release carries no wheel bit")
+
+	sendPointerMask(t, s, client, 0x08, 100, 200)
+	assert.Equal(t, 2, inj.events, "a wheel step alone is dropped")
 }
