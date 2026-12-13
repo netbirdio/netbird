@@ -129,7 +129,9 @@ func TestMetricsConn_SkippedTickKeepsFBUForTheNextTick(t *testing.T) {
 	}
 	m.framed.Store(true)
 
+	time.Sleep(20 * time.Millisecond)
 	m.beginFBU(1)
+	sinceStart := time.Since(m.tickStart)
 	m.flushTick(false)
 	require.Empty(t, got, "a tick with no writes emits nothing")
 
@@ -141,4 +143,6 @@ func TestMetricsConn_SkippedTickKeepsFBUForTheNextTick(t *testing.T) {
 	require.Len(t, got, 1, "the tick with the write must be emitted")
 	assert.Equal(t, uint64(1), got[0].FBUs, "the update begun before the skipped tick must be counted")
 	assert.Equal(t, uint64(1), got[0].Writes, "the write must be counted")
+	assert.GreaterOrEqual(t, got[0].Period, sinceStart,
+		"the period must span the skipped tick, as the deltas do")
 }
