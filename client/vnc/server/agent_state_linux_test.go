@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -19,59 +18,6 @@ import (
 
 	"github.com/netbirdio/netbird/client/internal/statemanager"
 )
-
-// fakeSystemctl stands in for systemctl --user and records each call.
-type fakeSystemctl struct {
-	mu        sync.Mutex
-	calls     [][]string
-	listOut   string
-	listErr   error
-	stopErr   error
-	reachable bool
-	missing   bool
-}
-
-func (f *fakeSystemctl) install(t *testing.T) {
-	t.Helper()
-	prevRun, prevRunning, prevInstalled := userSystemctl, userManagerRunning, systemctlInstalled
-	userSystemctl = f.run
-	userManagerRunning = func(uint32) bool { return f.reachable }
-	systemctlInstalled = func() bool { return !f.missing }
-	t.Cleanup(func() {
-		userSystemctl, userManagerRunning, systemctlInstalled = prevRun, prevRunning, prevInstalled
-	})
-}
-
-func (f *fakeSystemctl) run(_ context.Context, _ *syscall.Credential, _ []string, args ...string) ([]byte, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, args)
-	switch args[0] {
-	case "list-units":
-		return []byte(f.listOut), f.listErr
-	case "stop":
-		return nil, f.stopErr
-	}
-	return nil, errors.New("unexpected systemctl call")
-}
-
-func (f *fakeSystemctl) verbs() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []string
-	for _, c := range f.calls {
-		out = append(out, strings.Join(c, " "))
-	}
-	return out
-}
-
-// exitStatus returns an *exec.ExitError carrying code.
-func exitStatus(t *testing.T, code string) error {
-	t.Helper()
-	err := exec.Command("sh", "-c", "exit "+code).Run()
-	require.Error(t, err)
-	return err
-}
 
 // recordingTracker returns a tracker and the last state it reported.
 func recordingTracker() (*agentTracker, func() *AgentState) {
@@ -87,34 +33,6 @@ func recordingTracker() (*agentTracker, func() *AgentState) {
 		defer mu.Unlock()
 		return last
 	}
-}
-
-// A spawned unit is reported as soon as it starts, so a daemon that crashes
-// while the agent waits for the consent dialog still has a record of it, and
-// the record goes away once the unit is stopped.
-func TestTrackAgentUnitRecordsUntilStopped(t *testing.T) {
-	tr, last := recordingTracker()
-
-	release := trackAgentUnit(tr, "app-io.netbird.vncagent@1-1.service", 1000, func() error { return nil })
-	require.NotNil(t, last(), "spawning a unit must report the state")
-	assert.Equal(t, map[string]uint32{"app-io.netbird.vncagent@1-1.service": 1000}, last().Units,
-		"the unit and its uid must be recorded")
-
-	release()
-	assert.True(t, last().Empty(), "a cleanly stopped unit must leave no record")
-}
-
-// A unit that could not be stopped keeps its record, so the next daemon start
-// tries again.
-func TestTrackAgentUnitKeepsRecordWhenStopFails(t *testing.T) {
-	tr, last := recordingTracker()
-
-	release := trackAgentUnit(tr, "app-io.netbird.vncagent@1-1.service", 1000, func() error {
-		return errors.New("bus unreachable")
-	})
-	release()
-	assert.Contains(t, last().Units, "app-io.netbird.vncagent@1-1.service",
-		"a unit that failed to stop must stay recorded")
 }
 
 // A successful stop of every agent unit of a user, as done before each spawn,
@@ -139,90 +57,64 @@ func TestAgentTrackerReportsCopies(t *testing.T) {
 	assert.Len(t, last().Units, 2)
 }
 
-func TestStopAgentUnitTreatsNotLoadedAsStopped(t *testing.T) {
-	f := &fakeSystemctl{reachable: true, stopErr: exitStatus(t, "5")}
-	f.install(t)
-	assert.NoError(t, stopAgentUnit("app-io.netbird.vncagent@1-1.service", nil, nil),
-		"a unit that is not loaded has already stopped")
-
-	f.stopErr = exitStatus(t, "1")
-	assert.Error(t, stopAgentUnit("app-io.netbird.vncagent@1-1.service", nil, nil),
-		"any other systemctl failure must be reported")
-}
-
-func TestParseAgentUnits(t *testing.T) {
-	out := "app-io.netbird.vncagent@12-1.service loaded active running app-io.netbird.vncagent@12-1.service\n" +
-		"● app-io.netbird.vncagent@12-2.service loaded failed exited app-io.netbird.vncagent@12-2.service\n" +
-		"\n"
-	assert.Equal(t, []string{
-		"app-io.netbird.vncagent@12-1.service",
-		"app-io.netbird.vncagent@12-2.service",
-	}, parseAgentUnits([]byte(out)), "both live and failed units must be found, past a status marker")
-	assert.Empty(t, parseAgentUnits(nil))
-}
-
 // A residual unit record makes the next start stop every agent unit in that
 // user's manager and drop the record.
 func TestAgentStateCleanupStopsResidualUnits(t *testing.T) {
-	f := &fakeSystemctl{
-		reachable: true,
-		listOut:   "app-io.netbird.vncagent@12-1.service loaded active running x\n",
-	}
+	f := newFakeUserManager(true, "app-io.netbird.vncagent@12-1.service", "app-io.netbird.vncagent@12-2.service")
 	f.install(t)
 
 	state := &AgentState{Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": uint32(os.Getuid())}}
 	require.NoError(t, state.Cleanup())
 
-	calls := f.verbs()
-	require.Len(t, calls, 2, "cleanup must list and then stop: %v", calls)
-	assert.True(t, strings.HasPrefix(calls[0], "list-units"), "first call lists the agent units: %v", calls)
-	assert.Equal(t, "stop app-io.netbird.vncagent@12-1.service", calls[1], "every leftover agent unit of the user must be stopped")
+	assert.Equal(t, []string{
+		"list " + staleAgentUnits,
+		"stop app-io.netbird.vncagent@12-1.service",
+		"stop app-io.netbird.vncagent@12-2.service",
+	}, f.changes(), "every leftover agent unit of the user must be stopped")
+	assert.Empty(t, f.loaded(), "the units must be gone")
 	assert.True(t, state.Empty(), "a cleaned state must hold no record")
 }
 
 // Nothing to stop is not an error, and no stop is issued.
 func TestAgentStateCleanupWithNoUnitLeft(t *testing.T) {
-	f := &fakeSystemctl{reachable: true}
+	f := newFakeUserManager(true)
 	f.install(t)
 
 	state := &AgentState{Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": uint32(os.Getuid())}}
 	require.NoError(t, state.Cleanup())
-	assert.Len(t, f.verbs(), 1, "only the listing must run when no unit is left")
+	assert.Equal(t, []string{"list " + staleAgentUnits}, f.changes(), "only the listing must run when no unit is left")
 	assert.True(t, state.Empty())
 }
 
 // A user whose manager is gone, because they logged out, has no unit left to
 // stop. That must count as done rather than block startup.
 func TestAgentStateCleanupWithoutUserManager(t *testing.T) {
-	f := &fakeSystemctl{reachable: false}
+	f := newFakeUserManager(false)
 	f.install(t)
 
 	state := &AgentState{Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": 4242}}
 	require.NoError(t, state.Cleanup())
-	assert.Empty(t, f.verbs(), "no systemctl call can reach a manager that is gone")
+	assert.Empty(t, f.changes(), "no call can reach a manager that is gone")
 	assert.True(t, state.Empty())
 }
 
-// A manager that runs while systemctl is missing may still hold agent units, so
-// the record must survive for a later attempt rather than count as cleaned.
-func TestAgentStateCleanupWithoutSystemctl(t *testing.T) {
-	f := &fakeSystemctl{reachable: true, missing: true}
+// A manager that runs but cannot be reached may still hold agent units, so the
+// record must survive for a later attempt rather than count as cleaned.
+func TestAgentStateCleanupWithUnreachableManager(t *testing.T) {
+	f := newFakeUserManager(true, "app-io.netbird.vncagent@12-1.service")
+	f.dialErr = errors.New("authenticate to user manager: rejected")
 	f.install(t)
 
 	state := &AgentState{Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": uint32(os.Getuid())}}
 	assert.Error(t, state.Cleanup(), "a running manager that cannot be reached must be reported")
-	assert.Empty(t, f.verbs(), "nothing can be run without systemctl")
 	assert.NotEmpty(t, state.Units, "a unit that may still run must stay recorded")
 }
 
 // A failed stop is reported and the record kept, so the state manager keeps it
 // for the next attempt.
 func TestAgentStateCleanupReportsFailedStop(t *testing.T) {
-	f := &fakeSystemctl{
-		reachable: true,
-		listOut:   "app-io.netbird.vncagent@12-1.service loaded active running x\n",
-		stopErr:   exitStatus(t, "1"),
-	}
+	f := newFakeUserManager(true, "app-io.netbird.vncagent@12-1.service")
+	f.stopErr = errors.New("access denied")
 	f.install(t)
 
 	state := &AgentState{Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": uint32(os.Getuid())}}
@@ -347,7 +239,7 @@ func TestIsLeftoverAgentRequiresAgentCommand(t *testing.T) {
 // this process names agents it is serving with, so cleanup must keep the
 // record and touch nothing, and the state manager must keep it in the file.
 func TestAgentStateCleanupKeepsRecordsOfARunningOwner(t *testing.T) {
-	f := &fakeSystemctl{reachable: true, listOut: "app-io.netbird.vncagent@12-1.service loaded active running x\n"}
+	f := newFakeUserManager(true, "app-io.netbird.vncagent@12-1.service")
 	f.install(t)
 	require.NotZero(t, thisOwner().StartTime, "this process must be identifiable")
 
@@ -364,7 +256,7 @@ func TestAgentStateCleanupKeepsRecordsOfARunningOwner(t *testing.T) {
 	cleaner.RegisterState(&AgentState{})
 	require.NoError(t, cleaner.PerformCleanup(), "records of a running owner are not a cleanup failure")
 	require.NoError(t, cleaner.PersistState(context.Background()))
-	assert.Empty(t, f.verbs(), "no agent of a running owner may be stopped")
+	assert.Empty(t, f.changes(), "no agent of a running owner may be stopped")
 
 	reader := statemanager.New(path)
 	reader.RegisterState(&AgentState{})
@@ -377,11 +269,7 @@ func TestAgentStateCleanupKeepsRecordsOfARunningOwner(t *testing.T) {
 // A record whose owner is gone is cleaned up, but a unit of the same user that
 // this process runs now is not stopped with it.
 func TestAgentStateCleanupSparesUnitsOfThisProcess(t *testing.T) {
-	f := &fakeSystemctl{
-		reachable: true,
-		listOut: "app-io.netbird.vncagent@12-1.service loaded active running x\n" +
-			"app-io.netbird.vncagent@99-1.service loaded active running x\n",
-	}
+	f := newFakeUserManager(true, "app-io.netbird.vncagent@12-1.service", "app-io.netbird.vncagent@99-1.service")
 	f.install(t)
 
 	live := newAgentTracker(nil)
@@ -393,9 +281,9 @@ func TestAgentStateCleanupSparesUnitsOfThisProcess(t *testing.T) {
 		Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": uint32(os.Getuid())},
 	}
 	require.NoError(t, state.Cleanup())
-	calls := f.verbs()
-	require.Len(t, calls, 2, "cleanup must list and then stop: %v", calls)
-	assert.Equal(t, "stop app-io.netbird.vncagent@12-1.service", calls[1], "only the leftover unit may be stopped")
+	assert.Equal(t, []string{"list " + staleAgentUnits, "stop app-io.netbird.vncagent@12-1.service"}, f.changes(),
+		"only the leftover unit may be stopped")
+	assert.Equal(t, []string{"app-io.netbird.vncagent@99-1.service"}, f.loaded(), "this process's unit must keep running")
 	assert.True(t, state.Empty(), "the leftover record must be dropped")
 }
 
