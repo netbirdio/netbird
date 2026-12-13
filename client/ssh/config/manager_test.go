@@ -148,6 +148,40 @@ func TestManager_MatchHostFormat(t *testing.T) {
 		"should use Match host with comma-separated patterns")
 }
 
+// The ProxyCommand terminates the SSH session locally and authenticates to the peer with
+// a token of its own, so the OpenSSH client must never offer a password or key. The
+// options are spelled out as "no" so the generated file shows that. Before OpenSSH 8.7
+// KbdInteractiveAuthentication and ChallengeResponseAuthentication are separate client
+// options, so both are set.
+func TestManager_ClientAuthMethodsDisabled(t *testing.T) {
+	tempDir := t.TempDir()
+	manager := &Manager{
+		sshConfigDir:  filepath.Join(tempDir, "ssh_config.d"),
+		sshConfigFile: "99-netbird.conf",
+	}
+
+	peers := []PeerSSHInfo{
+		{Hostname: "peer1", IP: netip.MustParseAddr("100.125.1.1"), FQDN: "peer1.nb.internal"},
+	}
+	require.NoError(t, manager.SetupSSHClientConfig(peers))
+
+	content, err := os.ReadFile(filepath.Join(manager.sshConfigDir, manager.sshConfigFile))
+	require.NoError(t, err)
+	configStr := string(content)
+
+	for _, line := range []string{
+		"    PasswordAuthentication no\n",
+		"    KbdInteractiveAuthentication no\n",
+		"    ChallengeResponseAuthentication no\n",
+		"    PubkeyAuthentication no\n",
+	} {
+		assert.Contains(t, configStr, line, "auth method should be explicitly disabled")
+	}
+
+	assert.NotContains(t, configStr, "Authentication yes", "no auth method should be enabled")
+	assert.NotContains(t, configStr, "PreferredAuthentications", "auth method preference is not needed")
+}
+
 func TestManager_HostPatternInjection(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "netbird-ssh-config-test")
 	require.NoError(t, err)
@@ -227,4 +261,45 @@ func TestManager_ForcedSSHConfig(t *testing.T) {
 	configStr := string(content)
 	assert.Contains(t, configStr, "peer0.nb.internal")
 	assert.Contains(t, configStr, "peer1.nb.internal")
+}
+
+func TestRenderPeerConfig(t *testing.T) {
+	knownHosts := "/dev/null"
+	if runtime.GOOS == "windows" {
+		knownHosts = "NUL"
+	}
+	tmpl := "Match host \"100.125.1.1,peer1\" exec \"%s ssh detect %%h %%p\"\n" +
+		"    PasswordAuthentication no\n" +
+		"    KbdInteractiveAuthentication no\n" +
+		"    ChallengeResponseAuthentication no\n" +
+		"    PubkeyAuthentication no\n" +
+		"    BatchMode no\n" +
+		"    ProxyCommand %s ssh proxy %%h %%p\n" +
+		"    StrictHostKeyChecking no\n" +
+		"    UserKnownHostsFile " + knownHosts + "\n" +
+		"    CheckHostIP no\n" +
+		"    LogLevel ERROR\n\n"
+
+	// A path with a space cannot be fixed on the Match line (ssh_config has no portable
+	// nested quoting), so the block is dead. The output must say so in a comment, and
+	// the ProxyCommand path is quoted so it works if the exec guard is ever dropped.
+	spaceWarning := "# WARNING: the NetBird executable path contains a space, so OpenSSH skips this block\n" +
+		"# and native ssh bypasses the NetBird proxy for these peers.\n"
+
+	tests := []struct {
+		name      string
+		execPath  string
+		proxyExec string
+		prefix    string
+	}{
+		{"path without space", `C:\PROGRA~1\NetBird\netbird.exe`, `C:\PROGRA~1\NetBird\netbird.exe`, ""},
+		{"path with space", `C:\Program Files\NetBird\netbird.exe`, `"C:\Program Files\NetBird\netbird.exe"`, spaceWarning},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := tt.prefix + fmt.Sprintf(tmpl, tt.execPath, tt.proxyExec)
+			assert.Equal(t, want, renderPeerConfig("100.125.1.1,peer1", tt.execPath), "rendered config for %s", tt.execPath)
+		})
+	}
 }

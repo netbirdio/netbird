@@ -2,23 +2,145 @@
 
 set -x
 
-LOG_FILE=/var/log/netbird/client_pre_install.log
-AGENT=/usr/local/bin/netbird
+# NETBIRD_ROOT prefixes the paths the script reads and removes, for tests. It
+# does not isolate the service calls. The installer never sets it.
+ROOT=${NETBIRD_ROOT:-}
+LOG_DIR=$ROOT/var/log/netbird
+LOG_FILE=$LOG_DIR/client_pre_install.log
+NETBIRD_BIN=$ROOT/usr/local/bin/netbird
+UI_PROCESS=netbird-ui
+BREW_UI_APP="$ROOT/Applications/Netbird UI.app"
+BREW_PREFIXES="/opt/homebrew /usr/local"
+LAUNCHD_PLIST=$ROOT/Library/LaunchDaemons/netbird.plist
 
-mkdir -p /var/log/netbird/
+mkdir -p "$LOG_DIR"
+
+# wait_for_ui_exit polls for up to $1 seconds, returning 0 as soon as no UI
+# process is left and 1 if one is still running when the time is up.
+wait_for_ui_exit() {
+    waited=0
+    while [ "$waited" -lt "$1" ]; do
+        pgrep -x "$UI_PROCESS" > /dev/null 2>&1 || return 0
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 1
+}
+
+# request_ui_quit asks the UI to quit from inside the console user's session and
+# reports whether the request could be sent at all. The installer runs as root
+# outside that session, so a quit Apple event sent straight from here always
+# fails with -600.
+request_ui_quit() {
+    console_user=$(stat -f%Su /dev/console 2>/dev/null)
+    case "$console_user" in
+        ""|root|loginwindow|_mbsetupuser)
+            echo "No active GUI user session (console user: '${console_user:-none}'); skipping the quit request."
+            return 1
+            ;;
+    esac
+
+    uid=$(id -u "$console_user" 2>/dev/null)
+    if [ -z "$uid" ]; then
+        echo "Could not resolve uid for console user '$console_user'; skipping the quit request."
+        return 1
+    fi
+
+    echo "Asking the NetBird UI to quit as console user $console_user (uid $uid)."
+    launchctl asuser "$uid" sudo -u "$console_user" -H osascript -e 'quit app "NetBird"' || true
+}
+
+# quit_ui stops a running UI so the app bundle can be replaced underneath it. A
+# UI process that survives the install keeps serving the old binary until it is
+# quit by hand, so anything still running once the quit request is out of the
+# way is signalled. Waiting for a graceful exit only makes sense when a quit
+# request was actually sent.
+quit_ui() {
+    if request_ui_quit && wait_for_ui_exit 10; then
+        return 0
+    fi
+
+    pgrep -x "$UI_PROCESS" > /dev/null 2>&1 || return 0
+
+    echo "NetBird UI still running; terminating it."
+    pkill -x "$UI_PROCESS" || true
+    if wait_for_ui_exit 3; then
+        return 0
+    fi
+
+    echo "NetBird UI ignored SIGTERM; killing it."
+    pkill -KILL -x "$UI_PROCESS" || true
+}
+
+# wait_for_service_unload polls for up to $1 seconds until launchd no longer has
+# the netbird service. bootout returns before the label is gone, and starting the
+# packaged service while it is still loaded fails.
+wait_for_service_unload() {
+    waited=0
+    while [ "$waited" -lt "$1" ]; do
+        launchctl print system/netbird > /dev/null 2>&1 || return 0
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 1
+}
+
+# installed_with_brew looks for the Homebrew formula, cask and app on disk.
+# Running brew is not an option: the installer runs this script as root with a
+# system PATH, and Homebrew refuses to run as root.
+installed_with_brew() {
+    for prefix in $BREW_PREFIXES; do
+        [ -d "$ROOT$prefix/Cellar/netbird" ] && return 0
+        [ -d "$ROOT$prefix/Caskroom/netbird-ui" ] && return 0
+    done
+    [ -d "$BREW_UI_APP" ]
+}
+
+# remove_brew_install stops the Homebrew daemon and removes the Homebrew UI app
+# and the formula's links, so Homebrew's daemon and app do not run alongside or
+# shadow the packaged ones. Installer may still have chosen the Homebrew app's
+# path for the payload; postinstall moves it into place.
+#
+# The cask's Caskroom record goes too: the cask's uninstall hook deletes
+# /Library/LaunchDaemons/netbird.plist, which by then belongs to the packaged
+# daemon, so brew must not consider the cask installed any more. The formula
+# has no such hook and stays in the Cellar.
+remove_brew_install() {
+    # The Homebrew binary is writable by the Homebrew user, so it is never run
+    # here as root: the service goes through launchctl, as the cask's own
+    # uninstall does. postinstall installs the packaged service afterwards.
+    launchctl bootout system/netbird || true
+    rm -f "$LAUNCHD_PLIST"
+    wait_for_service_unload 10 || echo "system/netbird still loaded; postinstall may fail to start the service."
+
+    for prefix in $BREW_PREFIXES; do
+        link=$ROOT$prefix/bin/netbird
+        case "$(readlink "$link" 2>/dev/null)" in
+            */Cellar/netbird/*) rm -f "$link" ;;
+        esac
+
+        rm -rf "$ROOT$prefix/Caskroom/netbird-ui"
+    done
+
+    rm -rf "$BREW_UI_APP"
+    echo "Removed the Homebrew install."
+    for prefix in $BREW_PREFIXES; do
+        if [ -d "$ROOT$prefix/Cellar/netbird" ]; then
+            echo "The netbird formula is still installed; remove it with: brew uninstall netbird"
+            break
+        fi
+    done
+}
 
 {
-    # check if it was installed with brew
-    brew list --formula | grep netbird
-    if [ $? -eq 0 ]
+    quit_ui
+    if installed_with_brew
     then
-        echo "NetBird has been installed with Brew. Please use Brew to update the package."
-        exit 1
+        echo "NetBird has been installed with Brew. Replacing it with the package."
+        remove_brew_install
     fi
-    osascript -e 'quit app "Netbird"' || true
-    $AGENT service stop || true
+    "$NETBIRD_BIN" service stop || true
 
     echo "Preinstall complete"
     exit 0 # all good
-} &> $LOG_FILE
-
+} &> "$LOG_FILE"

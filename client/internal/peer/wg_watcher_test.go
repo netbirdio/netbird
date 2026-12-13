@@ -67,7 +67,7 @@ func TestWGWatcher_CheckSuccessCallback(t *testing.T) {
 	checkSuccess := make(chan struct{}, 1)
 	go watcher.EnableWgWatcher(ctx, time.Now(), func() {}, func(when time.Time) {
 		firstHandshake <- struct{}{}
-	}, func() {
+	}, func(time.Time) {
 		select {
 		case checkSuccess <- struct{}{}:
 		default:

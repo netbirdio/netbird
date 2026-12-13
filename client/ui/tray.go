@@ -14,8 +14,10 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
+	"github.com/netbirdio/netbird/client/mdm"
 	"github.com/netbirdio/netbird/client/ui/authsession"
 	"github.com/netbirdio/netbird/client/ui/i18n"
+	"github.com/netbirdio/netbird/client/ui/preferences"
 	"github.com/netbirdio/netbird/client/ui/services"
 	"github.com/netbirdio/netbird/version"
 )
@@ -30,9 +32,10 @@ const (
 
 	statusError = "Error"
 
-	urlGitHubRepo     = "https://github.com/netbirdio/netbird"
-	urlGitHubReleases = "https://github.com/netbirdio/netbird/releases/latest"
-	urlDocs           = "https://docs.netbird.io"
+	quitDownTimeout = 5 * time.Second
+
+	urlGitHubRepo = "https://github.com/netbirdio/netbird"
+	urlDocs       = "https://docs.netbird.io"
 )
 
 // TrayServices bundles the services the tray menu needs, grouped so NewTray
@@ -43,14 +46,18 @@ type TrayServices struct {
 	Profiles        *services.Profiles
 	Networks        *services.Networks
 	DaemonFeed      *services.DaemonFeed
-	Notifier        *notifications.NotificationService
+	Notifier        *Notifier
 	Update          *services.Update
 	ProfileSwitcher *services.ProfileSwitcher
 	WindowManager   *services.WindowManager
 	// Session is bound to authsession directly because the services wrapper
 	// only re-exposes the React subset.
-	Session   *authsession.Session
-	Localizer *Localizer
+	Session     *authsession.Session
+	Localizer   *Localizer
+	Preferences *preferences.Store
+	// MDMLoader is read when a notification is due, so a policy that turns
+	// notifications off applies even while the daemon sends no events.
+	MDMLoader *mdm.Loader
 }
 
 type Tray struct {
@@ -136,6 +143,10 @@ type Tray struct {
 	profilesMu   sync.Mutex
 	profiles     []services.Profile
 	profilesUser string
+	// profilesForeign records that the active profile is one this user cannot
+	// address, so no cached row is marked active and the submenu has no name
+	// to show.
+	profilesForeign bool
 
 	// menuMu serialises relayoutMenu (buildMenu + SetMenu) and guards the
 	// menu/item-pointer fields above. relayoutMenu is the only post-startup
@@ -152,13 +163,17 @@ type Tray struct {
 	// with itself.
 	exitNodesRebuildMu sync.Mutex
 
+	refreshMu sync.Mutex
+
 	// featureMu guards the daemon feature kill switches mirrored on the tray.
 	// Fetched at startup and refreshed on every config_changed event (the
 	// daemon re-applies MDM policy per engine spawn), so featuresDisabled can
 	// grey out menus without polling GetFeatures.
-	featureMu       sync.Mutex
-	disableProfiles bool
-	disableNetworks bool
+	featureMu                   sync.Mutex
+	disableProfiles             bool
+	disableNetworks             bool
+	clientRoutesDisabled        bool
+	runningClientRoutesDisabled *bool
 }
 
 func NewTray(app *application.App, window *application.WebviewWindow, svc TrayServices) *Tray {
@@ -171,7 +186,7 @@ func NewTray(app *application.App, window *application.WebviewWindow, svc TraySe
 		// in the right locale — no English flash then re-paint.
 		loc: svc.Localizer,
 	}
-	t.updater = newTrayUpdater(app, window, svc.Update, svc.Notifier, t.loc, func() { t.applyIcon() }, func() { t.relayoutMenu() })
+	t.updater = newTrayUpdater(app, t.showMainAt, svc.Update, svc.Notifier, t.isNotificationsEnabled, t.loc, func() { t.applyIcon() }, func() { t.relayoutMenu() })
 	t.tray = app.SystemTray.New()
 	// Seed panel-theme detection before the first paint so the initial icon
 	// matches the panel's light/dark scheme (Linux only).
@@ -202,6 +217,9 @@ func NewTray(app *application.App, window *application.WebviewWindow, svc TraySe
 	// hook a React-initiated switch leaves the tray's submenu stale.
 	app.Event.On(services.EventProfileChanged, func(*application.CustomEvent) {
 		go t.loadProfiles()
+	})
+	app.Event.On(services.EventSettingsSaved, func(*application.CustomEvent) {
+		go t.refreshRestrictions()
 	})
 	// Defer the first profile load until the menu impl is live — Menu.Update()
 	// short-circuits while app.running is false, and AppKit's main queue isn't
@@ -238,9 +256,6 @@ func (t *Tray) ShowWindow() {
 		w.Focus()
 		return
 	}
-	if t.window == nil {
-		return
-	}
 	// Route through WindowManager so the main window is centered on first
 	// show — minimal WMs (fluxbox, the XEmbed tray path) otherwise drop it in
 	// the top-left corner.
@@ -248,8 +263,49 @@ func (t *Tray) ShowWindow() {
 		t.svc.WindowManager.ShowMain()
 		return
 	}
-	t.window.Show()
-	t.window.Focus()
+	if w := t.mainWindow(); w != nil {
+		w.Show()
+		w.Focus()
+	}
+}
+
+func (t *Tray) mainWindow() *application.WebviewWindow {
+	if t.svc.WindowManager == nil {
+		return t.window
+	}
+	return t.svc.WindowManager.MainWindow()
+}
+
+func (t *Tray) showMainAt(url string) {
+	if t.svc.WindowManager != nil {
+		t.svc.WindowManager.ShowMainAt(url)
+		return
+	}
+	if w := t.mainWindow(); w != nil {
+		w.SetURL(url)
+		w.Show()
+		w.Focus()
+	}
+}
+
+func (t *Tray) showMain() {
+	if t.svc.WindowManager != nil {
+		t.svc.WindowManager.ShowMain()
+		return
+	}
+	if w := t.mainWindow(); w != nil {
+		w.Show()
+		w.Focus()
+	}
+}
+
+func (t *Tray) showMainAndEmit(event string) {
+	if t.svc.WindowManager != nil {
+		t.svc.WindowManager.ShowMainAndEmit(event)
+		return
+	}
+	t.showMain()
+	t.app.Event.Emit(event)
 }
 
 // applyLanguage re-renders every translated surface in the Localizer's current
@@ -301,9 +357,9 @@ func (t *Tray) relayoutMenu() {
 	exitNodeEntries := append([]exitNodeEntry(nil), t.exitNodes...)
 	t.exitNodesMu.Unlock()
 
-	disableProfiles, disableNetworks := t.featuresDisabled()
+	disableProfiles, disableNetworks, clientRoutesDisabled := t.featuresDisabled()
 
-	daemonUnavailable := strings.EqualFold(lastStatus, services.StatusDaemonUnavailable)
+	daemonUnavailable := services.IsDaemonOutage(lastStatus)
 	connecting := strings.EqualFold(lastStatus, services.StatusConnecting)
 
 	if t.statusItem != nil && lastStatus != "" {
@@ -315,8 +371,7 @@ func (t *Tray) relayoutMenu() {
 		if sessionDeadline.IsZero() {
 			t.sessionExpiresItem.SetHidden(true)
 		} else {
-			remaining := t.formatSessionRemaining(time.Until(sessionDeadline))
-			t.sessionExpiresItem.SetLabel(t.loc.T("tray.session.expiresIn", "remaining", remaining))
+			t.sessionExpiresItem.SetLabel(t.sessionRowLabel(sessionDeadline))
 			t.sessionExpiresItem.SetHidden(false)
 		}
 	}
@@ -332,7 +387,7 @@ func (t *Tray) relayoutMenu() {
 		t.downItem.SetEnabled(connected || connecting)
 	}
 	if t.exitNodeItem != nil {
-		t.exitNodeItem.SetEnabled(connected && len(exitNodeEntries) > 0 && !disableNetworks)
+		t.exitNodeItem.SetEnabled(connected && len(exitNodeEntries) > 0 && !disableNetworks && !clientRoutesDisabled)
 	}
 	if t.settingsItem != nil {
 		t.settingsItem.SetEnabled(!daemonUnavailable)
@@ -446,9 +501,30 @@ func (t *Tray) buildMenu() *application.Menu {
 	menu.AddSeparator()
 	menu.Add(t.loc.T("tray.menu.quit")).
 		SetAccelerator("CmdOrCtrl+Q").
-		OnClick(func(*application.Context) { t.app.Quit() })
+		OnClick(func(*application.Context) { t.handleQuit() })
 
 	return menu
+}
+
+func (t *Tray) handleQuit() {
+	services.BeginShutdown()
+	t.profileMu.Lock()
+	if t.switchCancel != nil {
+		t.switchCancel()
+		t.switchCancel = nil
+	}
+	t.profileMu.Unlock()
+	t.svc.DaemonFeed.CancelProfileSwitch()
+
+	userKeep := t.svc.Preferences != nil && t.svc.Preferences.Get().KeepConnectedOnQuit
+	if !keepConnectedOnQuit(mdm.NewLoader(nil).Load(), userKeep) {
+		ctx, cancel := context.WithTimeout(context.Background(), quitDownTimeout)
+		defer cancel()
+		if err := t.svc.Connection.Down(ctx); err != nil {
+			log.Errorf("disconnect on quit: %v", err)
+		}
+	}
+	t.app.Quit()
 }
 
 // handleConnect receives the clicked item from the buildMenu closure —
@@ -457,7 +533,8 @@ func (t *Tray) handleConnect(upItem *application.MenuItem) {
 	// NeedsLogin/SessionExpired/LoginFailed won't honor a plain Up RPC — they
 	// need the Login → WaitSSOLogin → Up sequence. Emit EventTriggerLogin so
 	// the React startLogin() (which owns the BrowserLogin popup) drives it;
-	// the hidden main webview is alive and subscribed, so only the popup shows.
+	// the WindowManager materialises a hidden main webview when none is live,
+	// so only the popup shows.
 	t.statusMu.Lock()
 	needsLogin := strings.EqualFold(t.lastStatus, services.StatusNeedsLogin) ||
 		strings.EqualFold(t.lastStatus, services.StatusSessionExpired) ||
@@ -528,4 +605,13 @@ func (t *Tray) notify(title, body, id string) {
 // adds the user-visible toast.
 func (t *Tray) notifyError(message string) {
 	t.notify(t.loc.T("notify.error.title"), message, notifyIDTrayError)
+}
+
+// keepConnectedOnQuit returns the MDM-enforced choice when the policy manages
+// it, else the user's.
+func keepConnectedOnQuit(policy *mdm.Policy, userKeep bool) bool {
+	if v, ok := policy.GetBool(mdm.KeyKeepConnectedOnQuit); ok {
+		return v
+	}
+	return userKeep
 }

@@ -91,9 +91,10 @@ func TestInvoke_AllowStampsAttributionMetadata(t *testing.T) {
 func TestInvoke_DenyConvertsToProxyDeny(t *testing.T) {
 	mgmt := &fakeMgmt{
 		checkResp: &proto.CheckLLMPolicyLimitsResponse{
-			Decision:   "deny",
-			DenyCode:   "llm_policy.token_cap_exceeded",
-			DenyReason: "group token cap exhausted on policy pol-X (used 1000 of 1000)",
+			Decision:         "deny",
+			SelectedPolicyId: "pol-X",
+			DenyCode:         "llm_policy.token_cap_exceeded",
+			DenyReason:       "group token cap exhausted on policy pol-X (used 1000 of 1000)",
 		},
 	}
 	m := New(mgmt, nil)
@@ -113,6 +114,49 @@ func TestInvoke_DenyConvertsToProxyDeny(t *testing.T) {
 	assert.Equal(t, "LLM policy limit exceeded", out.DenyReason.Message, "public deny message must be generic")
 	assert.NotContains(t, out.DenyReason.Message, "exhausted", "internal quota detail must not reach the caller")
 	assert.NotContains(t, out.DenyReason.Message, "1000", "internal cap numbers must not reach the caller")
+	// The admin's access log does get the blocking policy and the detail.
+	assert.Equal(t, "pol-X", lookupKV(out.Metadata, middleware.KeyLLMPolicyBlockedBy))
+	assert.Equal(t, "group token cap exhausted on policy pol-X (used 1000 of 1000)", lookupKV(out.Metadata, middleware.KeyLLMPolicyDetail))
+}
+
+// TestInvoke_ModelDenyMessages proves a model-allowlist rejection gets a
+// model-specific public message rather than the generic quota wording, so a
+// blocked or undetermined model reads consistently with the local guardrail.
+func TestInvoke_ModelDenyMessages(t *testing.T) {
+	cases := []struct {
+		name    string
+		code    string
+		message string
+	}{
+		{"blocked", "llm_policy.model_blocked", "model is not in the policy allowlist"},
+		{"unknown", "llm_policy.model_unknown", "request model could not be determined for the policy allowlist"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgmt := &fakeMgmt{
+				checkResp: &proto.CheckLLMPolicyLimitsResponse{
+					Decision: "deny",
+					DenyCode: tc.code,
+				},
+			}
+			m := New(mgmt, nil)
+
+			out := runInvoke(t, m, &middleware.Input{
+				AccountID:  "acc-1",
+				UserGroups: []string{"grp-engineers"},
+				Metadata: []middleware.KV{
+					{Key: middleware.KeyLLMResolvedProviderID, Value: "prov-1"},
+					{Key: middleware.KeyLLMModel, Value: "some-model"},
+				},
+			})
+
+			assert.Equal(t, middleware.DecisionDeny, out.Decision)
+			require.NotNil(t, out.DenyReason, "deny envelope must carry a reason payload")
+			assert.Equal(t, tc.code, out.DenyReason.Code, "canonical deny code surfaces to the caller")
+			assert.Equal(t, tc.message, out.DenyReason.Message,
+				"model denials must use a model-specific message, matching the local guardrail")
+		})
+	}
 }
 
 // TestInvoke_NoMgmtClientPassesThrough proves the partial-wiring
@@ -181,6 +225,40 @@ func TestMetadataKeys_Allowlist(t *testing.T) {
 		middleware.KeyLLMAttributionWindowS,
 		middleware.KeyLLMPolicyDecision,
 		middleware.KeyLLMPolicyReason,
+		middleware.KeyLLMPolicyBlockedBy,
+		middleware.KeyLLMPolicyDetail,
 	}
 	assert.ElementsMatch(t, want, keys)
+}
+
+// TestInvoke_NonInferenceSkipsPreflight covers gateway model discovery:
+// GET /v1/models carries no model, and management's per-model allowlist
+// fails closed on an empty one, so a pre-flight would deny discovery for
+// exactly the accounts that use the model allowlist. The router marks the
+// request non-inference after authorising the route, and the gate must
+// then allow without calling management at all.
+func TestInvoke_NonInferenceSkipsPreflight(t *testing.T) {
+	mgmt := &fakeMgmt{
+		checkResp: &proto.CheckLLMPolicyLimitsResponse{
+			Decision: "deny",
+			DenyCode: "llm_policy.model_blocked",
+		},
+	}
+	m := New(mgmt, nil)
+
+	out := runInvoke(t, m, &middleware.Input{
+		AccountID:  "acc-1",
+		UserID:     "user-bob",
+		UserGroups: []string{"grp-engineers"},
+		Metadata: []middleware.KV{
+			{Key: middleware.KeyLLMResolvedProviderID, Value: "prov-1"},
+			{Key: middleware.KeyLLMNonInference, Value: "true"},
+		},
+	})
+
+	assert.Equal(t, middleware.DecisionAllow, out.Decision, "model-less endpoints must not be gated on a model")
+	assert.Nil(t, mgmt.checkReq, "no pre-flight may be sent for a non-inference request")
+
+	assert.Empty(t, lookupKV(out.Metadata, middleware.KeyLLMSelectedPolicyID),
+		"no policy is attributed when nothing was metered")
 }

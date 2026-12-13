@@ -3,7 +3,6 @@
 package notifier
 
 import (
-	"container/list"
 	"net/netip"
 	"slices"
 	"sort"
@@ -16,20 +15,13 @@ import (
 
 type Notifier struct {
 	mu              sync.Mutex
-	cond            *sync.Cond
 	currentPrefixes []string
 	listener        listener.NetworkChangeListener
-	queue           *list.List
-	closed          bool
+	batch           prefixBatch
 }
 
 func NewNotifier() *Notifier {
-	n := &Notifier{
-		queue: list.New(),
-	}
-	n.cond = sync.NewCond(&n.mu)
-	go n.deliverLoop()
-	return n
+	return &Notifier{}
 }
 
 func (n *Notifier) SetListener(listener listener.NetworkChangeListener) {
@@ -38,11 +30,7 @@ func (n *Notifier) SetListener(listener listener.NetworkChangeListener) {
 	n.listener = listener
 }
 
-func (n *Notifier) SetInitialClientRoutes([]*route.Route, []*route.Route) {
-	// iOS doesn't care about initial routes
-}
-
-func (n *Notifier) SetFakeIPRoutes([]*route.Route) {
+func (n *Notifier) NotifyRouteChange() {
 	// Not used on iOS
 }
 
@@ -50,53 +38,55 @@ func (n *Notifier) OnNewRoutes(route.HAMap) {
 	// Not used on iOS
 }
 
+// BeginBatch holds prefix announcements back until the matching EndBatch, which
+// announces the newest set once. The route manager adds and removes system routes
+// one prefix at a time, and on iOS every announcement reconfigures the tunnel.
+func (n *Notifier) BeginBatch() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.batch.begin()
+}
+
+// EndBatch closes the batch opened by BeginBatch and announces the newest prefix
+// set held since, if any.
+func (n *Notifier) EndBatch() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if prefixes, ok := n.batch.end(); ok {
+		n.announcePrefixesLocked(prefixes)
+	}
+}
+
 func (n *Notifier) OnNewPrefixes(prefixes []netip.Prefix) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.batch.hold(prefixes) {
+		return
+	}
+	n.announcePrefixesLocked(prefixes)
+}
+
+// announcePrefixesLocked hands the listener the sorted prefix set when it differs
+// from the last one announced. Caller holds n.mu.
+func (n *Notifier) announcePrefixesLocked(prefixes []netip.Prefix) {
 	newNets := make([]string, 0, len(prefixes))
 	for _, prefix := range prefixes {
 		newNets = append(newNets, prefix.String())
 	}
-
 	sort.Strings(newNets)
 
-	n.mu.Lock()
 	if slices.Equal(n.currentPrefixes, newNets) {
-		n.mu.Unlock()
 		return
 	}
 	n.currentPrefixes = newNets
-	routes := strings.Join(n.currentPrefixes, ",")
-	n.queue.PushBack(routes)
-	n.cond.Signal()
-	n.mu.Unlock()
+	if n.listener != nil {
+		n.listener.OnNetworkChanged(strings.Join(n.currentPrefixes, ","))
+	}
 }
 
 func (n *Notifier) Close() {
-	n.mu.Lock()
-	n.closed = true
-	n.cond.Signal()
-	n.mu.Unlock()
 }
 
 func (n *Notifier) GetInitialRouteRanges() []string {
 	return nil
-}
-
-func (n *Notifier) deliverLoop() {
-	for {
-		n.mu.Lock()
-		for n.queue.Len() == 0 && !n.closed {
-			n.cond.Wait()
-		}
-		if n.closed && n.queue.Len() == 0 {
-			n.mu.Unlock()
-			return
-		}
-		routes := n.queue.Remove(n.queue.Front()).(string)
-		l := n.listener
-		n.mu.Unlock()
-
-		if l != nil {
-			l.OnNetworkChanged(routes)
-		}
-	}
 }

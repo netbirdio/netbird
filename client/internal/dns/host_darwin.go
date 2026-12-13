@@ -48,6 +48,8 @@ const (
 	maxDomainBytesPerResolverEntry = 1500
 )
 
+var _ originalNameserversRefresher = (*systemConfigurator)(nil)
+
 type systemConfigurator struct {
 	createdKeys       map[string]struct{}
 	systemDNSSettings SystemDNSSettings
@@ -224,14 +226,23 @@ func (s *systemConfigurator) addLocalDNS() error {
 			return fmt.Errorf("recordSystemDNSSettings(): %w", err)
 		}
 	}
+	return s.applyLocalDNS(s.systemDNSSettings)
+}
+
+// applyLocalDNS writes the local resolver key for the host's domains, or removes a previous
+// one when the host has no usable resolver or domains.
+func (s *systemConfigurator) applyLocalDNS(settings SystemDNSSettings) error {
 	localKey := getKeyWithInput(netbirdDNSStateKeyFormat, localSuffix)
-	if !s.systemDNSSettings.ServerIP.IsValid() || len(s.systemDNSSettings.Domains) == 0 {
+	if !settings.ServerIP.IsValid() || len(settings.Domains) == 0 {
 		log.Info("Not enabling local DNS server")
+		if err := s.removeKeysContaining(localSuffix); err != nil {
+			return fmt.Errorf("remove stale local DNS state: %w", err)
+		}
 		return nil
 	}
 
-	domainsStr := strings.Join(s.systemDNSSettings.Domains, " ")
-	if err := s.addDNSState(localKey, domainsStr, s.systemDNSSettings.ServerIP, s.systemDNSSettings.ServerPort, true); err != nil {
+	domainsStr := strings.Join(settings.Domains, " ")
+	if err := s.addDNSState(localKey, domainsStr, settings.ServerIP, settings.ServerPort, true); err != nil {
 		return fmt.Errorf("add local dns state: %w", err)
 	}
 	s.createdKeys[localKey] = struct{}{}
@@ -254,9 +265,24 @@ func (s *systemConfigurator) recordSystemDNSSettings(force bool) error {
 }
 
 func (s *systemConfigurator) getSystemDNSSettings() (SystemDNSSettings, error) {
+	dnsSettings, serverAddresses, err := s.readPrimaryServiceDNS()
+	if err != nil {
+		return dnsSettings, err
+	}
+
+	s.mu.Lock()
+	s.origNameservers = serverAddresses
+	s.mu.Unlock()
+
+	return dnsSettings, nil
+}
+
+// readPrimaryServiceDNS reads the DNS state of the primary network service
+// without touching the recorded snapshot.
+func (s *systemConfigurator) readPrimaryServiceDNS() (SystemDNSSettings, []netip.Addr, error) {
 	primaryServiceKey, _, err := s.getPrimaryService()
 	if err != nil || primaryServiceKey == "" {
-		return SystemDNSSettings{}, fmt.Errorf("couldn't find the primary service key: %w", err)
+		return SystemDNSSettings{}, nil, fmt.Errorf("couldn't find the primary service key: %w", err)
 	}
 	dnsServiceKey := getKeyWithInput(primaryServiceStateKeyFormat, primaryServiceKey)
 	line := buildCommandLine("show", dnsServiceKey, "")
@@ -264,21 +290,32 @@ func (s *systemConfigurator) getSystemDNSSettings() (SystemDNSSettings, error) {
 
 	b, err := runSystemConfigCommand(stdinCommands)
 	if err != nil {
-		return SystemDNSSettings{}, fmt.Errorf("sending the command: %w", err)
+		return SystemDNSSettings{}, nil, fmt.Errorf("sending the command: %w", err)
 	}
 
-	var dnsSettings SystemDNSSettings
+	return parseSystemDNSSettings(b)
+}
+
+// parseSystemDNSSettings parses the output of `scutil show State:/Network/Service/<id>/DNS`.
+// Lines that don't match the expected "index : value" shape are skipped: hosts with unusual
+// network services (e.g. orphaned hardware ports) can produce entries without a value.
+func parseSystemDNSSettings(out []byte) (SystemDNSSettings, []netip.Addr, error) {
+	// port is not exposed by scutil, default to 53
+	dnsSettings := SystemDNSSettings{ServerPort: DefaultPort}
 	var serverAddresses []netip.Addr
 	inSearchDomainsArray := false
 	inServerAddressesArray := false
 
-	scanner := bufio.NewScanner(bytes.NewReader(b))
+	scanner := bufio.NewScanner(bytes.NewReader(out))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		switch {
 		case strings.HasPrefix(line, "DomainName :"):
-			domainName := strings.TrimSpace(strings.Split(line, ":")[1])
-			dnsSettings.Domains = append(dnsSettings.Domains, domainName)
+			domainName := strings.TrimSpace(strings.TrimPrefix(line, "DomainName :"))
+			if !isRootDomain(domainName) {
+				dnsSettings.Domains = append(dnsSettings.Domains, domainName)
+			}
+			continue
 		case line == "SearchDomains : <array> {":
 			inSearchDomainsArray = true
 			continue
@@ -288,42 +325,71 @@ func (s *systemConfigurator) getSystemDNSSettings() (SystemDNSSettings, error) {
 		case line == "}":
 			inSearchDomainsArray = false
 			inServerAddressesArray = false
+			continue
+		}
+
+		if !inSearchDomainsArray && !inServerAddressesArray {
+			continue
+		}
+
+		parts := strings.SplitN(line, " : ", 2)
+		if len(parts) != 2 {
+			log.Debugf("skipping unexpected scutil DNS line %q", line)
+			continue
+		}
+		value := strings.TrimSpace(parts[1])
+		if value == "" {
+			continue
 		}
 
 		if inSearchDomainsArray {
-			searchDomain := strings.Split(line, " : ")[1]
-			dnsSettings.Domains = append(dnsSettings.Domains, searchDomain)
-		} else if inServerAddressesArray {
-			address := strings.Split(line, " : ")[1]
-			if ip, err := netip.ParseAddr(address); err == nil && !ip.IsUnspecified() {
-				ip = ip.Unmap()
-				serverAddresses = append(serverAddresses, ip)
-				// Prefer the first IPv4 server as ServerIP since our DNS listener is IPv4.
-				if !dnsSettings.ServerIP.IsValid() && ip.Is4() {
-					dnsSettings.ServerIP = ip
-				}
+			if !isRootDomain(value) {
+				dnsSettings.Domains = append(dnsSettings.Domains, value)
 			}
+			continue
+		}
+
+		ip, err := netip.ParseAddr(value)
+		if err != nil || ip.IsUnspecified() {
+			continue
+		}
+		ip = ip.Unmap()
+		serverAddresses = append(serverAddresses, ip)
+		// Prefer the first IPv4 server as ServerIP since our DNS listener is IPv4.
+		if !dnsSettings.ServerIP.IsValid() && ip.Is4() {
+			dnsSettings.ServerIP = ip
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
-		return dnsSettings, err
+		return dnsSettings, serverAddresses, err
 	}
 
-	// default to 53 port
-	dnsSettings.ServerPort = DefaultPort
+	return dnsSettings, serverAddresses, nil
+}
 
-	s.mu.Lock()
-	s.origNameservers = serverAddresses
-	s.mu.Unlock()
-
-	return dnsSettings, nil
+// isRootDomain reports whether a domain from the system's DNS settings is empty or the DNS
+// root ("."). A DHCP server can hand out "." as its domain name; used as a match domain for
+// the local resolver it would catch every name and bypass NetBird's resolver.
+func isRootDomain(domain string) bool {
+	return strings.Trim(domain, ".") == ""
 }
 
 func (s *systemConfigurator) getOriginalNameservers() []netip.Addr {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return slices.Clone(s.origNameservers)
+}
+
+func (s *systemConfigurator) captureOriginalNameservers() ([]netip.Addr, error) {
+	_, serverAddresses, err := s.readPrimaryServiceDNS()
+	return serverAddresses, err
+}
+
+func (s *systemConfigurator) setOriginalNameservers(nameservers []netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.origNameservers = slices.Clone(nameservers)
 }
 
 // splitDomainsIntoBatches splits domains into batches respecting both element count and byte size limits.
@@ -435,11 +501,15 @@ func (s *systemConfigurator) getPrimaryService() (string, string, error) {
 	router := ""
 	for scanner.Scan() {
 		text := scanner.Text()
+		parts := strings.SplitN(text, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
 		if strings.Contains(text, "PrimaryService") {
-			primaryService = strings.TrimSpace(strings.Split(text, ":")[1])
+			primaryService = strings.TrimSpace(parts[1])
 		}
 		if strings.Contains(text, "Router") {
-			router = strings.TrimSpace(strings.Split(text, ":")[1])
+			router = strings.TrimSpace(parts[1])
 		}
 	}
 	if err := scanner.Err(); err != nil && err != io.EOF {

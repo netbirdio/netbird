@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"math/rand"
 	"testing"
 	"time"
 
@@ -18,8 +17,7 @@ import (
 // TestGroupIPv6Assignment verifies that peers gain or lose IPv6 addresses
 // when they are added to or removed from an IPv6-enabled group.
 func TestGroupIPv6Assignment(t *testing.T) {
-	am, _, err := createManager(t)
-	require.NoError(t, err)
+	am, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	userID := groupAdminUserID
@@ -28,7 +26,7 @@ func TestGroupIPv6Assignment(t *testing.T) {
 	require.NoError(t, err)
 
 	// Allocate IPv6 subnet for the account
-	account.Network.NetV6 = types.AllocateIPv6Subnet(rand.New(rand.NewSource(time.Now().UnixNano())))
+	account.Network.NetV6 = types.AllocateIPv6Subnet()
 	require.NoError(t, am.Store.SaveAccount(ctx, account))
 
 	// Create setup key
