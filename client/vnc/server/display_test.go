@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/binary"
+	"errors"
 	"image"
 	"io"
 	"net"
@@ -23,6 +24,8 @@ type fakeDisplayCapturer struct {
 	def      DisplayID
 	opened   int
 	released int
+	// failView makes ViewDisplay fail for these displays.
+	failView map[DisplayID]bool
 }
 
 func (f *fakeDisplayCapturer) Width() int  { return f.lookup(f.def).Width }
@@ -44,6 +47,9 @@ func (f *fakeDisplayCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 	if _, ok := findDisplay(f.displays, id); !ok {
 		return nil, errUnknownDisplay
 	}
+	if f.failView[id] {
+		return nil, errors.New("view unavailable")
+	}
 	f.opened++
 	return &fakeDisplayView{c: f, id: id}, nil
 }
@@ -62,16 +68,29 @@ func (v *fakeDisplayView) Capture() (*image.RGBA, error) {
 	return image.NewRGBA(image.Rect(0, 0, v.Width(), v.Height())), nil
 }
 
-// fakePointerInjector records the display each pointer event was placed on.
+// fakePointerInjector records the display each pointer event was placed on,
+// and counts events placed across the whole desktop.
 type fakePointerInjector struct {
 	InputInjector
-	display Display
-	events  int
+	display       Display
+	events        int
+	desktopEvents int
+	// last holds the arguments of the last event placed on a display.
+	lastX, lastY, lastW, lastH int
 }
 
-func (f *fakePointerInjector) InjectPointerOnDisplay(_ uint16, _, _, _, _ int, d Display) {
+func (f *fakePointerInjector) InjectPointerOnDisplay(_ uint16, x, y, w, h int, d Display) {
 	f.display = d
 	f.events++
+	f.lastX, f.lastY, f.lastW, f.lastH = x, y, w, h
+}
+
+func (f *fakePointerInjector) InjectPointer(uint16, int, int, int, int) {
+	f.desktopEvents++
+}
+
+func (f *fakePointerInjector) InjectKey(uint32, bool) {
+	// keys are not recorded
 }
 
 func twoMonitors() *fakeDisplayCapturer {
@@ -157,8 +176,10 @@ func readDisplayList(t *testing.T, r io.Reader) (DisplayID, []DisplayID) {
 }
 
 // writeSelect sends a SelectDisplay message for id from the client side.
-func writeSelect(client net.Conn, id byte) {
-	go func() { _, _ = client.Write([]byte{0, 0, 0, 0, 0, 0, id}) }()
+func writeSelect(client net.Conn, id DisplayID) {
+	msg := make([]byte, 7)
+	binary.BigEndian.PutUint32(msg[3:], uint32(id))
+	go func() { _, _ = client.Write(msg) }()
 }
 
 // sendPointer runs one PointerEvent at x, y through the session.
@@ -473,4 +494,225 @@ func TestMapPointerToDisplay(t *testing.T) {
 			assert.Equal(t, tc.wantY, y, "y")
 		})
 	}
+}
+
+// IDs use all four bytes on the wire, as Windows fallback monitor IDs do.
+func TestSelectDisplayWideID(t *testing.T) {
+	c := &fakeDisplayCapturer{
+		displays: []Display{
+			{ID: 0x10000, Width: 1920, Height: 1080, Primary: true},
+			{ID: 0x10001, X: 1920, Width: 1280, Height: 1024},
+		},
+		def: 0x10000,
+	}
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+	writeSelect(client, 0x10001)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Equal(t, DisplayID(0x10001), s.view.DisplayID(), "view shows the requested display")
+}
+
+// Selecting the display already shown is not a switch: it must not hold off
+// a real switch right after it.
+func TestSelectDisplayShownDoesNotThrottle(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+
+	writeSelect(client, 7)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Equal(t, DisplayID(9), s.view.DisplayID(), "switch right after a no-op select applies")
+	assert.Equal(t, 2, c.opened, "the no-op select opens no view")
+}
+
+// A display too large for the framebuffer limit is refused: the session
+// keeps the view it has instead of capturing into a buffer of the old size.
+func TestSelectDisplayOverLimitKeepsView(t *testing.T) {
+	c := twoMonitors()
+	c.displays = append(c.displays, Display{ID: 11, X: 3200, Width: maxFramebufferDim + 1, Height: 1080})
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+
+	writeSelect(client, 11)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "view unchanged")
+	assert.Equal(t, c.opened, c.released+1, "the refused view is released")
+	assert.True(t, s.selectErrorLogged, "refusal is reported")
+}
+
+// A default display too large for the framebuffer limit leaves the session
+// on the capturer, whose size the server already checked.
+func TestOpenInitialViewOverLimitUsesCapturer(t *testing.T) {
+	c := &fakeDisplayCapturer{
+		displays: []Display{
+			{ID: 1, Width: maxFramebufferDim + 1, Height: 1080, Primary: true},
+			{ID: 2, Width: 1920, Height: 1080},
+		},
+		def: 1,
+	}
+	s, _ := pipeSession(t, c, &fakePointerInjector{})
+	s.serverW, s.serverH = 100, 100
+	s.openInitialView()
+	assert.Nil(t, s.view, "no view of the oversized display")
+	assert.Equal(t, 100, s.serverW, "framebuffer size unchanged")
+	assert.Equal(t, 1, c.released, "the refused view is released")
+}
+
+// A client that drops the display list and opts in again gets the current
+// list, even when the layout changed while it was not told.
+func TestDisplayListResentAfterReOptIn(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+
+	setEncodings := func(encs ...int32) {
+		msg := []byte{0, 0, byte(len(encs))}
+		for _, e := range encs {
+			msg = binary.BigEndian.AppendUint32(msg, uint32(e))
+		}
+		go func() { _, _ = client.Write(msg) }()
+		require.NoError(t, s.handleSetEncodings())
+	}
+
+	ch := readDisplayListAsync(t, client)
+	setEncodings(pseudoEncNetbirdDisplayList)
+	awaitDisplayList(t, ch, "no display list after opt-in")
+
+	setEncodings(encRaw)
+	c.displays = append(c.displays, Display{ID: 11, X: 3200, Width: 1920, Height: 1080})
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+
+	ch = readDisplayListAsync(t, client)
+	setEncodings(pseudoEncNetbirdDisplayList)
+	_, ids := awaitDisplayList(t, ch, "no display list after opting in again")
+	assert.Equal(t, []DisplayID{0, 7, 9, 11}, ids, "the list carries the layout as it is now")
+}
+
+// The portal may not report a monitor's size. Pointer input must still go
+// to that monitor, not across the desktop.
+func TestPointerOnDisplayOfUnknownSize(t *testing.T) {
+	c := &fakeDisplayCapturer{
+		displays: []Display{{ID: 57, Width: 1280, Height: 800}, {ID: 58}},
+		def:      57,
+	}
+	inj := &fakePointerInjector{}
+	s, client := pipeSession(t, c, inj)
+	s.openInitialView()
+	writeSelect(client, 58)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+
+	sendPointer(t, s, client, 1, 1)
+	assert.Equal(t, 1, inj.events, "event placed on a display")
+	assert.Equal(t, DisplayID(58), inj.display.ID, "event placed on the selected monitor")
+	assert.Equal(t, 0, inj.desktopEvents, "no event across the desktop")
+}
+
+// Without a view the session shows the capturer's own frame, so pointer
+// input spans the whole desktop even once the display list is known. The
+// recheck then opens the default display and input follows it.
+func TestPointerWithoutViewSpansDesktop(t *testing.T) {
+	c := twoMonitors()
+	c.failView = map[DisplayID]bool{7: true}
+	inj := &fakePointerInjector{}
+	s, client := pipeSession(t, c, inj)
+	s.openInitialView()
+	require.Nil(t, s.view, "the default display cannot be opened")
+
+	require.NoError(t, s.sendDisplayList())
+	sendPointer(t, s, client, 5, 5)
+	assert.Equal(t, 1, inj.desktopEvents, "event placed across the desktop")
+	assert.Equal(t, 0, inj.events, "no event on the primary monitor")
+
+	c.failView = nil
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+	require.NotNil(t, s.view, "the recheck opens the default display")
+	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "view shows the default display")
+	sendPointer(t, s, client, 5, 5)
+	assert.Equal(t, 1, inj.events, "event placed on the default display")
+}
+
+// The shown display goes away and the default display cannot be opened:
+// pointer input is dropped instead of landing in the vanished rectangle.
+func TestPointerBlockedWhileDisplayGone(t *testing.T) {
+	c := twoMonitors()
+	inj := &fakePointerInjector{}
+	s, client := pipeSession(t, c, inj)
+	s.openInitialView()
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+
+	c.displays = c.displays[:2]
+	c.failView = map[DisplayID]bool{7: true}
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+	require.Equal(t, DisplayID(9), s.view.DisplayID(), "the fallback failed")
+
+	sendPointer(t, s, client, 5, 5)
+	assert.Equal(t, 0, inj.events+inj.desktopEvents, "no pointer event while the display is gone")
+
+	c.failView = nil
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+	require.Equal(t, DisplayID(7), s.view.DisplayID(), "the fallback succeeds later")
+	sendPointer(t, s, client, 5, 5)
+	assert.Equal(t, 1, inj.events, "pointer input resumes on the default display")
+}
+
+// The release on disconnect replays the last event where it was placed, not
+// on a display the session switched to afterwards.
+func TestReleaseStickyInputUsesLastEventDisplay(t *testing.T) {
+	c := twoMonitors()
+	inj := &fakePointerInjector{}
+	s, client := pipeSession(t, c, inj)
+	s.openInitialView()
+	s.serverW, s.serverH = 1920, 1080
+	sendPointer(t, s, client, 100, 200)
+
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+	s.serverW, s.serverH = 1280, 1024
+
+	s.releaseStickyInput()
+	assert.Equal(t, DisplayID(7), inj.display.ID, "release lands on the display of the last event")
+	assert.Equal(t, [4]int{100, 200, 1920, 1080}, [4]int{inj.lastX, inj.lastY, inj.lastW, inj.lastH},
+		"release uses the last event's position and framebuffer size")
+}
+
+// Without any pointer event no button can be held, so disconnect sends no
+// pointer event that would warp the cursor.
+func TestReleaseStickyInputWithoutPointerEvent(t *testing.T) {
+	inj := &fakePointerInjector{}
+	s, _ := pipeSession(t, twoMonitors(), inj)
+	s.openInitialView()
+	s.releaseStickyInput()
+	assert.Equal(t, 0, inj.events+inj.desktopEvents, "no pointer event")
+}
+
+// The new view's cursor source counts its own serials and failures, so a
+// switch starts both over.
+func TestSwitchViewResetsCursorState(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+	s.lastCursorSerial = 1
+	s.cursorSourceFailed = true
+	s.cursorSourceFailures = cursorSourceFailureLimit
+
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+	assert.Zero(t, s.lastCursorSerial, "the next sprite is sent whatever its serial")
+	assert.False(t, s.cursorSourceFailed, "the new source is sampled")
+	assert.Zero(t, s.cursorSourceFailures, "failures start over")
 }

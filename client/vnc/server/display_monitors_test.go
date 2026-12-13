@@ -86,6 +86,9 @@ func TestMapDesktopToFrame(t *testing.T) {
 		{"left of display", 100, 0, 1280, 1024, right, -1820, 200},
 		{"retina frame twice the points", 1924, -190, 2560, 2048, right, 8, 20},
 		{"unknown size only offsets", 1930, -190, 0, 0, Display{X: 1920, Y: -200}, 10, 10},
+		// A frame smaller than the display: one point left of and above the
+		// display must stay outside the frame instead of rounding to 0.
+		{"just outside a downscaled frame", 1919, -201, 640, 512, right, -1, -1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

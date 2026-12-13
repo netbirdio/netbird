@@ -119,8 +119,14 @@ type session struct {
 	displayMu sync.Mutex
 	// appliedDisplays and appliedDisplay are the layout and selection last
 	// applied to pointer input, and sent to the client when it opted in.
+	// appliedViewOpen records whether a view was open at the time.
 	appliedDisplays []Display
 	appliedDisplay  DisplayID
+	appliedViewOpen bool
+	// displayApplyMu serializes reading the display layout and applying it,
+	// so the message loop's SetEncodings and the encoder's switches and
+	// rechecks cannot apply an older list over a newer one.
+	displayApplyMu sync.Mutex
 	// displayID is the display the session's view shows, valid while
 	// viewOpen is set. pendingDisplay is a switch the client asked for,
 	// waiting for the encoder while hasPendingDisplay is set.
@@ -213,10 +219,17 @@ type session struct {
 	lastPointerX  int
 	lastPointerY  int
 	lastPointerAt time.Time
-	// pointerDisplay is the display pointer input lands on, in the
-	// platform's desktop coordinates. Zero size means the whole desktop.
-	// Guarded by pointerMu.
-	pointerDisplay Display
+	// pointer is where pointer input lands, in the platform's desktop
+	// coordinates. Guarded by pointerMu.
+	pointer pointerTarget
+	// lastPointerTarget and lastPointerW/H are the target and framebuffer
+	// size the last injected event used, so the release on disconnect lands
+	// where the client last pointed even after a display switch. Set once
+	// hasLastPointer is. Guarded by pointerMu.
+	lastPointerTarget pointerTarget
+	lastPointerW      int
+	lastPointerH      int
+	hasLastPointer    bool
 
 	// hostCursorDrawn records whether the encoder last drew the host cursor
 	// because the host user moved it. Only the encoder goroutine uses it.
@@ -522,6 +535,11 @@ func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendEx
 	if sendExtMouseAck {
 		s.extMouseAckSent = true
 	}
+	// A client that drops the display list and asks for it again must get
+	// the current one: the layout may have changed while it was not told.
+	if !s.clientSupportsDisplayList {
+		s.displayListSent = false
+	}
 	sendDisplays = s.clientSupportsDisplayList && !s.displayListSent
 	if sendDisplays {
 		s.displayListSent = true
@@ -731,16 +749,23 @@ func (s *session) handlePointerEvent() error {
 	if s.viewOnly {
 		return nil
 	}
-	s.pointerMu.Lock()
-	s.lastPointerX = x
-	s.lastPointerY = y
-	s.lastPointerAt = time.Now()
-	d := s.pointerDisplay
-	s.pointerMu.Unlock()
 	s.encMu.RLock()
 	w, h := s.serverW, s.serverH
 	s.encMu.RUnlock()
-	s.injectPointer(mask, x, y, w, h, d)
+	s.pointerMu.Lock()
+	t := s.pointer
+	if t.blocked {
+		s.pointerMu.Unlock()
+		return nil
+	}
+	s.lastPointerX = x
+	s.lastPointerY = y
+	s.lastPointerAt = time.Now()
+	s.lastPointerTarget = t
+	s.lastPointerW, s.lastPointerH = w, h
+	s.hasLastPointer = true
+	s.pointerMu.Unlock()
+	s.injectPointer(mask, x, y, w, h, t)
 	return nil
 }
 
@@ -769,8 +794,10 @@ type heldInputReleaser interface {
 
 // releaseStickyInput synthesizes key-up for modifier keysyms and a
 // zero-button PointerEvent so the host doesn't end up with stuck input
-// when the client disconnects mid-press. Mouse coordinates are reused
-// from the last PointerEvent so we don't warp the cursor.
+// when the client disconnects mid-press. The pointer event replays the last
+// PointerEvent's position, display and framebuffer size so we don't warp the
+// cursor; without an earlier PointerEvent no button can be held and none is
+// sent.
 func (s *session) releaseStickyInput() {
 	if s.viewOnly {
 		return
@@ -784,10 +811,11 @@ func (s *session) releaseStickyInput() {
 	}
 	s.pointerMu.Lock()
 	x, y := s.lastPointerX, s.lastPointerY
-	d := s.pointerDisplay
+	t, w, h := s.lastPointerTarget, s.lastPointerW, s.lastPointerH
+	has := s.hasLastPointer
 	s.pointerMu.Unlock()
-	s.encMu.RLock()
-	w, h := s.serverW, s.serverH
-	s.encMu.RUnlock()
-	s.injectPointer(0, x, y, w, h, d)
+	if !has {
+		return
+	}
+	s.injectPointer(0, x, y, w, h, t)
 }
