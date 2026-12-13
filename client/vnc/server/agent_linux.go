@@ -346,7 +346,7 @@ func spawnAgentForSession(sess logindSession, socketPath, token string, tracker 
 		return nil, nil, noop, fmt.Errorf("start agent as uid %d: %w", sess.UID, err)
 	}
 	if unit == "" {
-		return cmd, exited, trackAgentProcess(tracker, cmd.Process.Pid), nil
+		return cmd, exited, trackAgentProcess(tracker, cmd.Process.Pid, exited), nil
 	}
 	log.Debugf("VNC agent runs in user unit %s", unit)
 	release := trackAgentUnit(tracker, unit, sess.UID, func() error {
@@ -371,13 +371,21 @@ func trackAgentUnit(tracker *agentTracker, unit string, uid uint32, stop func() 
 }
 
 // trackAgentProcess records an agent started as a direct child and returns the
-// release that drops the record. Under a service manager that kills the
-// daemon's whole cgroup the agent dies with the daemon anyway; the record
-// covers a daemon started some other way.
-func trackAgentProcess(tracker *agentTracker, pid int) func() {
+// release that drops the record once exited has closed. An agent that is still
+// running keeps its record, so the next daemon start retries it. Under a
+// service manager that kills the daemon's whole cgroup the agent dies with the
+// daemon anyway; the record covers a daemon started some other way.
+func trackAgentProcess(tracker *agentTracker, pid int, exited <-chan struct{}) func() {
 	desc := fmt.Sprintf("%s:%d", vncAgentSubcommand, pid)
 	tracker.addProcess(desc, describeProcess(pid))
-	return func() { tracker.removeProcess(desc) }
+	return func() {
+		select {
+		case <-exited:
+			tracker.removeProcess(desc)
+		default:
+			log.Warnf("VNC agent %s still running after it was stopped, keeping its record", desc)
+		}
+	}
 }
 
 // startRelogged starts cmd with its stderr re-logged through this process.

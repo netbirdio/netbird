@@ -255,7 +255,7 @@ func startFakeAgent(t *testing.T) (*exec.Cmd, <-chan struct{}) {
 func TestAgentStateCleanupKillsResidualChild(t *testing.T) {
 	cmd, exited := startFakeAgent(t)
 	tr, last := recordingTracker()
-	release := trackAgentProcess(tr, cmd.Process.Pid)
+	release := trackAgentProcess(tr, cmd.Process.Pid, exited)
 	require.Len(t, last().Processes, 1, "a direct-child agent must be recorded when it starts")
 
 	state := last()
@@ -285,6 +285,47 @@ func TestAgentStateCleanupSparesReusedPID(t *testing.T) {
 		t.Fatal("a process that is not the recorded agent must survive")
 	default:
 	}
+}
+
+// The release of a direct-child agent keeps its record while the process is
+// still running, and drops it once the process has exited.
+func TestTrackAgentProcessKeepsRecordUntilExit(t *testing.T) {
+	tr, last := recordingTracker()
+	exited := make(chan struct{})
+	release := trackAgentProcess(tr, os.Getpid(), exited)
+
+	release()
+	assert.Len(t, last().Processes, 1, "an agent that has not exited must stay recorded")
+
+	close(exited)
+	release()
+	assert.True(t, last().Empty(), "an exited agent must leave no record")
+}
+
+// A recorded agent that ignores SIGTERM is killed, and only then is its record
+// dropped.
+func TestKillLeftoverAgentEscalates(t *testing.T) {
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no procfs")
+	}
+	cmd := exec.Command("sh", "-c", "trap '' TERM; sleep 30; :", vncAgentSubcommand)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	require.NoError(t, cmd.Start())
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
+	})
+	// Give the shell time to install the trap before it is signalled.
+	time.Sleep(200 * time.Millisecond)
+
+	state := &AgentState{Processes: map[string]sessionProcess{"vnc-agent:x": describeProcess(cmd.Process.Pid)}}
+	require.NoError(t, state.Cleanup(), "an agent that ignores SIGTERM must still be stopped")
+	assert.True(t, state.Empty(), "a stopped agent leaves no record")
 }
 
 // isLeftoverAgent requires the agent subcommand on the command line, not just
