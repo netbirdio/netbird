@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	log "github.com/sirupsen/logrus"
 )
 
 // DisplayID identifies one display a capturer can show. The value is opaque
@@ -121,31 +123,45 @@ func (s *session) handleSelectDisplay() error {
 // selection, or when the view cannot be opened, the session captures from
 // the capturer itself.
 func (s *session) openInitialView() {
-	sel, ok := s.capturer.(displaySelector)
-	if !ok {
-		return
-	}
-	displays, def, err := sel.Displays()
-	if err != nil {
-		s.log.Debugf("list displays, capturing the whole desktop: %v", err)
-		return
-	}
-	view, err := s.openView(sel, def)
-	if err != nil {
-		s.log.Debugf("open display %d, capturing the whole desktop: %v", def, err)
+	view, displays, w, h := initialView(s.capturer, s.log)
+	if view == nil {
 		return
 	}
 	s.setView(view, displays)
-	if w, h := view.Width(), view.Height(); w > 0 && h > 0 {
-		s.encMu.Lock()
-		s.serverW, s.serverH = w, h
-		s.encMu.Unlock()
+	s.encMu.Lock()
+	s.serverW, s.serverH = w, h
+	s.encMu.Unlock()
+}
+
+// initialView opens a view of the capturer's default display and returns it
+// with the display list and the framebuffer size a session starts with. The
+// view is nil, and the size the capturer's, without display selection or
+// when the view cannot be opened. The caller releases the view.
+func initialView(c ScreenCapturer, l *log.Entry) (displayView, []Display, int, int) {
+	w, h := c.Width(), c.Height()
+	sel, ok := c.(displaySelector)
+	if !ok {
+		return nil, nil, w, h
 	}
+	displays, def, err := sel.Displays()
+	if err != nil {
+		l.Debugf("list displays, capturing the whole desktop: %v", err)
+		return nil, nil, w, h
+	}
+	view, err := openView(sel, def)
+	if err != nil {
+		l.Debugf("open display %d, capturing the whole desktop: %v", def, err)
+		return nil, nil, w, h
+	}
+	if vw, vh := view.Width(), view.Height(); vw > 0 && vh > 0 {
+		w, h = vw, vh
+	}
+	return view, displays, w, h
 }
 
 // openView opens a view of display id, refusing one whose frames would not
 // fit the framebuffer limit so the session keeps the view it has.
-func (s *session) openView(sel displaySelector, id DisplayID) (displayView, error) {
+func openView(sel displaySelector, id DisplayID) (displayView, error) {
 	view, err := sel.ViewDisplay(id)
 	if err != nil {
 		return nil, err
@@ -201,7 +217,7 @@ func (s *session) frameSource() ScreenCapturer {
 // switchView opens a view of display id and replaces the session's view
 // with it. Encoder goroutine only.
 func (s *session) switchView(sel displaySelector, id DisplayID, displays []Display) error {
-	view, err := s.openView(sel, id)
+	view, err := openView(sel, id)
 	if err != nil {
 		return err
 	}

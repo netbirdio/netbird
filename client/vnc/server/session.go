@@ -259,9 +259,8 @@ func (s *session) serve() {
 	s.clientZlibLevel = -1
 	s.encodeCh = make(chan fbRequest, 1)
 
-	// Registered first so it runs last, after the encoder that uses the
-	// view has stopped.
-	s.openInitialView()
+	// The initial view, opened by the caller, is released last, after the
+	// encoder that uses it has stopped.
 	defer s.closeView()
 
 	if err := s.handshake(); err != nil {

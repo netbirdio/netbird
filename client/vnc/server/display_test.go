@@ -716,3 +716,33 @@ func TestSwitchViewResetsCursorState(t *testing.T) {
 	assert.False(t, s.cursorSourceFailed, "the new source is sampled")
 	assert.Zero(t, s.cursorSourceFailures, "failures start over")
 }
+
+// wideDesktop is a capturer whose own frame is the whole desktop, wider
+// than the framebuffer limit, while each monitor fits.
+type wideDesktop struct{ *fakeDisplayCapturer }
+
+func (w wideDesktop) Width() int  { return 3 * 3840 }
+func (w wideDesktop) Height() int { return 2160 }
+
+// The size a session is admitted with is that of the display it starts on,
+// so three 4K monitors side by side are served one at a time.
+func TestInitialViewSizeIsTheDefaultDisplays(t *testing.T) {
+	c := wideDesktop{&fakeDisplayCapturer{
+		displays: []Display{
+			{ID: 1, Width: 3840, Height: 2160},
+			{ID: 2, X: 3840, Width: 3840, Height: 2160, Primary: true},
+			{ID: 3, X: 7680, Width: 3840, Height: 2160},
+		},
+		def: 2,
+	}}
+	view, displays, w, h := initialView(c, log.WithField("test", t.Name()))
+	require.NotNil(t, view, "the default display opens")
+	assert.Equal(t, DisplayID(2), view.DisplayID(), "view shows the default display")
+	assert.Len(t, displays, 3, "the display list comes along")
+	assert.Equal(t, [2]int{3840, 2160}, [2]int{w, h}, "size is the default display's")
+
+	c.failView = map[DisplayID]bool{2: true}
+	view, _, w, h = initialView(c, log.WithField("test", t.Name()))
+	assert.Nil(t, view, "no view when the default display cannot open")
+	assert.Equal(t, [2]int{3 * 3840, 2160}, [2]int{w, h}, "size falls back to the capturer's")
+}
