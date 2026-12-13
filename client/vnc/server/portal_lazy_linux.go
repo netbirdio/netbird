@@ -426,7 +426,16 @@ func (i *LazyPortalInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, ser
 	}
 }
 
+// InjectPointerOnDisplay implements displayPointerInjector for the session
+// open when the event arrives.
+func (s *lazySessionInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW, serverH int, d Display) {
+	if in, ok := s.resolve().(displayPointerInjector); ok {
+		in.InjectPointerOnDisplay(buttonMask, x, y, serverW, serverH, d)
+	}
+}
+
 var (
 	_ displaySelector        = (*LazyPortalCapturer)(nil)
 	_ displayPointerInjector = (*LazyPortalInjector)(nil)
+	_ displayPointerInjector = (*lazySessionInjector)(nil)
 )
