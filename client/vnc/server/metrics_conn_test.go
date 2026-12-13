@@ -110,3 +110,35 @@ func TestMetricsConn_ProxyServedLocallyTracksFBUs(t *testing.T) {
 	}
 	assert.Equal(t, uint64(1), fbus, "the update is counted once across all ticks")
 }
+
+// A periodic tick that lands after an update began but before anything of it
+// was written emits nothing, and must leave the update for the tick that
+// carries its write rather than drop it.
+func TestMetricsConn_SkippedTickKeepsFBUForTheNextTick(t *testing.T) {
+	local, remote := net.Pipe()
+	t.Cleanup(func() { _ = remote.Close(); _ = local.Close() })
+	go func() { buf := make([]byte, 64); _, _ = remote.Read(buf) }()
+
+	var got []SessionTick
+	// Built without the background sampler, so the test decides when ticks run.
+	m := &metricsConn{
+		Conn:      local,
+		recorder:  func(tick SessionTick) { got = append(got, tick) },
+		tickStart: time.Now(),
+		done:      make(chan struct{}),
+	}
+	m.framed.Store(true)
+
+	m.beginFBU(1)
+	m.flushTick(false)
+	require.Empty(t, got, "a tick with no writes emits nothing")
+
+	_, err := m.Write([]byte("x"))
+	require.NoError(t, err)
+	m.endFBU()
+	m.flushTick(false)
+
+	require.Len(t, got, 1, "the tick with the write must be emitted")
+	assert.Equal(t, uint64(1), got[0].FBUs, "the update begun before the skipped tick must be counted")
+	assert.Equal(t, uint64(1), got[0].Writes, "the write must be counted")
+}

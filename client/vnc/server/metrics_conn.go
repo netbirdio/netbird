@@ -141,8 +141,15 @@ func (m *metricsConn) flushTick(final bool) {
 	m.tickMu.Lock()
 	defer m.tickMu.Unlock()
 
-	b := m.bytesOut.Load()
 	w := m.writes.Load()
+	if w == m.tickPrevW && !final {
+		// Nothing was written, so nothing is emitted. The other counters and
+		// maxima are left for the next emitted tick, which would otherwise
+		// lose an update begun here but written after this tick.
+		m.tickStart = time.Now()
+		return
+	}
+	b := m.bytesOut.Load()
 	f := m.fbus.Load()
 	ns := m.writeNanos.Load()
 
@@ -159,9 +166,6 @@ func (m *metricsConn) flushTick(final bool) {
 	period := time.Since(m.tickStart)
 	m.tickStart = time.Now()
 
-	if dw == 0 && !final {
-		return
-	}
 	m.recorder(SessionTick{
 		Period:        period,
 		BytesOut:      db,
