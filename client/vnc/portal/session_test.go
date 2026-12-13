@@ -111,3 +111,28 @@ func TestRemoteDesktopMissing(t *testing.T) {
 	assert.False(t, remoteDesktopMissing(dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply"}))
 	assert.False(t, remoteDesktopMissing(context.DeadlineExceeded))
 }
+
+// stalledBus answers no method call until the caller gives up on it.
+type stalledBus struct {
+	dbus.BusObject
+}
+
+func (stalledBus) CallWithContext(ctx context.Context, method string, _ dbus.Flags, _ ...any) *dbus.Call {
+	<-ctx.Done()
+	return &dbus.Call{Method: method, Err: ctx.Err()}
+}
+
+// An input event to a portal that never answers must fail after a bounded
+// wait instead of blocking its caller.
+func TestNotifyGivesUpOnAStalledPortal(t *testing.T) {
+	s := &Session{obj: stalledBus{}, devices: DeviceKeyboard, closed: make(chan struct{})}
+
+	errc := make(chan error, 1)
+	go func() { errc <- s.KeyCode(30, false) }()
+	select {
+	case err := <-errc:
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "a stalled call ends on its deadline")
+	case <-time.After(notifyWait + 5*time.Second):
+		t.Fatal("input event to a stalled portal did not return")
+	}
+}

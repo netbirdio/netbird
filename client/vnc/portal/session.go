@@ -49,6 +49,10 @@ const (
 	// closeWait bounds the portal's answer to Session.Close, so local cleanup
 	// still runs when the portal stopped responding.
 	closeWait = 2 * time.Second
+	// notifyWait bounds the portal's answer to one input event, so a portal
+	// that stopped responding cannot hold up the caller, such as the release
+	// of held input when a viewer disconnects.
+	notifyWait = 2 * time.Second
 
 	// responseWait bounds how long the user has to answer the consent dialog.
 	responseWait = 5 * time.Minute
@@ -529,7 +533,9 @@ func (s *Session) notify(device uint32, method string, args ...any) error {
 	default:
 	}
 	all := append([]any{s.sessionPath(), map[string]dbus.Variant{}}, args...)
-	if err := s.obj.Call(ifaceRemote+method, 0, all...).Err; err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), notifyWait)
+	defer cancel()
+	if err := s.obj.CallWithContext(ctx, ifaceRemote+method, 0, all...).Err; err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
 	return nil

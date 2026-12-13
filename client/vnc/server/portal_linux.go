@@ -546,11 +546,13 @@ func (p *PortalInjector) GetClipboard() string {
 	return p.session.Clipboard()
 }
 
-// TypeText types text as key presses, through InjectKey. Characters outside
-// Latin-1 use the X11 Unicode keysym range, so any text the keyboard layout
-// cannot produce still arrives. Modifiers the client holds, such as the Ctrl of
-// the Ctrl+V that asked for the paste, are released for the duration and
-// pressed again afterwards, or each character would land as a shortcut.
+// TypeText types text as key presses. Characters outside Latin-1 use the X11
+// Unicode keysym range, so any text the keyboard layout cannot produce still
+// arrives. Modifiers the client holds, such as the Ctrl of the Ctrl+V that
+// asked for the paste, are released for the duration and pressed again
+// afterwards, or each character would land as a shortcut. The typed keys stay
+// out of the client's held-key records, so a key the client holds keeps its
+// own press and Shift accounting.
 func (p *PortalInjector) TypeText(text string) {
 	held := p.suspendModifiers()
 	defer p.resumeModifiers(held)
@@ -568,8 +570,29 @@ func (p *PortalInjector) TypeText(text string) {
 		case '\t':
 			sym = 0xff09 // Tab
 		}
-		p.InjectKey(sym, true)
-		p.InjectKey(sym, false)
+		p.typeKeysym(sym)
+	}
+}
+
+// typeKeysym presses and releases one keysym for TypeText, with Shift around
+// it when the character needs it, bypassing the held-key records.
+func (p *PortalInjector) typeKeysym(keysym uint32) {
+	code, shift, ok := keysymKey(keysym)
+	if !ok {
+		for _, down := range []bool{true, false} {
+			if err := p.session.KeySym(int32(keysym), down); err != nil {
+				log.Tracef("portal key: %v", err)
+			}
+		}
+		return
+	}
+	if shift {
+		p.sendRawCode(keyLeftShift, true)
+	}
+	p.sendRawCode(int32(code), true)
+	p.sendRawCode(int32(code), false)
+	if shift {
+		p.sendRawCode(keyLeftShift, false)
 	}
 }
 

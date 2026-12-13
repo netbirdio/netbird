@@ -130,6 +130,15 @@ func (s *Stream) onTransport(msg *Message, r *Reader) error {
 		_ = unix.Close(writefd)
 		return err
 	}
+	// The stop eventfd comes before the transport is replaced, so a failure
+	// leaves no new transport without a loop to own it.
+	stop, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+	if err != nil {
+		_ = act.Close()
+		_ = unix.Close(readfd)
+		_ = unix.Close(writefd)
+		return fmt.Errorf("create stop eventfd: %w", err)
+	}
 
 	// clean_transport: only a transport that was already set up is torn down.
 	// The server sends the node's own activation before the first Transport,
@@ -142,9 +151,7 @@ func (s *Stream) onTransport(msg *Message, r *Reader) error {
 	s.readfd, s.writefd = readfd, writefd
 	atomic.StoreUint32(&s.activation().ClientVersion, ActivationVersion)
 
-	if err := s.startLoop(); err != nil {
-		return err
-	}
+	s.startLoop(stop)
 	var m Msg
 	m.PushStruct()
 	m.Bool(true)

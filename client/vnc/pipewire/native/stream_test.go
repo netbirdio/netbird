@@ -55,13 +55,20 @@ func readEventfd(fd int) (uint64, bool) {
 	return binary.LittleEndian.Uint64(b[:]), true
 }
 
-// eventfdReadable reports whether fd has a wakeup nobody has read yet.
+// eventfdReadable reports whether fd has a wakeup nobody has read yet. It runs
+// inside waitFor predicates, which require.Eventually calls on another
+// goroutine, so a poll failure is reported with assert rather than require.
 func eventfdReadable(t *testing.T, fd int) bool {
 	t.Helper()
 	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(fds, 0)
-	require.NoError(t, err)
-	return n > 0
+	for {
+		n, err := unix.Poll(fds, 0)
+		if err == unix.EINTR {
+			continue
+		}
+		assert.NoError(t, err, "poll eventfd")
+		return err == nil && n > 0
+	}
 }
 
 func writeEventfd(t *testing.T, fd int) {
@@ -1302,18 +1309,48 @@ func TestStreamConcurrentCloseWaitsForCleanup(t *testing.T) {
 	st, ns, _, _ := startStream(t, Config{})
 	ns.handshakeNode(t)
 
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_ = st.Close()
-			select {
-			case <-st.Done():
-			default:
-				t.Error("Close returned before the stream finished closing")
-			}
-		}()
+	// An extra count stands in for a data loop that has not exited yet, so the
+	// first Close stays inside its cleanup until the test lets it go.
+	st.loopWG.Add(1)
+	var release sync.Once
+	releaseLoop := func() { release.Do(st.loopWG.Done) }
+	t.Cleanup(releaseLoop)
+
+	first := make(chan struct{})
+	go func() {
+		_ = st.Close()
+		close(first)
+	}()
+	waitFor(t, "first Close marked the stream closed", func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.closed
+	})
+
+	second := make(chan struct{})
+	go func() {
+		_ = st.Close()
+		close(second)
+	}()
+	select {
+	case <-second:
+		t.Error("second Close returned while the first was still cleaning up")
+	case <-first:
+		t.Error("first Close returned before its data loop exited")
+	case <-time.After(100 * time.Millisecond):
 	}
-	wg.Wait()
+
+	releaseLoop()
+	for _, ch := range []chan struct{}{first, second} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Close did not return after cleanup could finish")
+		}
+	}
+	select {
+	case <-st.Done():
+	default:
+		t.Error("Close returned before the stream finished closing")
+	}
 }
