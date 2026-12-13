@@ -398,3 +398,34 @@ func TestAgentStateCleanupSparesUnitsOfThisProcess(t *testing.T) {
 	assert.Equal(t, "stop app-io.netbird.vncagent@12-1.service", calls[1], "only the leftover unit may be stopped")
 	assert.True(t, state.Empty(), "the leftover record must be dropped")
 }
+
+// Cleanup waits for the agent's whole process group, not only the agent: a
+// child that outlives the agent is still part of what the record named.
+func TestAgentGoneWaitsForTheGroup(t *testing.T) {
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no procfs")
+	}
+	cmd := exec.Command("sh", "-c", "sleep 30 & wait", vncAgentSubcommand)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	require.NoError(t, cmd.Start())
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
+	})
+	proc := describeProcess(cmd.Process.Pid)
+
+	// Let the shell start its child before the leader goes; the sleeping
+	// child then keeps the group alive.
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, syscall.Kill(cmd.Process.Pid, syscall.SIGKILL))
+	<-exited
+	assert.False(t, agentGone(proc, 200*time.Millisecond), "a group with a member left is not gone")
+
+	require.NoError(t, syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL))
+	assert.True(t, agentGone(proc, 3*time.Second), "the group is gone once its last member is")
+}
