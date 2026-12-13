@@ -429,3 +429,61 @@ func TestAgentGoneWaitsForTheGroup(t *testing.T) {
 	require.NoError(t, syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL))
 	assert.True(t, agentGone(proc, 3*time.Second), "the group is gone once its last member is")
 }
+
+// startOrphanedGroup starts a fake agent with a child in its process group and
+// kills the agent alone, leaving the child running in the group. It returns
+// the agent's record, taken while it ran.
+func startOrphanedGroup(t *testing.T) sessionProcess {
+	t.Helper()
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no procfs")
+	}
+	cmd := exec.Command("sh", "-c", "sleep 30 & wait", vncAgentSubcommand)
+	// Its own session as well as its own group: a session led from outside the
+	// test's pid namespace, as in a sandbox, reads as 0 and is never matched.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	require.NoError(t, cmd.Start())
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+	pgid := cmd.Process.Pid
+	t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+	proc := describeProcess(pgid)
+	require.NotZero(t, proc.SID, "the session must be recorded")
+
+	require.Eventually(t, func() bool {
+		members, err := groupMembers(pgid)
+		return err == nil && len(members) == 2
+	}, 5*time.Second, 20*time.Millisecond, "the agent must have started its child")
+	require.NoError(t, syscall.Kill(pgid, syscall.SIGKILL))
+	<-exited
+	require.NoError(t, syscall.Kill(-pgid, 0), "the child must keep the group alive")
+	return proc
+}
+
+// When the recorded agent is gone but its process group still has members of
+// the agent's session and user, cleanup stops them.
+func TestAgentStateCleanupStopsAnOrphanedGroup(t *testing.T) {
+	proc := startOrphanedGroup(t)
+
+	state := &AgentState{Processes: map[string]sessionProcess{"vnc-agent:x": proc}}
+	require.NoError(t, state.Cleanup())
+	assert.Error(t, syscall.Kill(-proc.PID, 0), "the orphaned group must be gone")
+	assert.True(t, state.Empty(), "a stopped group leaves no record")
+}
+
+// A group whose members are not in the session the agent was started in is
+// not the agent's, and is left alone.
+func TestAgentStateCleanupSparesAForeignGroup(t *testing.T) {
+	proc := startOrphanedGroup(t)
+	proc.SID++
+
+	state := &AgentState{Processes: map[string]sessionProcess{"vnc-agent:x": proc}}
+	require.NoError(t, state.Cleanup())
+	assert.NoError(t, syscall.Kill(-proc.PID, 0), "a group that cannot be shown to be the agent's must survive")
+
+	proc.SID = 0
+	assert.False(t, orphanedGroupIsAgents(proc), "a record without a session is never matched")
+}
