@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/client/internal/approval"
+	"github.com/netbirdio/netbird/client/internal/statemanager"
 	vncserver "github.com/netbirdio/netbird/client/vnc/server"
 )
 
@@ -57,4 +59,20 @@ func TestApprovalCausePassesThroughUnknown(t *testing.T) {
 	for _, err := range []error{context.Canceled, errors.New("something else")} {
 		assert.ErrorIs(t, approvalCause(err), err, "unknown cause must pass through unchanged")
 	}
+}
+
+// The engine's state manager must accept the VNC crash-recovery records, or
+// UpdateState refuses them and nothing reaches the state file for the next
+// start to clean up.
+func TestPersistVNCProcessesReachesStateManager(t *testing.T) {
+	mgr := statemanager.NewInMemory()
+	registerVNCStates(mgr)
+	e := &Engine{stateManager: mgr}
+
+	state := &vncserver.ShutdownState{}
+	e.persistVNCProcesses(state)
+
+	got := mgr.GetState(&vncserver.ShutdownState{})
+	require.NotNil(t, got, "the virtual-session state must be held by the state manager")
+	assert.Same(t, state, got, "the persisted state must be the one the server reported")
 }
