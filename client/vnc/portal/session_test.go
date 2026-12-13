@@ -136,3 +136,17 @@ func TestNotifyGivesUpOnAStalledPortal(t *testing.T) {
 		t.Fatal("input event to a stalled portal did not return")
 	}
 }
+
+// Once one input event ran out its wait, the events right after it fail at
+// once, so releasing several held keys on a stalled portal waits once rather
+// than once per key.
+func TestNotifyFailsFastWhileThePortalIsStalled(t *testing.T) {
+	s := &Session{obj: stalledBus{}, devices: DeviceKeyboard | DevicePointer, closed: make(chan struct{})}
+
+	require.ErrorIs(t, s.KeyCode(30, false), context.DeadlineExceeded, "the first event waits out its deadline")
+
+	start := time.Now()
+	assert.ErrorIs(t, s.KeyCode(31, false), ErrPortalStalled, "an event right after a stall must fail at once")
+	assert.ErrorIs(t, s.PointerButton(272, false), ErrPortalStalled, "every input device shares the stall")
+	assert.Less(t, time.Since(start), notifyWait/2, "events during a stall must not wait for the portal")
+}

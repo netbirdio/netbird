@@ -23,6 +23,10 @@ const (
 // user did not allow it.
 var ErrDeviceNotGranted = errors.New("portal: the user did not allow remote input")
 
+// ErrPortalStalled is returned for an input event sent while the portal is
+// considered stalled because an earlier one got no answer in time.
+var ErrPortalStalled = errors.New("portal: not answering input events")
+
 // Stream describes the one monitor stream a session grants.
 type Stream struct {
 	NodeID uint32

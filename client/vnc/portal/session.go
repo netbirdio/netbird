@@ -48,9 +48,11 @@ const (
 	// closeWait bounds the portal's answer to Session.Close, so local cleanup
 	// still runs when the portal stopped responding.
 	closeWait = 2 * time.Second
-	// notifyWait bounds the portal's answer to one input event, so a portal
-	// that stopped responding cannot hold up the caller, such as the release
-	// of held input when a viewer disconnects.
+	// notifyWait bounds the portal's answer to one input event. A call that
+	// runs it out marks the portal stalled for as long again, during which
+	// further input events fail at once, so a sequence of them, such as the
+	// release of held input when a viewer disconnects, waits it out once
+	// rather than once per event.
 	notifyWait = 2 * time.Second
 
 	// responseWait bounds how long the user has to answer the consent dialog.
@@ -110,6 +112,11 @@ type Session struct {
 	// clipGen counts desktop clipboard changes, so a read started for an
 	// older change cannot replace the text of a newer one.
 	clipGen uint64
+
+	// stalledUntil is when the stall marked by the last input event that ran
+	// out notifyWait ends.
+	stallMu      sync.Mutex
+	stalledUntil time.Time
 }
 
 // Start creates a RemoteDesktop session on the caller's session bus, or a
@@ -511,13 +518,34 @@ func (s *Session) notify(device uint32, method string, args ...any) error {
 		return errors.New("portal: session closed")
 	default:
 	}
+	if s.stalled() {
+		return fmt.Errorf("%s: %w", method, ErrPortalStalled)
+	}
 	all := append([]any{s.sessionPath(), map[string]dbus.Variant{}}, args...)
 	ctx, cancel := context.WithTimeout(context.Background(), notifyWait)
 	defer cancel()
 	if err := s.obj.CallWithContext(ctx, ifaceRemote+method, 0, all...).Err; err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			log.Debugf("portal: no answer to %s within %s, failing input events for as long", method, notifyWait)
+			s.markStalled()
+		}
 		return fmt.Errorf("%s: %w", method, err)
 	}
 	return nil
+}
+
+// stalled reports whether an input event ran out notifyWait less than
+// notifyWait ago.
+func (s *Session) stalled() bool {
+	s.stallMu.Lock()
+	defer s.stallMu.Unlock()
+	return time.Now().Before(s.stalledUntil)
+}
+
+func (s *Session) markStalled() {
+	s.stallMu.Lock()
+	defer s.stallMu.Unlock()
+	s.stalledUntil = time.Now().Add(notifyWait)
 }
 
 // PointerMotionAbsolute moves the pointer to x, y in the stream's coordinates.
