@@ -24,7 +24,7 @@ const (
 	// clipboardMaxBytes caps the clipboard text read from another client.
 	clipboardMaxBytes = maxCutTextBytes
 	// incrSendTimeout is how long an outgoing incremental transfer may wait
-	// for the requestor to take the next chunk before it is dropped.
+	// for the requester to take the next chunk before it is dropped.
 	incrSendTimeout = 10 * time.Second
 	// maxIncrSends caps concurrent outgoing incremental transfers, each of
 	// which pins a copy of the clipboard text.
@@ -66,7 +66,7 @@ type selectionReply struct {
 	data   []byte
 }
 
-// incrKey identifies an outgoing incremental transfer by the requestor's
+// incrKey identifies an outgoing incremental transfer by the requester's
 // window and the property it asked the data to be written to.
 type incrKey struct {
 	win  xproto.Window
@@ -74,7 +74,7 @@ type incrKey struct {
 }
 
 // incrSend is an outgoing incremental (INCR) transfer: the data still to be
-// written, handed out one chunk each time the requestor deletes the property.
+// written, handed out one chunk each time the requester deletes the property.
 type incrSend struct {
 	typ          xproto.Atom
 	data         []byte
@@ -272,7 +272,7 @@ func (c *x11Clipboard) eventLoop(conn *xgb.Conn, win xproto.Window, done chan st
 			return
 		}
 		if xerr != nil {
-			// Typically BadWindow from a requestor that went away
+			// Typically BadWindow from a requester that went away
 			// mid-transfer.
 			log.Tracef("X11 clipboard: %v", xerr)
 			continue
@@ -338,7 +338,7 @@ func (c *x11Clipboard) handleSelectionRequest(conn *xgb.Conn, win xproto.Window,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Obsolete requestors leave the property None and expect the target
+	// Obsolete requesters leave the property None and expect the target
 	// atom to be used as the property name.
 	property := e.Property
 	if property == xproto.AtomNone {
@@ -363,17 +363,17 @@ func (c *x11Clipboard) handleSelectionRequest(conn *xgb.Conn, win xproto.Window,
 	xproto.SendEvent(conn, false, e.Requestor, xproto.EventMaskNoEvent, string(notify.Bytes()))
 }
 
-// serveTargetLocked writes the reply for target into the requestor's
+// serveTargetLocked writes the reply for target into the requester's
 // property, starting an incremental transfer when the data does not fit in
 // one request. Caller must hold mu.
-func (c *x11Clipboard) serveTargetLocked(conn *xgb.Conn, requestor xproto.Window, target, property xproto.Atom) bool {
+func (c *x11Clipboard) serveTargetLocked(conn *xgb.Conn, requester xproto.Window, target, property xproto.Atom) bool {
 	r, ok := replyForTarget(target, c.atoms, c.ownedText)
 	if !ok {
 		return false
 	}
 	if len(r.data) <= c.chunk {
 		units := uint32(len(r.data)) / (uint32(r.format) / 8)
-		xproto.ChangeProperty(conn, xproto.PropModeReplace, requestor, property, r.typ, r.format, units, r.data)
+		xproto.ChangeProperty(conn, xproto.PropModeReplace, requester, property, r.typ, r.format, units, r.data)
 		return true
 	}
 
@@ -382,24 +382,24 @@ func (c *x11Clipboard) serveTargetLocked(conn *xgb.Conn, requestor xproto.Window
 		log.Debugf("X11 clipboard: %d incremental transfers in flight, refusing another", len(c.sends))
 		return false
 	}
-	// The requestor deleting the property is what asks for the next chunk,
+	// The requester deleting the property is what asks for the next chunk,
 	// so watch its window before announcing the transfer.
-	xproto.ChangeWindowAttributes(conn, requestor, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
+	xproto.ChangeWindowAttributes(conn, requester, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
 	size := make([]byte, 4)
 	xgb.Put32(size, uint32(len(r.data)))
-	xproto.ChangeProperty(conn, xproto.PropModeReplace, requestor, property, c.atoms.incr, 32, 1, size)
-	c.sends[incrKey{win: requestor, prop: property}] = &incrSend{
+	xproto.ChangeProperty(conn, xproto.PropModeReplace, requester, property, c.atoms.incr, 32, 1, size)
+	c.sends[incrKey{win: requester, prop: property}] = &incrSend{
 		typ:          r.typ,
 		data:         r.data,
 		chunk:        c.chunk,
 		lastActivity: time.Now(),
 	}
-	log.Debugf("X11 clipboard: serving %d bytes to window %d incrementally", len(r.data), requestor)
+	log.Debugf("X11 clipboard: serving %d bytes to window %d incrementally", len(r.data), requester)
 	return true
 }
 
 // continueIncrSend writes the next chunk of an outgoing incremental transfer
-// once the requestor has deleted the previous one.
+// once the requester has deleted the previous one.
 func (c *x11Clipboard) continueIncrSend(conn *xgb.Conn, e xproto.PropertyNotifyEvent) {
 	if e.State != xproto.PropertyDelete {
 		return
@@ -435,7 +435,7 @@ func (c *x11Clipboard) sendingToLocked(win xproto.Window) bool {
 	return false
 }
 
-// pruneSendsLocked drops incremental transfers whose requestor stopped taking
+// pruneSendsLocked drops incremental transfers whose requester stopped taking
 // chunks, typically because it exited. Caller must hold mu.
 func (c *x11Clipboard) pruneSendsLocked() {
 	for k, s := range c.sends {

@@ -148,7 +148,7 @@ func TestAppendCapped(t *testing.T) {
 }
 
 // TestIncrRoundTrip feeds an outgoing transfer's chunks through the reader's
-// accumulation, the way a requestor of ours would see them.
+// accumulation, the way a requester of ours would see them.
 func TestIncrRoundTrip(t *testing.T) {
 	text := bytes.Repeat([]byte("netbird clipboard "), 1000)
 	r, ok := replyForTarget(testClipAtoms.utf8String, testClipAtoms, string(text))
