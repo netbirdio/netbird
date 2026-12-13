@@ -30,8 +30,7 @@ import (
 // run.
 func (s *AgentState) Cleanup() error {
 	if ownerRunning(s.Owner) {
-		log.Debugf("VNC agent cleanup: agents belong to running process %d, keeping them", s.Owner.PID)
-		return statemanager.ErrStateRetained
+		return statemanager.Retained(fmt.Sprintf("its owner, process %d, is still running", s.Owner.PID))
 	}
 	var merr *multierror.Error
 	failedUIDs := make(map[uint32]bool)

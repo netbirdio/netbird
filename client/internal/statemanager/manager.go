@@ -21,11 +21,33 @@ const (
 	errLoadStateFile      = "load state file: %w"
 )
 
-// ErrStateRetained is returned by a CleanableState's Cleanup when part of the
-// state is still in use and must not be cleaned up yet. The manager keeps the
-// state as Cleanup left it, persists it with the next save and does not report
-// a failure.
-var ErrStateRetained = errors.New("state retained")
+// ErrStateRetained marks the error a CleanableState's Cleanup returns when part
+// of the state is still in use and must not be cleaned up yet. The manager
+// keeps the state as Cleanup left it and persists it with the next save.
+// PerformCleanup does not report it; CleanupStateByName returns it, so a caller
+// that asked for that one state can tell it was kept. Build one with Retained.
+var ErrStateRetained = errors.New("state kept")
+
+// retainedError is a Retained error: it matches ErrStateRetained and reads as
+// the reason the state was kept.
+type retainedError struct {
+	reason string
+}
+
+// Retained returns an error for Cleanup to report that the state was kept,
+// with reason saying why, for example "its owner, process 42, is still
+// running".
+func Retained(reason string) error {
+	return &retainedError{reason: reason}
+}
+
+func (e *retainedError) Error() string {
+	return "kept because " + e.reason
+}
+
+func (e *retainedError) Is(target error) bool {
+	return target == ErrStateRetained
+}
 
 // State interface defines the methods that all state types must implement
 type State interface {
@@ -397,10 +419,10 @@ func (m *Manager) cleanupSingleState(name string, rawState json.RawMessage) erro
 	log.Infof("cleaning up state %s", name)
 	err = cleanableState.Cleanup()
 	if errors.Is(err, ErrStateRetained) {
-		log.Debugf("state %s is still in use, keeping it", name)
+		log.Debugf("state %s: %v", name, err)
 		m.states[name] = loadedState
 		m.dirty[name] = struct{}{}
-		return nil
+		return err
 	}
 	if err != nil {
 		// On cleanup error, preserve the state
@@ -457,7 +479,11 @@ func (m *Manager) CleanupStateByName(name string) error {
 	}
 	m.keepSavedStates(rawStates)
 
-	if err := m.cleanupSingleState(name, rawState); err != nil {
+	err = m.cleanupSingleState(name, rawState)
+	if errors.Is(err, ErrStateRetained) {
+		return err
+	}
+	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
@@ -487,7 +513,8 @@ func (m *Manager) PerformCleanup() error {
 
 	// Process each state in the file
 	for name, rawState := range rawStates {
-		if err := m.cleanupSingleState(name, rawState); err != nil {
+		err := m.cleanupSingleState(name, rawState)
+		if err != nil && !errors.Is(err, ErrStateRetained) {
 			merr = multierror.Append(merr, fmt.Errorf("%s: %w", name, err))
 		}
 	}

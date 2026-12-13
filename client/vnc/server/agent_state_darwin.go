@@ -26,8 +26,7 @@ func (s *AgentState) Cleanup() error {
 		return nil
 	}
 	if ownerRunning(s.Owner) {
-		log.Debugf("VNC agent cleanup: agent belongs to running process %d, keeping it", s.Owner.PID)
-		return statemanager.ErrStateRetained
+		return statemanager.Retained(fmt.Sprintf("its owner, process %d, is still running", s.Owner.PID))
 	}
 	if ownsAgent(func(own *AgentState) bool { return own.Spawned }) {
 		// Spawning stops every stray agent first, so whatever this record

@@ -3,14 +3,19 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // A VNC agent record left by a crashed run is cleaned up by residual state
@@ -29,4 +34,36 @@ func TestRestoreResidualStateCleansVNCAgents(t *testing.T) {
 	var states map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &states))
 	assert.Equal(t, "null", string(states["vnc_agents_state"]), "the cleaned agent record must be dropped from the state file")
+}
+
+// Cleaning the VNC agent state by name while the daemon that recorded it still
+// runs keeps the record and tells the caller why, instead of reporting it
+// cleaned. This test process stands in for that daemon.
+func TestCleanStateByNameKeepsAgentsOfARunningOwner(t *testing.T) {
+	raw, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Skip("no procfs")
+	}
+	// Field 22, the start time, counted from the last ')' as field 3 onward.
+	fields := strings.Fields(string(raw[bytes.LastIndexByte(raw, ')')+1:]))
+	require.Greater(t, len(fields), 19)
+	pid := os.Getpid()
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	residual := fmt.Sprintf(`{"vnc_agents_state":{"owner":{"pid":%d,"startTime":%s},"units":{"app-io.netbird.vncagent@1-1.service":4242424}},"other":{"x":1}}`,
+		pid, fields[19])
+	require.NoError(t, os.WriteFile(path, []byte(residual), 0o600))
+
+	resp, err := cleanStateByName(context.Background(), path, "vnc_agents_state")
+	assert.Nil(t, resp, "a kept state must not be counted as cleaned")
+	st := status.Convert(err)
+	assert.Equal(t, codes.Aborted, st.Code(), "a kept state is reported apart from failures")
+	assert.Equal(t, fmt.Sprintf("kept because its owner, process %d, is still running", pid), st.Message())
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var states map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(saved, &states))
+	assert.Contains(t, string(states["vnc_agents_state"]), "app-io.netbird.vncagent@1-1.service", "the record must be kept")
+	assert.JSONEq(t, `{"x":1}`, string(states["other"]), "other states must be untouched")
 }
