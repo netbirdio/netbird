@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/hashicorp/go-multierror"
@@ -62,18 +63,28 @@ func (s *Server) CleanState(ctx context.Context, req *proto.CleanStateRequest) (
 		}, nil
 	}
 
-	// Handle single state cleanup
+	return cleanStateByName(ctx, statePath, req.StateName)
+}
+
+// cleanStateByName cleans up one saved state. A state that is still in use is
+// kept and reported with codes.Aborted and the reason, not counted as cleaned.
+func cleanStateByName(ctx context.Context, statePath, name string) (*proto.CleanStateResponse, error) {
 	mgr := statemanager.New(statePath)
 	registerStates(mgr)
 
-	if err := mgr.CleanupStateByName(req.StateName); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to clean state %s: %v", req.StateName, err)
+	cleanErr := mgr.CleanupStateByName(name)
+	if cleanErr != nil && !errors.Is(cleanErr, statemanager.ErrStateRetained) {
+		return nil, status.Errorf(codes.Internal, "failed to clean state %s: %v", name, cleanErr)
 	}
 
+	// A kept state may have been reduced by its cleanup, so it is saved too.
 	if err := mgr.PersistState(ctx); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to persist state changes: %v", err)
 	}
 
+	if cleanErr != nil {
+		return nil, status.Error(codes.Aborted, cleanErr.Error())
+	}
 	return &proto.CleanStateResponse{
 		CleanedStates: 1,
 	}, nil

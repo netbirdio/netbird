@@ -30,8 +30,7 @@ import (
 // run.
 func (s *AgentState) Cleanup() error {
 	if ownerRunning(s.Owner) {
-		log.Debugf("VNC agent cleanup: agents belong to running process %d, keeping them", s.Owner.PID)
-		return statemanager.ErrStateRetained
+		return statemanager.Retained(fmt.Sprintf("its owner, process %d, is still running", s.Owner.PID))
 	}
 	var merr *multierror.Error
 	failedUIDs := make(map[uint32]bool)
@@ -124,6 +123,9 @@ func userManagerEnvironment(u *user.User, uid uint32) []string {
 // agent may still be running.
 func killLeftoverAgent(desc string, proc sessionProcess) error {
 	if !isLeftoverAgent(proc) {
+		if orphanedGroupIsAgents(proc) {
+			return killOrphanedGroup(desc, proc)
+		}
 		log.Debugf("VNC agent cleanup: %s is not running anymore", desc)
 		return nil
 	}
@@ -141,6 +143,87 @@ func killLeftoverAgent(desc string, proc sessionProcess) error {
 		return nil
 	}
 	return errors.New("still running after SIGKILL")
+}
+
+// orphanedGroupIsAgents reports whether the process group the recorded agent
+// led still has members although the agent itself is gone, and they can only
+// be what the agent left behind.
+//
+// The kernel keeps a pid allocated while any process still uses it as its
+// process group or session id, and a process can only create a group whose id
+// is its own pid. So a group with the agent's pid as its id was made either by
+// the agent, or by a later process that was given the pid after the agent's
+// group had emptied and led a group of its own. Requiring that no process
+// holds the pid now, and that every member is owned by the agent's user and in
+// the session the agent was started in, leaves the second case only for a
+// process of that same user and session, started after the agent and its
+// whole group were gone, that got the agent's pid and made its own group. A
+// record without a session id is never matched.
+func orphanedGroupIsAgents(proc sessionProcess) bool {
+	if proc.PID <= 0 || proc.SID <= 0 {
+		return false
+	}
+	if err := syscall.Kill(proc.PID, 0); !errors.Is(err, syscall.ESRCH) {
+		// The pid still names a process, which isLeftoverAgent did not
+		// recognise as the agent.
+		return false
+	}
+	members, err := groupMembers(proc.PID)
+	if err != nil {
+		log.Debugf("VNC agent cleanup: list process group %d: %v", proc.PID, err)
+		return false
+	}
+	if len(members) == 0 {
+		return false
+	}
+	for _, pid := range members {
+		_, sid, err := processGroupAndSession(pid)
+		if err != nil || sid != proc.SID {
+			return false
+		}
+		if uid, err := processUID(pid); err != nil || uid != proc.UID {
+			return false
+		}
+	}
+	return true
+}
+
+// groupMembers returns the processes whose process group is pgid.
+func groupMembers(pgid int) ([]int, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var members []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		if pgrp, _, err := processGroupAndSession(pid); err == nil && pgrp == pgid {
+			members = append(members, pid)
+		}
+	}
+	return members, nil
+}
+
+// killOrphanedGroup terminates the members left in the process group of a
+// recorded agent that is itself gone, escalating to SIGKILL, and reports an
+// error when some may still be running.
+func killOrphanedGroup(desc string, proc sessionProcess) error {
+	log.Infof("VNC agent cleanup: %s is gone, stopping what is left of its process group (uid %d)", desc, proc.UID)
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		if err := syscall.Kill(-proc.PID, sig); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			return fmt.Errorf("signal process group %d: %w", proc.PID, err)
+		}
+		if groupGone(proc.PID, cleanupGracePeriod) {
+			return nil
+		}
+	}
+	return errors.New("process group still running after SIGKILL")
 }
 
 // signalAgent signals the agent's process group, which it leads, and the agent

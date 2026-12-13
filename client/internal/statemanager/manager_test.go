@@ -76,7 +76,7 @@ func (s *retainingState) Name() string { return "retaining_state" }
 func (s *retainingState) Cleanup() error {
 	s.Stale = nil
 	if len(s.Live) > 0 {
-		return ErrStateRetained
+		return Retained("it is live")
 	}
 	return nil
 }
@@ -136,4 +136,22 @@ func TestSingleStateOperationsKeepTheOtherStates(t *testing.T) {
 				"only the cleaned state may be dropped")
 		})
 	}
+}
+
+// Cleaning a state by name that is still in use tells the caller it was kept,
+// rather than reporting it cleaned, and leaves it in the file.
+func TestCleanupStateByNameReportsARetainedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"retaining_state":{"live":["a"]}}`), 0o600))
+
+	m := New(path)
+	m.RegisterState(&retainingState{})
+	err := m.CleanupStateByName("retaining_state")
+	require.ErrorIs(t, err, ErrStateRetained, "a kept state must be reported as kept")
+	assert.EqualError(t, err, "kept because it is live", "the reason must reach the caller")
+	require.NoError(t, m.PersistState(context.Background()))
+
+	names, err := New(path).GetSavedStateNames()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"retaining_state"}, names, "a kept state must stay in the file")
 }
