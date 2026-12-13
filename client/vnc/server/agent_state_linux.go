@@ -21,7 +21,8 @@ import (
 // Cleanup stops the agents a previous daemon run left behind: every agent unit
 // in the user manager of each recorded uid, and each recorded direct child that
 // is still the process it was recorded as. A user whose manager is gone has no
-// unit left to stop. The records are dropped once handled; an error means some
+// unit left to stop; a manager that runs while systemctl is missing is an
+// error, since its units may still be running. The records are dropped once handled; an error means some
 // agent may still be running.
 func (s *AgentState) Cleanup() error {
 	var merr *multierror.Error
@@ -55,9 +56,12 @@ func recordedUIDs(units map[string]uint32) []uint32 {
 
 // stopLeftoverUnits stops every agent unit loaded in uid's user manager.
 func stopLeftoverUnits(uid uint32) error {
-	if !userManagerReachable(uid) {
+	if !userManagerRunning(uid) {
 		log.Debugf("VNC agent cleanup: no systemd user manager for uid %d, nothing to stop", uid)
 		return nil
+	}
+	if !systemctlInstalled() {
+		return fmt.Errorf("user manager runs but %s is missing", systemctlPath)
 	}
 	u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 	if err != nil {

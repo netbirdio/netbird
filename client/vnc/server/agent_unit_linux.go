@@ -43,11 +43,12 @@ var (
 
 	unitCounter atomic.Uint64
 
-	// userSystemctl runs systemctl against a user's manager, and
-	// userManagerReachable reports whether that manager can be reached. Tests
-	// replace them.
-	userSystemctl        = runUserSystemctl
-	userManagerReachable = systemdUserAvailable
+	// userSystemctl runs systemctl against a user's manager,
+	// userManagerRunning reports whether that manager runs, and
+	// systemctlInstalled whether systemctl exists. Tests replace them.
+	userSystemctl      = runUserSystemctl
+	userManagerRunning = userManagerSocketExists
+	systemctlInstalled = func() bool { return fileExists(systemctlPath) }
 )
 
 // agentUnitName returns a unit name in the app-<id>@<instance>.service form of
@@ -70,16 +71,21 @@ func agentUnitArgs(unit string, env []string, exe string, agentArgs []string) []
 	return append(args, agentArgs...)
 }
 
-// systemdUserAvailable reports whether the user's systemd manager can be
-// reached: the tools exist and its bus socket is in the user's runtime dir.
+// systemdUserAvailable reports whether an agent can be started in a unit of
+// the user's systemd manager: the tools exist and the manager runs.
 func systemdUserAvailable(uid uint32) bool {
-	if _, err := os.Stat(systemdRunPath); err != nil {
-		return false
-	}
-	if _, err := os.Stat(systemctlPath); err != nil {
-		return false
-	}
-	_, err := os.Stat(runtimeDirFor(uid) + "/systemd/private")
+	return fileExists(systemdRunPath) && systemctlInstalled() && userManagerRunning(uid)
+}
+
+// userManagerSocketExists reports whether uid's systemd manager runs, by its
+// private socket in the user's runtime dir. The runtime dir goes away when the
+// user's last session ends, and the manager with it.
+func userManagerSocketExists(uid uint32) bool {
+	return fileExists(runtimeDirFor(uid) + "/systemd/private")
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
 	return err == nil
 }
 

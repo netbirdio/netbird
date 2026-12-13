@@ -25,15 +25,17 @@ type fakeSystemctl struct {
 	listErr   error
 	stopErr   error
 	reachable bool
+	missing   bool
 }
 
 func (f *fakeSystemctl) install(t *testing.T) {
 	t.Helper()
-	prevRun, prevReach := userSystemctl, userManagerReachable
+	prevRun, prevRunning, prevInstalled := userSystemctl, userManagerRunning, systemctlInstalled
 	userSystemctl = f.run
-	userManagerReachable = func(uint32) bool { return f.reachable }
+	userManagerRunning = func(uint32) bool { return f.reachable }
+	systemctlInstalled = func() bool { return !f.missing }
 	t.Cleanup(func() {
-		userSystemctl, userManagerReachable = prevRun, prevReach
+		userSystemctl, userManagerRunning, systemctlInstalled = prevRun, prevRunning, prevInstalled
 	})
 }
 
@@ -196,6 +198,18 @@ func TestAgentStateCleanupWithoutUserManager(t *testing.T) {
 	require.NoError(t, state.Cleanup())
 	assert.Empty(t, f.verbs(), "no systemctl call can reach a manager that is gone")
 	assert.True(t, state.Empty())
+}
+
+// A manager that runs while systemctl is missing may still hold agent units, so
+// the record must survive for a later attempt rather than count as cleaned.
+func TestAgentStateCleanupWithoutSystemctl(t *testing.T) {
+	f := &fakeSystemctl{reachable: true, missing: true}
+	f.install(t)
+
+	state := &AgentState{Units: map[string]uint32{"app-io.netbird.vncagent@12-1.service": uint32(os.Getuid())}}
+	assert.Error(t, state.Cleanup(), "a running manager that cannot be reached must be reported")
+	assert.Empty(t, f.verbs(), "nothing can be run without systemctl")
+	assert.NotEmpty(t, state.Units, "a unit that may still run must stay recorded")
 }
 
 // A failed stop is reported and the record kept, so the state manager keeps it

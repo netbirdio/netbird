@@ -323,7 +323,7 @@ func spawnAgentForSession(sess logindSession, socketPath, token string, tracker 
 	}
 
 	name, args, unit := exe, agentArgs, ""
-	if userManagerReachable(sess.UID) {
+	if systemdUserAvailable(sess.UID) {
 		// An agent unit left by a daemon that crashed would keep its portal
 		// session, and with it screen and input access, open until logout.
 		// Wait for it, so its session is gone before the new agent opens one.
