@@ -41,10 +41,14 @@ type darwinAgentManager struct {
 	// users counts the connections that resolved this agent and have not
 	// released it yet.
 	users int
+	// tracker records whether an agent may be running, for crash recovery.
+	tracker *agentTracker
 }
 
-func newDarwinAgentManager(ctx context.Context) *darwinAgentManager {
-	m := &darwinAgentManager{}
+// newDarwinAgentManager starts a manager that reports to onAgents, which may
+// be nil, whenever an agent starts or stops.
+func newDarwinAgentManager(ctx context.Context, onAgents func(*AgentState)) *darwinAgentManager {
+	m := &darwinAgentManager{tracker: newAgentTracker(onAgents)}
 	go m.watchConsoleUser(ctx)
 	return m
 }
@@ -130,8 +134,10 @@ func (m *darwinAgentManager) Resolve(ctx context.Context) (string, string, uint3
 	if err := spawnAgentForUser(consoleUID, socketPath, token); err != nil {
 		return "", "", 0, err
 	}
+	m.tracker.setSpawned(true)
 	if err := waitForAgent(ctx, socketPath, 5*time.Second); err != nil {
 		killAllVNCAgents()
+		m.tracker.setSpawned(false)
 		return "", "", 0, fmt.Errorf("agent did not start listening: %w", err)
 	}
 	m.authToken = token
@@ -171,6 +177,7 @@ func (m *darwinAgentManager) killLocked() {
 		return
 	}
 	killAllVNCAgents()
+	m.tracker.setSpawned(false)
 	if m.socketPath != "" {
 		if err := os.Remove(m.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Debugf("remove agent socket %s: %v", m.socketPath, err)

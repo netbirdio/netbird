@@ -76,3 +76,19 @@ func TestPersistVNCProcessesReachesStateManager(t *testing.T) {
 	require.NotNil(t, got, "the virtual-session state must be held by the state manager")
 	assert.Same(t, state, got, "the persisted state must be the one the server reported")
 }
+
+// The agent record is held while an agent runs and dropped once none is left,
+// so a clean run leaves nothing for the next start to clean up.
+func TestPersistVNCAgentsTracksLiveAgents(t *testing.T) {
+	mgr := statemanager.NewInMemory()
+	registerVNCStates(mgr)
+	e := &Engine{stateManager: mgr}
+
+	e.persistVNCAgents(&vncserver.AgentState{Units: map[string]uint32{"app-io.netbird.vncagent@1-1.service": 1000}})
+	got, ok := mgr.GetState(&vncserver.AgentState{}).(*vncserver.AgentState)
+	require.True(t, ok, "a live agent must be held by the state manager")
+	assert.Len(t, got.Units, 1, "the recorded unit must be persisted")
+
+	e.persistVNCAgents(&vncserver.AgentState{})
+	assert.Nil(t, mgr.GetState(&vncserver.AgentState{}), "no agent left must drop the record")
+}

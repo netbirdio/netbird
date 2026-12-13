@@ -221,6 +221,9 @@ type Server struct {
 	// onVirtualProcesses forwards live virtual-session process records to the
 	// daemon for crash recovery; nil when nothing is listening.
 	onVirtualProcesses func(*ShutdownState)
+	// onAgentState forwards the live per-session agent records to the daemon
+	// for crash recovery; nil when nothing is listening.
+	onAgentState func(*AgentState)
 	// serviceAgentMu guards the shared per-session agent manager below, which
 	// every service-mode accept loop resolves through; see Server.serviceAgent.
 	// Its own mutex rather than mu: Stop holds mu while tearing it down.
@@ -369,6 +372,12 @@ type Config struct {
 	// through the state manager so a crash does not leave an orphaned X server
 	// and desktop running for the life of the host.
 	OnVirtualProcesses func(*ShutdownState)
+
+	// OnAgentState, when set, is called with the current per-session agent
+	// records whenever an agent starts or stops. The daemon persists them
+	// through the state manager so a crash does not leave an agent holding the
+	// desktop's screen and input grants until the user logs out.
+	OnAgentState func(*AgentState)
 }
 
 // Approver decouples the VNC server from the approval broker. A non-nil
@@ -436,6 +445,7 @@ func New(cfg Config) *Server {
 		sessionConns:       make(map[uint64]net.Conn),
 		onSessionsChanged:  cfg.OnSessionsChanged,
 		onVirtualProcesses: cfg.OnVirtualProcesses,
+		onAgentState:       cfg.OnAgentState,
 		acceptedConns:      make(map[net.Conn]struct{}),
 		connAuth:           make(map[net.Conn]connAuthInfo),
 		connSem:            make(chan struct{}, maxConcurrentVNCConns),
