@@ -8,6 +8,7 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
@@ -375,6 +376,33 @@ func TestManager_WaitForTraffic_RealTrafficSurvivesRemoveRearm(t *testing.T) {
 		t.Fatalf("closed listener B must not fire an event (got %v)", ev.PeerConnID)
 	default:
 	}
+}
+
+func TestManager_WaitForTraffic_OwnedUDPReadErrorWakesPeer(t *testing.T) {
+	mgr := NewManager(&MocWGIface{})
+	defer mgr.Close()
+
+	peer := &MocPeer{PeerID: "examplePublicKeyReadError"}
+	connID := peer.ConnID()
+	require.NoError(t, mgr.MonitorPeerActivity(lazyconn.PeerConfig{
+		PublicKey:  peer.PeerID,
+		PeerConnID: connID,
+		Log:        log.WithField("peer", peer.PeerID),
+	}))
+	l, _ := mgr.GetPeerListener(connID)
+	udpListener, ok := l.(*UDPListener)
+	require.True(t, ok, "expected an armed UDP listener")
+	require.NoError(t, udpListener.conn.SetReadDeadline(time.Now()))
+
+	select {
+	case ev := <-mgr.OnActivityChan:
+		require.Equal(t, connID, ev.PeerConnID)
+		require.Nil(t, ev.FirstPacket)
+	case <-time.After(2 * time.Second):
+		t.Fatal("an owned UDP listener that fails on read must wake its peer")
+	}
+	_, exists := mgr.GetPeerListener(connID)
+	require.False(t, exists, "the failed listener must be removed")
 }
 
 func trigger(addr string) error {

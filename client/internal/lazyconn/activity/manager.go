@@ -15,17 +15,13 @@ import (
 	peerid "github.com/netbirdio/netbird/client/internal/peer/id"
 )
 
-// Result reports why ReadPackets returned. waitForTraffic needs the
-// reason to disambiguate a listener that lost the removal/re-arm race: real
-// consumed traffic must still be delivered, while a Close() teardown must
-// stay silent.
+// Result tells the activity manager whether ReadPackets detected traffic.
 type Result int
 
 const (
-	// ResultClosed means the listener was torn down (Close() or a
-	// read error) without consuming wake-worthy traffic. It is deliberately
-	// the zero value so a forgotten return path degrades to the conservative
-	// "no event" semantics.
+	// ResultClosed is the zero value and means the listener stopped without
+	// detecting traffic. The manager requests a wake for a still-owned listener
+	// so the idle peer can recover from an unexpected read failure.
 	ResultClosed Result = iota
 	// ResultTraffic means real traffic was consumed (kernel mode: a
 	// frame was captured for reinjection; userspace mode: an activity edge
@@ -40,8 +36,8 @@ type listener interface {
 	CapturedPacket() []byte
 }
 
-// Event reports activity on a managed peer. FirstPacket is the bytes that triggered activation,
-// captured for reinjection through the real transport.
+// Event requests activation of a managed peer. FirstPacket, if present, is a
+// captured frame to reinject once the real transport is established.
 type Event struct {
 	PeerConnID  peerid.ConnID
 	FirstPacket []byte
@@ -143,22 +139,12 @@ func (m *Manager) waitForTraffic(l listener, peerConnID peerid.ConnID) {
 	m.mu.Unlock()
 
 	if !owned && result != ResultTraffic {
-		// The entry is gone (RemovePeer/Close) or was already replaced by a
-		// fresh listener for the same conn ID (remove -> re-arm churn), and
-		// this listener was merely torn down. It must neither touch the
-		// replacement nor fire an event: a stale close event would wake a
-		// peer without real traffic.
 		return
 	}
 
-	// Two delivery cases:
-	//   owned: this goroutine still owns the map entry (deleted above).
-	//   !owned with traffic: the listener consumed real traffic but lost the
-	//   race against RemovePeer + re-arm. The replacement listener is left
-	//   untouched, but the consumed packet must still be delivered, otherwise
-	//   the first packet is blackholed (kernel mode: reinjection lost;
-	//   userspace mode: the only wake edge lost). The consumer ignores events
-	//   for unknown conn IDs and already-active peers.
+	// Wake the peer if its own listener failed. Also deliver traffic from a
+	// retired listener because a replacement cannot recover the packet or wake
+	// signal it already consumed.
 	m.notify(Event{PeerConnID: peerConnID, FirstPacket: l.CapturedPacket()})
 }
 

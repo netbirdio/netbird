@@ -115,7 +115,7 @@ func (d *BindListener) ReadPackets() Result {
 	select {
 	case <-d.lazyConn.ActivityChan():
 	case <-d.lazyConn.ctx.Done():
-		// Bei gleichzeitigem Schließen zählt bereits gemeldete Aktivität.
+		// A queued wake must survive concurrent cancellation.
 		select {
 		case <-d.lazyConn.ActivityChan():
 		default:
