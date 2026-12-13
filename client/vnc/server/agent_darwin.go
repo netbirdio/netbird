@@ -116,7 +116,9 @@ func (m *darwinAgentManager) Resolve(ctx context.Context) (string, string, uint3
 	claims := m.users
 	m.killLocked()
 	// Reap stray agents so the new token is the only accepted one.
-	killAllVNCAgents()
+	if err := killAllVNCAgents(); err != nil {
+		log.Warnf("failed to stop stray VNC agents: %v", err)
+	}
 
 	socketDir, err := prepareAgentSocketDir(consoleUID)
 	if err != nil {
@@ -136,8 +138,7 @@ func (m *darwinAgentManager) Resolve(ctx context.Context) (string, string, uint3
 	}
 	m.tracker.setSpawned(true)
 	if err := waitForAgent(ctx, socketPath, 5*time.Second); err != nil {
-		killAllVNCAgents()
-		m.tracker.setSpawned(false)
+		m.stopAgentsLocked()
 		return "", "", 0, fmt.Errorf("agent did not start listening: %w", err)
 	}
 	m.authToken = token
@@ -176,8 +177,7 @@ func (m *darwinAgentManager) killLocked() {
 	if !m.running {
 		return
 	}
-	killAllVNCAgents()
-	m.tracker.setSpawned(false)
+	m.stopAgentsLocked()
 	if m.socketPath != "" {
 		if err := os.Remove(m.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Debugf("remove agent socket %s: %v", m.socketPath, err)
@@ -187,6 +187,17 @@ func (m *darwinAgentManager) killLocked() {
 	m.authToken = ""
 	m.socketPath = ""
 	m.uid = 0
+}
+
+// stopAgentsLocked stops every agent and clears the crash-recovery record once
+// they are known to be gone. A stop that cannot be confirmed keeps the record,
+// so the next daemon start retries it.
+func (m *darwinAgentManager) stopAgentsLocked() {
+	if err := killAllVNCAgents(); err != nil {
+		log.Warnf("failed to stop VNC agent, keeping its record: %v", err)
+		return
+	}
+	m.tracker.setSpawned(false)
 }
 
 // consoleUserID returns the uid of the user currently sitting at the
@@ -268,29 +279,46 @@ func vncAgentRunning() bool {
 // for any that remain. We enumerate kern.proc.all rather than
 // kern.proc.uid because launchctl asuser preserves the caller's uid
 // (root) on the spawned child, so a uid-scoped filter would never match.
-func killAllVNCAgents() {
+// It reports an error unless no agent is left afterwards.
+func killAllVNCAgents() error {
 	pids, err := vncAgentPIDs()
 	if err != nil {
-		log.Debugf("scan for vnc-agent: %v", err)
-		return
+		return err
+	}
+	if len(pids) == 0 {
+		return nil
 	}
 	for _, pid := range pids {
 		_ = syscall.Kill(pid, syscall.SIGTERM)
 	}
-	if len(pids) == 0 {
-		return
+	if agentsGone(2 * time.Second) {
+		return nil
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		remaining, _ := vncAgentPIDs()
-		if len(remaining) == 0 {
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
+	leftover, err := vncAgentPIDs()
+	if err != nil {
+		return err
 	}
-	leftover, _ := vncAgentPIDs()
 	for _, pid := range leftover {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if agentsGone(2 * time.Second) {
+		return nil
+	}
+	return errors.New("vnc-agent still running after SIGKILL")
+}
+
+// agentsGone polls until no vnc-agent process is left or wait expires, and
+// reports whether none is left. A failed scan counts as not gone.
+func agentsGone(wait time.Duration) bool {
+	deadline := time.Now().Add(wait)
+	for {
+		if remaining, err := vncAgentPIDs(); err == nil && len(remaining) == 0 {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

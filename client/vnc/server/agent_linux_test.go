@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"syscall"
@@ -186,4 +187,35 @@ func readRFBServerInit(t *testing.T, conn net.Conn) (width, height int) {
 	_, err = io.ReadFull(conn, init)
 	require.NoError(t, err)
 	return int(binary.BigEndian.Uint16(init[0:2])), int(binary.BigEndian.Uint16(init[2:4]))
+}
+
+// An agent that exits on its own is torn down, so its unit and crash-recovery
+// record do not outlive it, while an agent the manager has already replaced is
+// left to its new owner.
+func TestReleaseOnExitTearsDownAnExitedAgent(t *testing.T) {
+	start := func() (*exec.Cmd, chan struct{}) {
+		cmd := exec.Command("sh", "-c", "exit 0")
+		require.NoError(t, cmd.Start())
+		exited := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(exited)
+		}()
+		return cmd, exited
+	}
+
+	released := 0
+	cmd, exited := start()
+	m := &linuxAgentManager{cmd: cmd, exited: exited, release: func() { released++ }}
+	m.releaseOnExit(cmd, exited)
+	assert.Equal(t, 1, released, "the exited agent's unit and record must be released")
+	assert.Nil(t, m.cmd, "the manager must forget the exited agent")
+
+	old, oldExited := start()
+	current, currentExited := start()
+	<-currentExited
+	m = &linuxAgentManager{cmd: current, exited: currentExited, release: func() { released++ }}
+	m.releaseOnExit(old, oldExited)
+	assert.Equal(t, 1, released, "an agent that was already replaced must not release the current one")
+	assert.Same(t, current, m.cmd, "the current agent must stay")
 }

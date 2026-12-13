@@ -102,6 +102,13 @@ type cursorPositionSource interface {
 	CursorPos() (x, y int, err error)
 }
 
+// capturePreparer is implemented by capturers that set up capture for each
+// connection before it is served, such as a desktop portal session opened only
+// when a viewer connects.
+type capturePreparer interface {
+	PrepareCapture() error
+}
+
 // errServerStopped is returned by Start on a Server that has been stopped.
 var errServerStopped = errors.New("VNC server was stopped and cannot be restarted; build a new one")
 
@@ -1203,6 +1210,13 @@ func (s *Server) serveInProcess(conn net.Conn, header *connectionHeader, connLog
 	}
 	defer sessionCleanup()
 
+	if p, ok := capturer.(capturePreparer); ok {
+		if err := p.PrepareCapture(); err != nil {
+			rejectConnection(conn, codeMessage(RejectCodeCapturerError, fmt.Sprintf("screen capturer: %v", err)))
+			connLog.Warnf("VNC connection rejected: prepare capture: %v", err)
+			return false
+		}
+	}
 	if err := s.validateCapturer(capturer); err != nil {
 		rejectConnection(conn, codeMessage(RejectCodeCapturerError, fmt.Sprintf("screen capturer: %v", err)))
 		connLog.Warnf("VNC connection rejected: capturer not ready: %v", err)

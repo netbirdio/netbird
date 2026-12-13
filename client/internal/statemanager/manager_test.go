@@ -63,3 +63,38 @@ func TestManagerPersistsToItsFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"test_state"}, names, "a manager with a path must write its state there")
 }
+
+// retainingState keeps part of itself from Cleanup by reporting
+// ErrStateRetained, and records what Cleanup left.
+type retainingState struct {
+	Live  []string `json:"live,omitempty"`
+	Stale []string `json:"stale,omitempty"`
+}
+
+func (s *retainingState) Name() string { return "retaining_state" }
+
+func (s *retainingState) Cleanup() error {
+	s.Stale = nil
+	if len(s.Live) > 0 {
+		return ErrStateRetained
+	}
+	return nil
+}
+
+// A state that is still in use is kept as Cleanup left it, written back to the
+// file, and not reported as a failed cleanup.
+func TestPerformCleanupKeepsRetainedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"retaining_state":{"live":["a"],"stale":["b"]}}`), 0o600))
+
+	m := New(path)
+	m.RegisterState(&retainingState{})
+	require.NoError(t, m.PerformCleanup(), "a retained state is not a cleanup failure")
+	require.NoError(t, m.PersistState(context.Background()))
+
+	reloaded := New(path)
+	reloaded.RegisterState(&retainingState{})
+	require.NoError(t, reloaded.LoadState(&retainingState{}))
+	assert.Equal(t, &retainingState{Live: []string{"a"}}, reloaded.GetState(&retainingState{}),
+		"the part in use must be kept and the cleaned part dropped")
+}

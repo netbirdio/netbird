@@ -180,8 +180,24 @@ func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32
 	m.exited = exited
 	m.release = release
 	m.users = claims + 1
+	go m.releaseOnExit(cmd, exited)
 	log.Infof("spawned VNC agent for session %s (uid %d, %s) on %s", sess.ID, sess.UID, sess.Type, socketPath)
 	return socketPath, token, sess.UID, nil
+}
+
+// releaseOnExit waits for the agent cmd to exit and, if it is still the
+// manager's agent, tears it down: an agent that exits on its own, by crashing
+// or because its portal session ended, otherwise keeps its unit and its
+// crash-recovery record until the next spawn or daemon stop.
+func (m *linuxAgentManager) releaseOnExit(cmd *exec.Cmd, exited <-chan struct{}) {
+	<-exited
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cmd != cmd {
+		return
+	}
+	log.Infof("VNC agent for session %s (uid %d) exited on its own, releasing it", m.session.ID, m.session.UID)
+	m.killLocked()
 }
 
 // consoleSession returns the graphical session at the console.
@@ -323,7 +339,7 @@ func spawnAgentForSession(sess logindSession, socketPath, token string, tracker 
 	}
 
 	name, args, unit := exe, agentArgs, ""
-	if userManagerReachable(sess.UID) {
+	if systemdUserAvailable(sess.UID) {
 		// An agent unit left by a daemon that crashed would keep its portal
 		// session, and with it screen and input access, open until logout.
 		// Wait for it, so its session is gone before the new agent opens one.
@@ -346,7 +362,7 @@ func spawnAgentForSession(sess logindSession, socketPath, token string, tracker 
 		return nil, nil, noop, fmt.Errorf("start agent as uid %d: %w", sess.UID, err)
 	}
 	if unit == "" {
-		return cmd, exited, trackAgentProcess(tracker, cmd.Process.Pid), nil
+		return cmd, exited, trackAgentProcess(tracker, cmd.Process.Pid, exited), nil
 	}
 	log.Debugf("VNC agent runs in user unit %s", unit)
 	release := trackAgentUnit(tracker, unit, sess.UID, func() error {
@@ -371,13 +387,21 @@ func trackAgentUnit(tracker *agentTracker, unit string, uid uint32, stop func() 
 }
 
 // trackAgentProcess records an agent started as a direct child and returns the
-// release that drops the record. Under a service manager that kills the
-// daemon's whole cgroup the agent dies with the daemon anyway; the record
-// covers a daemon started some other way.
-func trackAgentProcess(tracker *agentTracker, pid int) func() {
+// release that drops the record once exited has closed. An agent that is still
+// running keeps its record, so the next daemon start retries it. Under a
+// service manager that kills the daemon's whole cgroup the agent dies with the
+// daemon anyway; the record covers a daemon started some other way.
+func trackAgentProcess(tracker *agentTracker, pid int, exited <-chan struct{}) func() {
 	desc := fmt.Sprintf("%s:%d", vncAgentSubcommand, pid)
 	tracker.addProcess(desc, describeProcess(pid))
-	return func() { tracker.removeProcess(desc) }
+	return func() {
+		select {
+		case <-exited:
+			tracker.removeProcess(desc)
+		default:
+			log.Warnf("VNC agent %s still running after it was stopped, keeping its record", desc)
+		}
+	}
 }
 
 // startRelogged starts cmd with its stderr re-logged through this process.
