@@ -209,6 +209,7 @@ func (m *Manager) DeleteStateByName(stateName string) error {
 	if _, exists := rawStates[stateName]; !exists {
 		return fmt.Errorf("state %s not found", stateName)
 	}
+	m.keepSavedStates(rawStates)
 
 	// Mark state as deleted by setting it to nil and marking it dirty
 	m.states[stateName] = nil
@@ -413,6 +414,18 @@ func (m *Manager) cleanupSingleState(name string, rawState json.RawMessage) erro
 	return nil
 }
 
+// keepSavedStates fills every entry of m.states that holds no state with the
+// one saved in rawStates, so a save after acting on a single state writes the
+// others back as they were instead of as null. The caller must hold the mutex.
+func (m *Manager) keepSavedStates(rawStates map[string]json.RawMessage) {
+	for name, raw := range rawStates {
+		if m.states[name] != nil {
+			continue
+		}
+		m.states[name] = &RawState{data: raw}
+	}
+}
+
 // CleanupStateByName loads and cleans up a specific state by name if it implements CleanableState.
 // Returns an error if the state doesn't exist, isn't registered, or cleanup fails.
 func (m *Manager) CleanupStateByName(name string) error {
@@ -442,6 +455,7 @@ func (m *Manager) CleanupStateByName(name string) error {
 	if !exists {
 		return nil
 	}
+	m.keepSavedStates(rawStates)
 
 	if err := m.cleanupSingleState(name, rawState); err != nil {
 		return fmt.Errorf("%s: %w", name, err)

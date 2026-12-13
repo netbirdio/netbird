@@ -98,3 +98,42 @@ func TestPerformCleanupKeepsRetainedState(t *testing.T) {
 	assert.Equal(t, &retainingState{Live: []string{"a"}}, reloaded.GetState(&retainingState{}),
 		"the part in use must be kept and the cleaned part dropped")
 }
+
+// otherState is a second registered state, standing in for DNS or firewall
+// records that sit next to the one being cleaned.
+type otherState struct {
+	Value string `json:"value"`
+}
+
+func (s *otherState) Name() string { return "other_state" }
+
+// Cleaning or deleting one state by name rewrites the file. The other saved
+// states, registered or not, must come back as they were rather than as null.
+func TestSingleStateOperationsKeepTheOtherStates(t *testing.T) {
+	const saved = `{"retaining_state":{"stale":["b"]},"other_state":{"value":"dns"},"unregistered":{"x":1}}`
+	for name, op := range map[string]func(*Manager) error{
+		"cleanup": func(m *Manager) error { return m.CleanupStateByName("retaining_state") },
+		"delete":  func(m *Manager) error { return m.DeleteStateByName("retaining_state") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "state.json")
+			require.NoError(t, os.WriteFile(path, []byte(saved), 0o600))
+
+			m := New(path)
+			m.RegisterState(&retainingState{})
+			m.RegisterState(&otherState{})
+			require.NoError(t, op(m))
+			require.NoError(t, m.PersistState(context.Background()))
+
+			reloaded := New(path)
+			reloaded.RegisterState(&otherState{})
+			require.NoError(t, reloaded.LoadState(&otherState{}))
+			assert.Equal(t, &otherState{Value: "dns"}, reloaded.GetState(&otherState{}),
+				"a registered state next to the cleaned one must survive")
+			names, err := reloaded.GetSavedStateNames()
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{"other_state", "unregistered"}, names,
+				"only the cleaned state may be dropped")
+		})
+	}
+}
