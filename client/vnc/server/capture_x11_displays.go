@@ -262,9 +262,10 @@ func (v *x11View) Release() {
 // x11Displays builds the display list from the root size and RandR
 // monitors. Monitors that do not fit inside the root window are dropped, so
 // a crop never asks the X server for pixels outside it. With fewer than two
-// usable monitors only the whole-root entry is returned. With two or more,
-// the whole-root entry leads the list when the root fits the framebuffer
-// limit.
+// usable monitors only the whole-root entry is returned, unless the root
+// is over the framebuffer limit and a single monitor is usable, which is then
+// the only entry. With two or more, the whole-root entry leads the list when
+// the root fits the framebuffer limit.
 func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 	all := Display{ID: DisplayAll, Name: allDisplaysName, Width: rootW, Height: rootH}
 	root := image.Rect(0, 0, rootW, rootH)
@@ -284,13 +285,15 @@ func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 			Primary: m.primary,
 		})
 	}
-	if len(out) < 2 {
+	rootFits := rootW <= maxFramebufferDim && rootH <= maxFramebufferDim
+	switch {
+	case len(out) == 0 || (len(out) == 1 && rootFits):
 		return []Display{all}
-	}
-	if rootW > maxFramebufferDim || rootH > maxFramebufferDim {
+	case !rootFits:
 		return out
+	default:
+		return append([]Display{all}, out...)
 	}
-	return append([]Display{all}, out...)
 }
 
 // defaultX11Display picks the display shown before a client chooses one: the

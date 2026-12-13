@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestX11DisplaysListsMonitorsAfterAll(t *testing.T) {
@@ -111,4 +112,27 @@ func TestX11CaptureRegionIntoSizeMismatch(t *testing.T) {
 	dst := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
 	err := c.CaptureRegionInto(dst, Display{X: 1920, Width: 1280, Height: 1024})
 	assert.ErrorIs(t, err, errDstSizeMismatch, "size mismatch is reported as such")
+}
+
+// A root over the framebuffer limit with one usable monitor offers that
+// monitor alone, so a session can start on it.
+func TestX11DisplaysSingleMonitorOverLimitRoot(t *testing.T) {
+	got := x11Displays([]x11Monitor{{name: 101, label: "A", w: 1920, h: 1080}}, 10000, 1080)
+	require.Len(t, got, 1, "one entry")
+	assert.Equal(t, DisplayID(101), got[0].ID, "the monitor, not the oversized root")
+	assert.Equal(t, DisplayID(101), defaultX11Display(got), "a session starts on the monitor")
+}
+
+// A view handed a destination of the old size gets an error, and the poller
+// keeps the capturer the other views share.
+func TestX11ViewSizeMismatchKeepsSharedCapturer(t *testing.T) {
+	d := Display{ID: 102, X: 1920, Width: 1280, Height: 1024}
+	capt := &X11Capturer{rootW: 3200, rootH: 1080}
+	p := &X11Poller{capturer: capt, layout: []Display{d}}
+	v := &x11View{p: p, id: d.ID, last: d}
+
+	err := v.CaptureInto(image.NewRGBA(image.Rect(0, 0, 1920, 1080)))
+	assert.ErrorIs(t, err, errDstSizeMismatch, "the mismatch is reported")
+	assert.Same(t, capt, p.capturer, "the shared capturer stays open")
+	assert.True(t, p.initBackoffUntil.IsZero(), "no reopen backoff")
 }
