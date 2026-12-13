@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,6 +27,11 @@ const (
 	// agent at a time and stops its own before spawning, so any unit it matches
 	// is one nothing serves anymore.
 	staleAgentUnits = "app-" + AgentAppID + "@*.service"
+
+	// systemctlUnitNotLoaded is the exit status systemctl reports when a named
+	// unit is not loaded, which for a transient unit started with --collect
+	// means it has already stopped and been garbage collected.
+	systemctlUnitNotLoaded = 5
 )
 
 var (
@@ -79,7 +85,19 @@ func stopAgentUnit(unit string, cred *syscall.Credential, env []string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	cmd.Dir = "/"
 	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	switch {
+	case err == nil:
+	case unitNotLoaded(err):
+		log.Debugf("VNC agent unit %s already gone", unit)
+	default:
 		log.Warnf("failed to stop VNC agent unit %s: %v: %s", unit, err, out)
 	}
+}
+
+// unitNotLoaded reports whether err is systemctl exiting because the unit it
+// was asked about is not loaded.
+func unitNotLoaded(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == systemctlUnitNotLoaded
 }
