@@ -3,6 +3,8 @@
 package server
 
 import (
+	"errors"
+	"os/exec"
 	"path"
 	"testing"
 
@@ -34,4 +36,20 @@ func TestAgentUnitArgs(t *testing.T) {
 		"--setenv=WAYLAND_DISPLAY=wayland-0",
 		"--", "/usr/bin/netbird", "vnc-agent", "--socket", "/s",
 	}, got)
+}
+
+// A unit started with --collect is gone once its agent exits, and systemctl
+// reports stopping it with exit status 5. That is the stopped state the caller
+// asked for, not a failure.
+func TestUnitNotLoaded(t *testing.T) {
+	notLoaded := exec.Command("sh", "-c", "exit 5").Run()
+	require.Error(t, notLoaded)
+	assert.True(t, unitNotLoaded(notLoaded), "exit status 5 means the unit is not loaded")
+
+	other := exec.Command("sh", "-c", "exit 1").Run()
+	require.Error(t, other)
+	assert.False(t, unitNotLoaded(other), "any other exit status is a real failure")
+
+	assert.False(t, unitNotLoaded(errors.New("plain")), "an error without an exit status is a real failure")
+	assert.False(t, unitNotLoaded(nil))
 }

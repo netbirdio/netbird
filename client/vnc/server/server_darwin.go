@@ -17,6 +17,6 @@ func (s *Server) platformSessionManager() virtualSessionManager {
 // newServiceAgentManager starts the manager that owns the per-user agent.
 // Called once per server via Server.serviceAgent.
 func (s *Server) newServiceAgentManager() (sessionAgent, func()) {
-	mgr := newDarwinAgentManager(s.ctx)
+	mgr := newDarwinAgentManager(s.ctx, s.onAgentState)
 	return mgr, mgr.stop
 }

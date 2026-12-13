@@ -3,10 +3,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -26,6 +30,11 @@ const (
 	// agent at a time and stops its own before spawning, so any unit it matches
 	// is one nothing serves anymore.
 	staleAgentUnits = "app-" + AgentAppID + "@*.service"
+
+	// systemctlUnitNotLoaded is the exit status systemctl reports when a named
+	// unit is not loaded, which for a transient unit started with --collect
+	// means it has already stopped and been garbage collected.
+	systemctlUnitNotLoaded = 5
 )
 
 var (
@@ -33,6 +42,12 @@ var (
 	systemctlPath  = "/usr/bin/systemctl"
 
 	unitCounter atomic.Uint64
+
+	// userSystemctl runs systemctl against a user's manager, and
+	// userManagerReachable reports whether that manager can be reached. Tests
+	// replace them.
+	userSystemctl        = runUserSystemctl
+	userManagerReachable = systemdUserAvailable
 )
 
 // agentUnitName returns a unit name in the app-<id>@<instance>.service form of
@@ -68,18 +83,67 @@ func systemdUserAvailable(uid uint32) bool {
 	return err == nil
 }
 
-// stopAgentUnit stops the agent's unit as its user and waits up to
-// unitStopTimeout for it to stop, so a successful stop leaves no portal
-// session behind. systemd-run exiting does not stop a unit that outlives its
-// client.
-func stopAgentUnit(unit string, cred *syscall.Credential, env []string) {
+// stopAgentUnit stops the units matching unit, a name or a glob pattern, as
+// their user and waits up to unitStopTimeout for them to stop, so a successful
+// stop leaves no portal session behind. systemd-run exiting does not stop a
+// unit that outlives its client. A unit that is not loaded anymore has already
+// stopped and counts as success.
+func stopAgentUnit(unit string, cred *syscall.Credential, env []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), unitStopTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, systemctlPath, "--user", "stop", unit)
+	out, err := userSystemctl(ctx, cred, env, "stop", unit)
+	switch {
+	case err == nil:
+		return nil
+	case unitNotLoaded(err):
+		log.Debugf("VNC agent unit %s already gone", unit)
+		return nil
+	default:
+		return fmt.Errorf("stop unit %s: %w: %s", unit, err, bytes.TrimSpace(out))
+	}
+}
+
+// listAgentUnits returns the agent units the user's manager has loaded, in
+// any state.
+func listAgentUnits(cred *syscall.Credential, env []string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), unitStopTimeout)
+	defer cancel()
+	out, err := userSystemctl(ctx, cred, env, "list-units", "--all", "--plain", "--no-legend", "--full", staleAgentUnits)
+	if err != nil {
+		return nil, fmt.Errorf("list units: %w: %s", err, bytes.TrimSpace(out))
+	}
+	return parseAgentUnits(out), nil
+}
+
+// parseAgentUnits extracts the agent unit names from systemctl list-units
+// output. Each line starts with the unit name, which some systemd versions
+// precede with a status marker for a failed unit.
+func parseAgentUnits(out []byte) []string {
+	var units []string
+	for _, line := range strings.Split(string(out), "\n") {
+		for _, field := range strings.Fields(line) {
+			if ok, _ := path.Match(staleAgentUnits, field); ok {
+				units = append(units, field)
+				break
+			}
+		}
+	}
+	return units
+}
+
+// runUserSystemctl runs systemctl --user with args as the user cred names,
+// with env as its whole environment, and returns its combined output.
+func runUserSystemctl(ctx context.Context, cred *syscall.Credential, env []string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, systemctlPath, append([]string{"--user"}, args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	cmd.Dir = "/"
 	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		log.Warnf("failed to stop VNC agent unit %s: %v: %s", unit, err, out)
-	}
+	return cmd.CombinedOutput()
+}
+
+// unitNotLoaded reports whether err is systemctl exiting because the unit it
+// was asked about is not loaded.
+func unitNotLoaded(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == systemctlUnitNotLoaded
 }

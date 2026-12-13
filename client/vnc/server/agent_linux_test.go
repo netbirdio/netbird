@@ -119,7 +119,7 @@ func TestAgentManagerSpawnsAndStopsAgent(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	mgr := newLinuxAgentManager(ctx)
+	mgr := newLinuxAgentManager(ctx, nil)
 	t.Cleanup(mgr.stop)
 
 	socketPath, token, peerUID, err := mgr.Resolve(ctx)

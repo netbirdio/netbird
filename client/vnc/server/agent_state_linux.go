@@ -1,0 +1,174 @@
+//go:build linux && !android
+
+package server
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"os"
+	"os/user"
+	"slices"
+	"strconv"
+	"syscall"
+
+	"github.com/hashicorp/go-multierror"
+	log "github.com/sirupsen/logrus"
+
+	nberrors "github.com/netbirdio/netbird/client/errors"
+)
+
+// Cleanup stops the agents a previous daemon run left behind: every agent unit
+// in the user manager of each recorded uid, and each recorded direct child that
+// is still the process it was recorded as. A user whose manager is gone has no
+// unit left to stop. The records are dropped once handled; an error means some
+// agent may still be running.
+func (s *AgentState) Cleanup() error {
+	var merr *multierror.Error
+	for _, uid := range recordedUIDs(s.Units) {
+		if err := stopLeftoverUnits(uid); err != nil {
+			merr = multierror.Append(merr, fmt.Errorf("uid %d: %w", uid, err))
+		}
+	}
+	for desc, proc := range s.Processes {
+		killLeftoverAgent(desc, proc)
+	}
+	if err := nberrors.FormatErrorOrNil(merr); err != nil {
+		return err
+	}
+	s.Units = nil
+	s.Processes = nil
+	return nil
+}
+
+// recordedUIDs returns the distinct uids of units, sorted.
+func recordedUIDs(units map[string]uint32) []uint32 {
+	var uids []uint32
+	for _, uid := range units {
+		if !slices.Contains(uids, uid) {
+			uids = append(uids, uid)
+		}
+	}
+	slices.Sort(uids)
+	return uids
+}
+
+// stopLeftoverUnits stops every agent unit loaded in uid's user manager.
+func stopLeftoverUnits(uid uint32) error {
+	if !userManagerReachable(uid) {
+		log.Debugf("VNC agent cleanup: no systemd user manager for uid %d, nothing to stop", uid)
+		return nil
+	}
+	u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+	if err != nil {
+		return fmt.Errorf("look up user: %w", err)
+	}
+	cred, err := credentialFor(u)
+	if err != nil {
+		return err
+	}
+	env := userManagerEnvironment(u, uid)
+
+	units, err := listAgentUnits(cred, env)
+	if err != nil {
+		return err
+	}
+	if len(units) == 0 {
+		log.Debugf("VNC agent cleanup: no agent unit left for uid %d", uid)
+		return nil
+	}
+	if err := stopAgentUnit(staleAgentUnits, cred, env); err != nil {
+		return err
+	}
+	log.Infof("VNC agent cleanup: stopped agent units %v left by a previous run for uid %d", units, uid)
+	return nil
+}
+
+// userManagerEnvironment is the environment systemctl needs to reach uid's
+// user manager.
+func userManagerEnvironment(u *user.User, uid uint32) []string {
+	runtimeDir := runtimeDirFor(uid)
+	return []string{
+		"PATH=" + agentDefaultPath,
+		"HOME=" + u.HomeDir,
+		"USER=" + u.Username,
+		"XDG_RUNTIME_DIR=" + runtimeDir,
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + runtimeDir + "/bus",
+	}
+}
+
+// killLeftoverAgent terminates a recorded direct-child agent and its process
+// group, escalating to SIGKILL when it does not exit in time. A PID that no
+// longer names the recorded agent is left alone.
+func killLeftoverAgent(desc string, proc sessionProcess) {
+	if !isLeftoverAgent(proc) {
+		log.Debugf("VNC agent cleanup: %s is not running anymore", desc)
+		return
+	}
+	log.Infof("VNC agent cleanup: stopping %s left by a previous run (uid %d)", desc, proc.UID)
+	if err := syscall.Kill(-proc.PID, syscall.SIGTERM); err != nil {
+		log.Debugf("VNC agent cleanup: SIGTERM %s: %v", desc, err)
+		return
+	}
+	if groupGone(proc.PID, cleanupGracePeriod) {
+		return
+	}
+	if err := syscall.Kill(-proc.PID, syscall.SIGKILL); err != nil {
+		log.Debugf("VNC agent cleanup: SIGKILL %s: %v", desc, err)
+	}
+}
+
+// isLeftoverAgent reports whether proc's PID still names the agent it was
+// recorded for: same start time, same owner, and an agent command line.
+// Anything unreadable is reported as not ours.
+func isLeftoverAgent(proc sessionProcess) bool {
+	if proc.PID <= 0 || proc.StartTime == 0 {
+		return false
+	}
+	if start, err := processStartTime(proc.PID); err != nil || start != proc.StartTime {
+		return false
+	}
+	if uid, err := processUID(proc.PID); err != nil || uid != proc.UID {
+		return false
+	}
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", proc.PID))
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(bytes.Split(cmdline, []byte{0}), func(arg []byte) bool {
+		return string(arg) == vncAgentSubcommand
+	})
+}
+
+func (t *agentTracker) addUnit(unit string, uid uint32) {
+	t.update(func(s *AgentState) {
+		if s.Units == nil {
+			s.Units = make(map[string]uint32)
+		}
+		s.Units[unit] = uid
+	})
+}
+
+func (t *agentTracker) removeUnit(unit string) {
+	t.update(func(s *AgentState) { delete(s.Units, unit) })
+}
+
+// removeUnitsOf drops the records of every unit run by uid's user manager.
+func (t *agentTracker) removeUnitsOf(uid uint32) {
+	t.update(func(s *AgentState) {
+		maps.DeleteFunc(s.Units, func(_ string, u uint32) bool { return u == uid })
+	})
+}
+
+func (t *agentTracker) addProcess(desc string, proc sessionProcess) {
+	t.update(func(s *AgentState) {
+		if s.Processes == nil {
+			s.Processes = make(map[string]sessionProcess)
+		}
+		s.Processes[desc] = proc
+	})
+}
+
+func (t *agentTracker) removeProcess(desc string) {
+	t.update(func(s *AgentState) { delete(s.Processes, desc) })
+}
