@@ -304,7 +304,7 @@ func (c *x11Clipboard) handleEvent(conn *xgb.Conn, win xproto.Window, ev xgb.Eve
 	case xproto.SelectionClearEvent:
 		c.handleSelectionClear(conn, win, e)
 	case xproto.SelectionNotifyEvent:
-		if e.Requestor == win {
+		if e.Requestor == win { // codespell:ignore requestor
 			c.forward(ev)
 		}
 	case xproto.PropertyNotifyEvent:
@@ -347,7 +347,7 @@ func (c *x11Clipboard) handleSelectionRequest(conn *xgb.Conn, win xproto.Window,
 
 	answered := xproto.Atom(xproto.AtomNone)
 	if e.Owner == win && e.Selection == c.atoms.clipboard && c.owned &&
-		c.serveTargetLocked(conn, e.Requestor, e.Target, property) {
+		c.serveTargetLocked(conn, e.Requestor, e.Target, property) { // codespell:ignore requestor
 		answered = property
 	} else {
 		log.Debugf("X11 clipboard: refused request for target atom %d (owned: %v)", e.Target, c.owned)
@@ -355,12 +355,12 @@ func (c *x11Clipboard) handleSelectionRequest(conn *xgb.Conn, win xproto.Window,
 
 	notify := xproto.SelectionNotifyEvent{
 		Time:      e.Time,
-		Requestor: e.Requestor,
+		Requestor: e.Requestor, // codespell:ignore requestor
 		Selection: e.Selection,
 		Target:    e.Target,
 		Property:  answered,
 	}
-	xproto.SendEvent(conn, false, e.Requestor, xproto.EventMaskNoEvent, string(notify.Bytes()))
+	xproto.SendEvent(conn, false, e.Requestor, xproto.EventMaskNoEvent, string(notify.Bytes())) // codespell:ignore requestor
 }
 
 // serveTargetLocked writes the reply for target into the requester's
