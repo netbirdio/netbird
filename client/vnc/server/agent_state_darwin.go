@@ -30,7 +30,9 @@ func (s *AgentState) Cleanup() error {
 		return nil
 	}
 	log.Infof("VNC agent cleanup: stopping agents %v left by a previous run", pids)
-	stopVNCAgents()
+	if err := stopVNCAgents(); err != nil {
+		return err
+	}
 	s.Spawned = false
 	return nil
 }
