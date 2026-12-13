@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"time"
 )
 
@@ -40,6 +41,12 @@ func (s *Server) serveThroughWaylandAgent(conn net.Conn) bool {
 // agent, which must never hand a connection on to another agent.
 func (s *Server) waylandConsoleAgent() sessionAgent {
 	if len(s.agentToken) > 0 {
+		return nil
+	}
+	if os.Geteuid() != 0 {
+		// A daemon that is not root cannot start an agent as another user, and
+		// captures its own session in process.
+		s.log.Debugf("not running as root, serving the connection in process")
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, consoleProbeTimeout)

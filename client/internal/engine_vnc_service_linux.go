@@ -37,12 +37,8 @@ func vncNeedsServiceMode() bool {
 // captured through the desktop portal and has no other path: when the portal
 // is unavailable or the user refuses, there is nothing to serve.
 func NewVNCAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
-	if os.Getenv("XDG_SESSION_TYPE") == "wayland" {
-		tokenPath, err := portal.TokenPath()
-		if err != nil {
-			log.Warnf("VNC agent: no place for the portal restore token: %v", err)
-		}
-		capturer, injector, err := vncserver.NewPortalBackend(context.Background(), tokenPath)
+	if inWaylandSession() {
+		capturer, injector, err := newPortalVNC()
 		if err == nil {
 			log.Info("VNC agent: capturing the Wayland session through the desktop portal")
 			return capturer, injector, true
@@ -54,4 +50,37 @@ func NewVNCAgentResources() (vncserver.ScreenCapturer, vncserver.InputInjector, 
 		return nil, nil, false
 	}
 	return newLocalPlatformVNC()
+}
+
+// newInProcessWaylandVNC captures the Wayland session this process runs in
+// through the desktop portal, for a daemon that is not root and therefore runs
+// as that session's user: such a daemon cannot start an agent, and does not
+// need one. ok is false when this does not apply or the portal is unavailable,
+// and the caller then tries the other backends.
+func newInProcessWaylandVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, bool) {
+	if os.Geteuid() == 0 || !inWaylandSession() {
+		return nil, nil, false
+	}
+	capturer, injector, err := newPortalVNC()
+	if err != nil {
+		log.Warnf("VNC: desktop portal capture of this Wayland session failed, trying other backends: %v", err)
+		return nil, nil, false
+	}
+	log.Info("VNC: not running as root, capturing this Wayland session in process through the desktop portal")
+	return capturer, injector, true
+}
+
+// inWaylandSession reports whether this process runs inside a Wayland session.
+func inWaylandSession() bool {
+	return os.Getenv("XDG_SESSION_TYPE") == "wayland"
+}
+
+// newPortalVNC opens a desktop portal capture of the session this process
+// runs in, reusing a saved restore token when there is one.
+func newPortalVNC() (vncserver.ScreenCapturer, vncserver.InputInjector, error) {
+	tokenPath, err := portal.TokenPath()
+	if err != nil {
+		log.Warnf("VNC: no place for the portal restore token: %v", err)
+	}
+	return vncserver.NewPortalBackend(context.Background(), tokenPath)
 }
