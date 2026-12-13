@@ -102,5 +102,11 @@ func TestMetricsConn_ProxyServedLocallyTracksFBUs(t *testing.T) {
 	require.NotEmpty(t, got)
 	last := got[len(got)-1]
 	assert.True(t, last.FBUsTracked, "a locally encoded session marks its updates")
-	assert.Equal(t, uint64(1), last.FBUs, "the update is counted")
+	// Ticks carry deltas, and the periodic tick may run between the write and
+	// Close, so the update can land in any of them.
+	var fbus uint64
+	for _, tick := range got {
+		fbus += tick.FBUs
+	}
+	assert.Equal(t, uint64(1), fbus, "the update is counted once across all ticks")
 }
