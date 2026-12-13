@@ -44,11 +44,7 @@ type linuxAgentManager struct {
 	authToken  string
 	socketPath string
 	session    logindSession
-	cmd        *exec.Cmd
-	exited     chan struct{}
-	// release ends the transient unit the agent runs in, if there is one, and
-	// drops the agent's crash-recovery record once it is gone.
-	release func()
+	agent      *spawnedAgent
 	// tracker records the spawned agents for crash recovery.
 	tracker *agentTracker
 	// users counts the connections that resolved this agent and have not
@@ -59,7 +55,7 @@ type linuxAgentManager struct {
 // newLinuxAgentManager starts a manager that reports its live agents to
 // onAgents, which may be nil, whenever one starts or stops.
 func newLinuxAgentManager(ctx context.Context, onAgents func(*AgentState)) *linuxAgentManager {
-	m := &linuxAgentManager{release: func() {}, tracker: newAgentTracker(onAgents)}
+	m := &linuxAgentManager{tracker: newAgentTracker(onAgents)}
 	go m.watchSession(ctx)
 	return m
 }
@@ -155,45 +151,41 @@ func (m *linuxAgentManager) Resolve(ctx context.Context) (string, string, uint32
 	if err != nil {
 		return "", "", 0, fmt.Errorf("generate agent auth token: %w", err)
 	}
-	cmd, exited, release, err := spawnAgentForSession(sess, socketPath, token, m.tracker)
+	agent, err := spawnAgentForSession(sess, socketPath, token, m.tracker)
 	if err != nil {
 		return "", "", 0, err
 	}
-	if err := waitForAgentOrExit(ctx, socketPath, agentReadyWait, exited); err != nil {
-		stopAgentProcess(cmd, exited)
-		release()
+	if err := waitForAgentOrExit(ctx, socketPath, agentReadyWait, agent.exited); err != nil {
+		agent.end()
 		return "", "", 0, fmt.Errorf("agent did not start listening: %w", err)
 	}
 	// Startup can wait on a consent dialog for a long time, and the console
 	// may have moved to another session meanwhile. The agent is only handed
 	// out for the session that is still there.
 	if err := sessionStillActive(ctx, sess); err != nil {
-		stopAgentProcess(cmd, exited)
-		release()
+		agent.end()
 		return "", "", 0, err
 	}
 
 	m.authToken = token
 	m.socketPath = socketPath
 	m.session = sess
-	m.cmd = cmd
-	m.exited = exited
-	m.release = release
+	m.agent = agent
 	m.users = claims + 1
-	go m.releaseOnExit(cmd, exited)
+	go m.releaseOnExit(agent)
 	log.Infof("spawned VNC agent for session %s (uid %d, %s) on %s", sess.ID, sess.UID, sess.Type, socketPath)
 	return socketPath, token, sess.UID, nil
 }
 
-// releaseOnExit waits for the agent cmd to exit and, if it is still the
-// manager's agent, tears it down: an agent that exits on its own, by crashing
-// or because its portal session ended, otherwise keeps its unit and its
-// crash-recovery record until the next spawn or daemon stop.
-func (m *linuxAgentManager) releaseOnExit(cmd *exec.Cmd, exited <-chan struct{}) {
-	<-exited
+// releaseOnExit waits for agent to exit and, if it is still the manager's
+// agent, tears it down: an agent that exits on its own, by crashing or because
+// its portal session ended, otherwise keeps its unit and its crash-recovery
+// record until the next spawn or daemon stop.
+func (m *linuxAgentManager) releaseOnExit(agent *spawnedAgent) {
+	<-agent.exited
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.cmd != cmd {
+	if m.agent != agent {
 		return
 	}
 	log.Infof("VNC agent for session %s (uid %d) exited on its own, releasing it", m.session.ID, m.session.UID)
@@ -250,11 +242,11 @@ func (m *linuxAgentManager) stop() {
 }
 
 func (m *linuxAgentManager) aliveLocked() bool {
-	if m.cmd == nil {
+	if m.agent == nil {
 		return false
 	}
 	select {
-	case <-m.exited:
+	case <-m.agent.exited:
 		return false
 	default:
 		return true
@@ -262,19 +254,16 @@ func (m *linuxAgentManager) aliveLocked() bool {
 }
 
 func (m *linuxAgentManager) killLocked() {
-	if m.cmd == nil {
+	if m.agent == nil {
 		return
 	}
-	stopAgentProcess(m.cmd, m.exited)
-	m.release()
+	m.agent.end()
 	if m.socketPath != "" {
 		if err := os.Remove(m.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Debugf("remove agent socket %s: %v", m.socketPath, err)
 		}
 	}
-	m.cmd = nil
-	m.exited = nil
-	m.release = func() {}
+	m.agent = nil
 	m.authToken = ""
 	m.socketPath = ""
 	m.session = logindSession{}
@@ -300,83 +289,115 @@ func stopAgentProcess(cmd *exec.Cmd, exited <-chan struct{}) {
 	}
 }
 
+// spawnedAgent is a running agent and how to end it.
+type spawnedAgent struct {
+	// exited closes once the agent has exited.
+	exited <-chan struct{}
+	// stop asks the agent to exit and waits for it, killing it when it does
+	// not.
+	stop func()
+	// release ends the transient unit the agent runs in, if there is one, and
+	// drops the agent's crash-recovery record once it is gone. It runs after
+	// stop.
+	release func()
+}
+
+// end stops the agent and releases what is left of it.
+func (a *spawnedAgent) end() {
+	a.stop()
+	a.release()
+}
+
 // spawnAgentForSession starts the agent as the session's user and records it
-// in tracker. The returned channel closes once the process has exited and been
-// reaped. release ends the transient systemd unit the agent runs in, if there
-// is one, and drops the record once the agent is gone; it is to be called after
-// the agent process has been stopped.
+// in tracker.
 //
-// When the user's systemd manager is reachable the agent runs in a transient
-// app-<id>@<n>.service unit, so the desktop portal can name the application in
-// its consent dialog from the matching .desktop entry instead of showing an
-// unidentifiable one. Otherwise it is a plain child process.
+// When the user's systemd manager runs, the agent runs in a transient
+// app-<id>@<n>.service unit of it, so the desktop portal can name the
+// application in its consent dialog from the matching .desktop entry instead
+// of showing an unidentifiable one. Otherwise it is a plain child process.
 //
 // The token goes over stdin, not the environment or the command line: both stay
 // readable by the user's other processes for the agent's whole life, and
 // holding the token would let one of them drive the agent directly, past the
 // daemon's gates.
-func spawnAgentForSession(sess logindSession, socketPath, token string, tracker *agentTracker) (*exec.Cmd, chan struct{}, func(), error) {
-	noop := func() {}
+func spawnAgentForSession(sess logindSession, socketPath, token string, tracker *agentTracker) (*spawnedAgent, error) {
 	exe, err := agentExecutable()
 	if err != nil {
-		return nil, nil, noop, fmt.Errorf("resolve own executable: %w", err)
+		return nil, fmt.Errorf("resolve own executable: %w", err)
 	}
 	u, err := user.LookupId(strconv.FormatUint(uint64(sess.UID), 10))
 	if err != nil {
-		return nil, nil, noop, fmt.Errorf("look up uid %d: %w", sess.UID, err)
-	}
-	cred, err := credentialFor(u)
-	if err != nil {
-		return nil, nil, noop, err
+		return nil, fmt.Errorf("look up uid %d: %w", sess.UID, err)
 	}
 
 	env := agentEnvironment(sess, u, findWaylandSocket(runtimeDirFor(sess.UID)))
-	agentArgs := []string{vncAgentSubcommand,
+	argv := []string{exe, vncAgentSubcommand,
 		"--socket", socketPath,
 		"--target-uid", strconv.FormatUint(uint64(sess.UID), 10),
 		agentTokenStdinFlag,
 		"--log-level", log.GetLevel().String(),
 	}
+	if userManagerRunning(sess.UID) {
+		return spawnAgentUnit(sess.UID, argv, env, token, tracker)
+	}
+	return spawnAgentProcess(u, argv, env, token, tracker)
+}
 
-	name, args, unit := exe, agentArgs, ""
-	if systemdUserAvailable(sess.UID) {
-		// An agent unit left by a daemon that crashed would keep its portal
-		// session, and with it screen and input access, open until logout.
-		// Wait for it, so its session is gone before the new agent opens one.
-		if err := stopAgentUnit(staleAgentUnits, cred, env); err != nil {
-			log.Warnf("failed to stop stale VNC agent units of uid %d: %v", sess.UID, err)
-		} else {
-			tracker.removeUnitsOf(sess.UID)
-		}
-		unit = agentUnitName()
-		name, args = systemdRunPath, agentUnitArgs(unit, env, exe, agentArgs)
+// spawnAgentUnit runs the agent in a transient unit of uid's user manager,
+// which runs it as that user.
+func spawnAgentUnit(uid uint32, argv, env []string, token string, tracker *agentTracker) (*spawnedAgent, error) {
+	// An agent unit left by a daemon that crashed would keep its portal
+	// session, and with it screen and input access, open until logout.
+	// Wait for it, so its session is gone before the new agent opens one.
+	if err := stopStaleAgentUnits(uid); err != nil {
+		log.Warnf("failed to stop stale VNC agent units of uid %d: %v", uid, err)
+	} else {
+		tracker.removeUnitsOf(uid)
 	}
 
-	cmd := exec.Command(name, args...)
+	unit := agentUnitName()
+	tracker.addUnit(unit, uid)
+	release := trackAgentUnit(tracker, unit, func() error { return stopAgentUnit(uid, unit) })
+	exited, err := startAgentUnit(uid, unit, argv, env, token)
+	if err != nil {
+		// The unit may have been created before the start failed.
+		release()
+		return nil, fmt.Errorf("start agent unit for uid %d: %w", uid, err)
+	}
+	log.Debugf("VNC agent runs in user unit %s", unit)
+	// Stopping the unit is what stops the agent: systemd signals it, and kills
+	// it after unitKillTimeout.
+	return &spawnedAgent{exited: exited, stop: func() {}, release: release}, nil
+}
+
+// spawnAgentProcess runs the agent as a direct child running as u.
+func spawnAgentProcess(u *user.User, argv, env []string, token string, tracker *agentTracker) (*spawnedAgent, error) {
+	cred, err := credentialFor(u)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred, Setpgid: true}
 	cmd.Dir = "/"
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(token + "\n")
 	exited, err := startRelogged(cmd)
 	if err != nil {
-		return nil, nil, noop, fmt.Errorf("start agent as uid %d: %w", sess.UID, err)
+		return nil, fmt.Errorf("start agent as uid %s: %w", u.Uid, err)
 	}
-	if unit == "" {
-		return cmd, exited, trackAgentProcess(tracker, cmd.Process.Pid, exited), nil
-	}
-	log.Debugf("VNC agent runs in user unit %s", unit)
-	release := trackAgentUnit(tracker, unit, sess.UID, func() error {
-		return stopAgentUnit(unit, cred, env)
-	})
-	return cmd, exited, release, nil
+	return &spawnedAgent{
+		exited:  exited,
+		stop:    func() { stopAgentProcess(cmd, exited) },
+		release: trackAgentProcess(tracker, cmd.Process.Pid, exited),
+	}, nil
 }
 
-// trackAgentUnit records an agent running in a transient user unit and returns
-// the release that stops the unit with stop and drops the record. A stop that
-// fails keeps the record, so the next daemon start retries it, and leaves the
-// unit for the stale unit cleanup that runs before the next agent starts.
-func trackAgentUnit(tracker *agentTracker, unit string, uid uint32, stop func() error) func() {
-	tracker.addUnit(unit, uid)
+// trackAgentUnit returns the release of an agent running in the transient
+// user unit unit, which tracker records: it stops the unit with stop and drops
+// the record. A stop that fails keeps the record, so the next daemon start
+// retries it, and leaves the unit for the stale unit cleanup that runs before
+// the next agent starts.
+func trackAgentUnit(tracker *agentTracker, unit string, stop func() error) func() {
 	return func() {
 		if err := stop(); err != nil {
 			log.Warnf("failed to stop VNC agent unit: %v", err)

@@ -9,10 +9,8 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -144,13 +142,15 @@ func TestAgentManagerSpawnsAndStopsAgent(t *testing.T) {
 	// The session watcher may drop the agent concurrently, so the handle is
 	// read under the manager's lock.
 	mgr.mu.Lock()
-	cmd := mgr.cmd
+	agent := mgr.agent
 	mgr.mu.Unlock()
-	require.NotNil(t, cmd, "the agent must still be running")
-	pid := cmd.Process.Pid
+	require.NotNil(t, agent, "the agent must still be running")
 	mgr.Release()
-	require.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 50*time.Millisecond,
-		"the agent must exit once the last connection is released")
+	select {
+	case <-agent.exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent must exit once the last connection is released")
+	}
 }
 
 // readRFBServerInit walks an RFB 3.8 handshake with no security as far as
@@ -193,29 +193,22 @@ func readRFBServerInit(t *testing.T, conn net.Conn) (width, height int) {
 // record do not outlive it, while an agent the manager has already replaced is
 // left to its new owner.
 func TestReleaseOnExitTearsDownAnExitedAgent(t *testing.T) {
-	start := func() (*exec.Cmd, chan struct{}) {
-		cmd := exec.Command("sh", "-c", "exit 0")
-		require.NoError(t, cmd.Start())
+	released := 0
+	exitedAgent := func() *spawnedAgent {
 		exited := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
-			close(exited)
-		}()
-		return cmd, exited
+		close(exited)
+		return &spawnedAgent{exited: exited, stop: func() {}, release: func() { released++ }}
 	}
 
-	released := 0
-	cmd, exited := start()
-	m := &linuxAgentManager{cmd: cmd, exited: exited, release: func() { released++ }}
-	m.releaseOnExit(cmd, exited)
+	agent := exitedAgent()
+	m := &linuxAgentManager{agent: agent}
+	m.releaseOnExit(agent)
 	assert.Equal(t, 1, released, "the exited agent's unit and record must be released")
-	assert.Nil(t, m.cmd, "the manager must forget the exited agent")
+	assert.Nil(t, m.agent, "the manager must forget the exited agent")
 
-	old, oldExited := start()
-	current, currentExited := start()
-	<-currentExited
-	m = &linuxAgentManager{cmd: current, exited: currentExited, release: func() { released++ }}
-	m.releaseOnExit(old, oldExited)
+	old, current := exitedAgent(), exitedAgent()
+	m = &linuxAgentManager{agent: current}
+	m.releaseOnExit(old)
 	assert.Equal(t, 1, released, "an agent that was already replaced must not release the current one")
-	assert.Same(t, current, m.cmd, "the current agent must stay")
+	assert.Same(t, current, m.agent, "the current agent must stay")
 }

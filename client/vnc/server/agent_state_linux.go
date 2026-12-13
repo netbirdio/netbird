@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/user"
 	"slices"
 	"strconv"
 	"syscall"
@@ -24,8 +23,8 @@ import (
 // Cleanup stops the agents a previous daemon run left behind: every agent unit
 // in the user manager of each recorded uid, and each recorded direct child that
 // is still the process it was recorded as. A user whose manager is gone has no
-// unit left to stop; a manager that runs while systemctl is missing is an
-// error, since its units may still be running. Each record is dropped once its
+// unit left to stop; a manager that runs but cannot be reached is an error,
+// since its units may still be running. Each record is dropped once its
 // agent is known to be gone, so on error s keeps only the ones that may still
 // run.
 func (s *AgentState) Cleanup() error {
@@ -69,20 +68,7 @@ func stopLeftoverUnits(uid uint32) error {
 		log.Debugf("VNC agent cleanup: no systemd user manager for uid %d, nothing to stop", uid)
 		return nil
 	}
-	if !systemctlInstalled() {
-		return fmt.Errorf("user manager runs but %s is missing", systemctlPath)
-	}
-	u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
-	if err != nil {
-		return fmt.Errorf("look up user: %w", err)
-	}
-	cred, err := credentialFor(u)
-	if err != nil {
-		return err
-	}
-	env := userManagerEnvironment(u, uid)
-
-	listed, err := listAgentUnits(cred, env)
+	listed, err := listAgentUnits(uid)
 	if err != nil {
 		return err
 	}
@@ -97,24 +83,11 @@ func stopLeftoverUnits(uid uint32) error {
 		log.Debugf("VNC agent cleanup: no agent unit left for uid %d", uid)
 		return nil
 	}
-	if err := stopAgentUnits(cred, env, units...); err != nil {
+	if err := stopAgentUnits(uid, units...); err != nil {
 		return err
 	}
 	log.Infof("VNC agent cleanup: stopped agent units %v left by a previous run for uid %d", units, uid)
 	return nil
-}
-
-// userManagerEnvironment is the environment systemctl needs to reach uid's
-// user manager.
-func userManagerEnvironment(u *user.User, uid uint32) []string {
-	runtimeDir := runtimeDirFor(uid)
-	return []string{
-		"PATH=" + agentDefaultPath,
-		"HOME=" + u.HomeDir,
-		"USER=" + u.Username,
-		"XDG_RUNTIME_DIR=" + runtimeDir,
-		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + runtimeDir + "/bus",
-	}
 }
 
 // killLeftoverAgent terminates a recorded direct-child agent and its process
