@@ -11,6 +11,9 @@ import (
 // Repository persists exit nodes and their peers.
 type Repository interface {
 	WithTx(tx *db.Tx) Repository
+	// IncrementNetworkSerial bumps the account network serial, so clients take the network
+	// map that carries the change. Run it in the transaction that makes the change.
+	IncrementNetworkSerial(ctx context.Context, accountID string) error
 	ListByAccount(ctx context.Context, lockStrength db.LockingStrength, accountID string) ([]*ExitNode, error)
 	Get(ctx context.Context, lockStrength db.LockingStrength, accountID string, exitNodeID ID) (*ExitNode, error)
 	// Create inserts the exit node and its peers. It returns AlreadyExists when the name or a

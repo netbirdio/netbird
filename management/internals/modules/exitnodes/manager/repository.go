@@ -12,6 +12,7 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/shared/db"
+	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
 
@@ -30,6 +31,10 @@ func NewRepository(conn *db.Conn) exitnodes.Repository {
 
 func (r *sqlRepository) WithTx(tx *db.Tx) exitnodes.Repository {
 	return &sqlRepository{conn: r.conn, db: r.conn.DB(tx)}
+}
+
+func (r *sqlRepository) IncrementNetworkSerial(ctx context.Context, accountID string) error {
+	return store.IncrementAccountNetworkSerial(ctx, r.db, accountID)
 }
 
 func (r *sqlRepository) ListByAccount(ctx context.Context, lockStrength db.LockingStrength, accountID string) ([]*exitnodes.ExitNode, error) {

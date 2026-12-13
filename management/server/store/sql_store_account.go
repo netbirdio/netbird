@@ -948,7 +948,13 @@ func (s *SqlStore) GetAccountCreatedBy(ctx context.Context, lockStrength Locking
 }
 
 func (s *SqlStore) IncrementNetworkSerial(ctx context.Context, accountId string) error {
-	result := s.db.Model(&types.Account{}).Where(idQueryCondition, accountId).Update("network_serial", gorm.Expr("network_serial + 1"))
+	return IncrementAccountNetworkSerial(ctx, s.db, accountId)
+}
+
+// IncrementAccountNetworkSerial bumps the account network serial through db, so a
+// repository outside the store bumps it in its own transaction the same way the store does.
+func IncrementAccountNetworkSerial(ctx context.Context, db *gorm.DB, accountID string) error {
+	result := db.Model(&types.Account{}).Where(idQueryCondition, accountID).Update("network_serial", gorm.Expr("network_serial + 1"))
 	if result.Error != nil {
 		log.WithContext(ctx).Errorf("failed to increment network serial count in store: %v", result.Error)
 		return status.Errorf(status.Internal, "failed to increment network serial count in store")
