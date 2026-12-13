@@ -81,14 +81,15 @@ func TestPortalEndedStreamIsDropped(t *testing.T) {
 	assert.Equal(t, []portal.Stream{{NodeID: 1}}, c.liveStreams(granted()), "the ended monitor leaves the list")
 	_, err = view.Capture()
 	assert.Error(t, err, "the last frame of an ended stream is not served")
-	ps, err := c.claimStream(2)
-	assert.Nil(t, ps, "an ended stream is not handed out")
+	ps, ok, err := c.claimStream(2)
+	assert.False(t, ok, "an ended stream is not handed out")
+	assert.Nil(t, ps, "no stream for an ended monitor")
 	assert.Error(t, err, "claiming an ended stream fails")
 
 	view.Release()
 	assert.NotContains(t, c.streams, uint32(2), "the last view closes the ended stream")
 	assert.Equal(t, []portal.Stream{{NodeID: 1}}, c.liveStreams(granted()), "the monitor stays off the list")
-	_, err = c.claimStream(2)
+	_, _, err = c.claimStream(2)
 	assert.Error(t, err, "the monitor is not reopened")
 }
 

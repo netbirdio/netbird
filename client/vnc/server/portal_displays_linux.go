@@ -219,7 +219,7 @@ func (c *PortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 func (c *PortalCapturer) acquireStream(node uint32) (*portalStream, error) {
 	c.openMu.Lock()
 	defer c.openMu.Unlock()
-	if ps, err := c.claimStream(node); ps != nil || err != nil {
+	if ps, ok, err := c.claimStream(node); ok || err != nil {
 		return ps, err
 	}
 
@@ -250,27 +250,27 @@ func (c *PortalCapturer) acquireStream(node uint32) (*portalStream, error) {
 	return ps, nil
 }
 
-// claimStream adds a view to the open stream of node, returning nil when no
+// claimStream adds a view to the open stream of node. ok is false when no
 // stream is open for it. A stream that ended is not handed out again.
-func (c *PortalCapturer) claimStream(node uint32) (*portalStream, error) {
+func (c *PortalCapturer) claimStream(node uint32) (ps *portalStream, ok bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return nil, errors.New("portal capturer closed")
+		return nil, false, errors.New("portal capturer closed")
 	}
 	if _, gone := c.gone[node]; gone {
-		return nil, fmt.Errorf("the stream of monitor %d ended", node)
+		return nil, false, fmt.Errorf("the stream of monitor %d ended", node)
 	}
-	ps := c.streams[node]
+	ps = c.streams[node]
 	if ps == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	if c.endedOnItsOwnLocked(ps) {
 		c.markGoneLocked(node)
-		return nil, fmt.Errorf("the stream of monitor %d ended", node)
+		return nil, false, fmt.Errorf("the stream of monitor %d ended", node)
 	}
 	ps.views++
-	return ps, nil
+	return ps, true, nil
 }
 
 // releaseStream drops a view of ps and closes its stream when it was the
