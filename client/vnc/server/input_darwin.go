@@ -4,8 +4,6 @@ package server
 
 import (
 	"fmt"
-	"os/exec"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -340,8 +338,6 @@ type MacInputInjector struct {
 	// otherwise interleave their button transitions and click counts.
 	pointerMu   sync.Mutex
 	lastButtons uint16
-	pbcopyPath  string
-	pbpastePath string
 	// clickCount[i] / clickAt[i] track the multi-click sequence for
 	// button i (0=left, 1=right, 2=middle). macOS apps reconstruct
 	// double/triple click semantics from the kCGMouseEventClickState
@@ -378,16 +374,6 @@ func NewMacInputInjector() (*MacInputInjector, error) {
 		m.axDone.Store(true)
 	} else {
 		log.Info("input permission not granted yet, asking when input arrives")
-	}
-
-	if path, err := exec.LookPath("pbcopy"); err == nil {
-		m.pbcopyPath = path
-	}
-	if path, err := exec.LookPath("pbpaste"); err == nil {
-		m.pbpastePath = path
-	}
-	if m.pbcopyPath == "" || m.pbpastePath == "" {
-		log.Debugf("clipboard tools not found (pbcopy=%q, pbpaste=%q)", m.pbcopyPath, m.pbpastePath)
 	}
 
 	holdPreventIdleSleep()
@@ -539,7 +525,7 @@ func axProcessIsTrusted() bool {
 // is what System Settings/Preferences uses to land on the right row.
 func openPrivacyPane(pane string) {
 	url := "x-apple.systempreferences:com.apple.preference.security?" + pane
-	if err := exec.Command("open", url).Start(); err != nil {
+	if err := workspaceOpenURL(url); err != nil {
 		log.Debugf("open privacy pane %s: %v", pane, err)
 	}
 }
@@ -905,21 +891,16 @@ func (m *MacInputInjector) postScroll(src uintptr, deltaY int32) {
 	cfRelease(r1)
 }
 
-// SetClipboard sets the macOS clipboard using pbcopy.
+// SetClipboard replaces the general pasteboard's contents with text.
 func (m *MacInputInjector) SetClipboard(text string) {
-	if m.pbcopyPath == "" {
-		return
-	}
-	cmd := exec.Command(m.pbcopyPath)
-	cmd.Stdin = strings.NewReader(text)
-	if err := cmd.Run(); err != nil {
-		log.Tracef("set clipboard via pbcopy: %v", err)
+	if err := pasteboardSetString(text); err != nil {
+		log.Debugf("set pasteboard: %v", err)
 	}
 }
 
 // TypeText synthesizes the given text as keystrokes via Core Graphics.
 // Lets a client push host clipboard content to the focused remote app
-// even when the app doesn't honor pbpaste-style clipboard sync (e.g.
+// even when the app doesn't honor pasteboard sync (e.g.
 // login screens, locked-down apps). Printable runes, non-ASCII included, are
 // attached to the events as literal text, so they arrive as written whatever
 // the host's keyboard layout. Return and Tab go out as their keys. Where the
@@ -973,17 +954,17 @@ func (m *MacInputInjector) typeRune(src uintptr, r rune) {
 	m.postKeyEvent(src, keycode, false, flags)
 }
 
-// GetClipboard reads the macOS clipboard using pbpaste.
+// GetClipboard returns the general pasteboard's plain text, or "" when it
+// holds none. At most maxCutTextBytes are read, the most a session forwards.
 func (m *MacInputInjector) GetClipboard() string {
-	if m.pbpastePath == "" {
-		return ""
-	}
-	out, err := exec.Command(m.pbpastePath).Output()
+	text, err := pasteboardString(maxCutTextBytes)
 	if err != nil {
-		// pbpaste exits 1 when the pasteboard has no string flavour.
+		// Runs every clipboard poll, so a missing AppKit would repeat this
+		// line every two seconds.
+		log.Tracef("read pasteboard: %v", err)
 		return ""
 	}
-	return string(out)
+	return text
 }
 
 // Close releases the idle-sleep assertion held for the injector's lifetime.

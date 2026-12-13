@@ -3,13 +3,12 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
 	"math"
 	"os"
-	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
+	"github.com/shirou/gopsutil/v4/process"
 )
 
 const (
@@ -323,37 +323,69 @@ func detectX11FromSockets() bool {
 
 	display := ":" + strconv.Itoa(displays[0])
 	os.Setenv(envDisplay, display)
-	auth := findXorgAuthFromPS(display)
+	auth := findXorgAuth(display)
 	if auth != "" {
 		os.Setenv(envXAuthority, auth)
-		log.Infof("auto-detected DISPLAY=%s (from socket) XAUTHORITY=%s (from ps)", display, auth)
+		log.Infof("auto-detected DISPLAY=%s (from socket) XAUTHORITY=%s (from process list)", display, auth)
 	} else {
 		log.Infof("auto-detected DISPLAY=%s (from socket)", display)
 	}
 	return true
 }
 
-// findXorgAuthFromPS runs ps to find the X server serving display and extracts
-// its -auth argument. The display has to match: on a host running more than one
-// X server the first ps hit is not necessarily the one being attached to, and
-// handing that server's cookie to a different display fails the connection.
-func findXorgAuthFromPS(display string) string {
-	out, err := exec.Command("ps", "auxww").Output()
+// xorgAuthScanTimeout bounds the process scan in findXorgAuth.
+const xorgAuthScanTimeout = 2 * time.Second
+
+// runningProcess is a process's pid and argv.
+type runningProcess struct {
+	pid  int32
+	args []string
+}
+
+// listProcesses enumerates running processes with their arguments. Tests
+// replace it with a fixed list.
+var listProcesses = listProcessesWithArgs
+
+// listProcessesWithArgs returns every process whose arguments can be read.
+// Processes that exit mid-scan, kernel threads and ones we may not inspect are
+// skipped.
+func listProcessesWithArgs(ctx context.Context) ([]runningProcess, error) {
+	pids, err := process.PidsWithContext(ctx)
 	if err != nil {
+		return nil, fmt.Errorf("list pids: %w", err)
+	}
+	procs := make([]runningProcess, 0, len(pids))
+	for _, pid := range pids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		args, err := (&process.Process{Pid: pid}).CmdlineSliceWithContext(ctx)
+		if err != nil || len(args) == 0 {
+			continue
+		}
+		procs = append(procs, runningProcess{pid: pid, args: args})
+	}
+	return procs, nil
+}
+
+// findXorgAuth finds the X server serving display among the running processes
+// and returns its -auth argument. The display has to match: on a host running
+// more than one X server the first one found is not necessarily the one being
+// attached to, and handing that server's cookie to a different display fails
+// the connection.
+func findXorgAuth(display string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), xorgAuthScanTimeout)
+	defer cancel()
+	procs, err := listProcesses(ctx)
+	if err != nil {
+		log.Debugf("scan processes for the X server on %s: %v", display, err)
 		return ""
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(line, "Xorg") && !strings.Contains(line, "/X ") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if !slices.Contains(fields, display) {
-			continue
-		}
-		for i, f := range fields {
-			if f == "-auth" && i+1 < len(fields) {
-				return fields[i+1]
-			}
+	for _, p := range procs {
+		d, auth := parseXorgArgs(p.args)
+		if d == display && auth != "" {
+			log.Debugf("X server for %s is pid %d", display, p.pid)
+			return auth
 		}
 	}
 	return ""
