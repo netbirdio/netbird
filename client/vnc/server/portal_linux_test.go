@@ -443,6 +443,30 @@ func TestPortalTypeTextSuspendsAddedShift(t *testing.T) {
 	assert.Equal(t, [][2]int32{{30, 0}, {42, 0}}, f.codes, "the held key still ends with its Shift")
 }
 
+// Pasting a character the viewer is holding must not take over that key's
+// record: the held key keeps its Shift, and its own release still lifts both.
+func TestPortalTypeTextLeavesAHeldKeyAlone(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey('A', true)
+	f.codes = nil
+	p.TypeText("A")
+	assert.Equal(t, [][2]int32{
+		{42, 0},
+		{42, 1}, {30, 1}, {30, 0}, {42, 0},
+		{42, 1},
+	}, f.codes, "the pasted 'A' is shifted on its own and the held Shift is restored")
+
+	f.codes = nil
+	p.InjectKey('A', false)
+	assert.Equal(t, [][2]int32{{30, 0}, {42, 0}}, f.codes, "the held key still ends with its Shift")
+
+	f.codes = nil
+	p.ReleaseAllInput()
+	assert.Empty(t, f.codes, "nothing is left held after the viewer released its key")
+}
+
 // A viewer that disconnects while holding a key that needed Shift leaves
 // neither the key nor the added Shift down.
 func TestPortalReleaseAllInputLiftsAddedShift(t *testing.T) {
