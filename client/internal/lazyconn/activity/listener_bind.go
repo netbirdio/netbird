@@ -111,12 +111,20 @@ func (d *BindListener) setupLazyConn() error {
 
 // ReadPackets blocks until activity is detected on the LazyConn or the listener is closed.
 func (d *BindListener) ReadPackets() ActivityResult {
-	result := ActivityResultClosed
+	result := ActivityResultTraffic
 	select {
 	case <-d.lazyConn.ActivityChan():
-		d.peerCfg.Log.Infof("activity detected via LazyConn")
-		result = ActivityResultTraffic
 	case <-d.lazyConn.ctx.Done():
+		// Bei gleichzeitigem Schließen zählt bereits gemeldete Aktivität.
+		select {
+		case <-d.lazyConn.ActivityChan():
+		default:
+			result = ActivityResultClosed
+		}
+	}
+	if result == ActivityResultTraffic {
+		d.peerCfg.Log.Infof("activity detected via LazyConn")
+	} else {
 		d.peerCfg.Log.Infof("exit from activity listener")
 	}
 
