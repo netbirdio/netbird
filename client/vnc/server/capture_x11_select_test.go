@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -214,4 +215,26 @@ func TestListProcessesWithArgs(t *testing.T) {
 		}
 	}
 	assert.True(t, found, "own pid must be listed")
+}
+
+// TestDetectX11FromProcUsesProcessList checks that the Linux detection reads
+// X servers from the process lister and exports the chosen display and its
+// auth file, and that a failed listing finds nothing instead of guessing.
+func TestDetectX11FromProcUsesProcessList(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the process-list detection only runs on Linux")
+	}
+	t.Setenv(envDisplay, "")
+	t.Setenv(envXAuthority, "")
+
+	setProcessList(t, []runningProcess{
+		{pid: 10, args: []string{"/usr/bin/bash", "-c", "Xorg :0"}},
+		{pid: 11, args: []string{"/usr/bin/Xvfb", ":7", "-auth", "/run/xvfb.auth"}},
+	}, nil)
+	require.Equal(t, x11Detected, detectX11FromProc(), "a lone X server must be found")
+	assert.Equal(t, ":7", os.Getenv(envDisplay), "DISPLAY comes from the listed server")
+	assert.Equal(t, "/run/xvfb.auth", os.Getenv(envXAuthority), "XAUTHORITY comes from its -auth argument")
+
+	setProcessList(t, nil, errors.New("boom"))
+	assert.Equal(t, x11NotFound, detectX11FromProc(), "a failed listing must not attach")
 }
