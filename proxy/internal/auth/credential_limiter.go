@@ -2,6 +2,7 @@ package auth
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"sync"
 	"time"
@@ -158,15 +159,19 @@ func (l *credentialLimiter) beginChecks(key credentialSourceKey, n int) (*creden
 		if len(source.failures)+source.pending >= l.limits.FailureLimit {
 			return nil, time.Second, true
 		}
-	} else if len(l.sources) >= credentialMaxSources && now.Before(l.fullUntil) {
+	}
+	// Find room before charging the service, so a refused request does not
+	// spend a check it never runs.
+	evict, ok := l.roomFor(source, now)
+	if !ok {
 		return nil, credentialCleanupInterval, false
 	}
 	if retry := l.allowService(key.service, now, n); retry > 0 {
 		return nil, retry, false
 	}
 	if source == nil {
-		if len(l.sources) >= credentialMaxSources && !l.makeRoom(now) {
-			return nil, credentialCleanupInterval, false
+		if evict != nil {
+			delete(l.sources, *evict)
 		}
 		source = &credentialSource{}
 		l.sources[key] = source
@@ -178,18 +183,24 @@ func (l *credentialLimiter) beginChecks(key credentialSourceKey, n int) (*creden
 	return source, 0, false
 }
 
-// makeRoom evicts one source that is neither blocked nor mid-check. Its
+// roomFor reports whether a new source fits, and which entry to evict for it
+// when the table is full: one that is neither blocked nor mid-check. Its
 // failure history is lost, but each check still spends the service budget,
 // so eviction cannot speed up guessing any service's secret.
-func (l *credentialLimiter) makeRoom(now time.Time) bool {
-	for key, source := range l.sources {
-		if source.pending == 0 && !now.Before(source.blockedUntil) {
-			delete(l.sources, key)
-			return true
+func (l *credentialLimiter) roomFor(source *credentialSource, now time.Time) (*credentialSourceKey, bool) {
+	if source != nil || len(l.sources) < credentialMaxSources {
+		return nil, true
+	}
+	if now.Before(l.fullUntil) {
+		return nil, false
+	}
+	for key, entry := range l.sources {
+		if entry.pending == 0 && !now.Before(entry.blockedUntil) {
+			return &key, true
 		}
 	}
 	l.fullUntil = now.Add(credentialFullBackoff)
-	return false
+	return nil, false
 }
 
 // allowService spends n checks of the service budget, capped at its burst so
@@ -207,7 +218,11 @@ func (l *credentialLimiter) allowService(key credentialServiceKey, now time.Time
 	if service.limiter.AllowN(now, n) {
 		return 0
 	}
-	return max(time.Nanosecond, time.Duration((float64(n)-service.limiter.TokensAt(now))*float64(l.limits.CheckInterval)))
+	wait := (float64(n) - service.limiter.TokensAt(now)) * float64(l.limits.CheckInterval)
+	if wait >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return max(time.Nanosecond, time.Duration(wait))
 }
 
 func (l *credentialLimiter) finish(source *credentialSource, outcome credentialOutcome) {

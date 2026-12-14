@@ -21,8 +21,8 @@ Each uncached value a request presents spends one check, so a request carrying
 three header values spends three. The same per-source failure rule applies,
 counting each rejected value: five rejected values in five minutes block the
 source for fifteen minutes. A request that starts with a free failure slot is
-checked in full, so a source can exceed five by the number of values in its
-last request before the block.
+checked in full, so a source can exceed five by one less than the number of
+values in its last request before the block.
 
 Throttled requests return HTTP 429 with a `Retry-After` delay in seconds. The
 login page displays that delay. Existing authenticated sessions and other

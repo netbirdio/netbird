@@ -324,3 +324,55 @@ func TestCredentialLimiterEvictsUnblockedSourceWhenFull(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialLimiterFullTableKeepsServiceBudget(t *testing.T) {
+	// A request refused because no source can be evicted never runs a check,
+	// so it must not spend the service's budget.
+	limits := DefaultCredentialLimits()
+	limits.CheckBurst = 1
+	l := newCredentialLimiter(limits)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	busy := credentialServiceKey{"account", "busy"}
+	ip := netip.MustParseAddr("198.18.0.1")
+	var first credentialSourceKey
+	for i := range credentialMaxSources {
+		key := credentialSourceKey{service: busy, source: netip.PrefixFrom(ip, 32)}
+		if i == 0 {
+			first = key
+		}
+		l.sources[key] = &credentialSource{pending: 1, expiresAt: now.Add(credentialFailureWindow)}
+		ip = ip.Next()
+	}
+
+	victim := credentialSourceKey{service: credentialServiceKey{"account", "victim"}, source: netip.MustParsePrefix("192.0.2.1/32")}
+	_, retry, _ := l.begin(victim)
+	require.NotZero(t, retry, "a full table with nothing evictable must refuse a new source")
+
+	// One check settles and the full-table backoff passes, well before the
+	// service bucket would refill.
+	l.sources[first].pending = 0
+	now = now.Add(2 * credentialFullBackoff)
+	attempt, retry, _ := l.begin(victim)
+	assert.Zero(t, retry, "the refused request must not have spent the victim service's only check")
+	if attempt != nil {
+		l.finish(attempt, credentialAccepted)
+	}
+}
+
+func TestCredentialLimiterRetrySaturatesForSlowServices(t *testing.T) {
+	// Two checks at this interval take longer to refill than a Duration can
+	// hold; the retry hint must not wrap around to a near-zero delay.
+	limits := DefaultCredentialLimits()
+	limits.CheckInterval = 200 * 365 * 24 * time.Hour
+	limits.CheckBurst = 2
+	l := newCredentialLimiter(limits)
+	service := credentialServiceKey{"account", "service"}
+
+	attempt, retry, _ := l.beginChecks(credentialSourceKey{service: service, source: netip.MustParsePrefix("192.0.2.1/32")}, 2)
+	require.Zero(t, retry, "the first request must fit the burst")
+	l.finishChecks(attempt, credentialAccepted, 2)
+
+	_, retry, _ = l.beginChecks(credentialSourceKey{service: service, source: netip.MustParsePrefix("192.0.2.2/32")}, 2)
+	assert.Greater(t, retry, 24*time.Hour, "an empty slow bucket must report a long wait")
+}
