@@ -46,6 +46,7 @@ import (
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	peershandler "github.com/netbirdio/netbird/management/server/http/handlers/peers"
 	"github.com/netbirdio/netbird/management/server/http/testing/testing_tools"
+	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/integrations/integrated_validator"
 	"github.com/netbirdio/netbird/management/server/job"
 	"github.com/netbirdio/netbird/management/server/permissions"
@@ -2398,6 +2399,34 @@ func Test_AddPeer(t *testing.T) {
 
 	assert.Equal(t, totalPeers, maps.Values(account.SetupKeys)[0].UsedTimes)
 	assert.Equal(t, uint64(totalPeers), account.Network.Serial)
+}
+
+func TestAddPeer_IOSHostnameUsesStoredEmail(t *testing.T) {
+	manager, _ := createManagerWithNetworkMapStore(t)
+	// the suffix is only added when an IdP manager is configured
+	manager.idpManager = &idp.MockIDP{}
+
+	ctx := context.Background()
+	account := newAccountWithId(ctx, "test-account", "owner", "", "", "", false)
+	require.NoError(t, manager.Store.SaveAccount(ctx, account))
+	require.NoError(t, manager.Store.SaveUsers(ctx, []*types.User{
+		{Id: "with-email", AccountID: account.Id, Role: types.UserRoleUser, Email: "alice@example.com", AutoGroups: []string{}},
+		{Id: "without-email", AccountID: account.Id, Role: types.UserRoleUser, AutoGroups: []string{}},
+	}))
+
+	addPeer := func(userID, hostname string) string {
+		key, err := wgtypes.GenerateKey()
+		require.NoError(t, err)
+		peer, _, _, _, err := manager.AddPeer(ctx, "", "", userID, &nbpeer.Peer{
+			Key:  key.PublicKey().String(),
+			Meta: nbpeer.PeerSystemMeta{Hostname: hostname, OS: "ios"},
+		}, false)
+		require.NoError(t, err)
+		return peer.Meta.Hostname
+	}
+
+	assert.Equal(t, "iPhone-alice", addPeer("with-email", "iPhone"), "the stored email must name the device")
+	assert.Equal(t, "iPad", addPeer("without-email", "iPad"), "a user without a stored email must keep the device name")
 }
 
 func TestAddPeer_UserPendingApprovalBlocked(t *testing.T) {

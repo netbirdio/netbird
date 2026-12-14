@@ -1119,14 +1119,13 @@ func IsLocalAuthDisabled(ctx context.Context, i idp.Manager) bool {
 }
 
 // addAccountIDOnFirstLogin writes the account ID to the IdP app metadata of a user logging in
-// for the first time whose token doesn't carry it yet, so their next tokens do.
-func (am *DefaultAccountManager) addAccountIDOnFirstLogin(ctx context.Context, user *types.User, accountID string, userAuth auth.UserAuth) {
+// for the first time whose token doesn't carry it yet, so their next tokens do. A failed write
+// fails the request before the login is recorded, so the next request tries again.
+func (am *DefaultAccountManager) addAccountIDOnFirstLogin(ctx context.Context, user *types.User, accountID string, userAuth auth.UserAuth) error {
 	if userAuth.AccountId != "" || user.LastLogin != nil || user.IsServiceUser {
-		return
+		return nil
 	}
-	if err := am.addAccountIDToIDPAppMeta(ctx, user.Id, accountID); err != nil {
-		log.WithContext(ctx).Debugf("failed to write the account ID of user %s to the IdP: %v", user.Id, err)
-	}
+	return am.addAccountIDToIDPAppMeta(ctx, user.Id, accountID)
 }
 
 // addAccountIDToIDPAppMeta writes the user's account ID to their IdP app metadata.
@@ -1381,7 +1380,9 @@ func (am *DefaultAccountManager) GetAccountIDFromUserAuth(ctx context.Context, u
 
 	am.saveUserLoginInfo(ctx, user, userAuth)
 	am.redeemInvite(ctx, user)
-	am.addAccountIDOnFirstLogin(ctx, user, accountID, userAuth)
+	if err := am.addAccountIDOnFirstLogin(ctx, user, accountID, userAuth); err != nil {
+		return "", "", err
+	}
 
 	return accountID, user.Id, nil
 }

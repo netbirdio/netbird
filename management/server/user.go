@@ -948,7 +948,7 @@ func allGroupIDs(groupsMap map[string]*types.Group) []string {
 
 // getUserOrCreateIfNotExists retrieves the existing user or creates a new one if it doesn't exist.
 func getUserOrCreateIfNotExists(ctx context.Context, transaction store.Store, accountID string, update *types.User, addIfNotExists bool) (*types.User, bool, error) {
-	existingUser, err := transaction.GetUserByUserID(ctx, store.LockingStrengthNone, update.Id)
+	existingUser, err := transaction.GetUserByUserID(ctx, store.LockingStrengthUpdate, update.Id)
 	if err != nil {
 		if sErr, ok := status.FromError(err); ok && sErr.Type() == status.NotFound {
 			if !addIfNotExists {

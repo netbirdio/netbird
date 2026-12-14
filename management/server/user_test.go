@@ -690,7 +690,7 @@ func TestUser_InviteNewUser(t *testing.T) {
 		AutoGroups:    []string{"group1", "group2"},
 	})
 
-	assert.NoErrorf(t, err, "Invite user should not throw error")
+	require.NoErrorf(t, err, "Invite user should not throw error")
 	assert.Equal(t, string(types.UserStatusInvited), info.Status, "an invited user must show as invited")
 
 	invited, err := am.GetUserByID(context.Background(), "id")

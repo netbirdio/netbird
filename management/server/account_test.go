@@ -4516,8 +4516,12 @@ func TestDefaultAccountManager_AccountIDWrittenToIdPOnFirstLogin(t *testing.T) {
 	manager, _ := createManagerWithNetworkMapStore(t)
 
 	var writes []string
+	failWrites := false
 	manager.idpManager = &idp.MockIDP{
 		UpdateUserAppMetadataFunc: func(_ context.Context, userID string, appMetadata idp.AppMetadata) error {
+			if failWrites {
+				return errors.New("idp unavailable")
+			}
 			writes = append(writes, userID+"/"+appMetadata.WTAccountID)
 			return nil
 		},
@@ -4555,6 +4559,16 @@ func TestDefaultAccountManager_AccountIDWrittenToIdPOnFirstLogin(t *testing.T) {
 	_, _, err = manager.GetAccountIDFromUserAuth(ctx, invited)
 	require.NoError(t, err)
 	assert.Len(t, writes, 2, "a token with the account ID must not cause a write")
+
+	// A failed write fails the request before the login is recorded, so the next one retries.
+	require.NoError(t, manager.Store.SaveUsers(ctx, []*types.User{{Id: "retry", AccountID: accountID, Role: types.UserRoleUser}}))
+	failWrites = true
+	_, _, err = manager.GetAccountIDFromUserAuth(ctx, login("retry"))
+	require.Error(t, err, "a failed write must fail the request")
+	failWrites = false
+	_, _, err = manager.GetAccountIDFromUserAuth(ctx, login("retry"))
+	require.NoError(t, err)
+	assert.Equal(t, "retry/"+accountID, writes[len(writes)-1], "the next request must retry the write")
 }
 
 func TestDefaultAccountManager_FillMissingEmailAndNameSkipsIdPWithoutGaps(t *testing.T) {

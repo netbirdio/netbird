@@ -486,7 +486,9 @@ func TestSqlStore_SaveUserLoginInfo(t *testing.T) {
 	assert.Equal(t, "Bob", user.Name, "a changed name must replace the stored one")
 
 	require.NoError(t, store.SaveUserLoginInfo(ctx, accountID, userID, "", ""))
-	assert.Equal(t, "Bob", getUser().Name, "an empty name must keep the stored one")
+	user = getUser()
+	assert.Equal(t, "alice@example.com", user.Email, "an empty email must keep the stored one")
+	assert.Equal(t, "Bob", user.Name, "an empty name must keep the stored one")
 
 	err = store.SaveUserLoginInfo(ctx, "other-account", userID, "", "Carol")
 	require.Error(t, err, "a user of another account must not be updated")
