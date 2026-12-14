@@ -58,6 +58,12 @@ func (l *Limiter) Middleware(next http.Handler, opts HTTPOptions) http.Handler {
 			return
 		}
 
+		// A request observe mode let through would never reach the inner
+		// handlers when enforcing, so their misses are not counted for it.
+		if d.Observed {
+			next.ServeHTTP(w, r)
+			return
+		}
 		marker := &missMarker{}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), missKey{}, marker)))
 		if miss := marker.miss.Load(); miss != nil {

@@ -5,7 +5,9 @@ instance. It is meant to stop scanners that sweep hostnames, probe for services,
 or flood connections. Per-service credential guessing is limited separately; see
 [`../auth/README.md`](../auth/README.md).
 
-A source is a client address, with IPv6 addresses grouped by /64.
+A source is a client address, with IPv6 addresses grouped by /64. Once 256 /64s
+of one IPv6 /48 are tracked, further /64s in that /48 share one source, so a
+single allocation cannot fill the table or multiply its budgets.
 
 ## Checks
 
@@ -22,7 +24,9 @@ A source is a client address, with IPv6 addresses grouped by /64.
   - requests refused by IP, country or CrowdSec restrictions
   - unsafe paths
   - rejected PIN, password or header credentials
-  - credential checks throttled by the per-service limiter
+  - credential checks refused because the source is blocked or has used up its
+    failure budget in the per-service limiter (a drained service budget does not
+    count, since other sources can drain it)
 
   Reaching the miss limit within the window blocks the source from every service
   and every listener for the block duration. Rendering a login page is not a miss.
@@ -72,7 +76,8 @@ Zero disables an individual check.
 - Clients behind one NAT address share a source.
 - State is held in memory per process, resets on restart, and is not shared
   between replicas. The table is bounded by `--ratelimit-max-sources`. When it is
-  full, idle sources are evicted first. Blocked sources and sources holding
+  full, a source that is neither blocked nor holding connections is evicted to
+  make room, even a recently active one. Blocked sources and sources holding
   connections are never evicted. If nothing can be evicted, new sources are
   refused.
 

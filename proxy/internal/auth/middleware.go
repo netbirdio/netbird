@@ -708,11 +708,13 @@ func (mw *Middleware) forwardWithHeaderAuth(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	status, retry := mw.verifyClaimedHeaders(r, config, presented)
+	status, retry, bySource := mw.verifyClaimedHeaders(r, config, presented)
 	switch {
 	case retry > 0:
 		setHeaderCapturedData(r.Context(), "", "", nil, nil)
-		ratelimit.MarkMiss(r.Context(), ratelimit.MissAuthThrottled)
+		if bySource {
+			ratelimit.MarkMiss(r.Context(), ratelimit.MissAuthThrottled)
+		}
 		writeTooManyAttempts(w, retry)
 	case status == http.StatusOK:
 		mw.forwardHeaderAuthenticated(w, r, next)
@@ -794,16 +796,17 @@ func settleHeaders(presented []presentedHeader) {
 
 // verifyClaimedHeaders runs the limited verification for claimed values and
 // settles the claims before the request is forwarded, so waiters are not held
-// for the upstream round trip.
-func (mw *Middleware) verifyClaimedHeaders(r *http.Request, config DomainConfig, presented []presentedHeader) (int, time.Duration) {
+// for the upstream round trip. A refusal also reports whether the source
+// itself caused it.
+func (mw *Middleware) verifyClaimedHeaders(r *http.Request, config DomainConfig, presented []presentedHeader) (int, time.Duration, bool) {
 	defer settleHeaders(presented)
 	key, ok := mw.credentialKey(r, config)
 	if !ok {
-		return http.StatusBadRequest, 0
+		return http.StatusBadRequest, 0, false
 	}
-	source, retry := mw.headers.begin(key)
+	source, retry, bySource := mw.headers.begin(key)
 	if retry > 0 {
-		return 0, retry
+		return 0, retry, bySource
 	}
 	matched := mw.verifyPresentedHeaders(r, presented)
 	outcome := credentialRejected
@@ -812,9 +815,9 @@ func (mw *Middleware) verifyClaimedHeaders(r *http.Request, config DomainConfig,
 	}
 	mw.headers.finish(source, outcome)
 	if matched {
-		return http.StatusOK, 0
+		return http.StatusOK, 0, false
 	}
-	return http.StatusUnauthorized, 0
+	return http.StatusUnauthorized, 0, false
 }
 
 // verifyPresentedHeaders reports whether any presented value matches its

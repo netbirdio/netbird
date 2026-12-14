@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -402,4 +405,76 @@ func TestConfigValidate(t *testing.T) {
 
 	off := Config{Mode: ModeOff, MaxSources: -1}
 	assert.NoError(t, off.Validate(), "limits are not checked while the limiter is off")
+}
+
+func TestIPv6AggregateCannotFillTable(t *testing.T) {
+	// One /48 holds 65536 /64s. Blocking each of them must not fill the table
+	// and lock every new client out.
+	cfg := testConfig()
+	cfg.MaxSources = 600
+	cfg.MissLimit = 1
+	l, _ := newTestLimiter(t, cfg)
+
+	for i := range cfg.MaxSources {
+		addr := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, byte(i >> 8), byte(i), 15: 1})
+		l.RecordMiss(addr, MissUnknownHost)
+	}
+
+	d := l.AllowRequest(netip.MustParseAddr("203.0.113.50"), "")
+	assert.True(t, d.Allowed, "a new client must not be refused once one /48 blocked its /64s, got %q", d.Reason)
+	assert.Less(t, len(l.sources), cfg.MaxSources, "one /48 must not fill the source table")
+
+	d = l.AllowRequest(netip.MustParseAddr("2001:db8:0:ffff::1"), "")
+	assert.False(t, d.Allowed, "a fresh /64 in the crowded /48 must share the aggregate's block")
+	assert.Equal(t, ReasonBlocked, d.Reason)
+	assert.True(t, l.AllowRequest(netip.MustParseAddr("2001:db8:1::1"), "").Allowed,
+		"a neighbouring /48 must keep its own budget")
+}
+
+func TestHostSweepDoesNotRetainLongHosts(t *testing.T) {
+	// Nothing ahead of the limiter bounds the Host header, which net/http
+	// accepts up to 1 MiB. The limiter must not keep those bytes per source.
+	cfg := testConfig()
+	cfg.MaxHostsPerWindow = 20
+	l, _ := newTestLimiter(t, cfg)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for i := range cfg.MaxHostsPerWindow {
+		host := strings.Repeat("a", 1<<20) + strconv.Itoa(i) + ".example.com"
+		require.True(t, l.AllowRequest(client, host).Allowed, "hosts within the budget must be allowed")
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+
+	retained := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	assert.Less(t, retained, int64(4<<20), "tracking %d long hosts must not retain their bytes", cfg.MaxHostsPerWindow)
+	assert.False(t, l.AllowRequest(client, "another.example.com").Allowed, "the host budget must still apply")
+}
+
+func TestObserveModeMatchesEnforceBlocks(t *testing.T) {
+	// A request enforce mode would refuse never reaches the inner handlers,
+	// so observe mode must not count the miss those handlers flag for it.
+	blocksIn := func(mode Mode) int {
+		cfg := testConfig()
+		cfg.Mode = mode
+		cfg.MaxHostsPerWindow = 1
+		cfg.MissLimit = 2
+		var blocks int
+		l, _ := newTestLimiter(t, cfg, WithBlockHook(func(BlockEvent) { blocks++ }))
+		handler := l.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host != "a.example.com" {
+				MarkMiss(r.Context(), MissUnknownHost)
+			}
+			w.WriteHeader(http.StatusOK)
+		}), HTTPOptions{ClientIP: func(*http.Request) netip.Addr { return client }})
+		for _, host := range []string{"a.example.com", "b.example.com"} {
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil))
+		}
+		return blocks
+	}
+
+	enforce := blocksIn(ModeEnforce)
+	assert.Equal(t, enforce, blocksIn(ModeObserve), "observe mode must report the blocks enforce mode would start")
 }

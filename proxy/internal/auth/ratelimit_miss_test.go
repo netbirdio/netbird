@@ -3,6 +3,8 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,4 +84,65 @@ func TestIPRestrictionCountsAsRateLimitMiss(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusTooManyRequests, serveRecorded(handler, httptest.NewRequest(http.MethodGet, "http://example.com/", nil)).Code,
 		"requests refused by IP restrictions must count toward the miss limit")
+}
+
+func TestSharedCredentialBudgetIsNotTheSourcesMiss(t *testing.T) {
+	// An attacker drains a service's shared credential budget. A victim at
+	// another address then gets 429 from that budget; those refusals are not
+	// its doing and must not block it across the instance.
+	limits := DefaultCredentialLimits()
+	limits.CheckBurst = 1
+	limits.CheckInterval = time.Hour
+
+	headerRequest := func(remote string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+		req.RemoteAddr = remote
+		req.Header.Set("X-API-Key", "guess")
+		return req
+	}
+	pinRequest := func(remote string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "http://example.com/", strings.NewReader(url.Values{pinFormId: {"0000"}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.RemoteAddr = remote
+		return req
+	}
+	tests := []struct {
+		name    string
+		mw      *Middleware
+		scheme  Scheme
+		request func(string) *http.Request
+	}{
+		{
+			name:    "header",
+			mw:      NewMiddleware(log.StandardLogger(), nil, nil, WithHeaderLimits(limits)),
+			scheme:  newHeaderScheme(t, "X-API-Key", "secret-key"),
+			request: headerRequest,
+		},
+		{
+			name:    "form",
+			mw:      NewMiddleware(log.StandardLogger(), nil, nil, WithCredentialLimits(limits)),
+			scheme:  &stubScheme{method: auth.MethodPIN, promptID: "pin"},
+			request: pinRequest,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			kp := generateTestKeyPair(t)
+			require.NoError(t, tc.mw.AddDomain("example.com", []Scheme{tc.scheme}, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+			handler := missLimitedHandler(t, tc.mw, 3)
+
+			const attacker, victim = "198.51.100.1:4000", "203.0.113.50:4000"
+			require.Equal(t, http.StatusUnauthorized, serveRecorded(handler, tc.request(attacker)).Code,
+				"the attacker's guess must spend the service budget")
+			for i := range 3 {
+				require.Equal(t, http.StatusTooManyRequests, serveRecorded(handler, tc.request(victim)).Code,
+					"victim attempt %d must hit the drained service budget", i+1)
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "http://other.example.com/", nil)
+			req.RemoteAddr = victim
+			assert.NotEqual(t, http.StatusTooManyRequests, serveRecorded(handler, req).Code,
+				"refusals from the shared service budget must not block the victim instance-wide")
+		})
+	}
 }

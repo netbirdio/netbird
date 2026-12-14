@@ -124,7 +124,10 @@ func newCredentialLimiter(limits CredentialLimits) *credentialLimiter {
 	}
 }
 
-func (l *credentialLimiter) begin(key credentialSourceKey) (*credentialSource, time.Duration) {
+// begin reserves a check for key. On refusal it returns how long to wait and
+// whether the refusal is the source's own doing (its block or its failure
+// budget) rather than shared state such as the service budget or a full table.
+func (l *credentialLimiter) begin(key credentialSourceKey) (*credentialSource, time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -132,7 +135,7 @@ func (l *credentialLimiter) begin(key credentialSourceKey) (*credentialSource, t
 	source := l.sources[key]
 	if source != nil {
 		if now.Before(source.blockedUntil) {
-			return nil, source.blockedUntil.Sub(now)
+			return nil, source.blockedUntil.Sub(now), true
 		}
 		if source.pending == 0 && !now.Before(source.expiresAt) {
 			*source = credentialSource{}
@@ -141,13 +144,13 @@ func (l *credentialLimiter) begin(key credentialSourceKey) (*credentialSource, t
 		// Reserve the failure budget before verification so concurrent guesses
 		// cannot all pass a check against the same completed failure count.
 		if len(source.failures)+source.pending >= l.limits.FailureLimit {
-			return nil, time.Second
+			return nil, time.Second, true
 		}
 	} else if len(l.sources) >= credentialMaxSources {
-		return nil, credentialCleanupInterval
+		return nil, credentialCleanupInterval, false
 	}
 	if retry := l.allowService(key.service, now); retry > 0 {
-		return nil, retry
+		return nil, retry, false
 	}
 	if source == nil {
 		source = &credentialSource{}
@@ -157,7 +160,7 @@ func (l *credentialLimiter) begin(key credentialSourceKey) (*credentialSource, t
 		source.expiresAt = now.Add(l.limits.FailureWindow)
 	}
 	source.pending++
-	return source, 0
+	return source, 0, false
 }
 
 func (l *credentialLimiter) allowService(key credentialServiceKey, now time.Time) time.Duration {

@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"crypto/sha256"
 	"errors"
 	"net/netip"
 	"sync"
@@ -64,8 +65,8 @@ const (
 	MissInvalidPath Miss = "invalid_path"
 	// MissAuthFailed is a rejected credential.
 	MissAuthFailed Miss = "auth_failed"
-	// MissAuthThrottled is a credential check refused by the per-service
-	// credential limiter.
+	// MissAuthThrottled is a credential check the per-service credential
+	// limiter refused because of the source's own block or failure budget.
 	MissAuthThrottled Miss = "auth_throttled"
 	// MissHostSweep is a hostname beyond MaxHostsPerWindow.
 	MissHostSweep Miss = "host_sweep"
@@ -125,7 +126,7 @@ type source struct {
 	requests     *rate.Limiter
 	active       int
 	misses       []time.Time
-	hosts        map[string]time.Time
+	hosts        map[[sha256.Size]byte]time.Time
 	blockedUntil time.Time
 	lastSeen     time.Time
 }
@@ -145,6 +146,7 @@ type Limiter struct {
 	onDeny      func(Event)
 	onBlock     func(BlockEvent)
 	sources     map[netip.Prefix]*source
+	aggregates  map[netip.Prefix]int
 	idleTTL     time.Duration
 	nextCleanup time.Time
 	fullUntil   time.Time
@@ -163,10 +165,11 @@ func New(cfg Config, opts ...Option) (*Limiter, error) {
 		return nil, ErrDisabled
 	}
 	l := &Limiter{
-		cfg:     cfg,
-		now:     time.Now,
-		sources: make(map[netip.Prefix]*source),
-		idleTTL: idleTTL(cfg),
+		cfg:        cfg,
+		now:        time.Now,
+		sources:    make(map[netip.Prefix]*source),
+		aggregates: make(map[netip.Prefix]int),
+		idleTTL:    idleTTL(cfg),
 	}
 	for _, opt := range opts {
 		opt(l)
@@ -212,6 +215,7 @@ func (l *Limiter) AcquireConn(addr netip.Addr) (release func(), allowed bool) {
 		return func() {}, d.Allowed
 	}
 	now := l.now()
+	prefix = l.sourceKey(prefix, now)
 	s := l.lookup(prefix, now)
 	if s == nil {
 		d := l.refuse(&events, LayerConn, prefix, ReasonCapacity, fullBackoff)
@@ -264,6 +268,7 @@ func (l *Limiter) AllowRequest(addr netip.Addr, host string) Decision {
 		return l.refuse(&events, LayerRequest, prefix, ReasonInvalidSource, 0)
 	}
 	now := l.now()
+	prefix = l.sourceKey(prefix, now)
 	s := l.lookup(prefix, now)
 	if s == nil {
 		return l.refuse(&events, LayerRequest, prefix, ReasonCapacity, fullBackoff)
@@ -299,16 +304,19 @@ func (l *Limiter) admitHost(s *source, host string, now time.Time) (time.Duratio
 		}
 		oldest = minTime(oldest, seen)
 	}
-	if _, ok := s.hosts[host]; ok {
+	// The Host header is unbounded up to the server's header limit, so keep a
+	// fixed-size digest rather than the client's bytes.
+	key := sha256.Sum256([]byte(host))
+	if _, ok := s.hosts[key]; ok {
 		return 0, true
 	}
 	if len(s.hosts) >= l.cfg.MaxHostsPerWindow {
 		return max(time.Second, oldest.Add(l.cfg.MissWindow).Sub(now)), false
 	}
 	if s.hosts == nil {
-		s.hosts = make(map[string]time.Time, l.cfg.MaxHostsPerWindow)
+		s.hosts = make(map[[sha256.Size]byte]time.Time, l.cfg.MaxHostsPerWindow)
 	}
-	s.hosts[host] = now
+	s.hosts[key] = now
 	return 0, true
 }
 
@@ -328,6 +336,7 @@ func (l *Limiter) RecordMiss(addr netip.Addr, miss Miss) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
+	prefix = l.sourceKey(prefix, now)
 	s := l.lookup(prefix, now)
 	if s == nil {
 		return
@@ -369,6 +378,22 @@ func (l *Limiter) isExempt(addr netip.Addr) bool {
 	return l.exempt != nil && addr.IsValid() && l.exempt(addr.Unmap())
 }
 
+// sourceKey returns the prefix a source is tracked under: its own /64 while
+// its /48 has room and is not blocked, otherwise the /48.
+func (l *Limiter) sourceKey(prefix netip.Prefix, now time.Time) netip.Prefix {
+	agg, ok := ipv6Aggregate(prefix)
+	if !ok {
+		return prefix
+	}
+	if s := l.sources[agg]; s != nil && s.blocked(now) {
+		return agg
+	}
+	if _, tracked := l.sources[prefix]; tracked || l.aggregates[agg] < maxSourcesPerAggregate {
+		return prefix
+	}
+	return agg
+}
+
 // lookup returns the state for prefix, creating it when there is room. It
 // returns nil when the table is full of sources that cannot be evicted.
 func (l *Limiter) lookup(prefix netip.Prefix, now time.Time) *source {
@@ -387,7 +412,24 @@ func (l *Limiter) lookup(prefix netip.Prefix, now time.Time) *source {
 		s.requests = rate.NewLimiter(rate.Limit(l.cfg.RequestRate), l.cfg.RequestBurst)
 	}
 	l.sources[prefix] = s
+	if agg, ok := ipv6Aggregate(prefix); ok {
+		l.aggregates[agg]++
+	}
 	return s
+}
+
+// forget drops prefix from the table and from its /48's count.
+func (l *Limiter) forget(prefix netip.Prefix) {
+	delete(l.sources, prefix)
+	agg, ok := ipv6Aggregate(prefix)
+	if !ok {
+		return
+	}
+	if l.aggregates[agg] <= 1 {
+		delete(l.aggregates, agg)
+		return
+	}
+	l.aggregates[agg]--
 }
 
 // makeRoom frees one slot by evicting any source that is neither blocked nor
@@ -402,7 +444,7 @@ func (l *Limiter) makeRoom(now time.Time) bool {
 	}
 	for prefix, s := range l.sources {
 		if s.active == 0 && !s.blocked(now) {
-			delete(l.sources, prefix)
+			l.forget(prefix)
 			return true
 		}
 	}
@@ -417,7 +459,7 @@ func (l *Limiter) cleanup(now time.Time) {
 	l.nextCleanup = now.Add(cleanupInterval)
 	for prefix, s := range l.sources {
 		if s.active == 0 && !s.blocked(now) && !now.Before(s.lastSeen.Add(l.idleTTL)) {
-			delete(l.sources, prefix)
+			l.forget(prefix)
 		}
 	}
 }
