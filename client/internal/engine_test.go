@@ -702,6 +702,22 @@ func TestEngine_UpdateNetworkMap(t *testing.T) {
 			RemotePeers: []*mgmtProto.RemotePeerConfig{upgraded},
 		}))
 		assert.False(t, engine.signalGuard.Accept(legacy), "a legacy body from an ML-KEM peer at version 1 must be dropped")
+
+		// A peer whose login expires moves to OfflinePeers. Management still knows it, so
+		// its replay state must survive until it comes back with the same key.
+		boot, seq := uint64(1), uint64(1)
+		stamped := &sProto.Message{Key: upgraded.GetWgPubKey(), Body: &sProto.Body{Type: sProto.Body_OFFER, SenderKey: []byte("sender"), Boot: &boot, Seq: &seq}}
+		require.True(t, engine.signalGuard.Accept(stamped), "the first stamped body is fresh")
+		require.NoError(t, engine.updateNetworkMap(&mgmtProto.NetworkMap{
+			Serial:             8,
+			RemotePeersIsEmpty: true,
+			OfflinePeers:       []*mgmtProto.RemotePeerConfig{upgraded},
+		}))
+		require.NoError(t, engine.updateNetworkMap(&mgmtProto.NetworkMap{
+			Serial:      9,
+			RemotePeers: []*mgmtProto.RemotePeerConfig{upgraded},
+		}))
+		assert.False(t, engine.signalGuard.Accept(stamped), "a replay must stay dropped after the peer was offline")
 	})
 }
 

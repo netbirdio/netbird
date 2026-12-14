@@ -1916,7 +1916,9 @@ func (e *Engine) reconcilePeers(networkMap *mgmProto.NetworkMap) ([]*mgmProto.Re
 			remotePeers = append(remotePeers, p)
 		}
 	}
-	e.signalGuard.SetPeerVersions(remotePeers, pqkem.Mode(e.pqRunning.Load()).Enabled())
+	// Offline peers keep their replay state: a login expiry must not reset it.
+	knownPeers := slices.Concat(remotePeers, networkMap.GetOfflinePeers())
+	e.signalGuard.SetPeerVersions(knownPeers, pqkem.Mode(e.pqRunning.Load()).Enabled())
 
 	// VNC auth: always sync, including nil so cleared auth on the management
 	// side is applied locally, and so it isn't skipped on the RemotePeersIsEmpty
