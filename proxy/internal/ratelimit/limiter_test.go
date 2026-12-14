@@ -515,3 +515,31 @@ func TestSlowRateDoesNotRefillByForgetting(t *testing.T) {
 	*now = now.Add(24 * time.Hour)
 	assert.False(t, l.AllowRequest(client, "").Allowed, "an idle day must not reset the source's bucket")
 }
+
+func TestAggregateConnectionSurvivesChildEviction(t *testing.T) {
+	// A /64 first seen while its /48 was full holds its connection on the /48
+	// entry. Once the /48's idle children expire, that /64 must not get a
+	// fresh entry of its own while the connection is still open.
+	cfg := testConfig()
+	cfg.MaxConnsPerSource = 1
+	l, now := newTestLimiter(t, cfg)
+
+	for i := range maxSourcesPerAggregate {
+		addr := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 5, 0, byte(i), 15: 1})
+		release, ok := l.AcquireConn(addr)
+		require.True(t, ok, "child %d must be admitted", i)
+		release()
+	}
+	late := netip.MustParseAddr("2001:db8:5:1000::1")
+	release, ok := l.AcquireConn(late)
+	require.True(t, ok, "the first connection past the /48's capacity must be admitted on the /48")
+	defer release()
+
+	*now = now.Add(l.idleTTL + cleanupInterval)
+	other, ok := l.AcquireConn(netip.MustParseAddr("198.51.100.9"))
+	require.True(t, ok, "an unrelated source must be admitted")
+	other()
+
+	_, ok = l.AcquireConn(late)
+	assert.False(t, ok, "the /64's open connection must still count against its limit")
+}

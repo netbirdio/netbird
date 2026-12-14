@@ -380,16 +380,21 @@ func (l *Limiter) isExempt(addr netip.Addr) bool {
 }
 
 // sourceKey returns the prefix a source is tracked under: its own /64 while
-// its /48 has room and is not blocked, otherwise the /48.
+// its /48 has room and is not blocked, otherwise the /48. An untracked /64
+// also stays on a /48 that holds connections, since one of them may be its own.
 func (l *Limiter) sourceKey(prefix netip.Prefix, now time.Time) netip.Prefix {
 	agg, ok := ipv6Aggregate(prefix)
 	if !ok {
 		return prefix
 	}
-	if s := l.sources[agg]; s != nil && s.blocked(now) {
+	aggSource := l.sources[agg]
+	if aggSource != nil && aggSource.blocked(now) {
 		return agg
 	}
-	if _, tracked := l.sources[prefix]; tracked || l.aggregates[agg] < maxSourcesPerAggregate {
+	if _, tracked := l.sources[prefix]; tracked {
+		return prefix
+	}
+	if l.aggregates[agg] < maxSourcesPerAggregate && (aggSource == nil || aggSource.active == 0) {
 		return prefix
 	}
 	return agg

@@ -37,7 +37,11 @@ func (r *Router) admit(conn net.Conn) (net.Conn, bool) {
 		_ = conn.Close()
 		return nil, false
 	}
-	return &releasingConn{Conn: conn, release: release}, true
+	rc := &releasingConn{Conn: conn, release: release}
+	if _, ok := conn.(halfCloser); ok {
+		return &releasingHalfConn{rc}, true
+	}
+	return rc, true
 }
 
 func remoteAddr(conn net.Conn) netip.Addr {
@@ -65,12 +69,15 @@ func (c *releasingConn) Close() error {
 	return err
 }
 
-// CloseWrite delegates half-close so wrapping does not hide it from the relay.
-func (c *releasingConn) CloseWrite() error {
-	if hc, ok := c.Conn.(halfCloser); ok {
-		return hc.CloseWrite()
-	}
-	return nil
+// releasingHalfConn is a releasingConn over a connection that can half-close.
+// It is a separate type so the relay only sees CloseWrite where it works.
+type releasingHalfConn struct {
+	*releasingConn
 }
 
-var _ halfCloser = (*releasingConn)(nil)
+// CloseWrite half-closes the underlying connection.
+func (c *releasingHalfConn) CloseWrite() error {
+	return c.Conn.(halfCloser).CloseWrite()
+}
+
+var _ halfCloser = (*releasingHalfConn)(nil)

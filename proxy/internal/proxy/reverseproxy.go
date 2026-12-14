@@ -93,7 +93,11 @@ func (p *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !exists {
-		ratelimit.MarkMiss(r.Context(), ratelimit.MissUnknownHost)
+		// A pinned resolution came from the host's own mapping, so only an
+		// unpinned lookup without a mapping is an unknown host.
+		if !pinned && !result.hostMapped {
+			ratelimit.MarkMiss(r.Context(), ratelimit.MissUnknownHost)
+		}
 		p.serveRouteError(w, r, http.StatusNotFound, ServiceNotFoundTitle, ServiceNotFoundMessage)
 		return
 	}
