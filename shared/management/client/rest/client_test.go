@@ -82,3 +82,29 @@ func TestClient_UserAgent_NotSet(t *testing.T) {
 	_, err := c.Accounts.List(context.Background())
 	require.NoError(t, err)
 }
+
+func TestClient_NewRequest_QueryMap(t *testing.T) {
+	withMockClient(func(c *rest.Client, mux *http.ServeMux) {
+		mux.HandleFunc("/api/groups", func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "a=1&b=x+y", r.URL.RawQuery)
+			_, err := w.Write([]byte("[]"))
+			require.NoError(t, err)
+		})
+		resp, err := c.NewRequest(context.Background(), "GET", "/api/groups", nil, map[string]string{"b": "x y", "a": "1"})
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+	})
+}
+
+func TestClient_NewRequest_NoQuery(t *testing.T) {
+	withMockClient(func(c *rest.Client, mux *http.ServeMux) {
+		mux.HandleFunc("/api/groups", func(w http.ResponseWriter, r *http.Request) {
+			assert.Empty(t, r.URL.RawQuery)
+			_, err := w.Write([]byte("[]"))
+			require.NoError(t, err)
+		})
+		resp, err := c.NewRequest(context.Background(), "GET", "/api/groups", nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+	})
+}
