@@ -62,10 +62,17 @@ func TestGuard_AcceptsWhatTheSignalClientStamps(t *testing.T) {
 	}, true)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	receiver := newSignalClient(t, addr, receiverKey)
 	deliveries := make(chan delivery, 8)
+	received := make(chan struct{})
+	// Registered after the client's Close, so it runs first: Receive must have returned
+	// before the client closes and before a later test counts global log entries.
+	t.Cleanup(func() {
+		cancel()
+		<-received
+	})
 	go func() {
+		defer close(received)
 		_ = receiver.Receive(ctx, func(msg *sProto.Message) error {
 			deliveries <- delivery{msg: msg, accepted: guard.Accept(msg)}
 			return nil
