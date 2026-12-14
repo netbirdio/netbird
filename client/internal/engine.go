@@ -215,6 +215,9 @@ type EngineServices struct {
 	// NetMgr gates the reconnection loops on OS-reported network
 	// availability; nil disables gating.
 	NetMgr *netevents.Manager
+	// SignalGuard keeps the Signal replay state across engine restarts; nil gives
+	// the engine a fresh one.
+	SignalGuard *signalguard.Guard
 }
 
 // Engine is a mechanism responsible for reacting on Signal and Management stream events and managing connections to the remote peers.
@@ -223,7 +226,7 @@ type Engine struct {
 	signal   signal.Client
 	signaler *peer.Signaler
 	// signalGuard drops Signal messages that break the remote peer's Signal message version.
-	signalGuard signalguard.Guard
+	signalGuard *signalguard.Guard
 	// mgmClient is a Management Service client
 	mgmClient mgm.Client
 	// peerConns is a map that holds all the peers that are known to this peer
@@ -413,6 +416,9 @@ func NewEngine(
 	// cycle (see Client.run), so the run context is created once here rather
 	// than in Start.
 	ctx, cancel := context.WithCancel(clientCtx)
+	if services.SignalGuard == nil {
+		services.SignalGuard = &signalguard.Guard{}
+	}
 	engine := &Engine{
 		clientCtx:          clientCtx,
 		clientCancel:       clientCancel,
@@ -428,6 +434,7 @@ func NewEngine(
 		config:             config,
 		mobileDep:          mobileDep,
 		netMgr:             services.NetMgr,
+		signalGuard:        services.SignalGuard,
 		STUNs:              []*stun.URI{},
 		TURNs:              []*stun.URI{},
 		networkSerial:      0,

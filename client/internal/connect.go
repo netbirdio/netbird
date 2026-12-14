@@ -35,6 +35,7 @@ import (
 	"github.com/netbirdio/netbird/client/internal/peer"
 	"github.com/netbirdio/netbird/client/internal/pqkem"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
+	"github.com/netbirdio/netbird/client/internal/signalguard"
 	"github.com/netbirdio/netbird/client/internal/statemanager"
 	"github.com/netbirdio/netbird/client/internal/stdnet"
 	"github.com/netbirdio/netbird/client/internal/tunnelnotifier"
@@ -93,6 +94,9 @@ type ConnectClient struct {
 	// signalBootStoreWarned keeps a failing store to one Warn per client, read and
 	// written only by run.
 	signalBootStoreWarned bool
+	// signalGuard outlives each engine, so an engine restart does not reopen the
+	// replay window to every recorded Signal message.
+	signalGuard signalguard.Guard
 }
 
 // ConnectClientOption configures optional ConnectClient behavior.
@@ -518,6 +522,7 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 			ClientMetrics:  c.clientMetrics,
 			MetricsCtx:     c.ctx,
 			NetMgr:         c.netMgr,
+			SignalGuard:    &c.signalGuard,
 		}, mobileDependency)
 		engine.SetSyncResponsePersistence(c.persistSyncResponse)
 		c.engine = engine
