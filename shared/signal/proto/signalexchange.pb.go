@@ -256,8 +256,9 @@ type Body struct {
 	SenderKey []byte `protobuf:"bytes,14,opt,name=senderKey,proto3,oneof" json:"senderKey,omitempty"`
 	// boot grows on every start of the sender and seq on every body it sends to one
 	// peer within a boot. Receivers drop a pair from an older boot, already seen, or
-	// too far below the newest seq, so Signal cannot replay a recorded body. Absent
-	// from older clients.
+	// too far below the newest seq, so Signal cannot replay a recorded body while the
+	// receiver keeps its replay state; after a receiver restart the first boot it sees
+	// is trusted. Absent from older clients.
 	Boot *uint64 `protobuf:"varint,15,opt,name=boot,proto3,oneof" json:"boot,omitempty"`
 	Seq  *uint64 `protobuf:"varint,16,opt,name=seq,proto3,oneof" json:"seq,omitempty"`
 }

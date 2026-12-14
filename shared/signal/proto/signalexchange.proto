@@ -96,8 +96,9 @@ message Body {
 
   // boot grows on every start of the sender and seq on every body it sends to one
   // peer within a boot. Receivers drop a pair from an older boot, already seen, or
-  // too far below the newest seq, so Signal cannot replay a recorded body. Absent
-  // from older clients.
+  // too far below the newest seq, so Signal cannot replay a recorded body while the
+  // receiver keeps its replay state; after a receiver restart the first boot it sees
+  // is trusted. Absent from older clients.
   optional uint64 boot = 15;
   optional uint64 seq = 16;
 }
