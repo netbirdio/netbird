@@ -20,6 +20,9 @@
       <string id="PreSharedKey_Name">Pre-shared key</string>
       <string id="PreSharedKey_Help">WireGuard pre-shared key used as an additional symmetric secret on every peer-to-peer tunnel. Secret value.</string>
 
+      <string id="SetupKey_Name">Setup key</string>
+      <string id="SetupKey_Help">Setup key the client registers with whenever the management server does not know the device: on first start without a user login, and again after the device was removed from the account or logged out, for as long as the key is in the policy. A device that is already registered never spends a use of it, but every registration does, including one after the device was removed or logged out. Ignored unless Management URL is set too, so the key only reaches your server. Secret value, readable by every local user, and by every domain user when set through a domain Group Policy: use a reusable key with a usage limit that leaves room for registrations again, a short expiry and restricted auto-groups.</string>
+
       <!-- Settings: engine / runtime behavior -->
       <string id="DisableAutoConnect_Name">Disable auto-connect</string>
       <string id="DisableAutoConnect_Help">When enabled, the NetBird tunnel does not auto-connect at daemon startup. Equivalent to --disable-auto-connect.</string>
@@ -184,6 +187,12 @@
       <presentation id="PreSharedKey_Pres">
         <textBox refId="PreSharedKey_Text">
           <label>Pre-shared key:</label>
+        </textBox>
+      </presentation>
+
+      <presentation id="SetupKey_Pres">
+        <textBox refId="SetupKey_Text">
+          <label>Setup key:</label>
         </textBox>
       </presentation>
 
