@@ -132,14 +132,14 @@ func newCredentialLimiter(limits CredentialLimits) *credentialLimiter {
 // whether the refusal is the source's own doing (its block or its failure
 // budget) rather than shared state such as the service budget or a full table.
 func (l *credentialLimiter) begin(key credentialSourceKey) (*credentialSource, time.Duration, bool) {
-	return l.beginN(key, 1)
+	return l.beginChecks(key, 1)
 }
 
-// beginN reserves n checks, one per value a request presents, against the
+// beginChecks reserves n checks, one per value a request presents, against the
 // service budget and the source's failure budget, reporting refusals as begin
 // does. A request that starts with a free failure slot may overshoot the limit
 // by n-1, and is then blocked.
-func (l *credentialLimiter) beginN(key credentialSourceKey, n int) (*credentialSource, time.Duration, bool) {
+func (l *credentialLimiter) beginChecks(key credentialSourceKey, n int) (*credentialSource, time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -211,12 +211,12 @@ func (l *credentialLimiter) allowService(key credentialServiceKey, now time.Time
 }
 
 func (l *credentialLimiter) finish(source *credentialSource, outcome credentialOutcome) {
-	l.finishN(source, outcome, 1)
+	l.finishChecks(source, outcome, 1)
 }
 
-// finishN settles a reservation made by beginN with the same n, counting a
+// finishChecks settles a reservation made by beginChecks with the same n, counting a
 // rejection as n failures.
-func (l *credentialLimiter) finishN(source *credentialSource, outcome credentialOutcome, n int) {
+func (l *credentialLimiter) finishChecks(source *credentialSource, outcome credentialOutcome, n int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	source.pending -= n

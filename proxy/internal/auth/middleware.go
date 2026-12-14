@@ -806,7 +806,7 @@ func (mw *Middleware) verifyClaimedHeaders(r *http.Request, config DomainConfig,
 	}
 	// Every presented value is uncached here and may be tested, so each one
 	// spends a check and counts as a failure if the request is rejected.
-	source, retry, bySource := mw.headers.beginN(key, len(presented))
+	source, retry, bySource := mw.headers.beginChecks(key, len(presented))
 	if retry > 0 {
 		return 0, retry, bySource
 	}
@@ -815,7 +815,7 @@ func (mw *Middleware) verifyClaimedHeaders(r *http.Request, config DomainConfig,
 	if matched {
 		outcome = credentialAccepted
 	}
-	mw.headers.finishN(source, outcome, len(presented))
+	mw.headers.finishChecks(source, outcome, len(presented))
 	if matched {
 		return http.StatusOK, 0, false
 	}
