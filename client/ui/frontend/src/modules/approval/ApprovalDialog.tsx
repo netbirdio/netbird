@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { MonitorIcon } from "lucide-react";
@@ -10,7 +10,7 @@ import { SquareIcon } from "@/components/SquareIcon";
 import { Approval, WindowManager } from "@bindings/services";
 import { useAutoSizeWindow } from "@/hooks/useAutoSizeWindow";
 
-const WINDOW_WIDTH = 360;
+const WINDOW_WIDTH = 460;
 // Fallback window so a missing/unparseable expires_at can't leave the prompt open forever.
 const FALLBACK_SECONDS = 13;
 // The window raises itself over whatever the user is doing, so the accept
@@ -153,25 +153,29 @@ export default function ApprovalDialog() {
     const showViewOnly = kind === "vnc";
 
     return (
-        <ConfirmDialog ref={contentRef} aria-labelledby={"nb-approval-title"}>
+        <ConfirmDialog ref={contentRef} aria-labelledby={"nb-approval-title"} className={"w-full"}>
             <SquareIcon icon={MonitorIcon} />
 
             <DialogHeading id={"nb-approval-title"}>{title}</DialogHeading>
 
             {rows.length > 0 && (
-                <dl className={"w-full space-y-1 text-left text-sm"}>
+                <dl
+                    className={
+                        "grid w-full grid-cols-[fit-content(40%)_minmax(0,1fr)] items-baseline gap-x-6 gap-y-2.5 rounded-md border border-nb-gray-800 bg-nb-gray-900/40 px-5 py-4 text-left text-sm"
+                    }
+                >
                     {rows.map((row) => (
-                        <div key={row.label} className={"flex justify-between gap-4"}>
-                            <dt className={"shrink-0 text-nb-gray-400"}>{row.label}</dt>
+                        <Fragment key={row.label}>
+                            <dt className={"text-nb-gray-400"}>{row.label}</dt>
                             <dd
-                                className={`min-w-0 truncate text-nb-gray-100 ${
+                                className={`min-w-0 text-right break-all text-nb-gray-100 ${
                                     row.mono ? "font-mono" : ""
                                 }`}
                                 title={row.value}
                             >
                                 {row.value}
                             </dd>
-                        </div>
+                        </Fragment>
                     ))}
                 </dl>
             )}
@@ -183,7 +187,7 @@ export default function ApprovalDialog() {
             {/* Deny and Allow sit side by side, in the same order as the app's
                 other confirmations. The view-only variant is a wordier label than
                 either, so it gets its own row rather than squeezing all three. */}
-            <DialogActions className={"max-w-[260px] gap-2.5"}>
+            <DialogActions className={"max-w-full gap-2.5"}>
                 {showViewOnly && (
                     <Button
                         variant={"secondary"}

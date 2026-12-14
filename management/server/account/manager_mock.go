@@ -859,21 +859,6 @@ func (mr *MockManagerMockRecorder) GetNameServerGroup(ctx, accountID, userID, ns
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNameServerGroup", reflect.TypeOf((*MockManager)(nil).GetNameServerGroup), ctx, accountID, userID, nsGroupID)
 }
 
-// GetNetworkMap mocks base method.
-func (m *MockManager) GetNetworkMap(ctx context.Context, peerID string) (*types.NetworkMap, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetNetworkMap", ctx, peerID)
-	ret0, _ := ret[0].(*types.NetworkMap)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetNetworkMap indicates an expected call of GetNetworkMap.
-func (mr *MockManagerMockRecorder) GetNetworkMap(ctx, peerID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNetworkMap", reflect.TypeOf((*MockManager)(nil).GetNetworkMap), ctx, peerID)
-}
-
 // GetOrCreateAccountByPrivateDomain mocks base method.
 func (m *MockManager) GetOrCreateAccountByPrivateDomain(ctx context.Context, initiatorId, arg2 string) (*types.Account, bool, error) {
 	m.ctrl.T.Helper()

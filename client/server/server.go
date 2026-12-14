@@ -154,6 +154,9 @@ type Server struct {
 	// handler. Nil for bundle captures (they own their own context).
 	activeCaptureCancel func()
 	networksDisabled    bool
+	// updateNotificationsDisabled is the install-time default for hiding
+	// new-version announcements; an MDM policy value overrides it. Guarded by s.mutex.
+	updateNotificationsDisabled bool
 
 	sleepHandler *sleephandler.SleepHandler
 
@@ -281,6 +284,7 @@ func (s *Server) Start() error {
 		stateMgr := statemanager.New(s.profileManager.GetStatePath())
 		s.updateManager = updater.NewManager(s.rootCtx, s.statusRecorder, stateMgr)
 		s.updateManager.CheckUpdateSuccess(s.rootCtx)
+		s.updateManager.SetNotificationsDisabled(s.checkUpdateNotificationsDisabled)
 	}
 
 	// MDM policy reload ticker: every minute the desktop daemon re-reads
@@ -354,6 +358,7 @@ func (s *Server) Start() error {
 
 	s.statusRecorder.UpdateManagementAddress(config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(config.RosenpassEnabled, config.RosenpassPermissive)
+	s.statusRecorder.UpdateMLKEM(config.MLKEMInEffect())
 	s.localMetrics.Reconcile(config.LocalMetricsEnabled, config.LocalMetricsAddress)
 
 	if s.sessionWatcher == nil {
@@ -576,12 +581,16 @@ func (s *Server) SetConfig(callerCtx context.Context, msg *proto.SetConfigReques
 	// by the active MDM policy. The error carries an MDMManagedFields-
 	// Violation detail listing the offending key names. Non-conflicting
 	// fields in the same request are not applied either.
-	policy := s.mdmLoader.Load()
+	loaded, loadErr := s.mdmLoader.LoadWithError()
+	policy, err := gatePolicy(callerCtx, loaded, loadErr, func() bool { return configChangeRequested(stored, config) })
+	if err != nil {
+		return nil, err
+	}
 	if err := rejectMDMManagedFieldConflicts(mdmManagedFieldConflicts(msg, policy)); err != nil {
 		return nil, err
 	}
 
-	if err := requirePrivilegeForConfigChange(callerCtx, stored, privilegedChangeFromSetConfig(msg)); err != nil {
+	if err := requirePrivilegeForConfigChange(callerCtx, stored, policy, privilegedChangeFromSetConfig(msg)); err != nil {
 		return nil, err
 	}
 
@@ -656,6 +665,8 @@ func (s *Server) setConfigInputFromRequest(msg *proto.SetConfigRequest, resolved
 
 	config.RosenpassEnabled = msg.RosenpassEnabled
 	config.RosenpassPermissive = msg.RosenpassPermissive
+	config.MLKEMEnabled = msg.PqMlkemEnabled
+	config.MLKEMStrict = msg.PqMlkemStrict
 	config.LocalMetricsEnabled = msg.EnableLocalMetrics
 	config.LocalMetricsAddress = msg.LocalMetricsAddress
 	config.DisableAutoConnect = msg.DisableAutoConnect
@@ -672,6 +683,7 @@ func (s *Server) setConfigInputFromRequest(msg *proto.SetConfigRequest, resolved
 	config.DisableNotifications = msg.DisableNotifications
 	config.BlockInbound = msg.BlockInbound
 	config.DisableIPv6 = msg.DisableIpv6
+	config.ForceRelay = msg.ForceRelay
 	config.EnableSSHRoot = msg.EnableSSHRoot
 	config.EnableSSHSFTP = msg.EnableSSHSFTP
 	config.EnableSSHLocalPortForwarding = msg.EnableSSHLocalPortForwarding
@@ -724,14 +736,17 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 		return nil, gstatus.Errorf(codes.FailedPrecondition, errUpdateSettingsDisabled)
 	}
 
-	policy := s.mdmLoader.Load()
+	policy, err := s.loginGatePolicy(callerCtx, stored, msg)
+	if err != nil {
+		return nil, err
+	}
 	if err := rejectMDMManagedFieldConflicts(loginRequestMDMConflicts(msg, policy)); err != nil {
 		return nil, err
 	}
 
 	// Privilege gate: same restrictions as SetConfig, since LoginRequest can carry
 	// the same fields.
-	if err := requirePrivilegeForConfigChange(callerCtx, stored, privilegedChangeFromLogin(msg)); err != nil {
+	if err := requirePrivilegeForConfigChange(callerCtx, stored, policy, privilegedChangeFromLogin(msg)); err != nil {
 		return nil, err
 	}
 
@@ -1256,6 +1271,7 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 
 	s.statusRecorder.UpdateManagementAddress(s.config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(s.config.RosenpassEnabled, s.config.RosenpassPermissive)
+	s.statusRecorder.UpdateMLKEM(s.config.MLKEMInEffect())
 	s.localMetrics.Reconcile(s.config.LocalMetricsEnabled, s.config.LocalMetricsAddress)
 
 	s.clientRunning = true
@@ -1326,15 +1342,10 @@ func (s *Server) storedLoginConfig(ctx context.Context, activeProf *profilemanag
 	return s.storedProfileConfig(resolved)
 }
 
-// storedConfigAtPath reads a profile config file with the MDM policy applied on
-// top, yielding nil when the file does not exist yet.
-//
-// The overlay matters because the privilege gates have to reason about the
-// config the engine will actually run. An MDM policy that enables a
-// remote-access server leaves the on-disk value off, so without it the guards
-// read a host publishing its console as one running nothing, and let an
-// unprivileged caller repoint the management identity that decides who may
-// connect to it.
+// storedConfigAtPath reads a profile config file as written, without the MDM
+// policy, yielding nil when the file does not exist yet. The privilege gate
+// lays the policy on top itself, so it can check both the file and the config
+// the engine runs.
 //
 // Reading it has no side effect: profilemanager.GetExistingConfig does not
 // write, so a request that the gates go on to refuse leaves the profile file as
@@ -1351,7 +1362,6 @@ func (s *Server) storedConfigAtPath(path string) (*profilemanager.Config, error)
 	if err != nil {
 		return nil, fmt.Errorf("read profile config: %w", err)
 	}
-	cfg.ApplyMDMPolicy(s.mdmLoader.Load())
 	return cfg, nil
 }
 
@@ -1947,9 +1957,14 @@ func (s *Server) buildStatusResponse(ctx context.Context, msg *proto.StatusReque
 	if deadline := s.statusRecorder.GetSessionExpiresAt(); !deadline.IsZero() {
 		statusResponse.SessionExpiresAt = timestamppb.New(deadline)
 	}
+	if status == internal.StatusConnected && msg.GetFullPeerStatus {
+		statusResponse.ClientRoutesDisabled, statusResponse.RunningConfig = s.runningEngineConfig()
+	}
 
 	s.statusRecorder.UpdateManagementAddress(s.config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(s.config.RosenpassEnabled, s.config.RosenpassPermissive)
+	// The ML-KEM mode is not refreshed here: the running engine sets it with the
+	// Management floor applied, which the local setting alone would hide.
 
 	if msg.GetFullPeerStatus {
 		s.runProbes(ctx, msg.ShouldRunProbes)
@@ -1963,6 +1978,26 @@ func (s *Server) buildStatusResponse(ctx context.Context, msg *proto.StatusReque
 	}
 
 	return &statusResponse, nil
+}
+
+func (s *Server) runningEngineConfig() (*bool, *proto.RunningConfig) {
+	s.mutex.Lock()
+	connectClient := s.connectClient
+	s.mutex.Unlock()
+
+	if connectClient == nil {
+		return nil, nil
+	}
+	engine := connectClient.Engine()
+	if engine == nil {
+		return nil, nil
+	}
+	disabled := engine.ClientRoutesDisabled()
+	var running *proto.RunningConfig
+	if cfg := engine.ProfileConfig(); cfg != nil {
+		running = runningConfigFromProfile(cfg)
+	}
+	return &disabled, running
 }
 
 // getSSHServerState retrieves the current SSH server state including enabled status and active sessions
@@ -2534,7 +2569,15 @@ func (s *Server) GetConfig(ctx context.Context, req *proto.GetConfigRequest) (*p
 	// profilemanager.GetConfig itself returns a Config without the
 	// overlay (Loader lives outside profilemanager).
 	cfg.ApplyMDMPolicy(s.mdmLoader.Load())
-	managementURL := cfg.ManagementURL
+
+	return configResponseFromProfile(cfg), nil
+}
+
+func configResponseFromProfile(cfg *profilemanager.Config) *proto.GetConfigResponse {
+	var managementURL string
+	if cfg.ManagementURL != nil {
+		managementURL = cfg.ManagementURL.String()
+	}
 
 	var preSharedKey = cfg.PreSharedKey
 	if preSharedKey != "" {
@@ -2588,13 +2631,13 @@ func (s *Server) GetConfig(ctx context.Context, req *proto.GetConfigRequest) (*p
 	}
 
 	return &proto.GetConfigResponse{
-		ManagementUrl:                 managementURL.String(),
+		ManagementUrl:                 managementURL,
 		PreSharedKey:                  preSharedKey,
 		InterfaceName:                 cfg.WgIface,
 		WireguardPort:                 int64(cfg.WgPort),
 		Mtu:                           int64(cfg.MTU),
 		DisableAutoConnect:            cfg.DisableAutoConnect,
-		ServerSSHAllowed:              *cfg.ServerSSHAllowed,
+		ServerSSHAllowed:              util.ReturnBoolWithDefaultTrue(cfg.ServerSSHAllowed),
 		RemoteJobsAllowed:             util.ReturnBoolWithDefaultFalse(cfg.RemoteJobsAllowed),
 		ServerVNCAllowed:              cfg.ServerVNCAllowed != nil && *cfg.ServerVNCAllowed,
 		DisableVNCApproval:            cfg.DisableVNCApproval != nil && *cfg.DisableVNCApproval,
@@ -2614,8 +2657,37 @@ func (s *Server) GetConfig(ctx context.Context, req *proto.GetConfigRequest) (*p
 		EnableSSHRemotePortForwarding: enableSSHRemotePortForwarding,
 		DisableSSHAuth:                disableSSHAuth,
 		SshJWTCacheTTL:                sshJWTCacheTTL,
+		ForceRelay:                    cfg.ForceRelay,
+		PqMlkemEnabled:                cfg.MLKEMEnabled,
+		PqMlkemStrict:                 cfg.MLKEMStrict,
 		MDMManagedFields:              cfg.Policy().ManagedKeys(),
-	}, nil
+	}
+}
+
+func runningConfigFromProfile(cfg *profilemanager.Config) *proto.RunningConfig {
+	c := configResponseFromProfile(cfg)
+	return &proto.RunningConfig{
+		InterfaceName:                 c.GetInterfaceName(),
+		WireguardPort:                 c.GetWireguardPort(),
+		Mtu:                           c.GetMtu(),
+		NetworkMonitor:                c.GetNetworkMonitor(),
+		DisableDns:                    c.GetDisableDns(),
+		DisableClientRoutes:           c.GetDisableClientRoutes(),
+		DisableServerRoutes:           c.GetDisableServerRoutes(),
+		DisableIpv6:                   c.GetDisableIpv6(),
+		BlockInbound:                  c.GetBlockInbound(),
+		BlockLanAccess:                c.GetBlockLanAccess(),
+		RosenpassEnabled:              c.GetRosenpassEnabled(),
+		RosenpassPermissive:           c.GetRosenpassPermissive(),
+		ServerSSHAllowed:              c.GetServerSSHAllowed(),
+		EnableSSHRoot:                 c.GetEnableSSHRoot(),
+		EnableSSHSFTP:                 c.GetEnableSSHSFTP(),
+		EnableSSHLocalPortForwarding:  c.GetEnableSSHLocalPortForwarding(),
+		EnableSSHRemotePortForwarding: c.GetEnableSSHRemotePortForwarding(),
+		DisableSSHAuth:                c.GetDisableSSHAuth(),
+		ServerVNCAllowed:              c.GetServerVNCAllowed(),
+		DisableVNCApproval:            c.GetDisableVNCApproval(),
+	}
 }
 
 // AddProfile adds a new profile to the daemon.
@@ -2987,6 +3059,36 @@ func (s *Server) checkUpdateSettingsDisabled() bool {
 	return s.updateSettingsDisabled
 }
 
+// SetUpdateNotificationsDisabled sets the install-time default for hiding
+// new-version announcements. A value in the MDM policy overrides it, in either
+// direction.
+func (s *Server) SetUpdateNotificationsDisabled(disabled bool) {
+	s.mutex.Lock()
+	s.updateNotificationsDisabled = disabled
+	s.mutex.Unlock()
+}
+
+// checkUpdateNotificationsDisabled reports whether new-version announcements
+// are suppressed. The MDM policy wins when it carries the key, otherwise the
+// install-time default applies. It reads the live policy on every call so a
+// policy reload takes effect without restarting the update manager. It is
+// called from the update manager's goroutine, so it takes s.mutex itself and
+// must not be called with s.mutex held.
+func (s *Server) checkUpdateNotificationsDisabled() bool {
+	s.mutex.Lock()
+	cfg := s.config
+	def := s.updateNotificationsDisabled
+	s.mutex.Unlock()
+
+	if cfg == nil {
+		return def
+	}
+	if disabled, ok := cfg.Policy().GetBool(mdm.KeyDisableUpdateNotifications); ok {
+		return disabled
+	}
+	return def
+}
+
 func (s *Server) startUpdateManagerForGUI() {
 	if s.updateManager == nil {
 		return
@@ -3049,28 +3151,13 @@ func parseEnvDuration(envVar string, defaultDuration time.Duration) time.Duratio
 // to inform the user that the NetBird connection session has expired.
 func sendTerminalNotification() error {
 	message := "NetBird connection session expired\n\nPlease re-authenticate to connect to the network."
-	echoCmd := exec.Command("echo", message)
-	wallCmd := exec.Command("sudo", "wall")
+	wallCmd := exec.Command("wall")
+	wallCmd.Stdin = bytes.NewReader([]byte(message + "\n"))
 
-	echoCmdStdout, err := echoCmd.StdoutPipe()
-	if err != nil {
-		return err
+	if out, err := wallCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("run wall: %w: %s", err, bytes.TrimSpace(out))
 	}
-	wallCmd.Stdin = echoCmdStdout
-
-	if err := echoCmd.Start(); err != nil {
-		return err
-	}
-
-	if err := wallCmd.Start(); err != nil {
-		return err
-	}
-
-	if err := echoCmd.Wait(); err != nil {
-		return err
-	}
-
-	return wallCmd.Wait()
+	return nil
 }
 
 // afterLoginPreCheck is a seam for tests to run a concurrent config change
@@ -3099,7 +3186,11 @@ func (s *Server) authorizeAndPrepareLogin(callerCtx context.Context, msg *proto.
 	if err != nil {
 		return nil, nil, false, err
 	}
-	if err := requirePrivilegeForConfigChange(callerCtx, stored, privilegedChangeFromLogin(msg)); err != nil {
+	policy, err := s.loginGatePolicy(callerCtx, stored, msg)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if err := requirePrivilegeForConfigChange(callerCtx, stored, policy, privilegedChangeFromLogin(msg)); err != nil {
 		return nil, nil, false, err
 	}
 

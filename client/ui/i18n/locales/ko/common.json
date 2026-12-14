@@ -672,7 +672,7 @@
         "message": "이 장치가 트래픽을 라우팅할 때 피어가 로컬 네트워크 또는 해당 장치에 액세스하지 못하도록 차단합니다."
     },
     "settings.security.rosenpass.label": {
-        "message": "양자 내성 활성화"
+        "message": "Rosenpass 활성화"
     },
     "settings.security.rosenpass.help": {
         "message": "WireGuard® 위에 Rosenpass를 통한 양자 후 키 교환을 추가합니다."

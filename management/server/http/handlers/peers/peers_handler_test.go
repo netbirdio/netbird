@@ -18,6 +18,7 @@ import (
 	"golang.org/x/exp/maps"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
+	"github.com/netbirdio/netbird/management/internals/controllers/network_map/nmaptest"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/permissions"
@@ -112,6 +113,12 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 	networkMapController.EXPECT().
 		GetDNSDomain(gomock.Any()).
 		Return("domain").
+		AnyTimes()
+	networkMapController.EXPECT().
+		GetValidatedPeerWithMap(gomock.Any(), false, account.Id, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ bool, _ string, peerID string) (*types.NetworkMap, []*nmdata.PostureChecks, int64, error) {
+			return nmaptest.StoreNetworkMap(t, account, peerID), nil, 0, nil
+		}).
 		AnyTimes()
 
 	ctrl2 := gomock.NewController(t)
