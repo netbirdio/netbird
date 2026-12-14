@@ -252,20 +252,74 @@ func (s *SqlStore) GetAccountIDByUserID(ctx context.Context, lockStrength Lockin
 	return accountID, nil
 }
 
-// SaveUserLastLogin stores the last login time for a user in DB.
+// SaveUserLastLogin stores the last login time for a user in DB. It only writes when the stored value is unset or
+// older than lastLogin, so repeating the same login doesn't rewrite the row and an older login never overwrites a newer one.
+// It returns a NotFound error when the user doesn't exist.
 func (s *SqlStore) SaveUserLastLogin(ctx context.Context, accountID, userID string, lastLogin time.Time) error {
-	var user types.User
-	result := s.db.Take(&user, accountAndIDQueryCondition, accountID, userID)
-	if result.Error != nil {
-		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-			return status.NewUserNotFoundError(userID)
-		}
-		return status.NewGetUserFromStoreError()
+	if lastLogin.IsZero() {
+		return nil
 	}
 
-	if !lastLogin.IsZero() {
-		user.LastLogin = &lastLogin
-		return s.db.Save(&user).Error
+	result := s.db.Model(&types.User{}).
+		Where(accountAndIDQueryCondition, accountID, userID).
+		Where("last_login IS NULL OR last_login < ?", lastLogin).
+		Update("last_login", lastLogin)
+	if result.Error != nil {
+		log.WithContext(ctx).Errorf("failed to save user last login: %s", result.Error)
+		return status.Errorf(status.Internal, "failed to save user last login")
+	}
+
+	if result.RowsAffected == 0 {
+		var count int64
+		if err := s.db.Model(&types.User{}).Where(accountAndIDQueryCondition, accountID, userID).Count(&count).Error; err != nil {
+			log.WithContext(ctx).Errorf("failed to check user existence: %s", err)
+			return status.NewGetUserFromStoreError()
+		}
+		if count == 0 {
+			return status.NewUserNotFoundError(userID)
+		}
+	}
+
+	return nil
+}
+
+// GetUsersMissingEmailOrName returns non-service users with an empty email or name.
+func (s *SqlStore) GetUsersMissingEmailOrName(ctx context.Context) ([]*types.User, error) {
+	var users []*types.User
+	result := s.db.Select("id", "account_id", "email", "name").
+		Where("is_service_user = ?", false).
+		Where("(COALESCE(email, '') = '' OR COALESCE(name, '') = '')").
+		Find(&users)
+	if result.Error != nil {
+		log.WithContext(ctx).Errorf("failed to get users missing email or name: %s", result.Error)
+		return nil, status.Errorf(status.Internal, "failed to get users missing email or name")
+	}
+
+	for _, user := range users {
+		if err := user.DecryptSensitiveData(s.fieldEncrypt); err != nil {
+			return nil, fmt.Errorf("decrypt user: %w", err)
+		}
+	}
+
+	return users, nil
+}
+
+// FillUserEmailAndName sets the user's email and name only where they are empty.
+func (s *SqlStore) FillUserEmailAndName(ctx context.Context, accountID, userID, email, name string) error {
+	encrypted := &types.User{Email: email, Name: name}
+	if err := encrypted.EncryptSensitiveData(s.fieldEncrypt); err != nil {
+		return fmt.Errorf("encrypt user email and name: %w", err)
+	}
+
+	result := s.db.Model(&types.User{}).
+		Where(accountAndIDQueryCondition, accountID, userID).
+		Updates(map[string]any{
+			"email": gorm.Expr("COALESCE(NULLIF(email, ''), ?)", encrypted.Email),
+			"name":  gorm.Expr("COALESCE(NULLIF(name, ''), ?)", encrypted.Name),
+		})
+	if result.Error != nil {
+		log.WithContext(ctx).Errorf("failed to fill user email and name: %s", result.Error)
+		return status.Errorf(status.Internal, "failed to fill user email and name")
 	}
 
 	return nil

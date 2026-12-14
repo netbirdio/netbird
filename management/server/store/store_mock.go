@@ -201,6 +201,21 @@ func (mr *MockStoreMockRecorder) CompletePeerJob(ctx, job any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompletePeerJob", reflect.TypeOf((*MockStore)(nil).CompletePeerJob), ctx, job)
 }
 
+// ConnectPeer mocks base method.
+func (m *MockStore) ConnectPeer(ctx context.Context, accountID, peerID, instanceID string, session int64) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ConnectPeer", ctx, accountID, peerID, instanceID, session)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ConnectPeer indicates an expected call of ConnectPeer.
+func (mr *MockStoreMockRecorder) ConnectPeer(ctx, accountID, peerID, instanceID, session any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConnectPeer", reflect.TypeOf((*MockStore)(nil).ConnectPeer), ctx, accountID, peerID, instanceID, session)
+}
+
 // CountAccountsByPrivateDomain mocks base method.
 func (m *MockStore) CountAccountsByPrivateDomain(ctx context.Context, arg1 string) (int64, error) {
 	m.ctrl.T.Helper()
@@ -613,6 +628,21 @@ func (mr *MockStoreMockRecorder) DeleteHashedPAT2TokenIDIndex(hashedToken any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteHashedPAT2TokenIDIndex", reflect.TypeOf((*MockStore)(nil).DeleteHashedPAT2TokenIDIndex), hashedToken)
 }
 
+// DeleteInstanceIfStale mocks base method.
+func (m *MockStore) DeleteInstanceIfStale(ctx context.Context, id string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteInstanceIfStale", ctx, id)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteInstanceIfStale indicates an expected call of DeleteInstanceIfStale.
+func (mr *MockStoreMockRecorder) DeleteInstanceIfStale(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteInstanceIfStale", reflect.TypeOf((*MockStore)(nil).DeleteInstanceIfStale), ctx, id)
+}
+
 // DeleteNameServerGroup mocks base method.
 func (m *MockStore) DeleteNameServerGroup(ctx context.Context, accountID, nameServerGroupID string) error {
 	m.ctrl.T.Helper()
@@ -895,6 +925,21 @@ func (mr *MockStoreMockRecorder) DisconnectAllProxies(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DisconnectAllProxies", reflect.TypeOf((*MockStore)(nil).DisconnectAllProxies), ctx)
 }
 
+// DisconnectPeer mocks base method.
+func (m *MockStore) DisconnectPeer(ctx context.Context, accountID, peerID string, session int64) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DisconnectPeer", ctx, accountID, peerID, session)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DisconnectPeer indicates an expected call of DisconnectPeer.
+func (mr *MockStoreMockRecorder) DisconnectPeer(ctx, accountID, peerID, session any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DisconnectPeer", reflect.TypeOf((*MockStore)(nil).DisconnectPeer), ctx, accountID, peerID, session)
+}
+
 // DisconnectProxy mocks base method.
 func (m *MockStore) DisconnectProxy(ctx context.Context, proxyID, sessionID string) error {
 	m.ctrl.T.Helper()
@@ -936,6 +981,20 @@ func (m *MockStore) ExecuteInTransaction(ctx context.Context, f func(Store) erro
 func (mr *MockStoreMockRecorder) ExecuteInTransaction(ctx, f any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteInTransaction", reflect.TypeOf((*MockStore)(nil).ExecuteInTransaction), ctx, f)
+}
+
+// FillUserEmailAndName mocks base method.
+func (m *MockStore) FillUserEmailAndName(ctx context.Context, accountID, userID, email, name string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FillUserEmailAndName", ctx, accountID, userID, email, name)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// FillUserEmailAndName indicates an expected call of FillUserEmailAndName.
+func (mr *MockStoreMockRecorder) FillUserEmailAndName(ctx, accountID, userID, email, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FillUserEmailAndName", reflect.TypeOf((*MockStore)(nil).FillUserEmailAndName), ctx, accountID, userID, email, name)
 }
 
 // GetAccount mocks base method.
@@ -1330,18 +1389,34 @@ func (mr *MockStoreMockRecorder) GetAccountOwner(ctx, lockStrength, accountID an
 }
 
 // GetAccountPeers mocks base method.
-func (m *MockStore) GetAccountPeers(ctx context.Context, lockStrength LockingStrength, accountID, nameFilter, ipFilter string) ([]*peer.Peer, error) {
+func (m *MockStore) GetAccountPeers(ctx context.Context, lockStrength LockingStrength, accountID, nameFilter, ipFilter, macFilter string) ([]*peer.Peer, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetAccountPeers", ctx, lockStrength, accountID, nameFilter, ipFilter)
+	ret := m.ctrl.Call(m, "GetAccountPeers", ctx, lockStrength, accountID, nameFilter, ipFilter, macFilter)
 	ret0, _ := ret[0].([]*peer.Peer)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // GetAccountPeers indicates an expected call of GetAccountPeers.
-func (mr *MockStoreMockRecorder) GetAccountPeers(ctx, lockStrength, accountID, nameFilter, ipFilter any) *gomock.Call {
+func (mr *MockStoreMockRecorder) GetAccountPeers(ctx, lockStrength, accountID, nameFilter, ipFilter, macFilter any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAccountPeers", reflect.TypeOf((*MockStore)(nil).GetAccountPeers), ctx, lockStrength, accountID, nameFilter, ipFilter)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAccountPeers", reflect.TypeOf((*MockStore)(nil).GetAccountPeers), ctx, lockStrength, accountID, nameFilter, ipFilter, macFilter)
+}
+
+// GetAccountPeersPaginated mocks base method.
+func (m *MockStore) GetAccountPeersPaginated(ctx context.Context, lockStrength LockingStrength, accountID string, pagination PaginationState, filters PeerFilters, sorting PeerSorting) ([]*peer.Peer, int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAccountPeersPaginated", ctx, lockStrength, accountID, pagination, filters, sorting)
+	ret0, _ := ret[0].([]*peer.Peer)
+	ret1, _ := ret[1].(int)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// GetAccountPeersPaginated indicates an expected call of GetAccountPeersPaginated.
+func (mr *MockStoreMockRecorder) GetAccountPeersPaginated(ctx, lockStrength, accountID, pagination, filters, sorting any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAccountPeersPaginated", reflect.TypeOf((*MockStore)(nil).GetAccountPeersPaginated), ctx, lockStrength, accountID, pagination, filters, sorting)
 }
 
 // GetAccountPeersWithExpiration mocks base method.
@@ -1870,6 +1945,20 @@ func (mr *MockStoreMockRecorder) GetAnyAccountID(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAnyAccountID", reflect.TypeOf((*MockStore)(nil).GetAnyAccountID), ctx)
 }
 
+// GetClusterAllProxiesPrivate mocks base method.
+func (m *MockStore) GetClusterAllProxiesPrivate(ctx context.Context, clusterAddr string) *bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetClusterAllProxiesPrivate", ctx, clusterAddr)
+	ret0, _ := ret[0].(*bool)
+	return ret0
+}
+
+// GetClusterAllProxiesPrivate indicates an expected call of GetClusterAllProxiesPrivate.
+func (mr *MockStoreMockRecorder) GetClusterAllProxiesPrivate(ctx, clusterAddr any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetClusterAllProxiesPrivate", reflect.TypeOf((*MockStore)(nil).GetClusterAllProxiesPrivate), ctx, clusterAddr)
+}
+
 // GetClusterRequireSubdomain mocks base method.
 func (m *MockStore) GetClusterRequireSubdomain(ctx context.Context, clusterAddr string) *bool {
 	m.ctrl.T.Helper()
@@ -2015,6 +2104,21 @@ func (m *MockStore) GetEmbeddedProxyPeerIDsByCluster(ctx context.Context, accoun
 func (mr *MockStoreMockRecorder) GetEmbeddedProxyPeerIDsByCluster(ctx, accountID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetEmbeddedProxyPeerIDsByCluster", reflect.TypeOf((*MockStore)(nil).GetEmbeddedProxyPeerIDsByCluster), ctx, accountID)
+}
+
+// GetExitNodeRoutingPeers mocks base method.
+func (m *MockStore) GetExitNodeRoutingPeers(ctx context.Context, lockStrength LockingStrength, accountID string) (map[string][]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetExitNodeRoutingPeers", ctx, lockStrength, accountID)
+	ret0, _ := ret[0].(map[string][]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetExitNodeRoutingPeers indicates an expected call of GetExitNodeRoutingPeers.
+func (mr *MockStoreMockRecorder) GetExitNodeRoutingPeers(ctx, lockStrength, accountID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetExitNodeRoutingPeers", reflect.TypeOf((*MockStore)(nil).GetExitNodeRoutingPeers), ctx, lockStrength, accountID)
 }
 
 // GetExpiredCustomDomains mocks base method.
@@ -2344,6 +2448,21 @@ func (m *MockStore) GetPeerByPeerPubKey(ctx context.Context, lockStrength Lockin
 func (mr *MockStoreMockRecorder) GetPeerByPeerPubKey(ctx, lockStrength, peerKey any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPeerByPeerPubKey", reflect.TypeOf((*MockStore)(nil).GetPeerByPeerPubKey), ctx, lockStrength, peerKey)
+}
+
+// GetPeerExitNodeID mocks base method.
+func (m *MockStore) GetPeerExitNodeID(ctx context.Context, lockStrength LockingStrength, accountID, peerID string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetPeerExitNodeID", ctx, lockStrength, accountID, peerID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetPeerExitNodeID indicates an expected call of GetPeerExitNodeID.
+func (mr *MockStoreMockRecorder) GetPeerExitNodeID(ctx, lockStrength, accountID, peerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPeerExitNodeID", reflect.TypeOf((*MockStore)(nil).GetPeerExitNodeID), ctx, lockStrength, accountID, peerID)
 }
 
 // GetPeerGroupIDs mocks base method.
@@ -3035,6 +3154,21 @@ func (mr *MockStoreMockRecorder) GetUserPeers(ctx, lockStrength, accountID, user
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetUserPeers", reflect.TypeOf((*MockStore)(nil).GetUserPeers), ctx, lockStrength, accountID, userID)
 }
 
+// GetUsersMissingEmailOrName mocks base method.
+func (m *MockStore) GetUsersMissingEmailOrName(ctx context.Context) ([]*types3.User, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetUsersMissingEmailOrName", ctx)
+	ret0, _ := ret[0].([]*types3.User)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetUsersMissingEmailOrName indicates an expected call of GetUsersMissingEmailOrName.
+func (mr *MockStoreMockRecorder) GetUsersMissingEmailOrName(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetUsersMissingEmailOrName", reflect.TypeOf((*MockStore)(nil).GetUsersMissingEmailOrName), ctx)
+}
+
 // GetZoneByDomain mocks base method.
 func (m *MockStore) GetZoneByDomain(ctx context.Context, accountID, arg2 string) (*zones.Zone, error) {
 	m.ctrl.T.Helper()
@@ -3153,6 +3287,21 @@ func (m *MockStore) HasGatewayEndpointByOtherAccount(ctx context.Context, host, 
 func (mr *MockStoreMockRecorder) HasGatewayEndpointByOtherAccount(ctx, host, accountID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasGatewayEndpointByOtherAccount", reflect.TypeOf((*MockStore)(nil).HasGatewayEndpointByOtherAccount), ctx, host, accountID)
+}
+
+// HeartbeatInstance mocks base method.
+func (m *MockStore) HeartbeatInstance(ctx context.Context, id string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HeartbeatInstance", ctx, id)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HeartbeatInstance indicates an expected call of HeartbeatInstance.
+func (mr *MockStoreMockRecorder) HeartbeatInstance(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HeartbeatInstance", reflect.TypeOf((*MockStore)(nil).HeartbeatInstance), ctx, id)
 }
 
 // IncrementAgentNetworkConsumption mocks base method.
@@ -3302,6 +3451,21 @@ func (mr *MockStoreMockRecorder) ListFreeDomains(ctx, accountID any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListFreeDomains", reflect.TypeOf((*MockStore)(nil).ListFreeDomains), ctx, accountID)
 }
 
+// ListStaleInstances mocks base method.
+func (m *MockStore) ListStaleInstances(ctx context.Context) ([]peer.ManagementInstance, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListStaleInstances", ctx)
+	ret0, _ := ret[0].([]peer.ManagementInstance)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListStaleInstances indicates an expected call of ListStaleInstances.
+func (mr *MockStoreMockRecorder) ListStaleInstances(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListStaleInstances", reflect.TypeOf((*MockStore)(nil).ListStaleInstances), ctx)
+}
+
 // LockCustomDomains mocks base method.
 func (m *MockStore) LockCustomDomains(ctx context.Context, accountID string, serviceDomain domain0.Domain) ([]*domain.Domain, error) {
 	m.ctrl.T.Helper()
@@ -3359,36 +3523,6 @@ func (mr *MockStoreMockRecorder) MarkPATUsed(ctx, patID any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkPATUsed", reflect.TypeOf((*MockStore)(nil).MarkPATUsed), ctx, patID)
 }
 
-// MarkPeerConnectedIfNewerSession mocks base method.
-func (m *MockStore) MarkPeerConnectedIfNewerSession(ctx context.Context, accountID, peerID string, newSessionStartedAt int64) (bool, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MarkPeerConnectedIfNewerSession", ctx, accountID, peerID, newSessionStartedAt)
-	ret0, _ := ret[0].(bool)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// MarkPeerConnectedIfNewerSession indicates an expected call of MarkPeerConnectedIfNewerSession.
-func (mr *MockStoreMockRecorder) MarkPeerConnectedIfNewerSession(ctx, accountID, peerID, newSessionStartedAt any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkPeerConnectedIfNewerSession", reflect.TypeOf((*MockStore)(nil).MarkPeerConnectedIfNewerSession), ctx, accountID, peerID, newSessionStartedAt)
-}
-
-// MarkPeerDisconnectedIfSameSession mocks base method.
-func (m *MockStore) MarkPeerDisconnectedIfSameSession(ctx context.Context, accountID, peerID string, sessionStartedAt int64) (bool, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MarkPeerDisconnectedIfSameSession", ctx, accountID, peerID, sessionStartedAt)
-	ret0, _ := ret[0].(bool)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// MarkPeerDisconnectedIfSameSession indicates an expected call of MarkPeerDisconnectedIfSameSession.
-func (mr *MockStoreMockRecorder) MarkPeerDisconnectedIfSameSession(ctx, accountID, peerID, sessionStartedAt any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkPeerDisconnectedIfSameSession", reflect.TypeOf((*MockStore)(nil).MarkPeerDisconnectedIfSameSession), ctx, accountID, peerID, sessionStartedAt)
-}
-
 // MarkPendingJobsAsFailed mocks base method.
 func (m *MockStore) MarkPendingJobsAsFailed(ctx context.Context, accountID, peerID, jobID, reason string) error {
 	m.ctrl.T.Helper()
@@ -3417,6 +3551,20 @@ func (mr *MockStoreMockRecorder) MarkProxyAccessTokenUsed(ctx, tokenID any) *gom
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkProxyAccessTokenUsed", reflect.TypeOf((*MockStore)(nil).MarkProxyAccessTokenUsed), ctx, tokenID)
 }
 
+// ReRegisterPeers mocks base method.
+func (m *MockStore) ReRegisterPeers(ctx context.Context, instanceID string, sessions []types3.PeerSession) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReRegisterPeers", ctx, instanceID, sessions)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ReRegisterPeers indicates an expected call of ReRegisterPeers.
+func (mr *MockStoreMockRecorder) ReRegisterPeers(ctx, instanceID, sessions any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReRegisterPeers", reflect.TypeOf((*MockStore)(nil).ReRegisterPeers), ctx, instanceID, sessions)
+}
+
 // RefreshPeerLastSeen mocks base method.
 func (m *MockStore) RefreshPeerLastSeen(ctx context.Context, accountID, peerID string, staleBefore time.Time) (bool, error) {
 	m.ctrl.T.Helper()
@@ -3430,6 +3578,49 @@ func (m *MockStore) RefreshPeerLastSeen(ctx context.Context, accountID, peerID s
 func (mr *MockStoreMockRecorder) RefreshPeerLastSeen(ctx, accountID, peerID, staleBefore any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RefreshPeerLastSeen", reflect.TypeOf((*MockStore)(nil).RefreshPeerLastSeen), ctx, accountID, peerID, staleBefore)
+}
+
+// RegisterInstance mocks base method.
+func (m *MockStore) RegisterInstance(ctx context.Context, id, hostname string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RegisterInstance", ctx, id, hostname)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RegisterInstance indicates an expected call of RegisterInstance.
+func (mr *MockStoreMockRecorder) RegisterInstance(ctx, id, hostname any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RegisterInstance", reflect.TypeOf((*MockStore)(nil).RegisterInstance), ctx, id, hostname)
+}
+
+// ReleaseInstance mocks base method.
+func (m *MockStore) ReleaseInstance(ctx context.Context, id string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReleaseInstance", ctx, id)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ReleaseInstance indicates an expected call of ReleaseInstance.
+func (mr *MockStoreMockRecorder) ReleaseInstance(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReleaseInstance", reflect.TypeOf((*MockStore)(nil).ReleaseInstance), ctx, id)
+}
+
+// ReleasePeerConnection mocks base method.
+func (m *MockStore) ReleasePeerConnection(ctx context.Context, accountID, peerID string, session int64) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReleasePeerConnection", ctx, accountID, peerID, session)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ReleasePeerConnection indicates an expected call of ReleasePeerConnection.
+func (mr *MockStoreMockRecorder) ReleasePeerConnection(ctx, accountID, peerID, session any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReleasePeerConnection", reflect.TypeOf((*MockStore)(nil).ReleasePeerConnection), ctx, accountID, peerID, session)
 }
 
 // RemovePeerFromAllGroups mocks base method.
@@ -3876,6 +4067,21 @@ func (m *MockStore) SetFieldEncrypt(enc *crypt.FieldEncrypt) {
 func (mr *MockStoreMockRecorder) SetFieldEncrypt(enc any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetFieldEncrypt", reflect.TypeOf((*MockStore)(nil).SetFieldEncrypt), enc)
+}
+
+// SweepInstanceChunk mocks base method.
+func (m *MockStore) SweepInstanceChunk(ctx context.Context, instanceID string, lastSeen time.Time, limit int) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SweepInstanceChunk", ctx, instanceID, lastSeen, limit)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SweepInstanceChunk indicates an expected call of SweepInstanceChunk.
+func (mr *MockStoreMockRecorder) SweepInstanceChunk(ctx, instanceID, lastSeen, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SweepInstanceChunk", reflect.TypeOf((*MockStore)(nil).SweepInstanceChunk), ctx, instanceID, lastSeen, limit)
 }
 
 // UpdateAccountDomainAttributes mocks base method.

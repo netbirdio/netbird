@@ -18,6 +18,7 @@ import (
 	"golang.org/x/exp/maps"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
+	"github.com/netbirdio/netbird/management/internals/controllers/network_map/nmaptest"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/permissions"
@@ -26,6 +27,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
+	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,6 +114,12 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 		GetDNSDomain(gomock.Any()).
 		Return("domain").
 		AnyTimes()
+	networkMapController.EXPECT().
+		GetValidatedPeerWithMap(gomock.Any(), false, account.Id, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ bool, _ string, peerID string) (*types.NetworkMap, []*nmdata.PostureChecks, int64, error) {
+			return nmaptest.StoreNetworkMap(t, account, peerID), nil, 0, nil
+		}).
+		AnyTimes()
 
 	ctrl2 := gomock.NewController(t)
 	permissionsManager := permissions.NewMockManager(ctrl2)
@@ -173,8 +181,8 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 					return nil, fmt.Errorf("user not found")
 				}
 			},
-			GetPeersFunc: func(_ context.Context, accountID, userID, nameFilter, ipFilter string) ([]*nbpeer.Peer, error) {
-				return peers, nil
+			GetPeersFunc: func(_ context.Context, accountID, userID, nameFilter, ipFilter, macFilter string) ([]*nbpeer.Peer, int, error) {
+				return peers, len(peers), nil
 			},
 			GetPeerGroupsFunc: func(ctx context.Context, accountID, peerID string) ([]*types.Group, error) {
 				peersID := make([]string, len(peers))
@@ -360,6 +368,50 @@ func TestGetPeers(t *testing.T) {
 			assert.Equal(t, tc.expectedPeer.SSHEnabled, got.SshEnabled)
 			assert.Equal(t, tc.expectedPeer.Status.Connected, got.Connected)
 			assert.Equal(t, tc.expectedPeer.Meta.SystemSerialNumber, got.SerialNumber)
+		})
+	}
+}
+
+func TestPeerResponseNetworkAddresses(t *testing.T) {
+	tests := []struct {
+		name      string
+		addresses []nbpeer.NetworkAddress
+		wantJSON  string
+	}{
+		{name: "not reported"},
+		{name: "empty", addresses: []nbpeer.NetworkAddress{}},
+		{
+			name: "multiple interfaces",
+			addresses: []nbpeer.NetworkAddress{
+				{NetIP: netip.MustParsePrefix("192.168.0.11/24"), Mac: "00:93:37:bd:83:0f"},
+				{NetIP: netip.MustParsePrefix("2001:db8::123/64"), Mac: "00:93:37:bd:83:10"},
+			},
+			wantJSON: `[{"net_ip":"192.168.0.11/24","mac":"00:93:37:bd:83:0f"},{"net_ip":"2001:db8::123/64","mac":"00:93:37:bd:83:10"}]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			peer := &nbpeer.Peer{
+				Status: &nbpeer.PeerStatus{},
+				Meta:   nbpeer.PeerSystemMeta{NetworkAddresses: tt.addresses},
+			}
+			responses := map[string]any{
+				"single peer": toSinglePeerResponse(peer, nil, "example.com", true, ""),
+				"peer list":   toPeerListItemResponse(peer, nil, "example.com", 0),
+			}
+			for name, response := range responses {
+				t.Run(name, func(t *testing.T) {
+					body, err := json.Marshal(response)
+					require.NoError(t, err)
+					var fields map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(body, &fields))
+					if tt.wantJSON == "" {
+						assert.NotContains(t, fields, "network_addresses", "unreported interfaces should be omitted")
+						return
+					}
+					assert.JSONEq(t, tt.wantJSON, string(fields["network_addresses"]), "response should preserve interface addresses and MACs")
+				})
+			}
 		})
 	}
 }
@@ -600,4 +652,36 @@ func TestPeersHandlerUpdatePeerIP(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestToAccessiblePeersHidesEmbeddedProxyPeers(t *testing.T) {
+	accountPeers := map[string]*nbpeer.Peer{
+		"peer1": {ID: "peer1", Name: "peer1", IP: netip.MustParseAddr("100.64.0.1"), Status: &nbpeer.PeerStatus{}},
+		"proxy-online": {
+			ID:        "proxy-online",
+			Name:      "proxy-online",
+			IP:        netip.MustParseAddr("100.64.0.2"),
+			Status:    &nbpeer.PeerStatus{},
+			ProxyMeta: nbpeer.ProxyMeta{Embedded: true, Cluster: "eu.proxy.netbird.io"},
+		},
+		"proxy-offline": {
+			ID:        "proxy-offline",
+			Name:      "proxy-offline",
+			IP:        netip.MustParseAddr("100.64.0.3"),
+			Status:    &nbpeer.PeerStatus{},
+			ProxyMeta: nbpeer.ProxyMeta{Embedded: true, Cluster: "eu.proxy.netbird.io"},
+		},
+	}
+	netMap := &types.NetworkMap{
+		Peers:        []*nmdata.Peer{{ID: "peer1"}, {ID: "proxy-online"}},
+		OfflinePeers: []*nmdata.Peer{{ID: "proxy-offline"}},
+	}
+
+	got := toAccessiblePeers(accountPeers, netMap, "netbird.cloud")
+
+	ids := make([]string, 0, len(got))
+	for _, p := range got {
+		ids = append(ids, p.Id)
+	}
+	assert.Equal(t, []string{"peer1"}, ids, "embedded proxy peers must not be listed, online or offline")
 }

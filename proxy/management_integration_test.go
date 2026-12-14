@@ -60,6 +60,7 @@ func setupIntegrationTest(t *testing.T) *integrationTestSetup {
 		IsDomainPrimaryAccount: true,
 		CreatedAt:              time.Now(),
 	}
+	//nolint:staticcheck
 	require.NoError(t, testStore.SaveAccount(ctx, testAccount))
 
 	// Generate session keys for reverse proxies
@@ -246,6 +247,10 @@ func (m *testProxyManager) ClusterSupportsPrivate(_ context.Context, _ string) *
 	return nil
 }
 
+func (m *testProxyManager) ClusterAllProxiesPrivate(_ context.Context, _ string) *bool {
+	return nil
+}
+
 func (m *testProxyManager) ClusterSupportsSessionCode(_ context.Context, _ string) bool {
 	return m.supportsSessionCode
 }
@@ -327,7 +332,7 @@ func (m *storeBackedServiceManager) DeleteAccountCluster(_ context.Context, _, _
 	return nil
 }
 
-func (m *storeBackedServiceManager) SetCertificateIssuedAt(ctx context.Context, accountID, serviceID string) error {
+func (m *storeBackedServiceManager) SetCertificateIssuedAt(ctx context.Context, accountID, serviceID string, _ time.Time) error {
 	return nil
 }
 
