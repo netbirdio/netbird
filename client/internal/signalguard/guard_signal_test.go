@@ -74,6 +74,10 @@ func TestGuard_AcceptsWhatTheSignalClientStamps(t *testing.T) {
 	go func() {
 		defer close(received)
 		_ = receiver.Receive(ctx, func(msg *sProto.Message) error {
+			// The client's own liveness probes come back as self-addressed heartbeats.
+			if msg.GetBody().GetType() == sProto.Body_HEARTBEAT {
+				return nil
+			}
 			deliveries <- delivery{msg: msg, accepted: guard.Accept(msg)}
 			return nil
 		})
