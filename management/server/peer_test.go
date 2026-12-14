@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -240,7 +241,7 @@ func testGetNetworkMapGeneral(t *testing.T) {
 		return
 	}
 
-	networkMap, err := manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap, err := peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -361,7 +362,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap1, err := manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap1, err := peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -384,7 +385,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		)
 	}
 
-	networkMap2, err := manager.GetNetworkMap(context.Background(), peer2.ID)
+	networkMap2, err := peerNetworkMap(context.Background(), manager, peer2.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -409,7 +410,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap1, err = manager.GetNetworkMap(context.Background(), peer1.ID)
+	networkMap1, err = peerNetworkMap(context.Background(), manager, peer1.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -424,7 +425,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 		return
 	}
 
-	networkMap2, err = manager.GetNetworkMap(context.Background(), peer2.ID)
+	networkMap2, err = peerNetworkMap(context.Background(), manager, peer2.ID)
 	if err != nil {
 		t.Fatal(err)
 		return
@@ -1351,6 +1352,7 @@ func Test_RegisterPeerByUser(t *testing.T) {
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
 
@@ -1462,6 +1464,7 @@ func Test_RegisterPeerBySetupKey(t *testing.T) {
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
 
@@ -1640,6 +1643,7 @@ func Test_RegisterPeerRollbackOnFailure(t *testing.T) {
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
 
@@ -1745,6 +1749,7 @@ func Test_LoginPeer(t *testing.T) {
 		metrics.GetMeter(),
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
 
@@ -2880,6 +2885,61 @@ func TestSyncPeer_IPv6CapabilityChangePropagates(t *testing.T) {
 	})
 }
 
+func TestSyncPeer_PQMLKEMSettingChangePropagates(t *testing.T) {
+	runPeerUpdateTest(t, func(t *testing.T) {
+		manager, updateManager, _, peer1, peer2, _ := setupNetworkMapTest(t)
+
+		updMsg := updateManager.CreateChannel(context.Background(), peer1.ID)
+		t.Cleanup(func() {
+			updateManager.CloseChannel(context.Background(), peer1.ID)
+		})
+		for drained := false; !drained; {
+			select {
+			case <-updMsg:
+			case <-time.After(200 * time.Millisecond):
+				drained = true
+			}
+		}
+
+		strictMeta := peer2.Meta
+		strictMeta.Capabilities = append(slices.Clone(peer2.Meta.Capabilities), nbpeer.PeerCapabilityPQMLKEM)
+		strictMeta.Flags.PQMLKEMEnabled = true
+		strictMeta.Flags.PQMLKEMStrict = true
+
+		step(t, "a peer turning on strict ML-KEM reaches the peers that see it", func(t *testing.T) {
+			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            strictMeta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+
+			select {
+			case msg := <-updMsg:
+				require.NotNil(t, msg)
+				var remote *proto.RemotePeerConfig
+				for _, rp := range msg.Update.GetNetworkMap().GetRemotePeers() {
+					if rp.GetWgPubKey() == peer2.Key {
+						remote = rp
+					}
+				}
+				require.NotNil(t, remote, "peer1's network map must list peer2")
+				assert.Equal(t, proto.PQMLKEMMode_PQMLKEMModeStrict, remote.GetPqMlkemMode())
+			case <-time.After(peerUpdateTimeout):
+				t.Fatal("timed out waiting for the update")
+			}
+		})
+
+		step(t, "no propagation when the ML-KEM setting is unchanged", func(t *testing.T) {
+			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            strictMeta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+			peerShouldNotReceiveUpdate(t, updMsg)
+		})
+	})
+}
+
 func TestUpdatePeer_DnsLabelCollisionWithFQDN(t *testing.T) {
 	manager, _ := createManagerWithNetworkMapStore(t)
 
@@ -3004,17 +3064,58 @@ func TestResolvePeerLocation(t *testing.T) {
 			wantNil: true,
 		},
 		{
-			name: "same IP and same geoname returns nil",
+			name: "same IP and same location returns nil",
 			geo:  &fakeGeo{geoNameID: 100, isoCode: "US", cityName: "City A"},
 			peer: &nbpeer.Peer{
 				ID: "p1",
 				Location: nbpeer.Location{
 					ConnectionIP: realIP,
+					CountryCode:  "US",
+					CityName:     "City A",
 					GeoNameID:    100,
 				},
 			},
 			realIP:  realIP,
 			wantNil: true,
+		},
+		{
+			// An updated GeoLite database can resolve a country for an IP it
+			// previously did not know, while still having no city (GeoNameID 0).
+			name: "same IP and geoname but newly resolved country returns location",
+			geo:  &fakeGeo{geoNameID: 0, isoCode: "IN"},
+			peer: &nbpeer.Peer{
+				ID: "p1",
+				Location: nbpeer.Location{
+					ConnectionIP: realIP,
+					GeoNameID:    0,
+				},
+			},
+			realIP: realIP,
+			want: &nbpeer.Location{
+				ConnectionIP: realIP,
+				CountryCode:  "IN",
+				GeoNameID:    0,
+			},
+		},
+		{
+			name: "same IP and geoname but changed city name returns location",
+			geo:  &fakeGeo{geoNameID: 100, isoCode: "US", cityName: "City A Renamed"},
+			peer: &nbpeer.Peer{
+				ID: "p1",
+				Location: nbpeer.Location{
+					ConnectionIP: realIP,
+					CountryCode:  "US",
+					CityName:     "City A",
+					GeoNameID:    100,
+				},
+			},
+			realIP: realIP,
+			want: &nbpeer.Location{
+				ConnectionIP: realIP,
+				CountryCode:  "US",
+				CityName:     "City A Renamed",
+				GeoNameID:    100,
+			},
 		},
 		{
 			name: "same IP but changed geoname returns location",

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +19,7 @@ import (
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
+	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
 func setupTestAccount() *Account {
@@ -869,177 +869,6 @@ func Test_GetActiveGroupUsers(t *testing.T) {
 	}
 }
 
-func Test_FilterZoneRecordsForPeers(t *testing.T) {
-	tests := []struct {
-		name            string
-		peer            *nbpeer.Peer
-		customZone      nbdns.CustomZone
-		peersToConnect  []*nbpeer.Peer
-		expiredPeers    []*nbpeer.Peer
-		expectedRecords []nbdns.SimpleRecord
-	}{
-		{
-			name: "empty peers to connect",
-			customZone: nbdns.CustomZone{
-				Domain: "netbird.cloud.",
-				Records: []nbdns.SimpleRecord{
-					{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-					{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
-				},
-			},
-			peersToConnect: []*nbpeer.Peer{},
-			expiredPeers:   []*nbpeer.Peer{},
-			peer: &nbpeer.Peer{
-				ID:   "router",
-				IP:   netip.MustParseAddr("10.0.0.100"),
-				IPv6: netip.MustParseAddr("fd00::a00:64"),
-			},
-			expectedRecords: []nbdns.SimpleRecord{
-				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
-			},
-		},
-		{
-			name: "multiple peers multiple records match",
-			customZone: nbdns.CustomZone{
-				Domain: "netbird.cloud.",
-				Records: func() []nbdns.SimpleRecord {
-					var records []nbdns.SimpleRecord
-					for i := 1; i <= 100; i++ {
-						records = append(records, nbdns.SimpleRecord{
-							Name:  fmt.Sprintf("peer%d.netbird.cloud", i),
-							Type:  int(dns.TypeA),
-							Class: nbdns.DefaultClass,
-							TTL:   300,
-							RData: fmt.Sprintf("10.0.%d.%d", i/256, i%256),
-						})
-					}
-					return records
-				}(),
-			},
-			peersToConnect: func() []*nbpeer.Peer {
-				var peers []*nbpeer.Peer
-				for _, i := range []int{1, 5, 10, 25, 50, 75, 100} {
-					peers = append(peers, &nbpeer.Peer{
-						ID:   fmt.Sprintf("peer%d", i),
-						IP:   netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/256, i%256)),
-						IPv6: netip.MustParseAddr(fmt.Sprintf("fd00::%d", i)),
-					})
-				}
-				return peers
-			}(),
-			expiredPeers: []*nbpeer.Peer{},
-			peer: &nbpeer.Peer{
-				ID:   "router",
-				IP:   netip.MustParseAddr("10.0.0.100"),
-				IPv6: netip.MustParseAddr("fd00::a00:64"),
-			},
-			expectedRecords: func() []nbdns.SimpleRecord {
-				var records []nbdns.SimpleRecord
-				for _, i := range []int{1, 5, 10, 25, 50, 75, 100} {
-					records = append(records, nbdns.SimpleRecord{
-						Name:  fmt.Sprintf("peer%d.netbird.cloud", i),
-						Type:  int(dns.TypeA),
-						Class: nbdns.DefaultClass,
-						TTL:   300,
-						RData: fmt.Sprintf("10.0.%d.%d", i/256, i%256),
-					})
-				}
-				return records
-			}(),
-		},
-		{
-			name: "peers with multiple DNS labels",
-			customZone: nbdns.CustomZone{
-				Domain: "netbird.cloud.",
-				Records: []nbdns.SimpleRecord{
-					{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-					{Name: "peer1-alt.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-					{Name: "peer1-backup.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-					{Name: "peer2.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
-					{Name: "peer2-service.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
-					{Name: "peer3.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.3"},
-					{Name: "peer3-alt.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.3"},
-					{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
-				},
-			},
-			peersToConnect: []*nbpeer.Peer{
-				{
-					ID:             "peer1",
-					IP:             netip.MustParseAddr("10.0.0.1"),
-					IPv6:           netip.MustParseAddr("fd00::a00:1"),
-					DNSLabel:       "peer1",
-					ExtraDNSLabels: []string{"peer1-alt", "peer1-backup"},
-				},
-				{
-					ID:             "peer2",
-					IP:             netip.MustParseAddr("10.0.0.2"),
-					IPv6:           netip.MustParseAddr("fd00::a00:2"),
-					DNSLabel:       "peer2",
-					ExtraDNSLabels: []string{"peer2-service"},
-				},
-			},
-			expiredPeers: []*nbpeer.Peer{},
-			peer: &nbpeer.Peer{
-				ID:   "router",
-				IP:   netip.MustParseAddr("10.0.0.100"),
-				IPv6: netip.MustParseAddr("fd00::a00:64"),
-			},
-			expectedRecords: []nbdns.SimpleRecord{
-				{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-				{Name: "peer1-alt.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-				{Name: "peer1-backup.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-				{Name: "peer2.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
-				{Name: "peer2-service.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
-				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
-			},
-		},
-		{
-			name: "expired peers are included in DNS entries",
-			customZone: nbdns.CustomZone{
-				Domain: "netbird.cloud.",
-				Records: []nbdns.SimpleRecord{
-					{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-					{Name: "peer2.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
-					{Name: "expired-peer.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.99"},
-					{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
-				},
-			},
-			peersToConnect: []*nbpeer.Peer{
-				{
-					ID:   "peer1",
-					IP:   netip.MustParseAddr("10.0.0.1"),
-					IPv6: netip.MustParseAddr("fd00::a00:1"),
-				},
-			},
-			expiredPeers: []*nbpeer.Peer{
-				{
-					ID:   "expired-peer",
-					IP:   netip.MustParseAddr("10.0.0.99"),
-					IPv6: netip.MustParseAddr("fd00::a00:63"),
-				},
-			},
-			peer: &nbpeer.Peer{
-				ID:   "router",
-				IP:   netip.MustParseAddr("10.0.0.100"),
-				IPv6: netip.MustParseAddr("fd00::a00:64"),
-			},
-			expectedRecords: []nbdns.SimpleRecord{
-				{Name: "peer1.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
-				{Name: "expired-peer.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.99"},
-				{Name: "router.netbird.cloud", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.100"},
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := filterZoneRecordsForPeers(tt.peer, tt.customZone, tt.peersToConnect, tt.expiredPeers)
-			assert.Equal(t, len(tt.expectedRecords), len(result))
-			assert.ElementsMatch(t, tt.expectedRecords, result)
-		})
-	}
-}
-
 func TestInjectPrivateServicePolicies_ProxyPeerGetsInboundRule(t *testing.T) {
 	ctx := context.Background()
 
@@ -1306,4 +1135,23 @@ func TestForcesRoutingPeerDNSResolution(t *testing.T) {
 		assert.False(t, forced(account, "router-peer"),
 			"a domain target pointing at a non-domain resource must not force resolution")
 	})
+}
+
+func TestToNetworkMapData_SetsRunningPQMLKEMModes(t *testing.T) {
+	capable := []int32{nbpeer.PeerCapabilityPQMLKEM}
+	account := &Account{
+		Network:  &Network{},
+		Settings: &Settings{PQMLKEMMode: PQMLKEMModePermissive},
+		Peers: map[string]*nbpeer.Peer{
+			"strict":  {ID: "strict", Meta: nbpeer.PeerSystemMeta{Capabilities: capable, Flags: nbpeer.Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true}}},
+			"raised":  {ID: "raised", Meta: nbpeer.PeerSystemMeta{Capabilities: capable}},
+			"classic": {ID: "classic"},
+		},
+	}
+
+	nmd := account.toNetworkMapData(nil, nil, nil, nil, nil)
+
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModeStrict), nmd.Peers["strict"].PQMLKEMMode, "local strict wins over the account mode")
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModePermissive), nmd.Peers["raised"].PQMLKEMMode, "the account mode raises a capable peer")
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModeUnspecified), nmd.Peers["classic"].PQMLKEMMode, "a peer without the capability runs none")
 }

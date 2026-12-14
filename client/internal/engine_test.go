@@ -72,7 +72,7 @@ func (m *MockWGIface) RenewTun(_ int) error {
 	return nil
 }
 
-func (m *MockWGIface) RemoveEndpointAddress(_ string) error {
+func (m *MockWGIface) RemoveEndpointAddress(_ string, _ *wgtypes.Key) error {
 	return nil
 }
 

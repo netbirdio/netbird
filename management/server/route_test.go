@@ -1087,7 +1087,7 @@ func TestGetNetworkMap_RouteSyncPeerGroups(t *testing.T) {
 		t.Error("failed to init testing account")
 	}
 
-	newAccountRoutes, err := am.GetNetworkMap(context.Background(), peer1ID)
+	newAccountRoutes, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	require.Len(t, newAccountRoutes.Routes, 0, "new accounts should have no routes")
 
@@ -1095,15 +1095,15 @@ func TestGetNetworkMap_RouteSyncPeerGroups(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, newRoute.Enabled, true)
 
-	peer1Routes, err := am.GetNetworkMap(context.Background(), peer1ID)
+	peer1Routes, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	assert.Len(t, peer1Routes.Routes, 1, "HA route should have 1 server route")
 
-	peer2Routes, err := am.GetNetworkMap(context.Background(), peer2ID)
+	peer2Routes, err := peerNetworkMap(context.Background(), am, peer2ID)
 	require.NoError(t, err)
 	assert.Len(t, peer2Routes.Routes, 1, "HA route should have 1 server route")
 
-	peer4Routes, err := am.GetNetworkMap(context.Background(), peer4ID)
+	peer4Routes, err := peerNetworkMap(context.Background(), am, peer4ID)
 	require.NoError(t, err)
 	assert.Len(t, peer4Routes.Routes, 1, "HA route should have 1 server route")
 
@@ -1122,32 +1122,32 @@ func TestGetNetworkMap_RouteSyncPeerGroups(t *testing.T) {
 	err = am.GroupDeletePeer(context.Background(), account.Id, groupHA1.ID, peer2ID)
 	require.NoError(t, err)
 
-	peer2RoutesAfterDelete, err := am.GetNetworkMap(context.Background(), peer2ID)
+	peer2RoutesAfterDelete, err := peerNetworkMap(context.Background(), am, peer2ID)
 	require.NoError(t, err)
 	assert.Len(t, peer2RoutesAfterDelete.Routes, 3, "after peer deletion group should have 3 client routes")
 
 	err = am.GroupDeletePeer(context.Background(), account.Id, groupHA2.ID, peer4ID)
 	require.NoError(t, err)
 
-	peer2RoutesAfterDelete, err = am.GetNetworkMap(context.Background(), peer2ID)
+	peer2RoutesAfterDelete, err = peerNetworkMap(context.Background(), am, peer2ID)
 	require.NoError(t, err)
 	assert.Len(t, peer2RoutesAfterDelete.Routes, 2, "after peer deletion group should have only 2 routes")
 
 	err = am.GroupAddPeer(context.Background(), account.Id, groupHA2.ID, peer4ID)
 	require.NoError(t, err)
 
-	peer1RoutesAfterAdd, err := am.GetNetworkMap(context.Background(), peer1ID)
+	peer1RoutesAfterAdd, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	assert.Len(t, peer1RoutesAfterAdd.Routes, 1, "HA route should have more than 1 route")
 
-	peer2RoutesAfterAdd, err := am.GetNetworkMap(context.Background(), peer2ID)
+	peer2RoutesAfterAdd, err := peerNetworkMap(context.Background(), am, peer2ID)
 	require.NoError(t, err)
 	assert.Len(t, peer2RoutesAfterAdd.Routes, 3, "HA route should have 3 client routes")
 
 	err = am.DeleteRoute(context.Background(), account.Id, newRoute.ID, userID)
 	require.NoError(t, err)
 
-	peer1DeletedRoute, err := am.GetNetworkMap(context.Background(), peer1ID)
+	peer1DeletedRoute, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	assert.Len(t, peer1DeletedRoute.Routes, 0, "we should receive one route for peer1")
 }
@@ -1179,14 +1179,14 @@ func TestGetNetworkMap_RouteSync(t *testing.T) {
 		t.Error("failed to init testing account")
 	}
 
-	newAccountRoutes, err := am.GetNetworkMap(context.Background(), peer1ID)
+	newAccountRoutes, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	require.Len(t, newAccountRoutes.Routes, 0, "new accounts should have no routes")
 
 	createdRoute, err := am.CreateRoute(context.Background(), account.Id, baseRoute.Network, baseRoute.NetworkType, baseRoute.Domains, peer1ID, []string{}, baseRoute.Description, baseRoute.NetID, baseRoute.Masquerade, baseRoute.Metric, baseRoute.Groups, baseRoute.AccessControlGroups, false, userID, baseRoute.KeepRoute, baseRoute.SkipAutoApply)
 	require.NoError(t, err)
 
-	noDisabledRoutes, err := am.GetNetworkMap(context.Background(), peer1ID)
+	noDisabledRoutes, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	require.Len(t, noDisabledRoutes.Routes, 0, "no routes for disabled routes")
 
@@ -1196,23 +1196,24 @@ func TestGetNetworkMap_RouteSync(t *testing.T) {
 	// network map contains route.Route objects that have Route.Peer field filled with Peer.Key instead of Peer.ID
 	expectedRoute := enabledRoute.Copy()
 	expectedRoute.Peer = peer1Key
+	expectedRoute.PeerID = peer1ID
 
 	err = am.SaveRoute(context.Background(), account.Id, userID, enabledRoute)
 	require.NoError(t, err)
 
-	peer1Routes, err := am.GetNetworkMap(context.Background(), peer1ID)
+	peer1Routes, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	require.Len(t, peer1Routes.Routes, 1, "we should receive one route for peer1")
 	require.True(t, types.TwinRoute(expectedRoute).Equal(peer1Routes.Routes[0]), "received route should be equal")
 
-	peer2Routes, err := am.GetNetworkMap(context.Background(), peer2ID)
+	peer2Routes, err := peerNetworkMap(context.Background(), am, peer2ID)
 	require.NoError(t, err)
 	require.Len(t, peer2Routes.Routes, 0, "no routes for peers not in the distribution group")
 
 	err = am.GroupAddPeer(context.Background(), account.Id, routeGroup1, peer2ID)
 	require.NoError(t, err)
 
-	peer2Routes, err = am.GetNetworkMap(context.Background(), peer2ID)
+	peer2Routes, err = peerNetworkMap(context.Background(), am, peer2ID)
 	require.NoError(t, err)
 	require.Len(t, peer2Routes.Routes, 1, "we should receive one route")
 	require.True(t, peer1Routes.Routes[0].Equal(peer2Routes.Routes[0]), "routes should be the same for peers in the same group")
@@ -1240,18 +1241,18 @@ func TestGetNetworkMap_RouteSync(t *testing.T) {
 	err = am.DeletePolicy(context.Background(), account.Id, defaultRule.ID, userID)
 	require.NoError(t, err)
 
-	peer1GroupRoutes, err := am.GetNetworkMap(context.Background(), peer1ID)
+	peer1GroupRoutes, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	require.Len(t, peer1GroupRoutes.Routes, 1, "we should receive one route for peer1")
 
-	peer2GroupRoutes, err := am.GetNetworkMap(context.Background(), peer2ID)
+	peer2GroupRoutes, err := peerNetworkMap(context.Background(), am, peer2ID)
 	require.NoError(t, err)
 	require.Len(t, peer2GroupRoutes.Routes, 0, "we should not receive routes for peer2")
 
 	err = am.DeleteRoute(context.Background(), account.Id, enabledRoute.ID, userID)
 	require.NoError(t, err)
 
-	peer1DeletedRoute, err := am.GetNetworkMap(context.Background(), peer1ID)
+	peer1DeletedRoute, err := peerNetworkMap(context.Background(), am, peer1ID)
 	require.NoError(t, err)
 	require.Len(t, peer1DeletedRoute.Routes, 0, "we should receive one route for peer1")
 }

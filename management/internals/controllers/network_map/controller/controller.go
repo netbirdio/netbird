@@ -32,7 +32,6 @@ import (
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/proto"
-	"github.com/netbirdio/netbird/shared/management/status"
 	"github.com/netbirdio/netbird/util"
 	"github.com/netbirdio/netbird/version"
 )
@@ -139,28 +138,9 @@ func (c *Controller) OnPeerDisconnected(ctx context.Context, accountID string, p
 	return true
 }
 
-// injectAllProxyPolicies prepares an account for the per-peer network-map
-// computation. It prepends the in-memory agent-network services synthesised
-// from the account's current provider/policy state to account.Services, so the
-// twin store built from the account carries them alongside the persisted
-// reverse-proxy services and synthesises their ACLs. Synthesised services are
-// never persisted; the account is loaded fresh per cycle so re-prepending is
-// safe and idempotent. Accounts without agent-network providers get an empty
-// synth slice — no behaviour change.
-func (c *Controller) injectAllProxyPolicies(ctx context.Context, account *types.Account) {
-	synth, err := c.repo.SynthesizeAgentNetworkServices(ctx, account.Id)
-	if err != nil {
-		log.WithContext(ctx).Warnf("synthesise agent-network services for account %s: %v", account.Id, err)
-	} else if len(synth) > 0 {
-		account.Services = append(synth, account.Services...)
-	}
-}
-
-// proxyServicesFromRepo is the store-path counterpart of
-// injectAllProxyPolicies: the network-map store reads the policies table, which
-// never holds the proxy ACLs, so the twin gets the services they are
-// synthesised from — the synthesised agent-network ones first, exactly as the
-// account path orders them.
+// proxyServicesFromRepo returns the services the proxy ACLs are synthesised
+// from, since the network-map store reads the policies table, which never holds
+// them: the synthesised agent-network services first, then the persisted ones.
 func (c *Controller) proxyServicesFromRepo(ctx context.Context, accountID string) []*nmdata.Service {
 	persisted, err := c.repo.GetAccountServices(ctx, accountID)
 	if err != nil {
@@ -849,51 +829,6 @@ func (c *Controller) OnPeersDeleted(ctx context.Context, accountID string, peerI
 		return nil
 	}
 	return c.BufferUpdateAffectedPeers(ctx, accountID, affectedPeerIDs, types.UpdateReason{Resource: types.UpdateResourcePeer, Operation: types.UpdateOperationDelete})
-}
-
-// GetNetworkMap returns Network map for a given peer (omits original peer from the Peers result)
-func (c *Controller) GetNetworkMap(ctx context.Context, peerID string) (*types.NetworkMap, error) {
-	account, err := c.repo.GetAccountByPeerID(ctx, peerID)
-	if err != nil {
-		return nil, err
-	}
-
-	peer := account.GetPeer(peerID)
-	if peer == nil {
-		return nil, status.Errorf(status.NotFound, "peer with ID %s not found", peerID)
-	}
-
-	groups := make(map[string][]string)
-	for groupID, group := range account.Groups {
-		groups[groupID] = group.Peers
-	}
-
-	extraSettings, err := c.settingsManager.GetExtraSettings(ctx, account.Id)
-	if err != nil {
-		return nil, err
-	}
-
-	validatedPeers, err := c.integratedPeerValidator.GetValidatedPeers(ctx, account.Id, types.TwinGroups(maps.Values(account.Groups)), types.TwinPeers(maps.Values(account.Peers)), extraSettings)
-	if err != nil {
-		return nil, err
-	}
-
-	accountZones, err := c.repo.GetAccountZones(ctx, account.Id)
-	if err != nil {
-		log.WithContext(ctx).Errorf("failed to get account zones: %v", err)
-		return nil, err
-	}
-
-	dnsDomain := c.GetDNSDomain(account.Settings)
-	peersCustomZone := account.GetPeersCustomZone(ctx, dnsDomain)
-
-	c.injectAllProxyPolicies(ctx, account)
-	resourcePolicies := account.GetResourcePoliciesMap()
-	routers := account.GetResourceRoutersMap()
-	groupIDToUserIDs := account.GetActiveGroupUsers()
-	networkMap := account.GetPeerNetworkMapFromComponents(ctx, peer.ID, peersCustomZone, accountZones, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
-
-	return networkMap, nil
 }
 
 func (c *Controller) DisconnectPeers(ctx context.Context, accountId string, peerIDs []string) {
