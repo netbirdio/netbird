@@ -31,6 +31,7 @@ var boolKeys = []string{
 	KeyNetworkMonitor, KeyDisableIPv6Discovery, KeyForceRelay, KeyEnableSSHRoot, KeyEnableSSHSFTP,
 	KeyEnableSSHLocalPortForwarding, KeyEnableSSHRemotePortForwarding, KeyDisableSSHAuth,
 	KeyKeepConnectedOnQuit, KeyAllowServerVNC, KeyDisableVNCApproval, KeyMLKEMEnabled, KeyMLKEMStrict,
+	KeyStrictSessionIsolation, KeyOpenLoginAtSignIn,
 }
 
 // securityBoolFallbacks holds the restrictive value of each security boolean.

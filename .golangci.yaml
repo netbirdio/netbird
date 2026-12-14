@@ -105,6 +105,9 @@ linters:
           - unused
         path: client/firewall/iptables/rule\.go
       - linters:
+          - unused
+        path: client/internal/userfilter/(types|syscall|zsyscall)_windows.*\.go
+      - linters:
           - gosec
           - mirror
         path: test\.go

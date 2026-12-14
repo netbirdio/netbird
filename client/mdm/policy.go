@@ -150,6 +150,17 @@ const (
 	// the connection up. Read by the app itself; the daemon ignores it.
 	KeyKeepConnectedOnQuit = "keepConnectedOnQuit"
 
+	// KeyStrictSessionIsolation opts a shared Windows device into strict
+	// session isolation: a user's connection also goes down when its owner
+	// leaves the console or signs out, and profiles registered before the
+	// registration kind was recorded are isolated too. Read by the daemon.
+	KeyStrictSessionIsolation = "strictSessionIsolation"
+
+	// KeyOpenLoginAtSignIn makes the desktop app start the SSO login when a
+	// user signs in to Windows and their profile needs a login. Read by the
+	// app itself; the daemon ignores it.
+	KeyOpenLoginAtSignIn = "openLoginAtSignIn"
+
 	// Default preferences of the desktop app: applied when the key appears or
 	// its value changes, and left for the user to change afterwards. Only
 	// cosmetic settings belong here.

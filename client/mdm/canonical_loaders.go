@@ -60,6 +60,8 @@ var allKeys = []string{
 	KeyDisableSSHAuth,
 	KeySSHJWTCacheTTL,
 	KeyKeepConnectedOnQuit,
+	KeyStrictSessionIsolation,
+	KeyOpenLoginAtSignIn,
 	KeyDefaultLanguage,
 	KeyDefaultViewMode,
 	KeyDefaultTheme,

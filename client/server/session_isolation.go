@@ -1,0 +1,588 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	log "github.com/sirupsen/logrus"
+
+	"github.com/netbirdio/netbird/client/internal/ipcauth"
+	"github.com/netbirdio/netbird/client/internal/profilemanager"
+	"github.com/netbirdio/netbird/client/internal/userfilter"
+	"github.com/netbirdio/netbird/client/mdm"
+	"github.com/netbirdio/netbird/client/proto"
+	"github.com/netbirdio/netbird/util"
+)
+
+// EnvDisableSessionIsolation turns off disconnecting a user's profile when
+// that user leaves the console or another user takes it over.
+const EnvDisableSessionIsolation = "NB_DISABLE_SESSION_ISOLATION"
+
+const (
+	// sessionIsolationInterval is the backstop poll. Session-change
+	// notifications trigger an evaluation immediately; the poll catches
+	// anything they miss and runs the departure grace.
+	sessionIsolationInterval = time.Second
+
+	// departureGrace is how long the owner may be without an active session
+	// while nobody else is at the console before the profile is disconnected.
+	// It absorbs a session moving from the console to a remote connection;
+	// another user at the console still disconnects at once.
+	departureGrace = 2 * time.Second
+
+	// restoreRetryDelay spaces out reconnect attempts that failed.
+	restoreRetryDelay = 30 * time.Second
+
+	// filterRetryInterval is how often the account filter is retried while
+	// strict mode wants it and the interface is still being created, so it is
+	// in place before peers are configured on the new interface.
+	filterRetryInterval = 100 * time.Millisecond
+
+	sessionIsolationStateFile = "session_isolation.json"
+)
+
+// consoleState is one observation of the machine's interactive sessions.
+type consoleState struct {
+	// Console is the user signed in to the active console session. The zero
+	// Principal means nobody: the logon screen, or no console at all.
+	Console ipcauth.Principal
+	// Active holds users with a session in use: at the console, locked at the
+	// console, or connected remotely.
+	Active []ipcauth.Principal
+	// SignedIn holds every user with a session, active or disconnected.
+	SignedIn []ipcauth.Principal
+}
+
+// consoleObserver reports who is signed in to the machine.
+type consoleObserver interface {
+	observe() (consoleState, error)
+}
+
+// isolationOwner is the owner recorded on a profile. Owned with a zero
+// Principal is an owner that cannot be parsed, which isolation treats as
+// nobody's: the profile stays down.
+type isolationOwner struct {
+	principal ipcauth.Principal
+	owned     bool
+}
+
+type isolationAction int
+
+const (
+	isolationNone isolationAction = iota
+	isolationPark
+	// isolationDeparting is an owner without an active session while nobody
+	// else is at the console; it becomes a park once departureGrace passes.
+	isolationDeparting
+	isolationRestore
+)
+
+// isolationDecision is what the isolation loop does after one observation,
+// and why.
+type isolationDecision struct {
+	action isolationAction
+	reason string
+}
+
+// decideRunning picks the action for an observation while a profile is
+// connected. prev is the previous observation: the owner leaving is a change
+// from an active session to none, so a profile that connected at boot before
+// anyone signed in stays up. observeErr is the failure of this observation.
+// strict also takes the connection down when the owner leaves the console or
+// signs out with nobody else there; by default only another user at the
+// console does.
+func decideRunning(owner isolationOwner, prev, st consoleState, observeErr error, strict bool) isolationDecision {
+	if !owner.owned {
+		return isolationDecision{}
+	}
+	if observeErr != nil {
+		return isolationDecision{isolationPark, "the signed-in users cannot be determined"}
+	}
+	if isZeroPrincipal(owner.principal) {
+		return isolationDecision{isolationPark, "the profile owner cannot be read"}
+	}
+	if !isZeroPrincipal(st.Console) && !samePrincipal(st.Console, owner.principal) {
+		return isolationDecision{isolationPark, "another user is at the console"}
+	}
+	if !strict {
+		return isolationDecision{}
+	}
+	if !containsPrincipal(prev.Active, owner.principal) || containsPrincipal(st.Active, owner.principal) {
+		return isolationDecision{}
+	}
+	if !containsPrincipal(st.SignedIn, owner.principal) {
+		return isolationDecision{isolationPark, "the owner signed out"}
+	}
+	return isolationDecision{isolationDeparting, "the owner left the console"}
+}
+
+// restoreCandidate returns the user whose parked profile may come back: the
+// console user, or with nobody at the console, the single parked user with an
+// active session (an owner who moved their session to a remote connection).
+func restoreCandidate(st consoleState, isParked func(ipcauth.Principal) bool) (ipcauth.Principal, bool) {
+	if !isZeroPrincipal(st.Console) {
+		return st.Console, isParked(st.Console)
+	}
+	var found ipcauth.Principal
+	n := 0
+	for _, p := range st.Active {
+		if isParked(p) {
+			found = p
+			n++
+		}
+	}
+	return found, n == 1
+}
+
+// mayHoldConnection reports whether owner may have their profile connected
+// in this observation, and why not. An unowned profile always may.
+func mayHoldConnection(owner isolationOwner, st consoleState, observeErr error) (bool, string) {
+	if !owner.owned {
+		return true, ""
+	}
+	if observeErr != nil {
+		return false, "the signed-in users cannot be determined"
+	}
+	if isZeroPrincipal(owner.principal) {
+		return false, "the profile owner cannot be read"
+	}
+	if !isZeroPrincipal(st.Console) && !samePrincipal(st.Console, owner.principal) {
+		return false, "another user is at the console"
+	}
+	return true, ""
+}
+
+func isZeroPrincipal(p ipcauth.Principal) bool {
+	return p.Kind == "" && p.Value == ""
+}
+
+func samePrincipal(a, b ipcauth.Principal) bool {
+	return a.Kind == b.Kind && strings.EqualFold(a.Value, b.Value)
+}
+
+func containsPrincipal(list []ipcauth.Principal, p ipcauth.Principal) bool {
+	for _, x := range list {
+		if samePrincipal(x, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func envBool(name string) bool {
+	val := os.Getenv(name)
+	if val == "" {
+		return false
+	}
+	v, err := strconv.ParseBool(val)
+	if err != nil {
+		log.Warnf("failed to parse %s: %v", name, err)
+		return false
+	}
+	return v
+}
+
+// sessionIsolation disconnects a user's profile when that user leaves the
+// console and reconnects it when they come back.
+type sessionIsolation struct {
+	server   *Server
+	observer consoleObserver
+	notify   <-chan struct{}
+	// wake runs an evaluation at once, so a connect gets its account filter
+	// without waiting for the next poll.
+	wake chan struct{}
+	// filter restricts the NetBird interface to the owner in strict mode.
+	filter userfilter.Manager
+	// filterPending is set while the filter is wanted but the interface does
+	// not exist yet.
+	filterPending atomic.Bool
+
+	mu sync.Mutex
+	// parked maps an owner principal to the profile the isolation took down.
+	// It survives daemon restarts through the state file.
+	parked map[string]profilemanager.ID
+	// retryAt holds, per owner, when a failed reconnect may be tried again.
+	retryAt map[string]time.Time
+	// prev is the last observation, to tell a departure from never signed in.
+	prev consoleState
+	// departedAt is when the owner was first seen without an active session
+	// while nobody else was at the console; zero when not departing.
+	departedAt time.Time
+}
+
+// newSessionIsolation returns nil when isolation is off or not supported here.
+func newSessionIsolation(s *Server) *sessionIsolation {
+	if envBool(EnvDisableSessionIsolation) {
+		log.Infof("session isolation disabled by %s", EnvDisableSessionIsolation)
+		return nil
+	}
+	// Without profile ownership every profile is shared, so there is no
+	// owner to keep the connection away from other users.
+	if ipcauth.ProfileOwnershipDisabled() {
+		log.Infof("session isolation off: profile ownership is disabled")
+		return nil
+	}
+	observer := newConsoleObserver()
+	if observer == nil {
+		return nil
+	}
+	iso := &sessionIsolation{
+		server:   s,
+		observer: observer,
+		filter:   userfilter.New(),
+		wake:     make(chan struct{}, 1),
+		parked:   map[string]profilemanager.ID{},
+		retryAt:  map[string]time.Time{},
+	}
+	iso.loadParked()
+	return iso
+}
+
+// blockAutoconnect decides, before the daemon autoconnects at start, whether
+// the active profile must stay down, and parks it when so.
+func (i *sessionIsolation) blockAutoconnect(config *profilemanager.Config, id profilemanager.ID) bool {
+	owner := isolationSubject(config, i.strictNow())
+	st, err := i.observer.observe()
+
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.prev = st
+
+	allowed, reason := mayHoldConnection(owner, st, err)
+	if allowed {
+		return false
+	}
+	log.Infof("session isolation: not connecting profile %s of %s at start: %s", id, owner.principal, reason)
+	if !isZeroPrincipal(owner.principal) {
+		i.parked[owner.principal.String()] = id
+		i.saveParked()
+	}
+	return true
+}
+
+// checkConnect refuses connecting a profile whose owner may not hold the
+// connection now. Every path that brings up a profile goes through it.
+func (i *sessionIsolation) checkConnect(config *profilemanager.Config, id profilemanager.ID) error {
+	owner := isolationSubject(config, i.strictNow())
+	if !owner.owned {
+		return nil
+	}
+	st, err := i.observer.observe()
+	if allowed, reason := mayHoldConnection(owner, st, err); !allowed {
+		log.Infof("session isolation: refusing to connect profile %s of %s: %s", id, owner.principal, reason)
+		return fmt.Errorf("profile %s cannot connect now: %s", id, reason)
+	}
+	return nil
+}
+
+// kick asks the loop for an evaluation now. It never blocks.
+func (i *sessionIsolation) kick() {
+	select {
+	case i.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (i *sessionIsolation) start(ctx context.Context) {
+	i.notify = newSessionNotifier(ctx)
+	go i.run(ctx)
+}
+
+func (i *sessionIsolation) run(ctx context.Context) {
+	log.Infof("session isolation started (strict: %t)", i.strictNow())
+	ticker := time.NewTicker(sessionIsolationInterval)
+	defer ticker.Stop()
+
+	for {
+		var retry <-chan time.Time
+		if i.filterPending.Load() {
+			retry = time.After(filterRetryInterval)
+		}
+		select {
+		case <-ctx.Done():
+			i.removeFilter()
+			return
+		case <-ticker.C:
+		case <-i.notify:
+		case <-i.wake:
+		case <-retry:
+		}
+		i.tick(ctx)
+	}
+}
+
+// strictNow reads the strict-mode policy, so a change through MDM applies
+// on the next evaluation.
+func (i *sessionIsolation) strictNow() bool {
+	if i.server.mdmLoader == nil {
+		return false
+	}
+	v, ok := i.server.mdmLoader.Load().GetBool(mdm.KeyStrictSessionIsolation)
+	return ok && v
+}
+
+func (i *sessionIsolation) tick(ctx context.Context) {
+	st, err := i.observer.observe()
+	if err != nil {
+		log.Debugf("session isolation: observe sessions: %v", err)
+	}
+
+	strict := i.strictNow()
+	owner, ifaceName, running := i.server.sessionOwner(strict)
+	if running {
+		i.tickRunning(ctx, owner, ifaceName, st, err, strict)
+		return
+	}
+	i.filterPending.Store(false)
+	i.removeFilter()
+	i.tickIdle(ctx, st, err)
+}
+
+func (i *sessionIsolation) tickRunning(ctx context.Context, owner isolationOwner, ifaceName string, st consoleState, err error, strict bool) {
+	i.mu.Lock()
+	prev := i.prev
+	if err == nil {
+		i.prev = st
+	}
+	if owner.owned {
+		i.forgetLocked(owner.principal)
+	}
+	d := decideRunning(owner, prev, st, err, strict)
+	if d.action == isolationDeparting {
+		// Keep comparing against the last observation that saw the owner
+		// active, so the departure is not forgotten after one poll.
+		i.prev = prev
+		if i.departedAt.IsZero() {
+			i.departedAt = time.Now()
+		}
+		if time.Since(i.departedAt) >= departureGrace {
+			d.action = isolationPark
+		}
+	} else {
+		i.departedAt = time.Time{}
+	}
+	i.mu.Unlock()
+
+	if d.action == isolationPark {
+		i.park(ctx, owner.principal, d.reason)
+		return
+	}
+	if reason := i.enforceFilter(owner, ifaceName, strict); reason != "" {
+		i.park(ctx, owner.principal, reason)
+		// The filter would fail again right after a reconnect.
+		i.deferRestore(owner.principal)
+	}
+}
+
+// deferRestore holds off reconnecting owner for restoreRetryDelay.
+func (i *sessionIsolation) deferRestore(owner ipcauth.Principal) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.retryAt[owner.String()] = time.Now().Add(restoreRetryDelay)
+}
+
+// restorable reports whether owner has a parked profile that may be
+// reconnected now. The caller holds i.mu.
+func (i *sessionIsolation) restorable(owner ipcauth.Principal) bool {
+	_, parked := i.parked[owner.String()]
+	return parked && time.Now().After(i.retryAt[owner.String()])
+}
+
+// enforceFilter keeps the NetBird interface restricted to the owner while
+// strict mode holds the owner's connection, and lifts the restriction
+// otherwise. It returns why the connection must go down when the filter
+// cannot be installed, and an empty string otherwise.
+func (i *sessionIsolation) enforceFilter(owner isolationOwner, ifaceName string, strict bool) string {
+	i.filterPending.Store(false)
+	if !strict || !owner.owned {
+		i.removeFilter()
+		return ""
+	}
+	err := i.filter.Apply(ifaceName, owner.principal.Value)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, userfilter.ErrInterfaceNotFound):
+		i.filterPending.Store(true)
+		// No interface yet, so nothing can use it; retried on the next tick.
+		log.Debugf("session isolation: account filter not applied yet: %v", err)
+		return ""
+	default:
+		return fmt.Sprintf("restrict the interface to the owner: %v", err)
+	}
+}
+
+func (i *sessionIsolation) removeFilter() {
+	if err := i.filter.Remove(); err != nil {
+		log.Warnf("session isolation: remove account filter: %v", err)
+	}
+}
+
+func (i *sessionIsolation) tickIdle(ctx context.Context, st consoleState, err error) {
+	if err != nil {
+		return
+	}
+	i.mu.Lock()
+	i.prev = st
+	i.departedAt = time.Time{}
+	candidate, ok := restoreCandidate(st, i.restorable)
+	i.mu.Unlock()
+
+	if ok {
+		i.restore(ctx, candidate)
+	}
+}
+
+func (i *sessionIsolation) park(ctx context.Context, owner ipcauth.Principal, reason string) {
+	active, err := i.server.profileManager.GetActiveProfileState()
+	if err != nil {
+		log.Errorf("session isolation: read active profile: %v", err)
+		return
+	}
+
+	log.Infof("session isolation: disconnecting profile %s of %s: %s", active.ID, owner, reason)
+	start := time.Now()
+	if _, err := i.server.Down(ctx, &proto.DownRequest{}); err != nil && !errors.Is(err, ErrServiceNotUp) {
+		log.Errorf("session isolation: disconnect profile %s: %v", active.ID, err)
+		return
+	}
+	// The cached SSH JWT belongs to the owner; nobody else may be served it
+	// while the owner is away.
+	i.server.jwtCache.clear()
+	log.Infof("session isolation: profile %s disconnected in %s", active.ID, time.Since(start).Round(time.Millisecond))
+
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.departedAt = time.Time{}
+	// An owner that cannot be read has no key to come back under.
+	if isZeroPrincipal(owner) {
+		return
+	}
+	i.parked[owner.String()] = active.ID
+	i.saveParked()
+}
+
+func (i *sessionIsolation) restore(ctx context.Context, owner ipcauth.Principal) {
+	i.mu.Lock()
+	id := i.parked[owner.String()]
+	i.mu.Unlock()
+
+	profile, err := i.server.profileManager.ProfileByID(id)
+	if err != nil {
+		log.Errorf("session isolation: find profile %s: %v", id, err)
+		i.forget(owner)
+		return
+	}
+	// The state file lives in a directory other users may be able to write
+	// to, so an entry is only trusted for a profile the returning user owns:
+	// at worst a tampered entry brings up the user's own profile.
+	if !ownedBy(profile, owner) {
+		log.Warnf("session isolation: not reconnecting profile %s for %s: the profile is not theirs", id, owner)
+		i.forget(owner)
+		return
+	}
+
+	log.Infof("session isolation: reconnecting profile %s of %s: the owner is back", id, owner)
+	name := id.String()
+	upCtx := ipcauth.ContextWithTarget(ctx, profile.Path)
+	// Up runs the same connect check as an RPC caller, so a user who left
+	// again since the decision is refused there.
+	if _, err := i.server.Up(upCtx, &proto.UpRequest{ProfileName: &name, Async: true}); err != nil {
+		log.Warnf("session isolation: reconnect profile %s, retrying in %s: %v", id, restoreRetryDelay, err)
+		i.deferRestore(owner)
+		return
+	}
+	i.forget(owner)
+}
+
+func (i *sessionIsolation) forget(owner ipcauth.Principal) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.forgetLocked(owner)
+}
+
+// forgetLocked drops a parked entry. The caller holds i.mu.
+func (i *sessionIsolation) forgetLocked(owner ipcauth.Principal) {
+	delete(i.retryAt, owner.String())
+	if _, ok := i.parked[owner.String()]; !ok {
+		return
+	}
+	delete(i.parked, owner.String())
+	i.saveParked()
+}
+
+func (i *sessionIsolation) statePath() string {
+	return filepath.Join(profilemanager.DefaultConfigPathDir, sessionIsolationStateFile)
+}
+
+// loadParked reads the parked profiles a previous daemon run left behind.
+func (i *sessionIsolation) loadParked() {
+	parked := map[string]profilemanager.ID{}
+	if _, err := util.ReadJson(i.statePath(), &parked); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Warnf("session isolation: read %s: %v", i.statePath(), err)
+		}
+		return
+	}
+	i.parked = parked
+}
+
+// saveParked writes the parked profiles. The caller holds i.mu.
+func (i *sessionIsolation) saveParked() {
+	if err := util.WriteJsonWithRestrictedPermission(context.Background(), i.statePath(), i.parked); err != nil {
+		log.Warnf("session isolation: write %s: %v", i.statePath(), err)
+	}
+}
+
+func ownedBy(profile *profilemanager.Profile, owner ipcauth.Principal) bool {
+	return len(profile.Owners) > 0 && samePrincipal(profile.Owners[0], owner)
+}
+
+// isolationSubject returns the owner session isolation keeps the profile for.
+// A profile without owners, or registered with a setup key, is the machine's
+// connection and not subject to isolation. A profile registered before the
+// registration kind was recorded is subject only in strict mode, which an
+// administrator turns on for shared devices. Any other recorded value is
+// treated as a user's registration.
+func isolationSubject(config *profilemanager.Config, strict bool) isolationOwner {
+	if config == nil || len(config.Owners) == 0 {
+		return isolationOwner{}
+	}
+	switch config.Registration {
+	case profilemanager.RegistrationSetupKey:
+		return isolationOwner{}
+	case profilemanager.RegistrationUnknown:
+		if !strict {
+			return isolationOwner{}
+		}
+	}
+	p, ok := ipcauth.ParsePrincipal(config.Owners[0])
+	if !ok {
+		return isolationOwner{owned: true}
+	}
+	return isolationOwner{principal: p, owned: true}
+}
+
+// sessionOwner returns the owner session isolation keeps the connected
+// profile for, the name of its NetBird interface, and whether a profile is
+// connected.
+func (s *Server) sessionOwner(strict bool) (isolationOwner, string, bool) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if !s.clientRunning {
+		return isolationOwner{}, "", false
+	}
+	var ifaceName string
+	if s.config != nil {
+		ifaceName = s.config.WgIface
+	}
+	return isolationSubject(s.config, strict), ifaceName, true
+}

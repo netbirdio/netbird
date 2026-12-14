@@ -165,6 +165,13 @@ type Server struct {
 	// stopped by the rootCtx cancellation.
 	mdmTicker *mdm.Ticker
 
+	// sessionIsolationStarted guards the one-time launch of the session
+	// isolation loop by Start.
+	sessionIsolationStarted bool
+	// isolation keeps a user's profile from serving another Windows user. Nil
+	// when isolation is off or not supported.
+	isolation *sessionIsolation
+
 	// mdmLoader is the daemon-owned source of the active MDM policy.
 	// Constructed once during Server.Start (with a nil PolicyFetcher on
 	// desktop — the build-tagged Loader.loadPlatform reads the OS
@@ -303,6 +310,13 @@ func (s *Server) Start() error {
 		s.mdmTicker = mdm.NewTicker(mdm.DefaultReloadInterval, s.mdmLoader)
 		go s.mdmTicker.Run(s.rootCtx, s.onMDMPolicyChange)
 	}
+	if !s.sessionIsolationStarted {
+		s.sessionIsolationStarted = true
+		s.isolation = newSessionIsolation(s)
+		if s.isolation != nil {
+			s.isolation.start(s.rootCtx)
+		}
+	}
 
 	// if current state contains any error, return it
 	// in all other cases we can continue execution only if status is idle and up command was
@@ -374,6 +388,11 @@ func (s *Server) Start() error {
 	if !existingConfig {
 		log.Warnf("not trying to connect when configuration was just created")
 		state.Set(internal.StatusNeedsLogin)
+		return nil
+	}
+
+	if s.isolation != nil && s.isolation.blockAutoconnect(config, activeProf.ID) {
+		state.Set(internal.StatusIdle)
 		return nil
 	}
 
@@ -531,7 +550,29 @@ func (s *Server) loginAttempt(ctx context.Context, setupKey, jwtToken string) (i
 		}
 		return status, err
 	}
+	if kind := authClient.Registered(); kind != profilemanager.RegistrationUnknown {
+		s.recordRegistration(kind)
+	}
 	return "", nil
+}
+
+// recordRegistration stores on the active profile how its peer was just
+// registered. Session isolation reads it to tell a user's profile from a
+// machine profile. A failure leaves the previous value and is logged.
+func (s *Server) recordRegistration(kind profilemanager.RegistrationKind) {
+	activeProf, err := s.profileManager.GetActiveProfileState()
+	if err != nil {
+		log.Warnf("failed to read active profile to record its registration: %v", err)
+		return
+	}
+	cfgPath, err := s.profileManager.ActiveProfilePath(activeProf)
+	if err != nil {
+		log.Warnf("failed to resolve profile %s to record its registration: %v", activeProf.ID, err)
+		return
+	}
+	if _, err := profilemanager.UpdateConfig(profilemanager.ConfigInput{ConfigPath: cfgPath, Registration: &kind}); err != nil {
+		log.Warnf("failed to record registration of profile %s: %v", activeProf.ID, err)
+	}
 }
 
 // Login uses setup key to prepare configuration for the daemon.
@@ -1266,6 +1307,13 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		s.mutex.Unlock()
 		log.Errorf("failed to get active profile config: %v", err)
 		return nil, fmt.Errorf("failed to get active profile config: %w", err)
+	}
+	if s.isolation != nil {
+		if err := s.isolation.checkConnect(config, activeProf.ID); err != nil {
+			s.mutex.Unlock()
+			return nil, gstatus.Error(codes.FailedPrecondition, err.Error())
+		}
+		s.isolation.kick()
 	}
 	s.config = config
 

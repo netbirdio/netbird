@@ -3,10 +3,13 @@
 package main
 
 import (
+	"context"
 	"strings"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"github.com/netbirdio/netbird/client/mdm"
 	"github.com/netbirdio/netbird/client/ui/services"
 )
 
@@ -31,6 +34,10 @@ func (t *Tray) applyStatus(st services.Status) {
 		!strings.EqualFold(t.lastStatus, services.StatusSessionExpired)
 
 	triggerLogin := t.consumePendingConnectLogin(st.Status)
+	firstSnapshot := !t.signInChecked && !services.IsDaemonOutage(st.Status)
+	if firstSnapshot {
+		t.signInChecked = true
+	}
 
 	daemonVersionChanged := st.DaemonVersion != "" && st.DaemonVersion != t.lastDaemonVersion
 	t.connected = connected
@@ -45,6 +52,8 @@ func (t *Tray) applyStatus(st services.Status) {
 
 	if triggerLogin {
 		t.app.Event.Emit(services.EventTriggerLogin)
+	} else if firstSnapshot {
+		go t.loginAtSignIn(st.Status)
 	}
 
 	// Cache-only; the row is painted by the relayout below.
@@ -95,6 +104,41 @@ func (t *Tray) consumePendingConnectLogin(status string) bool {
 		t.pendingConnectLogin = false
 	}
 	return false
+}
+
+// loginAtSignIn starts the SSO login once after the app starts, which is at
+// Windows sign-in, when the administrator set the open-login-at-sign-in policy
+// and the user's own active profile needs a login. A profile that belongs to
+// another user is left alone: the daemon would refuse the login anyway.
+func (t *Tray) loginAtSignIn(status string) {
+	if !needsLoginStatus(status) {
+		return
+	}
+	if v, ok := mdm.NewLoader(nil).Load().GetBool(mdm.KeyOpenLoginAtSignIn); !ok || !v {
+		return
+	}
+	ctx := context.Background()
+	username, err := t.svc.Profiles.Username()
+	if err != nil {
+		log.Debugf("login at sign-in: current user: %v", err)
+		return
+	}
+	profiles, err := t.svc.Profiles.List(ctx, username)
+	if err != nil {
+		log.Debugf("login at sign-in: list profiles: %v", err)
+		return
+	}
+	if len(profiles) == 0 || activeIsForeign(ctx, t.svc.Profiles, profiles) {
+		log.Debugf("login at sign-in: active profile is not this user's, not starting a login")
+		return
+	}
+	log.Infof("login at sign-in: profile needs a login, starting SSO (policy %s)", mdm.KeyOpenLoginAtSignIn)
+	t.app.Event.Emit(services.EventTriggerLogin)
+}
+
+func needsLoginStatus(status string) bool {
+	return strings.EqualFold(status, services.StatusNeedsLogin) ||
+		strings.EqualFold(status, services.StatusSessionExpired)
 }
 
 // applyStatusIndicator sets the status dot bitmap. Call only from relayoutMenu
