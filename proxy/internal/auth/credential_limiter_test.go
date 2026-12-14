@@ -286,3 +286,41 @@ func TestCredentialLimiterAttributesRefusals(t *testing.T) {
 	require.Positive(t, retry, "an empty service budget must refuse")
 	assert.False(t, bySource, "a drained service budget must not be attributed to the source")
 }
+
+func TestCredentialLimiterEvictsUnblockedSourceWhenFull(t *testing.T) {
+	// Every entry but one is blocked or holds an in-flight check. A new source
+	// must take the one evictable slot instead of being refused, and the
+	// protected entries must survive.
+	l := newCredentialLimiter(DefaultCredentialLimits())
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	service := credentialServiceKey{"account", "service"}
+	ip := netip.MustParseAddr("198.18.0.1")
+	var evictable credentialSourceKey
+	for i := range credentialMaxSources {
+		key := credentialSourceKey{service: service, source: netip.PrefixFrom(ip, 32)}
+		switch {
+		case i == credentialMaxSources/2:
+			l.sources[key] = &credentialSource{failures: []time.Time{now}, expiresAt: now.Add(credentialFailureWindow)}
+			evictable = key
+		case i%2 == 0:
+			l.sources[key] = &credentialSource{expiresAt: now.Add(credentialBlockDuration), blockedUntil: now.Add(credentialBlockDuration)}
+		default:
+			l.sources[key] = &credentialSource{pending: 1, expiresAt: now.Add(credentialFailureWindow)}
+		}
+		ip = ip.Next()
+	}
+
+	victim := credentialSourceKey{service: credentialServiceKey{"account", "other"}, source: netip.MustParsePrefix("192.0.2.1/32")}
+	attempt, retry, _ := l.begin(victim)
+	require.Zero(t, retry, "a full table with an evictable entry must admit a new source")
+	l.finish(attempt, credentialAccepted)
+
+	assert.NotContains(t, l.sources, evictable, "the unblocked idle entry must be the one evicted")
+	assert.Len(t, l.sources, credentialMaxSources, "eviction must free exactly one slot")
+	for key, source := range l.sources {
+		if key != victim {
+			assert.True(t, now.Before(source.blockedUntil) || source.pending > 0, "blocked and in-flight entries must never be evicted")
+		}
+	}
+}

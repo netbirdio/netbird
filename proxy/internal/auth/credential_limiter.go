@@ -22,6 +22,9 @@ const (
 	credentialMaxSources      = 16384
 	credentialMaxServices     = 4096
 	credentialCleanupInterval = time.Minute
+	// credentialFullBackoff is how long a table with nothing evictable refuses
+	// new sources before scanning again.
+	credentialFullBackoff = time.Second
 )
 
 // CredentialLimits bounds how often a secret can be checked for one service.
@@ -104,8 +107,8 @@ const (
 	credentialAccepted    credentialOutcome = "accepted"
 )
 
-// State is local to this proxy process. Active blocks are never evicted to
-// make room for a new source; exhausting capacity denies new checks.
+// State is local to this proxy process. A full source table evicts a source
+// that is neither blocked nor mid-check; active blocks are never evicted.
 type credentialLimiter struct {
 	mu          sync.Mutex
 	limits      CredentialLimits
@@ -113,6 +116,7 @@ type credentialLimiter struct {
 	sources     map[credentialSourceKey]*credentialSource
 	services    map[credentialServiceKey]*credentialService
 	nextCleanup time.Time
+	fullUntil   time.Time
 }
 
 func newCredentialLimiter(limits CredentialLimits) *credentialLimiter {
@@ -128,6 +132,14 @@ func newCredentialLimiter(limits CredentialLimits) *credentialLimiter {
 // whether the refusal is the source's own doing (its block or its failure
 // budget) rather than shared state such as the service budget or a full table.
 func (l *credentialLimiter) begin(key credentialSourceKey) (*credentialSource, time.Duration, bool) {
+	return l.beginN(key, 1)
+}
+
+// beginN reserves n checks, one per value a request presents, against the
+// service budget and the source's failure budget, reporting refusals as begin
+// does. A request that starts with a free failure slot may overshoot the limit
+// by n-1, and is then blocked.
+func (l *credentialLimiter) beginN(key credentialSourceKey, n int) (*credentialSource, time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -146,24 +158,43 @@ func (l *credentialLimiter) begin(key credentialSourceKey) (*credentialSource, t
 		if len(source.failures)+source.pending >= l.limits.FailureLimit {
 			return nil, time.Second, true
 		}
-	} else if len(l.sources) >= credentialMaxSources {
+	} else if len(l.sources) >= credentialMaxSources && now.Before(l.fullUntil) {
 		return nil, credentialCleanupInterval, false
 	}
-	if retry := l.allowService(key.service, now); retry > 0 {
+	if retry := l.allowService(key.service, now, n); retry > 0 {
 		return nil, retry, false
 	}
 	if source == nil {
+		if len(l.sources) >= credentialMaxSources && !l.makeRoom(now) {
+			return nil, credentialCleanupInterval, false
+		}
 		source = &credentialSource{}
 		l.sources[key] = source
 	}
 	if source.expiresAt.IsZero() {
 		source.expiresAt = now.Add(l.limits.FailureWindow)
 	}
-	source.pending++
+	source.pending += n
 	return source, 0, false
 }
 
-func (l *credentialLimiter) allowService(key credentialServiceKey, now time.Time) time.Duration {
+// makeRoom evicts one source that is neither blocked nor mid-check. Its
+// failure history is lost, but each check still spends the service budget,
+// so eviction cannot speed up guessing any service's secret.
+func (l *credentialLimiter) makeRoom(now time.Time) bool {
+	for key, source := range l.sources {
+		if source.pending == 0 && !now.Before(source.blockedUntil) {
+			delete(l.sources, key)
+			return true
+		}
+	}
+	l.fullUntil = now.Add(credentialFullBackoff)
+	return false
+}
+
+// allowService spends n checks of the service budget, capped at its burst so
+// a request presenting more values than the burst can still be admitted.
+func (l *credentialLimiter) allowService(key credentialServiceKey, now time.Time, n int) time.Duration {
 	service := l.services[key]
 	if service == nil {
 		if len(l.services) >= credentialMaxServices {
@@ -172,21 +203,30 @@ func (l *credentialLimiter) allowService(key credentialServiceKey, now time.Time
 		service = &credentialService{limiter: rate.NewLimiter(rate.Every(l.limits.CheckInterval), l.limits.CheckBurst)}
 		l.services[key] = service
 	}
-	if service.limiter.AllowN(now, 1) {
+	n = min(n, l.limits.CheckBurst)
+	if service.limiter.AllowN(now, n) {
 		return 0
 	}
-	return max(time.Nanosecond, time.Duration((1-service.limiter.TokensAt(now))*float64(l.limits.CheckInterval)))
+	return max(time.Nanosecond, time.Duration((float64(n)-service.limiter.TokensAt(now))*float64(l.limits.CheckInterval)))
 }
 
 func (l *credentialLimiter) finish(source *credentialSource, outcome credentialOutcome) {
+	l.finishN(source, outcome, 1)
+}
+
+// finishN settles a reservation made by beginN with the same n, counting a
+// rejection as n failures.
+func (l *credentialLimiter) finishN(source *credentialSource, outcome credentialOutcome, n int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	source.pending--
+	source.pending -= n
 	now := l.now()
 	source.expireFailures(now, l.limits.FailureWindow)
 	switch outcome {
 	case credentialRejected:
-		source.failures = append(source.failures, now)
+		for range n {
+			source.failures = append(source.failures, now)
+		}
 		source.expiresAt = now.Add(l.limits.FailureWindow)
 		if len(source.failures) >= l.limits.FailureLimit && source.blockedUntil.IsZero() {
 			source.blockedUntil = now.Add(l.limits.BlockDuration)
