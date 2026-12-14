@@ -235,10 +235,11 @@ func (am *DefaultAccountManager) MarkPeerDisconnected(ctx context.Context, peerP
 }
 
 // resolvePeerLocation looks up the geo location for realIP, returning nil when
-// there is nothing to apply: geo disabled, no real IP, the IP is unchanged from
-// what the peer already has, or the lookup failed. Geo lookups are skipped on
-// same-IP reconnects since they are comparatively expensive. The returned value
-// is applied by Peer.UpdateMetaIfNew so the change is persisted by its peer save.
+// there is nothing to apply: geo disabled, no real IP, the lookup failed, or the
+// resolved location matches what the peer already has. Every field is compared so
+// a geo database update that changes the country or city for an unchanged IP is
+// still picked up. The returned value is applied by Peer.UpdateMetaIfNew so the
+// change is persisted by its peer save.
 func (am *DefaultAccountManager) resolvePeerLocation(ctx context.Context, peer *nbpeer.Peer, realIP net.IP) *nbpeer.Location {
 	if am.geo == nil || realIP == nil {
 		return nil
@@ -248,15 +249,16 @@ func (am *DefaultAccountManager) resolvePeerLocation(ctx context.Context, peer *
 		log.WithContext(ctx).Warnf("failed to get location for peer %s realip: [%s]: %v", peer.ID, realIP.String(), err)
 		return nil
 	}
-	if peer.Location.ConnectionIP != nil && peer.Location.ConnectionIP.Equal(realIP) && peer.Location.GeoNameID == location.City.GeonameID {
-		return nil
-	}
-	return &nbpeer.Location{
+	resolved := nbpeer.Location{
 		ConnectionIP: realIP,
 		CountryCode:  location.Country.ISOCode,
 		CityName:     location.City.Names.En,
 		GeoNameID:    location.City.GeonameID,
 	}
+	if peer.Location.Equal(resolved) {
+		return nil
+	}
+	return &resolved
 }
 
 // UpdatePeer updates peer. Only Peer.Name, Peer.SSHEnabled, Peer.LoginExpirationEnabled and Peer.InactivityExpirationEnabled can be updated.
@@ -1070,7 +1072,7 @@ func getPeerIPDNSLabel(ip netip.Addr, peerHostName string) (string, error) {
 // SyncPeer checks whether peer is eligible for receiving NetworkMap (authenticated) and returns its NetworkMap if eligible
 func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSync, accountID string) (*nbpeer.Peer, *types.NetworkMap, []*nmdata.PostureChecks, int64, error) {
 	var peer *nbpeer.Peer
-	var ipv6CapabilityChanged bool
+	var capabilityChanged bool
 	var metaDiff nbpeer.MetaDiff
 	var err error
 
@@ -1079,14 +1081,14 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 		return nil, nil, nil, 0, err
 	}
 
-	peer, metaDiff, ipv6CapabilityChanged, err = am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
+	peer, metaDiff, capabilityChanged, err = am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
 	if err != nil {
 		return nil, nil, nil, 0, err
 	}
 
 	if metaDiff.Updated() {
 		err = am.Store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
-			peer, metaDiff, ipv6CapabilityChanged, err = am.prepareSyncPeer(ctx, transaction, store.LockingStrengthUpdate, sync, settings)
+			peer, metaDiff, capabilityChanged, err = am.prepareSyncPeer(ctx, transaction, store.LockingStrengthUpdate, sync, settings)
 			if err != nil || !metaDiff.Updated() {
 				return err
 			}
@@ -1121,7 +1123,7 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 	}
 
 	metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, resPostureChecks)
-	if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, ipv6CapabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
+	if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, capabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
 		changedPeerIDs := []string{peer.ID}
 		affectedPeerIDs := am.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmap, peerNotValid, metaDiffAffectsPosture)
 		if err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
@@ -1146,11 +1148,13 @@ func (am *DefaultAccountManager) prepareSyncPeer(ctx context.Context, st store.S
 	}
 
 	oldHasIPv6Cap := peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay)
+	oldPQMLKEM := peer.PQMLKEMSetting()
 	newLocation := am.resolvePeerLocation(ctx, peer, sync.RealIP)
 	metaDiff := peer.UpdateMetaIfNew(ctx, sync.Meta, newLocation)
-	ipv6CapabilityChanged := oldHasIPv6Cap != peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay)
+	capabilityChanged := oldHasIPv6Cap != peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay) ||
+		oldPQMLKEM != peer.PQMLKEMSetting()
 
-	return peer, metaDiff, ipv6CapabilityChanged, nil
+	return peer, metaDiff, capabilityChanged, nil
 }
 
 // CheckPeerMaySync reads the peer again and rejects it like SyncPeer does when its owner
@@ -1216,15 +1220,15 @@ func metaDiffAffectsPosture(diff *nbpeer.MetaDiff, checks []*nmdata.PostureCheck
 	return nmdata.PostureVerdictChanged(checks, oldPeer, newPeer)
 }
 
-func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, ipv6CapabilityChanged, metaDiffAffectsPosture, versionChanged, hostname bool) bool {
+func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, capabilityChanged, metaDiffAffectsPosture, versionChanged, hostname bool) bool {
 	var reason string
 	switch {
 	case isStatusChanged:
 		reason = "status changed"
 	case updateAccountPeers:
 		reason = "update account peers"
-	case ipv6CapabilityChanged:
-		reason = "ipv6 capability changed"
+	case capabilityChanged:
+		reason = "ipv6 or ML-KEM capability changed"
 	case metaDiffAffectsPosture:
 		reason = "meta diff affects posture"
 	case versionChanged:
@@ -2056,7 +2060,23 @@ func (am *DefaultAccountManager) validatePeerDelete(ctx context.Context, transac
 		return status.Errorf(status.PreconditionFailed, "peer is linked to a network router: %s", router.ID)
 	}
 
+	linked, exitNodeID := isPeerLinkedToExitNode(ctx, transaction, accountId, peerId)
+	if linked {
+		return status.Errorf(status.PreconditionFailed, "peer is linked to an exit node: %s", exitNodeID)
+	}
+
 	return nil
+}
+
+// isPeerLinkedToExitNode checks if a peer routes for an exit node in the account.
+func isPeerLinkedToExitNode(ctx context.Context, transaction store.Store, accountID string, peerID string) (bool, string) {
+	exitNodeID, err := transaction.GetPeerExitNodeID(ctx, store.LockingStrengthNone, accountID, peerID)
+	if err != nil {
+		log.WithContext(ctx).Errorf("error retrieving the exit node while checking peer linkage: %v", err)
+		return false, ""
+	}
+
+	return exitNodeID != "", exitNodeID
 }
 
 // isPeerLinkedToNetworkRouter checks if a peer is linked to any network router in the account.
