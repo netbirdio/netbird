@@ -1378,11 +1378,11 @@ func (am *DefaultAccountManager) GetAccountIDFromUserAuth(ctx context.Context, u
 		return "", "", err
 	}
 
-	am.saveUserLoginInfo(ctx, user, userAuth)
-	am.redeemInvite(ctx, user)
 	if err := am.addAccountIDOnFirstLogin(ctx, user, accountID, userAuth); err != nil {
 		return "", "", err
 	}
+	am.saveUserLoginInfo(ctx, user, userAuth)
+	am.redeemInvite(ctx, user)
 
 	return accountID, user.Id, nil
 }

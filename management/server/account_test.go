@@ -4561,14 +4561,22 @@ func TestDefaultAccountManager_AccountIDWrittenToIdPOnFirstLogin(t *testing.T) {
 	assert.Len(t, writes, 2, "a token with the account ID must not cause a write")
 
 	// A failed write fails the request before the login is recorded, so the next one retries.
-	require.NoError(t, manager.Store.SaveUsers(ctx, []*types.User{{Id: "retry", AccountID: accountID, Role: types.UserRoleUser}}))
+	// It also leaves the invite pending, so the retry is the one that redeems it.
+	require.NoError(t, manager.Store.SaveUsers(ctx, []*types.User{{Id: "retry", AccountID: accountID, Role: types.UserRoleUser, InvitePending: true}}))
+	invitePending := func() bool {
+		user, err := manager.Store.GetUserByUserID(ctx, store.LockingStrengthNone, "retry")
+		require.NoError(t, err)
+		return user.InvitePending
+	}
 	failWrites = true
 	_, _, err = manager.GetAccountIDFromUserAuth(ctx, login("retry"))
 	require.Error(t, err, "a failed write must fail the request")
+	assert.True(t, invitePending(), "a failed request must not redeem the invite")
 	failWrites = false
 	_, _, err = manager.GetAccountIDFromUserAuth(ctx, login("retry"))
 	require.NoError(t, err)
 	assert.Equal(t, "retry/"+accountID, writes[len(writes)-1], "the next request must retry the write")
+	assert.False(t, invitePending(), "the successful retry must redeem the invite")
 }
 
 func TestDefaultAccountManager_FillMissingEmailAndNameSkipsIdPWithoutGaps(t *testing.T) {
