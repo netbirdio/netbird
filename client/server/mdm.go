@@ -134,6 +134,7 @@ func (s *Server) restartEngineForMDMLocked() error {
 	s.config = config
 	s.statusRecorder.UpdateManagementAddress(config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(config.RosenpassEnabled, config.RosenpassPermissive)
+	s.statusRecorder.UpdateMLKEM(config.MLKEMInEffect())
 
 	ctx, cancel := context.WithCancel(s.rootCtx)
 	s.actCancel = cancel
@@ -169,6 +170,8 @@ func mdmManagedFieldConflicts(msg *proto.SetConfigRequest, policy *mdm.Policy) [
 		mdm.ConflictStringPtr(mdm.KeyPreSharedKey, pskGot),
 		mdm.ConflictBool(mdm.KeyRosenpassEnabled, msg.RosenpassEnabled),
 		mdm.ConflictBool(mdm.KeyRosenpassPermissive, msg.RosenpassPermissive),
+		mdm.ConflictBool(mdm.KeyMLKEMEnabled, msg.PqMlkemEnabled),
+		mdm.ConflictBool(mdm.KeyMLKEMStrict, msg.PqMlkemStrict),
 		mdm.ConflictBool(mdm.KeyDisableAutoConnect, msg.DisableAutoConnect),
 		mdm.ConflictBool(mdm.KeyAllowServerSSH, msg.ServerSSHAllowed),
 		mdm.ConflictBool(mdm.KeyRemoteJobsAllowed, msg.RemoteJobsAllowed),
@@ -226,6 +229,8 @@ func loginRequestMDMConflicts(msg *proto.LoginRequest, policy *mdm.Policy) []str
 		mdm.ConflictStringPtr(mdm.KeyPreSharedKey, pskGot),
 		mdm.ConflictBool(mdm.KeyRosenpassEnabled, msg.RosenpassEnabled),
 		mdm.ConflictBool(mdm.KeyRosenpassPermissive, msg.RosenpassPermissive),
+		mdm.ConflictBool(mdm.KeyMLKEMEnabled, msg.PqMlkemEnabled),
+		mdm.ConflictBool(mdm.KeyMLKEMStrict, msg.PqMlkemStrict),
 		mdm.ConflictBool(mdm.KeyDisableAutoConnect, msg.DisableAutoConnect),
 		mdm.ConflictBool(mdm.KeyAllowServerSSH, msg.ServerSSHAllowed),
 		mdm.ConflictBool(mdm.KeyRemoteJobsAllowed, msg.RemoteJobsAllowed),

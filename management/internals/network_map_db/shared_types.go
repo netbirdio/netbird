@@ -45,6 +45,7 @@ type NetworkMapDBStoreConn interface { //nolint:revive // established name acros
 	GetNameServerGroups(ctx context.Context, accountId string) ([]nmdata.NameServerGroup, error)
 	GetNetworkResources(ctx context.Context, accountId string) ([]nmdata.NetworkResource, error)
 	GetNetworkRouters(ctx context.Context, accountId string) (map[string]map[string]*nmdata.NetworkRouter, error)
+	GetExitNodePeers(ctx context.Context, accountId string) ([]ExitNodePeer, error)
 	GetNetwork(ctx context.Context, accountId string) (nmdata.Network, error)
 	GetAppliedZoneCandidates(ctx context.Context, accountId string) ([]networkmap.AppliedZoneCandidate, error)
 	GetAccountSettings(ctx context.Context, accountId string) (nmdata.AccountSettingsInfo, error)
@@ -184,6 +185,7 @@ type Account struct {
 	AutoUpdateVersion               sql.NullString
 	AutoUpdateAlways                sql.NullBool
 	MetricsPushEnabled              sql.NullBool
+	PQMLKEMMode                     sql.NullString
 }
 
 type Domain struct {

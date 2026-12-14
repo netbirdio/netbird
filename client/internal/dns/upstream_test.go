@@ -1323,3 +1323,203 @@ func TestUpstreamResolver_StaggeredRaceReportsSilentPrimary(t *testing.T) {
 	assert.Equal(t, primary, res.failures[0].upstream, "reported upstream")
 	assert.Contains(t, res.failures[0].reason, "no reply after", "reported reason")
 }
+
+func TestUpstreamResolver_DemotesBadUpstream(t *testing.T) {
+	first := netip.MustParseAddrPort("192.0.2.30:53")
+	second := netip.MustParseAddrPort("192.0.2.31:53")
+	answer := mockUpstreamResponse{msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101")}
+	prohibited := mockUpstreamResponse{msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited)}
+	bothAsked := []string{first.String(), second.String()}
+
+	tests := []struct {
+		name      string
+		first     mockUpstreamResponse
+		second    mockUpstreamResponse
+		wantRcode int
+		wantNext  []string
+	}{
+		{
+			name:     "prohibited first is tried last",
+			first:    prohibited,
+			second:   answer,
+			wantNext: []string{second.String()},
+		},
+		{
+			name:     "unreachable first is tried last",
+			first:    mockUpstreamResponse{err: &net.OpError{Op: "read", Err: fmt.Errorf("network is unreachable")}},
+			second:   answer,
+			wantNext: []string{second.String()},
+		},
+		{
+			name:     "refused without ede keeps the order",
+			first:    mockUpstreamResponse{msg: buildMockResponse(dns.RcodeRefused, "")},
+			second:   answer,
+			wantNext: bothAsked,
+		},
+		{
+			name:     "servfail keeps the order",
+			first:    mockUpstreamResponse{msg: buildMockResponse(dns.RcodeServerFailure, "")},
+			second:   answer,
+			wantNext: bothAsked,
+		},
+		{
+			name:      "no answer from any upstream keeps the order",
+			first:     prohibited,
+			second:    prohibited,
+			wantRcode: dns.RcodeServerFailure,
+			wantNext:  bothAsked,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queried []string
+			tracking := &trackingMockClient{
+				inner: &mockUpstreamResolverPerServer{
+					responses: map[string]mockUpstreamResponse{
+						first.String():  tc.first,
+						second.String(): tc.second,
+					},
+					rtt: time.Millisecond,
+				},
+				queriedUpstreams: &queried,
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+
+			resolver := &upstreamResolverBase{
+				ctx:             ctx,
+				upstreamClient:  tracking,
+				upstreamTimeout: UpstreamTimeout,
+			}
+			resolver.addRace([]netip.AddrPort{first, second})
+
+			written := serveExampleQuery(resolver)
+			require.NotNil(t, written, "first response must be written")
+			assert.Equal(t, dns.RcodeToString[tc.wantRcode], dns.RcodeToString[written.Rcode], "first rcode")
+			assert.Equal(t, bothAsked, queried, "upstreams asked by the first query")
+
+			queried = nil
+			written = serveExampleQuery(resolver)
+			require.NotNil(t, written, "second response must be written")
+			assert.Equal(t, dns.RcodeToString[tc.wantRcode], dns.RcodeToString[written.Rcode], "second rcode")
+			assert.Equal(t, tc.wantNext, queried, "upstreams asked by the second query")
+		})
+	}
+}
+
+func TestUpstreamResolver_DemotedUpstreamReturnsWhenOthersFail(t *testing.T) {
+	a := netip.MustParseAddrPort("192.0.2.30:53")
+	b := netip.MustParseAddrPort("192.0.2.31:53")
+	c := netip.MustParseAddrPort("192.0.2.32:53")
+	answer := mockUpstreamResponse{msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101")}
+	prohibited := mockUpstreamResponse{msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited)}
+	onlyThirdAnswers := map[string]mockUpstreamResponse{a.String(): prohibited, b.String(): prohibited, c.String(): answer}
+	thirdRefuses := map[string]mockUpstreamResponse{a.String(): answer, b.String(): answer, c.String(): prohibited}
+
+	steps := []struct {
+		name        string
+		responses   map[string]mockUpstreamResponse
+		wantQueried []string
+	}{
+		{
+			name:        "first two refuse",
+			responses:   onlyThirdAnswers,
+			wantQueried: []string{a.String(), b.String(), c.String()},
+		},
+		{
+			name:        "third is asked first",
+			responses:   onlyThirdAnswers,
+			wantQueried: []string{c.String()},
+		},
+		{
+			name:        "third refuses and the oldest demoted is next",
+			responses:   thirdRefuses,
+			wantQueried: []string{c.String(), a.String()},
+		},
+		{
+			name:        "first is asked first again",
+			responses:   thirdRefuses,
+			wantQueried: []string{a.String()},
+		},
+	}
+
+	var queried []string
+	mockClient := &mockUpstreamResolverPerServer{rtt: time.Millisecond}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	resolver := &upstreamResolverBase{
+		ctx:             ctx,
+		upstreamClient:  &trackingMockClient{inner: mockClient, queriedUpstreams: &queried},
+		upstreamTimeout: UpstreamTimeout,
+	}
+	resolver.addRace([]netip.AddrPort{a, b, c})
+
+	for _, step := range steps {
+		mockClient.responses = step.responses
+		queried = nil
+
+		written := serveExampleQuery(resolver)
+		require.NotNil(t, written, "%s: response must be written", step.name)
+		assert.Equal(t, dns.RcodeToString[dns.RcodeSuccess], dns.RcodeToString[written.Rcode], "%s: rcode", step.name)
+		assert.Equal(t, step.wantQueried, queried, "%s: upstreams asked", step.name)
+	}
+}
+
+func TestUpstreamResolver_DemotesSilentUpstream(t *testing.T) {
+	t.Parallel()
+
+	silent := netip.MustParseAddrPort("192.0.2.40:53")
+	answering := netip.MustParseAddrPort("192.0.2.41:53")
+
+	mockClient := &mockUpstreamResolverPerServer{
+		responses: map[string]mockUpstreamResponse{
+			silent.String():    {msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.100"), delay: 30 * time.Second},
+			answering.String(): {msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101")},
+		},
+		rtt: time.Millisecond,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	resolver := &upstreamResolverBase{
+		ctx:             ctx,
+		upstreamClient:  mockClient,
+		upstreamTimeout: UpstreamTimeout,
+	}
+	resolver.addRace([]netip.AddrPort{silent, answering})
+
+	start := time.Now()
+	first := serveExampleQuery(resolver)
+	firstElapsed := time.Since(start)
+
+	start = time.Now()
+	second := serveExampleQuery(resolver)
+	secondElapsed := time.Since(start)
+
+	require.NotNil(t, first, "first response must be written")
+	require.NotEmpty(t, first.Answer, "first answer section")
+	assert.Contains(t, first.Answer[0].String(), "192.0.2.101", "first answer from the answering upstream")
+	assert.GreaterOrEqual(t, firstElapsed, 2400*time.Millisecond, "first query waits for the silent upstream")
+
+	require.NotNil(t, second, "second response must be written")
+	require.NotEmpty(t, second.Answer, "second answer section")
+	assert.Contains(t, second.Answer[0].String(), "192.0.2.101", "second answer from the answering upstream")
+	assert.Less(t, secondElapsed, time.Second, "second query starts with the answering upstream")
+}
+
+func serveExampleQuery(resolver *upstreamResolverBase) *dns.Msg {
+	var written *dns.Msg
+	w := &test.MockResponseWriter{
+		WriteMsgFunc: func(m *dns.Msg) error {
+			written = m
+			return nil
+		},
+	}
+	resolver.ServeDNS(w, new(dns.Msg).SetQuestion("example.com.", dns.TypeA))
+	return written
+}
