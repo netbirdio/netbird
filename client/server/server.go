@@ -1192,6 +1192,41 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 	}, nil
 }
 
+// switchProfileForUp switches to the profile named in msg, if any, and drops
+// the pending auth flows of the profile it left. The caller holds s.mutex.
+func (s *Server) switchProfileForUp(callerCtx context.Context, msg *proto.UpRequest, activeProf *profilemanager.ActiveProfileState) error {
+	if msg == nil || msg.ProfileName == nil {
+		return nil
+	}
+	resolved, err := s.targetProfile(callerCtx)
+	if err != nil {
+		return err
+	}
+	switched, err := s.switchProfileIfNeeded(resolved, activeProf)
+	if err != nil {
+		log.Errorf("failed to switch profile: %v", err)
+		return err
+	}
+	if switched {
+		s.dropPendingAuthFlows()
+	}
+	return nil
+}
+
+// admitIsolation refuses a connect that session isolation does not allow for
+// the profile and otherwise wakes the isolation loop. It is a no-op when
+// isolation is off.
+func (s *Server) admitIsolation(config *profilemanager.Config, profileID profilemanager.ID) error {
+	if s.isolation == nil {
+		return nil
+	}
+	if err := s.isolation.checkConnect(config, profileID); err != nil {
+		return gstatus.Error(codes.FailedPrecondition, err.Error())
+	}
+	s.isolation.kick()
+	return nil
+}
+
 // Up starts engine work in the daemon.
 func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpResponse, error) {
 	log.Infof("up request received")
@@ -1276,21 +1311,9 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		return nil, fmt.Errorf("failed to get active profile state: %w", err)
 	}
 
-	if msg != nil && msg.ProfileName != nil {
-		resolved, err := s.targetProfile(callerCtx)
-		if err != nil {
-			s.mutex.Unlock()
-			return nil, err
-		}
-		switched, err := s.switchProfileIfNeeded(resolved, activeProf)
-		if err != nil {
-			s.mutex.Unlock()
-			log.Errorf("failed to switch profile: %v", err)
-			return nil, err
-		}
-		if switched {
-			s.dropPendingAuthFlows()
-		}
+	if err := s.switchProfileForUp(callerCtx, msg, activeProf); err != nil {
+		s.mutex.Unlock()
+		return nil, err
 	}
 
 	activeProf, err = s.profileManager.GetActiveProfileState()
@@ -1308,12 +1331,9 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		log.Errorf("failed to get active profile config: %v", err)
 		return nil, fmt.Errorf("failed to get active profile config: %w", err)
 	}
-	if s.isolation != nil {
-		if err := s.isolation.checkConnect(config, activeProf.ID); err != nil {
-			s.mutex.Unlock()
-			return nil, gstatus.Error(codes.FailedPrecondition, err.Error())
-		}
-		s.isolation.kick()
+	if err := s.admitIsolation(config, activeProf.ID); err != nil {
+		s.mutex.Unlock()
+		return nil, err
 	}
 	s.config = config
 
