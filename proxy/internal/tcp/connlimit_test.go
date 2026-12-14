@@ -95,16 +95,16 @@ func TestAdmitOnlyAdvertisesSupportedHalfClose(t *testing.T) {
 
 	// Embedding the TCP connection as an interface hides its CloseWrite,
 	// as PROXY protocol wrapping does.
-	admitted, ok := router.admit(struct{ net.Conn }{acceptTCP(t)})
+	hidden, ok := router.admit(struct{ net.Conn }{acceptTCP(t)})
 	require.True(t, ok, "the connection must be admitted")
-	t.Cleanup(func() { _ = admitted.Close() })
-	_, advertises := admitted.(halfCloser)
+	t.Cleanup(func() { _ = hidden.Close() })
+	_, advertises := hidden.(halfCloser)
 	assert.False(t, advertises, "a connection without CloseWrite must not gain one")
 
-	admitted, ok = router.admit(acceptTCP(t))
+	plain, ok := router.admit(acceptTCP(t))
 	require.True(t, ok, "the TCP connection must be admitted")
-	t.Cleanup(func() { _ = admitted.Close() })
-	_, advertises = admitted.(halfCloser)
+	t.Cleanup(func() { _ = plain.Close() })
+	_, advertises = plain.(halfCloser)
 	assert.True(t, advertises, "a TCP connection must keep its half-close")
 }
 
