@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,17 +66,22 @@ func ProxyFor(target string) (*url.URL, error) {
 	return proxyURL, nil
 }
 
-// validProxySetting accepts what httpproxy accepts: a URL, or a bare
-// host[:port] that parses once http:// is prepended.
+// validProxySetting accepts what httpproxy accepts, as long as it names a
+// host: a URL with a scheme and host, or a bare host[:port].
 func validProxySetting(raw string) bool {
 	if raw == "" {
 		return true
 	}
-	if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
+	if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Hostname() != "" {
 		return true
 	}
-	_, err := url.Parse("http://" + raw)
-	return err == nil
+	// A value that already has a scheme separator but no host is not a bare
+	// host: prepending http:// would turn the scheme into the host.
+	if strings.Contains(raw, "://") {
+		return false
+	}
+	u, err := url.Parse("http://" + raw)
+	return err == nil && u.Hostname() != ""
 }
 
 // Configured reports whether any proxy setting is present in the environment,

@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -452,7 +454,8 @@ func TestProxyForAnnouncesOnce(t *testing.T) {
 	}
 	require.Len(t, infos, 1, "the proxy is announced once, not per dial")
 	assert.Contains(t, infos[0], "proxy.test:3128")
-	assert.Contains(t, infos[0], "HTTPS_PROXY", "the line names the variable the proxy came from")
+	// Windows treats https_proxy and HTTPS_PROXY as one variable.
+	assert.Contains(t, strings.ToLower(infos[0]), "https_proxy", "the line names the variable the proxy came from")
 	assert.NotContains(t, infos[0], "s3cret", "credentials must never be logged")
 	assert.NotContains(t, infos[0], "user", "credentials must never be logged")
 }
@@ -524,6 +527,9 @@ func TestProxyFor_MalformedSettingIsRefused(t *testing.T) {
 }
 
 func TestProxyFor_LowercaseVariableWins(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("environment variable names are case-insensitive on windows")
+	}
 	clearProxyEnv(t)
 	t.Setenv("https_proxy", "http://lower.test:3128")
 	t.Setenv("HTTPS_PROXY", "http://upper.test:3128")
@@ -557,4 +563,31 @@ func TestDialContext_SuccessResponseBodyIsIgnored(t *testing.T) {
 	_, err = io.ReadFull(conn, buf)
 	require.NoError(t, err)
 	assert.Equal(t, "early", string(buf), "tunnel bytes must not be consumed as a response body")
+}
+
+func TestValidProxySetting(t *testing.T) {
+	valid := []string{
+		"",
+		"http://proxy.test:3128",
+		"https://user:pw@proxy.test",
+		"proxy.test:3128",
+		"proxy.test",
+		"[::1]:3128",
+	}
+	for _, v := range valid {
+		assert.True(t, validProxySetting(v), "should accept %q", v)
+	}
+
+	invalid := []string{
+		"http://",
+		"http://:",
+		"://",
+		"/",
+		"http:///x",
+		"http://user:p%zz@proxy.test:3128",
+		"user:p%zz@proxy.test",
+	}
+	for _, v := range invalid {
+		assert.False(t, validProxySetting(v), "should reject %q", v)
+	}
 }
