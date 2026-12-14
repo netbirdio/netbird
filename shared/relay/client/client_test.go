@@ -32,6 +32,11 @@ var (
 
 func TestMain(m *testing.M) {
 	_ = util.InitLog("debug", util.LogConsole)
+	// The dialer selection reads the proxy environment, which must not leak
+	// in from the machine running the tests.
+	for _, k := range []string{"NB_PROXY_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"} {
+		_ = os.Unsetenv(k)
+	}
 	code := m.Run()
 	os.Exit(code)
 }
