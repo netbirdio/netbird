@@ -3,6 +3,8 @@ package inactivity
 import (
 	"context"
 	"fmt"
+	"maps"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -32,8 +34,11 @@ type interestedPeer struct {
 type Manager struct {
 	inactivePeersChan chan map[string]struct{}
 
-	iface               WgInterface
+	iface WgInterface
+	// interestedPeers is guarded by interestedPeersMu: AddPeer and RemovePeer may run on any
+	// goroutine, and checkStats reads it on the ticker goroutine.
 	interestedPeers     map[string]interestedPeer
+	interestedPeersMu   sync.Mutex
 	inactivityThreshold time.Duration
 }
 
@@ -67,6 +72,9 @@ func (m *Manager) AddPeer(peerCfg *lazyconn.PeerConfig) {
 		return
 	}
 
+	m.interestedPeersMu.Lock()
+	defer m.interestedPeersMu.Unlock()
+
 	if _, exists := m.interestedPeers[peerCfg.PublicKey]; exists {
 		return
 	}
@@ -79,6 +87,9 @@ func (m *Manager) RemovePeer(peer string) {
 	if m == nil {
 		return
 	}
+
+	m.interestedPeersMu.Lock()
+	defer m.interestedPeersMu.Unlock()
 
 	pi, ok := m.interestedPeers[peer]
 	if !ok {
@@ -130,10 +141,14 @@ func (m *Manager) notifyInactivePeers(ctx context.Context, inactivePeers map[str
 func (m *Manager) checkStats() (map[string]struct{}, error) {
 	lastActivities := m.iface.LastActivities()
 
+	m.interestedPeersMu.Lock()
+	peers := maps.Clone(m.interestedPeers)
+	m.interestedPeersMu.Unlock()
+
 	idlePeers := make(map[string]struct{})
 
 	checkTime := time.Now()
-	for peerID, peer := range m.interestedPeers {
+	for peerID, peer := range peers {
 		lastActive, ok := lastActivities[peerID]
 		if !ok {
 			// when peer is in connecting state

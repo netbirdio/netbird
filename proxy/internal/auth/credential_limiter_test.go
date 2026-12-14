@@ -10,15 +10,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 
 	"github.com/netbirdio/netbird/proxy/internal/types"
 )
 
 func TestCredentialLimiterCooldown(t *testing.T) {
-	l := newCredentialLimiter()
+	l := newCredentialLimiter(DefaultCredentialLimits())
 	now := time.Now()
 	l.now = func() time.Time { return now }
-	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	for range credentialFailureLimit {
 		attempt, retry := l.begin(key)
 		require.Zero(t, retry, "initial guesses must reach verification")
@@ -38,10 +39,10 @@ func TestCredentialLimiterCooldown(t *testing.T) {
 func TestCredentialLimiterFailureWindowAndSuccess(t *testing.T) {
 	for _, outcome := range []credentialOutcome{credentialAccepted, credentialUnavailable} {
 		t.Run(map[credentialOutcome]string{credentialAccepted: "success", credentialUnavailable: "infrastructure error"}[outcome], func(t *testing.T) {
-			l := newCredentialLimiter()
+			l := newCredentialLimiter(DefaultCredentialLimits())
 			now := time.Now()
 			l.now = func() time.Time { return now }
-			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 			for range 4 {
 				attempt, retry := l.begin(key)
 				require.Zero(t, retry, "four failures must fit the budget")
@@ -73,10 +74,10 @@ func TestCredentialLimiterFailureWindowAndSuccess(t *testing.T) {
 }
 
 func TestCredentialLimiterRollingWindow(t *testing.T) {
-	l := newCredentialLimiter()
+	l := newCredentialLimiter(DefaultCredentialLimits())
 	now := time.Now()
 	l.now = func() time.Time { return now }
-	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	attempt, retry := l.begin(key)
 	require.Zero(t, retry, "the first failure starts the history")
 	l.finish(attempt, credentialRejected)
@@ -97,15 +98,15 @@ func TestCredentialLimiterRollingWindow(t *testing.T) {
 }
 
 func TestCredentialLimiterServiceBudget(t *testing.T) {
-	l := newCredentialLimiter()
+	l := newCredentialLimiter(DefaultCredentialLimits())
 	now := time.Now()
 	l.now = func() time.Time { return now }
-	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	for range credentialCheckBurst {
 		attempt, retry := l.begin(key)
 		require.Zero(t, retry, "initial checks must fit the service burst")
 		l.finish(attempt, credentialAccepted)
-		key.ip = key.ip.Next()
+		key.source = netip.PrefixFrom(key.source.Addr().Next(), 32)
 	}
 	_, retry := l.begin(key)
 	assert.Equal(t, credentialCheckInterval, retry, "changing IP must not bypass the service budget")
@@ -128,10 +129,10 @@ func TestCredentialLimiterServiceBudget(t *testing.T) {
 }
 
 func TestCredentialLimiterConcurrentReservations(t *testing.T) {
-	l := newCredentialLimiter()
+	l := newCredentialLimiter(DefaultCredentialLimits())
 	now := time.Now()
 	l.now = func() time.Time { return now }
-	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	var attempts []*credentialSource
 	for range credentialFailureLimit {
 		attempt, retry := l.begin(key)
@@ -164,19 +165,22 @@ func TestCredentialLimiterConcurrentReservations(t *testing.T) {
 func TestCredentialLimiterCapacityAndCleanup(t *testing.T) {
 	for _, fullSources := range []bool{true, false} {
 		t.Run(map[bool]string{true: "sources", false: "services"}[fullSources], func(t *testing.T) {
-			l := newCredentialLimiter()
+			l := newCredentialLimiter(DefaultCredentialLimits())
 			now := time.Now()
 			l.now = func() time.Time { return now }
-			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, ip: netip.MustParseAddr("192.0.2.1")}
+			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 			if fullSources {
 				ip := netip.MustParseAddr("198.18.0.1")
 				for range credentialMaxSources {
-					l.sources[credentialSourceKey{service: key.service, ip: ip}] = &credentialSource{expiresAt: now.Add(credentialBlockDuration), blockedUntil: now.Add(credentialBlockDuration)}
+					l.sources[credentialSourceKey{service: key.service, source: netip.PrefixFrom(ip, 32)}] = &credentialSource{expiresAt: now.Add(credentialBlockDuration), blockedUntil: now.Add(credentialBlockDuration)}
 					ip = ip.Next()
 				}
 			} else {
+				limits := l.limits
 				for i := range credentialMaxServices {
-					l.services[credentialServiceKey{serviceID: key.service.serviceID, accountID: types.AccountID(strconv.Itoa(i))}] = &credentialService{lastUsed: now}
+					limiter := rate.NewLimiter(rate.Every(limits.CheckInterval), limits.CheckBurst)
+					limiter.AllowN(now, limits.CheckBurst)
+					l.services[credentialServiceKey{serviceID: key.service.serviceID, accountID: types.AccountID(strconv.Itoa(i))}] = &credentialService{limiter: limiter}
 				}
 			}
 			_, retry := l.begin(key)
@@ -187,4 +191,70 @@ func TestCredentialLimiterCapacityAndCleanup(t *testing.T) {
 			l.finish(attempt, credentialAccepted)
 		})
 	}
+}
+
+// A service bucket that refills slower than the block duration must survive
+// idle cleanup until it is full again; evicting it earlier would hand the next
+// guesser a fresh burst.
+func TestCredentialLimiterKeepsServiceUntilRefilled(t *testing.T) {
+	limits := DefaultCredentialLimits()
+	limits.CheckInterval = time.Minute
+	limits.CheckBurst = 30
+	l := newCredentialLimiter(limits)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
+	nextSource := func() {
+		key.source = netip.PrefixFrom(key.source.Addr().Next(), 32)
+	}
+
+	for range limits.CheckBurst {
+		attempt, retry := l.begin(key)
+		require.Zero(t, retry, "checks within the burst must be admitted")
+		l.finish(attempt, credentialAccepted)
+		nextSource()
+	}
+
+	idle := limits.BlockDuration + time.Minute
+	now = now.Add(idle)
+	refilled := int(idle / limits.CheckInterval)
+	for i := range refilled {
+		attempt, retry := l.begin(key)
+		require.Zero(t, retry, "refilled check %d must be admitted", i+1)
+		l.finish(attempt, credentialAccepted)
+		nextSource()
+	}
+	_, retry := l.begin(key)
+	assert.Positive(t, retry, "the budget must only hold what refilled while idle, not a fresh burst")
+
+	now = now.Add(time.Duration(limits.CheckBurst) * limits.CheckInterval)
+	l.cleanup(now)
+	assert.Empty(t, l.services, "a bucket idle for its full refill time must be evicted")
+}
+
+func TestCredentialLimiterKeepsServiceWhenRefillTimeOverflows(t *testing.T) {
+	// 1024 checks refilled once a year is a valid configuration whose full
+	// refill time does not fit in a time.Duration.
+	limits := DefaultCredentialLimits()
+	limits.CheckInterval = 365 * 24 * time.Hour
+	limits.CheckBurst = 1024
+	require.NoError(t, limits.Validate())
+	l := newCredentialLimiter(limits)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
+
+	attempt, retry := l.begin(key)
+	require.Zero(t, retry, "the first check must be admitted")
+	l.finish(attempt, credentialAccepted)
+
+	now = now.Add(credentialCleanupInterval)
+	l.cleanup(now)
+	assert.Len(t, l.services, 1, "a bucket that has not refilled must not be evicted")
+
+	// One check was spent, so one interval refills it even though the full
+	// refill time does not fit in a time.Duration.
+	now = now.Add(limits.CheckInterval)
+	l.cleanup(now)
+	assert.Empty(t, l.services, "a bucket that is full again must be evicted")
 }
