@@ -92,10 +92,11 @@ func sendMarker(t *testing.T, client proto.SignalExchangeClient, id string) {
 // TestConnectStreamEchoesTheRegistrationProbe covers the probe a client writes to
 // release a header held by a proxy: it comes back on the stream it was written to.
 func TestConnectStreamEchoesTheRegistrationProbe(t *testing.T) {
+	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, "peer-a", true)
+	stream := connectPeer(t, client, peerA, true)
 
-	require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: "peer-a", RemoteKey: "peer-a", Body: []byte("probe")}))
+	require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: peerA, RemoteKey: peerA, Body: []byte("probe")}))
 	assert.Equal(t, []byte("probe"), recvWithin(t, stream).Body, "the probe must come back on the stream it was written to")
 }
 
@@ -127,14 +128,15 @@ func (s *scriptedStream) Send(msg *proto.EncryptedMessage) error {
 // TestRegistrationProbeEchoReadsOneMessage pins that the reader stops after the
 // first message, so Signal keeps no reader per peer for the life of the stream.
 func TestRegistrationProbeEchoReadsOneMessage(t *testing.T) {
+	peerA := testPeerKey(t)
 	srv, err := NewServer(context.Background(), otel.Meter(""))
 	require.NoError(t, err)
 	stream := &scriptedStream{queued: []*proto.EncryptedMessage{
-		{Key: "peer-a", RemoteKey: "peer-a", Body: []byte("probe")},
-		{Key: "peer-a", RemoteKey: "peer-a", Body: []byte("second probe")},
+		{Key: peerA, RemoteKey: peerA, Body: []byte("probe")},
+		{Key: peerA, RemoteKey: peerA, Body: []byte("second probe")},
 	}}
 
-	srv.echoRegistrationProbe(peer.NewPeer("peer-a", stream, func() {}))
+	srv.echoRegistrationProbe(peer.NewPeer(peerA, stream, func() {}))
 
 	assert.Equal(t, 1, stream.reads, "the reader must stop after the first message")
 	require.Len(t, stream.sent, 1, "exactly one echo")
@@ -145,18 +147,19 @@ func TestRegistrationProbeEchoReadsOneMessage(t *testing.T) {
 // not the client's own probe is neither echoed nor forwarded: forwarding it would
 // skip Send's per-message authentication.
 func TestRegistrationProbeEchoDropsOtherMessages(t *testing.T) {
+	peerA, peerB := testPeerKey(t), testPeerKey(t)
 	for name, msg := range map[string]*proto.EncryptedMessage{
-		"addressed to another peer": {Key: "peer-a", RemoteKey: "peer-b", Body: []byte("forwarded")},
-		"spoofed sender":            {Key: "peer-b", RemoteKey: "peer-b", Body: []byte("spoofed probe")},
+		"addressed to another peer": {Key: peerA, RemoteKey: peerB, Body: []byte("forwarded")},
+		"spoofed sender":            {Key: peerB, RemoteKey: peerB, Body: []byte("spoofed probe")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, err := NewServer(context.Background(), otel.Meter(""))
 			require.NoError(t, err)
 			target := &scriptedStream{}
-			require.NoError(t, srv.registry.Register(peer.NewPeer("peer-b", target, func() {})))
+			require.NoError(t, srv.registry.Register(peer.NewPeer(peerB, target, func() {})))
 			sender := &scriptedStream{queued: []*proto.EncryptedMessage{msg}}
 
-			srv.echoRegistrationProbe(peer.NewPeer("peer-a", sender, func() {}))
+			srv.echoRegistrationProbe(peer.NewPeer(peerA, sender, func() {}))
 
 			assert.Equal(t, 1, sender.reads, "the reader must stop after the first message")
 			assert.Empty(t, sender.sent, "a message that is not the sender's own probe must not be echoed")
@@ -168,21 +171,23 @@ func TestRegistrationProbeEchoDropsOtherMessages(t *testing.T) {
 // TestConnectStreamWithoutProbeIgnoresStreamWrites keeps today's behavior for a
 // client that did not announce a probe: nothing is read from its stream.
 func TestConnectStreamWithoutProbeIgnoresStreamWrites(t *testing.T) {
+	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, "peer-a", false)
+	stream := connectPeer(t, client, peerA, false)
 
-	require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: "peer-a", RemoteKey: "peer-a", Body: []byte("probe")}))
-	sendMarker(t, client, "peer-a")
+	require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: peerA, RemoteKey: peerA, Body: []byte("probe")}))
+	sendMarker(t, client, peerA)
 	assert.Equal(t, []byte("marker"), recvWithin(t, stream).Body, "a stream write must not be echoed")
 }
 
 // TestConnectStreamSurvivesClientCloseSend checks the stream keeps delivering when
 // the client closes its side before writing the probe.
 func TestConnectStreamSurvivesClientCloseSend(t *testing.T) {
+	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, "peer-a", true)
+	stream := connectPeer(t, client, peerA, true)
 
 	require.NoError(t, stream.CloseSend())
-	sendMarker(t, client, "peer-a")
+	sendMarker(t, client, peerA)
 	assert.Equal(t, []byte("marker"), recvWithin(t, stream).Body, "the stream must still deliver after the client closed its side")
 }
