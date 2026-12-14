@@ -2276,67 +2276,7 @@ func (e *Engine) receiveSignalEvents() error {
 	go func() {
 		defer e.shutdownWg.Done()
 		// connect to a stream of messages coming from the signal server
-		err := e.signal.Receive(e.ctx, func(msg *sProto.Message) error {
-			start := time.Now()
-			e.syncMsgMux.Lock()
-			defer e.syncMsgMux.Unlock()
-			gotLock := time.Since(start)
-
-			// Check context INSIDE lock to ensure atomicity with shutdown
-			if e.ctx.Err() != nil {
-				return e.ctx.Err()
-			}
-
-			// Self-addressed heartbeat: the signal client's receive watchdog
-			// round-trips this through the server to confirm the receive stream
-			// is delivering. Liveness is already recorded before this handler.
-			if msg.GetBody().GetType() == sProto.Body_HEARTBEAT {
-				return nil
-			}
-
-			if !e.signalGuard.Accept(msg) {
-				return nil
-			}
-
-			conn, ok := e.peerStore.PeerConn(msg.Key)
-			if !ok {
-				return fmt.Errorf("wrongly addressed message %s", msg.Key)
-			}
-
-			msgType := msg.GetBody().GetType()
-			if msgType != sProto.Body_GO_IDLE {
-				e.connMgr.ActivatePeer(e.ctx, conn)
-			}
-
-			switch msg.GetBody().Type {
-			case sProto.Body_OFFER, sProto.Body_ANSWER:
-				offerAnswer, err := convertToOfferAnswer(msg)
-				if err != nil {
-					return err
-				}
-
-				log.Debugf("receiveMSG: took %s to get lock for peer %s with session id %s", gotLock, msg.Key, offerAnswer.SessionID)
-
-				if msg.Body.Type == sProto.Body_OFFER {
-					conn.OnRemoteOffer(*offerAnswer)
-				} else {
-					conn.OnRemoteAnswer(*offerAnswer)
-				}
-			case sProto.Body_CANDIDATE:
-				candidate, err := ice.UnmarshalCandidate(msg.GetBody().Payload)
-				if err != nil {
-					log.Errorf("failed on parsing remote candidate %s -> %s", candidate, err)
-					return err
-				}
-
-				go conn.OnRemoteCandidate(candidate, e.routeManager.GetClientRoutes())
-			case sProto.Body_MODE:
-			case sProto.Body_GO_IDLE:
-				e.connMgr.DeactivatePeer(conn)
-			}
-
-			return nil
-		})
+		err := e.signal.Receive(e.ctx, e.handleSignalMessage)
 		if err != nil {
 			// happens if signal is unavailable for a long time.
 			// We want to cancel the operation of the whole client
@@ -2351,6 +2291,69 @@ func (e *Engine) receiveSignalEvents() error {
 	if err := e.ctx.Err(); err != nil {
 		return fmt.Errorf("wait for signal stream: %w", err)
 	}
+	return nil
+}
+
+// handleSignalMessage processes one message from the Signal stream under syncMsgMux.
+func (e *Engine) handleSignalMessage(msg *sProto.Message) error {
+	start := time.Now()
+	e.syncMsgMux.Lock()
+	defer e.syncMsgMux.Unlock()
+	gotLock := time.Since(start)
+
+	// Check context INSIDE lock to ensure atomicity with shutdown
+	if e.ctx.Err() != nil {
+		return e.ctx.Err()
+	}
+
+	// Self-addressed heartbeat: the signal client's receive watchdog
+	// round-trips this through the server to confirm the receive stream
+	// is delivering. Liveness is already recorded before this handler.
+	if msg.GetBody().GetType() == sProto.Body_HEARTBEAT {
+		return nil
+	}
+
+	if !e.signalGuard.Accept(msg) {
+		return nil
+	}
+
+	conn, ok := e.peerStore.PeerConn(msg.Key)
+	if !ok {
+		return fmt.Errorf("wrongly addressed message %s", msg.Key)
+	}
+
+	msgType := msg.GetBody().GetType()
+	if msgType != sProto.Body_GO_IDLE {
+		e.connMgr.ActivatePeer(e.ctx, conn)
+	}
+
+	switch msg.GetBody().Type {
+	case sProto.Body_OFFER, sProto.Body_ANSWER:
+		offerAnswer, err := convertToOfferAnswer(msg)
+		if err != nil {
+			return err
+		}
+
+		log.Debugf("receiveMSG: took %s to get lock for peer %s with session id %s", gotLock, msg.Key, offerAnswer.SessionID)
+
+		if msg.Body.Type == sProto.Body_OFFER {
+			conn.OnRemoteOffer(*offerAnswer)
+		} else {
+			conn.OnRemoteAnswer(*offerAnswer)
+		}
+	case sProto.Body_CANDIDATE:
+		candidate, err := ice.UnmarshalCandidate(msg.GetBody().Payload)
+		if err != nil {
+			log.Errorf("failed on parsing remote candidate %s -> %s", candidate, err)
+			return err
+		}
+
+		go conn.OnRemoteCandidate(candidate, e.routeManager.GetClientRoutes())
+	case sProto.Body_MODE:
+	case sProto.Body_GO_IDLE:
+		e.connMgr.DeactivatePeer(conn)
+	}
+
 	return nil
 }
 
