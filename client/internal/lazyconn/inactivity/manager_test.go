@@ -41,7 +41,7 @@ func TestPeerTriggersInactivity(t *testing.T) {
 		Log:       peerLog,
 	}
 
-	manager := NewManager(wgMock, nil)
+	manager := NewManager(wgMock, nil, alwaysConnected)
 	manager.AddPeer(peerCfg)
 	backdateWatchStart(manager, peerID, 20*time.Minute)
 
@@ -83,7 +83,7 @@ func TestPeerTriggersActivity(t *testing.T) {
 		Log:       peerLog,
 	}
 
-	manager := NewManager(wgMock, nil)
+	manager := NewManager(wgMock, nil, alwaysConnected)
 	manager.AddPeer(peerCfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -128,7 +128,7 @@ func TestPeerAddedWithStaleActivityIsNotIdle(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(wgMock, nil)
+	manager := NewManager(wgMock, nil, alwaysConnected)
 	manager.AddPeer(&lazyconn.PeerConfig{
 		PublicKey: peerID,
 		Log:       log.WithField("peer", peerID),
@@ -150,7 +150,7 @@ func TestPeerWatchedPastThresholdWithStaleActivityIsIdle(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(wgMock, nil)
+	manager := NewManager(wgMock, nil, alwaysConnected)
 	manager.AddPeer(&lazyconn.PeerConfig{
 		PublicKey: peerID,
 		Log:       log.WithField("peer", peerID),
@@ -172,7 +172,7 @@ func TestPeerRecentActivityAfterWatchStartIsNotIdle(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(wgMock, nil)
+	manager := NewManager(wgMock, nil, alwaysConnected)
 	manager.AddPeer(&lazyconn.PeerConfig{
 		PublicKey: peerID,
 		Log:       log.WithField("peer", peerID),
@@ -183,6 +183,87 @@ func TestPeerRecentActivityAfterWatchStartIsNotIdle(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, idlePeers, peerID, "peer with activity inside the threshold must not be idle")
 }
+
+// A woken peer whose connection is up but that has not carried data yet is measured
+// against the full threshold from the watch start, not against the connect timeout.
+func TestConnectedPeerWithoutTrafficKeepsFullThreshold(t *testing.T) {
+	peerID := "peer1"
+
+	wgMock := &mockWgInterface{
+		lastActivities: map[string]monotime.Time{
+			peerID: monotime.Time(int64(monotime.Now()) - int64(20*time.Minute)),
+		},
+	}
+
+	manager := NewManager(wgMock, nil, alwaysConnected)
+	manager.AddPeer(&lazyconn.PeerConfig{
+		PublicKey: peerID,
+		Log:       log.WithField("peer", peerID),
+	})
+	backdateWatchStart(manager, peerID, 5*time.Minute)
+
+	idlePeers, err := manager.checkStats()
+	require.NoError(t, err)
+	assert.NotContains(t, idlePeers, peerID, "connected peer inside the threshold must not be idle")
+}
+
+// A wake that never gets a connection up must stop retrying once the connect timeout
+// has passed, instead of being kept for the whole inactivity threshold.
+func TestFailedWakeIsIdleAfterConnectTimeout(t *testing.T) {
+	tests := []struct {
+		name         string
+		activities   map[string]monotime.Time
+		watchedFor   time.Duration
+		expectedIdle bool
+	}{
+		{
+			name:         "stale record, inside connect timeout",
+			activities:   map[string]monotime.Time{"peer1": monotime.Time(int64(monotime.Now()) - int64(20*time.Minute))},
+			watchedFor:   30 * time.Second,
+			expectedIdle: false,
+		},
+		{
+			name:         "stale record, past connect timeout",
+			activities:   map[string]monotime.Time{"peer1": monotime.Time(int64(monotime.Now()) - int64(20*time.Minute))},
+			watchedFor:   connectTimeout + time.Second,
+			expectedIdle: true,
+		},
+		{
+			name:         "no activity record, past connect timeout",
+			activities:   map[string]monotime.Time{},
+			watchedFor:   connectTimeout + time.Second,
+			expectedIdle: true,
+		},
+		{
+			// Data arrived after the wake, so the connection worked. A later drop is
+			// left to the inactivity threshold.
+			name:         "activity after watch start, now disconnected",
+			activities:   map[string]monotime.Time{"peer1": monotime.Time(int64(monotime.Now()) - int64(time.Minute))},
+			watchedFor:   5 * time.Minute,
+			expectedIdle: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := NewManager(&mockWgInterface{lastActivities: tc.activities}, nil, neverConnected)
+			manager.AddPeer(&lazyconn.PeerConfig{
+				PublicKey: "peer1",
+				Log:       log.WithField("peer", "peer1"),
+			})
+			backdateWatchStart(manager, "peer1", tc.watchedFor)
+
+			idlePeers, err := manager.checkStats()
+			require.NoError(t, err)
+			_, idle := idlePeers["peer1"]
+			assert.Equal(t, tc.expectedIdle, idle, "idle state of an unconnected peer")
+		})
+	}
+}
+
+func alwaysConnected(string) bool { return true }
+
+func neverConnected(string) bool { return false }
 
 // backdateWatchStart moves the peer's watch start into the past, as if it had been
 // added to the manager that long ago.
