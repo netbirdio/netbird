@@ -20,8 +20,8 @@ func TestTLS13Enforced(t *testing.T) {
 		{name: "true", value: "true", want: true},
 		{name: "one", value: "1", want: true},
 		{name: "false", value: "false", want: false},
-		// An unparseable value is logged and treated as not set.
-		{name: "garbage", value: "yes please", want: false},
+		// Setting the variable is a request to enforce, so a typo must not disable it.
+		{name: "unparseable", value: "yes", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

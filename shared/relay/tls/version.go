@@ -14,7 +14,8 @@ import (
 // the client's relay dialers.
 const EnvForceTLS13 = "NB_RELAY_FORCE_TLS13"
 
-// TLS13Enforced reports whether EnvForceTLS13 is set to a true value.
+// TLS13Enforced reports whether EnvForceTLS13 asks for TLS 1.3. A value that does
+// not parse enforces it, as for EnvForcePQ: a typo must not leave TLS 1.2 allowed.
 func TLS13Enforced() bool {
 	val := os.Getenv(EnvForceTLS13)
 	if val == "" {
@@ -22,8 +23,8 @@ func TLS13Enforced() bool {
 	}
 	enforced, err := strconv.ParseBool(val)
 	if err != nil {
-		log.Warnf("failed to parse %s: %v", EnvForceTLS13, err)
-		return false
+		log.Warnf("failed to parse %s value %q, enforcing TLS 1.3: %v", EnvForceTLS13, val, err)
+		return true
 	}
 	return enforced
 }
