@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	gstatus "google.golang.org/grpc/status"
@@ -184,4 +185,38 @@ func TestResolveTarget_AmbiguousOnlyAmongTheCallersOwn(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, codes.InvalidArgument, gstatus.Code(err),
 		"two profiles of the caller's own under one handle is theirs to disambiguate")
+}
+
+// A display name is free text, so anyone can name a profile after another
+// account's short ID. Each owner still reaches their own profile by that
+// handle, and a privileged caller, for whom both count, gets an ambiguity that
+// lists the full IDs rather than whichever profile happened to rank first.
+func TestResolveTarget_NameShadowingAnIDPrefix(t *testing.T) {
+	s, _, _, _, _ := setupServerWithProfile(t)
+	victim, namer := unprivilegedIdentity(), foreignIdentity()
+
+	target, err := s.profileManager.AddProfile("servers", &victim)
+	require.NoError(t, err)
+	namesake, err := s.profileManager.AddProfile("mine", &namer)
+	require.NoError(t, err)
+
+	short := target.ID.ShortID()
+	require.NoError(t, s.profileManager.RenameProfile(namesake.ID, short))
+
+	got, err := s.ResolveTarget(victim, short)
+	require.NoError(t, err, "another account's namesake must not take the victim's ID prefix")
+	assert.True(t, got.Owned)
+	assert.Equal(t, target.Path, got.Path, "the victim's ID prefix resolved to the namesake")
+
+	got, err = s.ResolveTarget(namer, short)
+	require.NoError(t, err, "the namer's own name must still resolve for them")
+	assert.True(t, got.Owned)
+	assert.Equal(t, namesake.Path, got.Path, "the namer's own name resolved to the victim's profile")
+
+	_, err = s.ResolveTarget(privilegedIdentity(), short)
+	require.Error(t, err, "a privileged caller must not be handed the namesake silently")
+	assert.Equal(t, codes.InvalidArgument, gstatus.Code(err))
+	msg := gstatus.Convert(err).Message()
+	assert.Contains(t, msg, target.ID.String(), "the error must carry the full ID to retry with")
+	assert.Contains(t, msg, namesake.ID.String(), "the error must carry the full ID to retry with")
 }
