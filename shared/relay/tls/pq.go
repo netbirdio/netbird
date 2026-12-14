@@ -8,9 +8,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// EnvForcePQ limits relay WebSocket and QUIC key exchange to post-quantum hybrid
-// groups and requires TLS 1.3, which those groups need. Like EnvForceTLS13, it
-// applies to whichever side reads it, and both can be set together.
+// EnvForcePQ limits the relay server's WebSocket and QUIC key exchange to
+// post-quantum hybrid groups and requires TLS 1.3, which those groups need. Like
+// EnvForceTLS13, only the relay server reads it, and both can be set together.
 const EnvForcePQ = "NB_RELAY_FORCE_PQ_CONN"
 
 // pqCurves are the ML-KEM hybrid key exchange groups crypto/tls supports.

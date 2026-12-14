@@ -60,10 +60,8 @@ func TestApplyPolicy_PQ(t *testing.T) {
 	}
 }
 
-func TestApplyPolicy_PQQUICConfigs(t *testing.T) {
+func TestApplyPolicy_PQServerQUICConfig(t *testing.T) {
 	t.Setenv(EnvForcePQ, "true")
-
-	assert.Equal(t, pqCurves, ClientQUICTLSConfig().CurvePreferences, "client QUIC curves")
 
 	origin := &tls.Config{}
 	srv, err := ServerQUICTLSConfig(origin)

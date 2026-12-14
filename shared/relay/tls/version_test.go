@@ -57,9 +57,8 @@ func TestApplyPolicy(t *testing.T) {
 		assert.NotPanics(t, func() { ApplyPolicy(nil) })
 	})
 
-	t.Run("client and server QUIC configs pick it up", func(t *testing.T) {
+	t.Run("server QUIC config picks it up", func(t *testing.T) {
 		t.Setenv(EnvForceTLS13, "true")
-		assert.Equal(t, uint16(tls.VersionTLS13), ClientQUICTLSConfig().MinVersion, "client QUIC MinVersion")
 
 		origin := &tls.Config{}
 		srv, err := ServerQUICTLSConfig(origin)
@@ -67,4 +66,16 @@ func TestApplyPolicy(t *testing.T) {
 		assert.Equal(t, uint16(tls.VersionTLS13), srv.MinVersion, "server QUIC MinVersion")
 		assert.Zero(t, origin.MinVersion, "the caller's config must not be mutated")
 	})
+}
+
+// The policy variables configure the relay server only. An agent that has them in its
+// environment, for example on a host that also runs a relay, keeps the default client
+// config and can still reach relays that do not enforce them.
+func TestClientQUICTLSConfigIgnoresPolicy(t *testing.T) {
+	t.Setenv(EnvForceTLS13, "true")
+	t.Setenv(EnvForcePQ, "true")
+
+	cfg := ClientQUICTLSConfig()
+	assert.Zero(t, cfg.MinVersion, "client QUIC MinVersion must keep the default")
+	assert.Nil(t, cfg.CurvePreferences, "client QUIC curves must keep the defaults")
 }

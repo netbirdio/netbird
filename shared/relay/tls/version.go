@@ -9,9 +9,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// EnvForceTLS13 makes relay WebSocket and QUIC connections refuse any TLS version
-// below 1.3. It applies to whichever side reads it: the relay server's listeners or
-// the client's relay dialers.
+// EnvForceTLS13 makes the relay server's WebSocket and QUIC listeners refuse any TLS
+// version below 1.3. Agents do not read it: their relay dialers keep the crypto/tls
+// defaults, which offer TLS 1.3 and ML-KEM first.
 const EnvForceTLS13 = "NB_RELAY_FORCE_TLS13"
 
 // TLS13Enforced reports whether EnvForceTLS13 asks for TLS 1.3. A value that does
@@ -29,9 +29,9 @@ func TLS13Enforced() bool {
 	return enforced
 }
 
-// ApplyPolicy applies the relay TLS policy from the environment to cfg: TLS 1.3 as
-// the minimum when EnvForceTLS13 or EnvForcePQ is enabled, and post-quantum key
-// exchange only when EnvForcePQ is. With neither set, cfg is left untouched. cfg
+// ApplyPolicy applies the relay server TLS policy from the environment to cfg: TLS
+// 1.3 as the minimum when EnvForceTLS13 or EnvForcePQ is enabled, and post-quantum
+// key exchange only when EnvForcePQ is. With neither set, cfg is left untouched. cfg
 // must not be shared with other users.
 func ApplyPolicy(cfg *tls.Config) {
 	if cfg == nil {
