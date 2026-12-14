@@ -138,6 +138,18 @@ func TestFlags_IsEqual(t *testing.T) {
 			f2:     Flags{RosenpassEnabled: false},
 			expect: false,
 		},
+		{
+			name:   "shouldn't be equal when ML-KEM enabled differs",
+			f1:     Flags{PQMLKEMEnabled: true},
+			f2:     Flags{},
+			expect: false,
+		},
+		{
+			name:   "shouldn't be equal when ML-KEM strict differs",
+			f1:     Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true},
+			f2:     Flags{PQMLKEMEnabled: true},
+			expect: false,
+		},
 	}
 
 	for _, tt := range tests {

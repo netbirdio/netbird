@@ -13,14 +13,25 @@ function firewallHasControls(mdm: Restrictions["mdm"]): boolean {
     return !(mdm.blockInbound && mdm.blockLANAccess);
 }
 
-function encryptionHasControls(mdm: Restrictions["mdm"]): boolean {
-    return !(mdm.rosenpassEnabled && mdm.rosenpassPermissive);
+// encryptionVisibility decides which encryption toggles to show. ML-KEM and
+// Rosenpass are mutually exclusive, so one the MDM forces on hides the other, and
+// a mode toggle goes with its feature when the MDM forces that feature off.
+function encryptionVisibility(mdm: Restrictions["mdm"]) {
+    const mlkemForcedOff = mdm.mlkemEnabled && !mdm.mlkemForcedOn;
+    const rosenpassForcedOff = mdm.rosenpassEnabled && !mdm.rosenpassForcedOn;
+    const visible = {
+        mlkemEnabled: !mdm.mlkemEnabled && !mdm.rosenpassForcedOn,
+        mlkemStrict: !mdm.mlkemStrict && !mdm.rosenpassForcedOn && !mlkemForcedOff,
+        rosenpassEnabled: !mdm.rosenpassEnabled && !mdm.mlkemForcedOn,
+        rosenpassPermissive: !mdm.rosenpassPermissive && !mdm.mlkemForcedOn && !rosenpassForcedOff,
+    };
+    return { ...visible, any: Object.values(visible).some(Boolean) };
 }
 
 // securityTabHasControls reports whether the Security tab has anything left to
 // show once the MDM-managed controls are hidden.
 export function securityTabHasControls(mdm: Restrictions["mdm"]): boolean {
-    return firewallHasControls(mdm) || encryptionHasControls(mdm);
+    return firewallHasControls(mdm) || encryptionVisibility(mdm).any;
 }
 
 export function SettingsSecurity() {
@@ -28,12 +39,11 @@ export function SettingsSecurity() {
     const { config, setField } = useSettings();
     const pending = usePendingReconnect();
     const { mdm } = useRestrictions();
-    const hideRosenpassEnabled = mdm.rosenpassEnabled;
-    // Shown, disabled, while Rosenpass is off: the tab must not depend on the
-    // profile value to know whether it has a control left.
-    const hideRosenpassPermissive = mdm.rosenpassPermissive;
+    // Strict and permissive stay shown, disabled, while their feature is off:
+    // the tab must not depend on the profile value to know whether it has a
+    // control left.
+    const show = encryptionVisibility(mdm);
     const showFirewallSection = firewallHasControls(mdm);
-    const showEncryptionSection = encryptionHasControls(mdm);
 
     return (
         <>
@@ -60,20 +70,53 @@ export function SettingsSecurity() {
                 </SectionGroup>
             )}
 
-            {showEncryptionSection && (
+            {show.any && (
                 <SectionGroup title={t("settings.security.section.encryption")}>
-                    {!hideRosenpassEnabled && (
+                    {show.mlkemEnabled && (
+                        <FancyToggleSwitch
+                            value={config.pqMlkemEnabled}
+                            onChange={(v) => {
+                                setField("pqMlkemEnabled", v);
+                                if (v) {
+                                    setField("rosenpassEnabled", false);
+                                    setField("rosenpassPermissive", false);
+                                } else {
+                                    setField("pqMlkemStrict", false);
+                                }
+                            }}
+                            label={t("settings.security.mlkem.label")}
+                            helpText={t("settings.security.mlkem.help")}
+                        />
+                    )}
+                    {show.mlkemStrict && (
+                        <FancyToggleSwitch
+                            value={config.pqMlkemStrict}
+                            onChange={(v) => setField("pqMlkemStrict", v)}
+                            label={t("settings.security.mlkemStrict.label")}
+                            helpText={t("settings.security.mlkemStrict.help")}
+                            disabled={!config.pqMlkemEnabled}
+                        />
+                    )}
+                    {show.rosenpassEnabled && (
                         <FancyToggleSwitch
                             value={config.rosenpassEnabled}
                             note={<PendingReconnectNote pending={pending("rosenpassEnabled")} />}
                             onChange={(v) => {
                                 setField("rosenpassEnabled", v);
-                                if (!v) setField("rosenpassPermissive", false);
+                                if (v) {
+                                    setField("pqMlkemEnabled", false);
+                                    setField("pqMlkemStrict", false);
+                                } else {
+                                    setField("rosenpassPermissive", false);
+                                }
                             }}
                             label={t("settings.security.rosenpass.label")}
                             helpText={
                                 <>
                                     {t("settings.security.rosenpass.help")}
+                                    <span className={"mt-1 block"}>
+                                        {t("settings.security.rosenpass.mlkemExclusive")}
+                                    </span>
                                     <span className={"mt-1 block"}>
                                         {t("settings.security.rosenpass.deprecated")}
                                     </span>
@@ -81,7 +124,7 @@ export function SettingsSecurity() {
                             }
                         />
                     )}
-                    {!hideRosenpassPermissive && (
+                    {show.rosenpassPermissive && (
                         <FancyToggleSwitch
                             value={config.rosenpassPermissive}
                             note={<PendingReconnectNote pending={pending("rosenpassPermissive")} />}

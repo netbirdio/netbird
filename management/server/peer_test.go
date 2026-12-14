@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -2880,6 +2881,61 @@ func TestSyncPeer_IPv6CapabilityChangePropagates(t *testing.T) {
 			}, peer2.AccountID)
 			require.NoError(t, err)
 			peerShouldReceiveUpdate(t, updMsg)
+		})
+	})
+}
+
+func TestSyncPeer_PQMLKEMSettingChangePropagates(t *testing.T) {
+	runPeerUpdateTest(t, func(t *testing.T) {
+		manager, updateManager, _, peer1, peer2, _ := setupNetworkMapTest(t)
+
+		updMsg := updateManager.CreateChannel(context.Background(), peer1.ID)
+		t.Cleanup(func() {
+			updateManager.CloseChannel(context.Background(), peer1.ID)
+		})
+		for drained := false; !drained; {
+			select {
+			case <-updMsg:
+			case <-time.After(200 * time.Millisecond):
+				drained = true
+			}
+		}
+
+		strictMeta := peer2.Meta
+		strictMeta.Capabilities = append(slices.Clone(peer2.Meta.Capabilities), nbpeer.PeerCapabilityPQMLKEM)
+		strictMeta.Flags.PQMLKEMEnabled = true
+		strictMeta.Flags.PQMLKEMStrict = true
+
+		step(t, "a peer turning on strict ML-KEM reaches the peers that see it", func(t *testing.T) {
+			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            strictMeta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+
+			select {
+			case msg := <-updMsg:
+				require.NotNil(t, msg)
+				var remote *proto.RemotePeerConfig
+				for _, rp := range msg.Update.GetNetworkMap().GetRemotePeers() {
+					if rp.GetWgPubKey() == peer2.Key {
+						remote = rp
+					}
+				}
+				require.NotNil(t, remote, "peer1's network map must list peer2")
+				assert.Equal(t, proto.PQMLKEMMode_PQMLKEMModeStrict, remote.GetPqMlkemMode())
+			case <-time.After(peerUpdateTimeout):
+				t.Fatal("timed out waiting for the update")
+			}
+		})
+
+		step(t, "no propagation when the ML-KEM setting is unchanged", func(t *testing.T) {
+			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            strictMeta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+			peerShouldNotReceiveUpdate(t, updMsg)
 		})
 	})
 }

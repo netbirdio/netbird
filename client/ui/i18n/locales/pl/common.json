@@ -672,7 +672,7 @@
         "message": "Uniemożliwiaj innym urządzeniom dostęp do sieci lokalnej i jej urządzeń, gdy to urządzenie trasuje ich ruch."
     },
     "settings.security.rosenpass.label": {
-        "message": "Włącz odporność kwantową"
+        "message": "Włącz Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "Dodaj postkwantową wymianę kluczy przez Rosenpass jako warstwę nad WireGuard®."

@@ -510,6 +510,8 @@ func setupSetConfigReq(customDNSAddressConverted []byte, cmd *cobra.Command, pro
 	if cmd.Flag(rosenpassPermissiveFlag).Changed {
 		req.RosenpassPermissive = &rosenpassPermissive
 	}
+	setBoolPtrIfChanged(cmd, enablePQMLKEMFlag, &req.PqMlkemEnabled, pqMLKEMEnabled)
+	setBoolPtrIfChanged(cmd, pqMLKEMStrictFlag, &req.PqMlkemStrict, pqMLKEMStrict)
 	setSSHSetConfigFields(&req, cmd)
 	setBoolPtrIfChanged(cmd, remoteJobsAllowedFlag, &req.RemoteJobsAllowed, remoteJobsAllowed)
 	setVNCSetConfigFields(&req, cmd)
@@ -606,6 +608,8 @@ func setupConfig(customDNSAddressConverted []byte, cmd *cobra.Command, configFil
 	if cmd.Flag(rosenpassPermissiveFlag).Changed {
 		ic.RosenpassPermissive = &rosenpassPermissive
 	}
+	setBoolPtrIfChanged(cmd, enablePQMLKEMFlag, &ic.MLKEMEnabled, pqMLKEMEnabled)
+	setBoolPtrIfChanged(cmd, pqMLKEMStrictFlag, &ic.MLKEMStrict, pqMLKEMStrict)
 
 	if cmd.Flag(serverSSHAllowedFlag).Changed {
 		ic.ServerSSHAllowed = &serverSSHAllowed
@@ -786,6 +790,8 @@ func setupLoginRequest(providedSetupKey string, customDNSAddressConverted []byte
 	if cmd.Flag(rosenpassPermissiveFlag).Changed {
 		loginRequest.RosenpassPermissive = &rosenpassPermissive
 	}
+	setBoolPtrIfChanged(cmd, enablePQMLKEMFlag, &loginRequest.PqMlkemEnabled, pqMLKEMEnabled)
+	setBoolPtrIfChanged(cmd, pqMLKEMStrictFlag, &loginRequest.PqMlkemStrict, pqMLKEMStrict)
 
 	setSSHLoginFields(&loginRequest, cmd)
 	setBoolPtrIfChanged(cmd, remoteJobsAllowedFlag, &loginRequest.RemoteJobsAllowed, remoteJobsAllowed)
