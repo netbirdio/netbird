@@ -1069,7 +1069,7 @@ func TestAddProfiles(t *testing.T) {
 		assert.Contains(t, profiles, "[bbbb2222]")
 		assert.Contains(t, profiles, "Owners: uid:1001")
 		assert.NotContains(t, profiles, "aaaa1111.state.json", "state files are not profiles")
-		assert.NotContains(t, profiles, "aaaa1111.signalboot", "Signal boot files are not profiles")
+		assert.NotContains(t, profiles, "aaaa1111"+profilemanager.SignalBootFileSuffix, "Signal boot files are not profiles")
 
 		// The default profile carries no owners yet.
 		assert.Contains(t, profiles, "Owners: (none)")
