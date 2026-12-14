@@ -118,6 +118,10 @@ func buildTestAPI(t testing_tools.TB, sqlFile string, peersUpdateManager network
 	if err != nil {
 		t.Fatalf("Failed to create networkmap db store: %v", err)
 	}
+	t.Cleanup(func() {
+		cancel()
+		_ = nmapDbStore.Store.Close()
+	})
 
 	networkMapController := controller.NewController(ctx, store, metrics, peersUpdateManager, requestBuffer, server.MockIntegratedValidator{}, settingsManager, "", ephemeral_manager.NewEphemeralManager(store, peersManager), &config.Config{}, nmapDbStore)
 	am, err := server.BuildManager(ctx, nil, store, networkMapController, jobManager, nil, "", &activity.InMemoryEventStore{}, geoMock, false, validatorMock, metrics, settingsManager, permissionsManager, false, cacheStore, peerLiveness)
@@ -166,7 +170,7 @@ func buildTestAPI(t testing_tools.TB, sqlFile string, peersUpdateManager network
 	register := func(apiRouter *mux.Router) http.Handler {
 		apiHandler, err := http2.NewAPIHandler(ctx, apiRouter, am, networksManager, resourcesManager, routersManager,
 			groupsManager, geoMock, permissionsManager, settingsManager, customZonesManager, zoneRecordsManager,
-			networkMapController, nil, serviceManager, nil, nil, nil, nil, nil, nil)
+			networkMapController, nil, serviceManager, nil, nil, nil, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("Failed to create API handler: %v", err)
 		}

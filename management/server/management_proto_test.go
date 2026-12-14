@@ -403,6 +403,7 @@ func startManagementForTest(t *testing.T, testFile string, config *config.Config
 	if err != nil {
 		t.Fatalf("Failed to create networkmap db store: %v", err)
 	}
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
 	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeralMgr, config, nmapDbStore)
 	accountManager, err := BuildManager(ctx, nil, store, networkMapController, jobManager, nil, "",

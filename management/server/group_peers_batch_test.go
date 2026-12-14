@@ -52,7 +52,7 @@ func (f *batchGroupFixture) serial(t *testing.T) uint64 {
 	return network.Serial
 }
 
-func assertStatusType(t *testing.T, err error, want status.Type) {
+func requireStatusType(t *testing.T, err error, want status.Type) {
 	t.Helper()
 	require.Error(t, err)
 	s, ok := status.FromError(err)
@@ -71,10 +71,10 @@ func TestDefaultAccountManager_GroupPeersBatch_PermissionDenied(t *testing.T) {
 	}))
 
 	_, err := f.manager.AddPeersToGroup(context.Background(), f.accountID, regularUser, f.groupID, f.peers[1:])
-	assertStatusType(t, err, status.PermissionDenied)
+	requireStatusType(t, err, status.PermissionDenied)
 
 	_, err = f.manager.RemovePeersFromGroup(context.Background(), f.accountID, regularUser, f.groupID, f.peers[:1])
-	assertStatusType(t, err, status.PermissionDenied)
+	requireStatusType(t, err, status.PermissionDenied)
 
 	assert.ElementsMatch(t, f.peers[:1], f.members(t, f.groupID), "denied requests must not change membership")
 }
@@ -88,10 +88,10 @@ func TestDefaultAccountManager_GroupPeersBatch_RejectsAllGroup(t *testing.T) {
 	serial := f.serial(t)
 
 	_, err = f.manager.AddPeersToGroup(context.Background(), f.accountID, userID, all.ID, f.peers[:1])
-	assertStatusType(t, err, status.InvalidArgument)
+	requireStatusType(t, err, status.InvalidArgument)
 
 	_, err = f.manager.RemovePeersFromGroup(context.Background(), f.accountID, userID, all.ID, f.peers[:1])
-	assertStatusType(t, err, status.InvalidArgument)
+	requireStatusType(t, err, status.InvalidArgument)
 
 	assert.ElementsMatch(t, before, f.members(t, all.ID))
 	assert.Equal(t, serial, f.serial(t), "rejected requests must not bump the network serial")
@@ -101,13 +101,13 @@ func TestDefaultAccountManager_GroupPeersBatch_EmptyAndUnknownGroup(t *testing.T
 	f := newBatchGroupFixture(t)
 
 	_, err := f.manager.AddPeersToGroup(context.Background(), f.accountID, userID, f.groupID, nil)
-	assertStatusType(t, err, status.InvalidArgument)
+	requireStatusType(t, err, status.InvalidArgument)
 
 	_, err = f.manager.RemovePeersFromGroup(context.Background(), f.accountID, userID, f.groupID, []string{})
-	assertStatusType(t, err, status.InvalidArgument)
+	requireStatusType(t, err, status.InvalidArgument)
 
 	_, err = f.manager.AddPeersToGroup(context.Background(), f.accountID, userID, "missing-group", f.peers[1:])
-	assertStatusType(t, err, status.NotFound)
+	requireStatusType(t, err, status.NotFound)
 }
 
 func TestDefaultAccountManager_GroupPeersBatch_UnknownIDRejectsAtomically(t *testing.T) {
@@ -115,12 +115,12 @@ func TestDefaultAccountManager_GroupPeersBatch_UnknownIDRejectsAtomically(t *tes
 	serial := f.serial(t)
 
 	_, err := f.manager.AddPeersToGroup(context.Background(), f.accountID, userID, f.groupID, []string{f.peers[1], "does-not-exist", f.peers[2]})
-	assertStatusType(t, err, status.InvalidArgument)
+	requireStatusType(t, err, status.InvalidArgument)
 	assert.ElementsMatch(t, f.peers[:1], f.members(t, f.groupID), "no peer may be added when one ID is unknown")
 
 	// The unknown ID rejects the request even though the known ID is a current member.
 	_, err = f.manager.RemovePeersFromGroup(context.Background(), f.accountID, userID, f.groupID, []string{f.peers[0], "does-not-exist"})
-	assertStatusType(t, err, status.InvalidArgument)
+	requireStatusType(t, err, status.InvalidArgument)
 	assert.ElementsMatch(t, f.peers[:1], f.members(t, f.groupID), "no peer may be removed when one ID is unknown")
 
 	assert.Equal(t, serial, f.serial(t), "rejected requests must not bump the network serial")
@@ -141,7 +141,7 @@ func TestDefaultAccountManager_GroupPeersBatch_RejectsForeignPeer(t *testing.T) 
 	require.NoError(t, f.manager.Store.AddPeerToAccount(context.Background(), foreign))
 
 	_, err = f.manager.AddPeersToGroup(context.Background(), f.accountID, userID, f.groupID, []string{f.peers[1], foreign.ID})
-	assertStatusType(t, err, status.InvalidArgument)
+	requireStatusType(t, err, status.InvalidArgument)
 	assert.ElementsMatch(t, f.peers[:1], f.members(t, f.groupID))
 }
 

@@ -302,6 +302,16 @@ const (
 	// MCPSessionRevokedOnTokenReuse indicates that an MCP session was revoked because a refresh token or an authorization code was used twice
 	MCPSessionRevokedOnTokenReuse Activity = 148
 
+	// AccountPQMLKEMModeUpdated indicates that a user changed the minimum ML-KEM post-quantum mode of the account
+	AccountPQMLKEMModeUpdated Activity = 149
+
+	// ExitNodeCreated indicates that a user created an exit node
+	ExitNodeCreated Activity = 150
+	// ExitNodeUpdated indicates that a user updated an exit node
+	ExitNodeUpdated Activity = 151
+	// ExitNodeDeleted indicates that a user deleted an exit node
+	ExitNodeDeleted Activity = 152
+
 	AccountDeleted Activity = 99999
 )
 
@@ -489,6 +499,12 @@ var activityMap = map[Activity]Code{
 	MCPClientSignedIn:             {"MCP client signed in", "mcp.session.start"},
 	MCPClientSignedOut:            {"MCP client signed out", "mcp.session.revoke"},
 	MCPSessionRevokedOnTokenReuse: {"MCP session revoked after token reuse", "mcp.session.replay"},
+
+	AccountPQMLKEMModeUpdated: {"Account post-quantum ML-KEM mode updated", "account.setting.pq.mlkem.mode.update"},
+
+	ExitNodeCreated: {"Exit node created", "exit.node.create"},
+	ExitNodeUpdated: {"Exit node updated", "exit.node.update"},
+	ExitNodeDeleted: {"Exit node deleted", "exit.node.delete"},
 }
 
 // StringCode returns a string code of the activity

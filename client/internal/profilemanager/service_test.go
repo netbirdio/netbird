@@ -147,6 +147,66 @@ func TestServiceProfile_AmbiguousName(t *testing.T) {
 	})
 }
 
+// A display name is free text, so a profile can be named after another
+// profile's short ID. Neither may win silently: the matcher hands both back
+// and the caller sees an ambiguity instead of the namesake.
+func TestServiceProfile_NameEqualToAnotherIDPrefix(t *testing.T) {
+	withTestSM(t, func(sm *ServiceManager, userID ipcauth.Identity) {
+		target, err := sm.AddProfile("servers", &userID)
+		require.NoError(t, err)
+		namesake, err := sm.AddProfile("mine", &userID)
+		require.NoError(t, err)
+
+		short := target.ID.ShortID()
+		require.NoError(t, sm.RenameProfile(namesake.ID, short))
+
+		match, err := sm.MatchProfiles(short)
+		require.NoError(t, err)
+		assert.Equal(t, AmbiguityKindNameAndIDPrefix, match.Kind)
+
+		var ids []ID
+		for _, p := range match.Profiles {
+			ids = append(ids, p.ID)
+		}
+		assert.ElementsMatch(t, []ID{target.ID, namesake.ID}, ids,
+			"both the profile named %q and the one whose ID starts with it must be candidates", short)
+	})
+}
+
+// A profile renamed to its own short ID matches by name and by prefix, which
+// is still one profile and not an ambiguity.
+func TestServiceProfile_NameEqualToOwnIDPrefix(t *testing.T) {
+	withTestSM(t, func(sm *ServiceManager, userID ipcauth.Identity) {
+		created, err := sm.AddProfile("work", &userID)
+		require.NoError(t, err)
+
+		short := created.ID.ShortID()
+		require.NoError(t, sm.RenameProfile(created.ID, short))
+
+		got := matchOne(t, sm, short)
+		assert.Equal(t, created.ID, got.ID)
+	})
+}
+
+// The short form in `profile list --show-id` can be the very string that
+// collided, so the error has to carry the full IDs to retry with.
+func TestErrAmbiguousHandle_ListsFullIDs(t *testing.T) {
+	err := &ErrAmbiguousHandle{
+		Handle: "27611dec",
+		Kind:   AmbiguityKindNameAndIDPrefix,
+		Candidates: []Profile{
+			{ID: "27611dec389a4f0e9b1c2d3e4f506172", Name: "servers"},
+			{ID: "f8ff53a0f31d1e94f03b3203cc0c3f9e", Name: "27611dec\x1b[2J"},
+		},
+	}
+
+	msg := err.Error()
+	assert.Contains(t, msg, "ambiguous", "the CLI keys its retry hint on this word")
+	assert.Contains(t, msg, "27611dec389a4f0e9b1c2d3e4f506172  servers")
+	assert.Contains(t, msg, "f8ff53a0f31d1e94f03b3203cc0c3f9e  27611dec")
+	assert.NotContains(t, msg, "\x1b", "a candidate's name must not inject control characters")
+}
+
 func TestServiceProfile_NotFound(t *testing.T) {
 	withTestSM(t, func(sm *ServiceManager, userID ipcauth.Identity) {
 		_, err := sm.MatchProfiles("nope")
