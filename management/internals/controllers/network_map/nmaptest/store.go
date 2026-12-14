@@ -44,8 +44,8 @@ func StoreNetworkMap(t testing.TB, account *types.Account, peerID string) *types
 // network-map store, prepared the way the controller prepares it for a sync.
 // Every peer is validated and a peer whose status is connected gets a live
 // connection. Like applyFixtureDefaults, the copy gets the account ID,
-// network, peer keys and DNS labels the schema requires and the fixture
-// leaves empty.
+// network, peer keys, DNS labels and domain IDs the schema requires and the
+// fixture leaves empty.
 func StoreNetworkMapData(t testing.TB, account *types.Account) *networkmap.NetworkMapData {
 	t.Helper()
 	ctx := context.Background()
@@ -108,6 +108,11 @@ func storableCopy(account *types.Account) *types.Account {
 		}
 		if p.DNSLabel == "" {
 			p.DNSLabel = id
+		}
+	}
+	for _, d := range stored.Domains {
+		if d.ID == "" {
+			d.ID = d.Domain
 		}
 	}
 	return stored
