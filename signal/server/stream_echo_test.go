@@ -36,14 +36,15 @@ func connectStreamWith(t *testing.T, client proto.SignalExchangeClient, id strin
 // echoes: Signal confirms it in the registration header and echoes each probe,
 // not only the first, which is what the receive watchdog relies on.
 func TestConnectStreamEchoesEveryStreamProbe(t *testing.T) {
+	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream, header := connectStreamWith(t, client, "peer-a",
+	stream, header := connectStreamWith(t, client, peerA,
 		proto.HeaderRegistrationProbe, "1", proto.HeaderStreamEcho, "1")
 	assert.Equal(t, []string{"1"}, header.Get(proto.HeaderStreamEcho), "Signal must confirm stream echoes")
 
 	for i := 0; i < 3; i++ {
 		body := []byte(fmt.Sprintf("probe %d", i))
-		require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: "peer-a", RemoteKey: "peer-a", Body: body}))
+		require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: peerA, RemoteKey: peerA, Body: body}))
 		assert.Equal(t, body, recvWithin(t, stream).Body, "probe %d must come back on the stream", i)
 	}
 }
@@ -51,8 +52,9 @@ func TestConnectStreamEchoesEveryStreamProbe(t *testing.T) {
 // TestConnectStreamWithoutStreamEchoDoesNotConfirmIt keeps a client that did not
 // ask for stream echoes on the unary probe path: the header must not promise them.
 func TestConnectStreamWithoutStreamEchoDoesNotConfirmIt(t *testing.T) {
+	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	_, header := connectStreamWith(t, client, "peer-a", proto.HeaderRegistrationProbe, "1")
+	_, header := connectStreamWith(t, client, peerA, proto.HeaderRegistrationProbe, "1")
 	assert.Empty(t, header.Get(proto.HeaderStreamEcho), "Signal must not confirm echoes nobody asked for")
 }
 
@@ -60,19 +62,20 @@ func TestConnectStreamWithoutStreamEchoDoesNotConfirmIt(t *testing.T) {
 // is not the client's own probe is neither echoed nor forwarded, that the reader
 // keeps going after it, and that it returns at EOF instead of spinning on it.
 func TestStreamProbeEchoDropsOtherMessagesAndKeepsReading(t *testing.T) {
+	peerA, peerB := testPeerKey(t), testPeerKey(t)
 	srv, err := NewServer(context.Background(), otel.Meter(""))
 	require.NoError(t, err)
 	target := &scriptedStream{}
-	require.NoError(t, srv.registry.Register(peer.NewPeer("peer-b", target, func() {})))
+	require.NoError(t, srv.registry.Register(peer.NewPeer(peerB, target, func() {})))
 	sender := &scriptedStream{queued: []*proto.EncryptedMessage{
-		{Key: "peer-a", RemoteKey: "peer-b", Body: []byte("forwarded")},
-		{Key: "peer-b", RemoteKey: "peer-b", Body: []byte("spoofed probe")},
-		{Key: "peer-a", RemoteKey: "peer-a", Body: []byte("probe")},
+		{Key: peerA, RemoteKey: peerB, Body: []byte("forwarded")},
+		{Key: peerB, RemoteKey: peerB, Body: []byte("spoofed probe")},
+		{Key: peerA, RemoteKey: peerA, Body: []byte("probe")},
 	}}
 
 	done := make(chan struct{})
 	go func() {
-		srv.echoStreamProbes(peer.NewPeer("peer-a", sender, func() {}))
+		srv.echoStreamProbes(peer.NewPeer(peerA, sender, func() {}))
 		close(done)
 	}()
 	select {
