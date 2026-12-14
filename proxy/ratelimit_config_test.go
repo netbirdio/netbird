@@ -113,7 +113,7 @@ func rateLimitedRequest(overlay bool) (*http.Request, *nbproxy.CapturedData) {
 func TestSourceRateLimitEnforceAnnotatesAccessLog(t *testing.T) {
 	cfg := DefaultSourceRateLimits()
 	cfg.Mode = ratelimit.ModeEnforce
-	cfg.RequestRate = 1
+	cfg.RequestRate = 0.001
 	cfg.RequestBurst = 1
 	handler := newRateLimitedHandler(t, cfg)
 
@@ -134,7 +134,7 @@ func TestSourceRateLimitEnforceAnnotatesAccessLog(t *testing.T) {
 func TestSourceRateLimitObserveOnlyAnnotates(t *testing.T) {
 	cfg := DefaultSourceRateLimits()
 	cfg.Mode = ratelimit.ModeObserve
-	cfg.RequestRate = 1
+	cfg.RequestRate = 0.001
 	cfg.RequestBurst = 1
 	handler := newRateLimitedHandler(t, cfg)
 

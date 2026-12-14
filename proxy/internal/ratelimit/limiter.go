@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"crypto/sha256"
 	"errors"
+	"math"
 	"net/netip"
 	"sync"
 	"time"
@@ -182,10 +183,10 @@ func New(cfg Config, opts ...Option) (*Limiter, error) {
 func idleTTL(cfg Config) time.Duration {
 	ttl := max(minIdleTTL, cfg.MissWindow)
 	if cfg.ConnRate > 0 {
-		ttl = max(ttl, time.Duration(float64(cfg.ConnBurst)/cfg.ConnRate*float64(time.Second)))
+		ttl = max(ttl, secondsToDuration(float64(cfg.ConnBurst)/cfg.ConnRate))
 	}
 	if cfg.RequestRate > 0 {
-		ttl = max(ttl, time.Duration(float64(cfg.RequestBurst)/cfg.RequestRate*float64(time.Second)))
+		ttl = max(ttl, secondsToDuration(float64(cfg.RequestBurst)/cfg.RequestRate))
 	}
 	return ttl
 }
@@ -314,7 +315,7 @@ func (l *Limiter) admitHost(s *source, host string, now time.Time) (time.Duratio
 		return max(time.Second, oldest.Add(l.cfg.MissWindow).Sub(now)), false
 	}
 	if s.hosts == nil {
-		s.hosts = make(map[[sha256.Size]byte]time.Time, l.cfg.MaxHostsPerWindow)
+		s.hosts = make(map[[sha256.Size]byte]time.Time)
 	}
 	s.hosts[key] = now
 	return 0, true
@@ -469,7 +470,17 @@ func retryAfter(lim *rate.Limiter, now time.Time) time.Duration {
 	if missing <= 0 || lim.Limit() <= 0 {
 		return time.Second
 	}
-	return max(time.Millisecond, time.Duration(missing/float64(lim.Limit())*float64(time.Second)))
+	return max(time.Millisecond, secondsToDuration(missing/float64(lim.Limit())))
+}
+
+// secondsToDuration saturates instead of overflowing for refill times a
+// Duration cannot hold, which very slow configured rates produce.
+func secondsToDuration(seconds float64) time.Duration {
+	ns := seconds * float64(time.Second)
+	if ns >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return time.Duration(ns)
 }
 
 func minTime(a, b time.Time) time.Time {

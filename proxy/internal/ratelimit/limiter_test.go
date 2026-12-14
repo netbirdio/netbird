@@ -478,3 +478,40 @@ func TestObserveModeMatchesEnforceBlocks(t *testing.T) {
 	enforce := blocksIn(ModeEnforce)
 	assert.Equal(t, enforce, blocksIn(ModeObserve), "observe mode must report the blocks enforce mode would start")
 }
+
+func TestHostBudgetDoesNotPreallocate(t *testing.T) {
+	// The host budget is operator configured with no upper bound, so sizing
+	// the per-source table from it would allocate the whole budget up front.
+	cfg := testConfig()
+	cfg.MaxHostsPerWindow = 1 << 20
+	l, _ := newTestLimiter(t, cfg)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	require.True(t, l.AllowRequest(client, "a.example.com").Allowed, "the first host must be allowed")
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+
+	retained := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	assert.Less(t, retained, int64(1<<20), "tracking one host must not allocate for the whole budget")
+	assert.True(t, l.AllowRequest(client, "b.example.com").Allowed, "the next host must still be allowed")
+}
+
+func TestSlowRateDoesNotRefillByForgetting(t *testing.T) {
+	// At this rate the bucket takes longer to refill than a Duration can
+	// hold. The source must stay tracked instead of being forgotten after
+	// the fallback idle TTL and handed a fresh burst.
+	cfg := testConfig()
+	cfg.RequestRate = 1e-12
+	cfg.RequestBurst = 1
+	l, now := newTestLimiter(t, cfg)
+
+	require.True(t, l.AllowRequest(client, "").Allowed, "the burst must be allowed")
+	d := l.AllowRequest(client, "")
+	require.False(t, d.Allowed, "a request past the burst must be refused")
+	assert.Greater(t, d.RetryAfter, 24*time.Hour, "the retry hint must reflect the slow refill")
+
+	*now = now.Add(24 * time.Hour)
+	assert.False(t, l.AllowRequest(client, "").Allowed, "an idle day must not reset the source's bucket")
+}
