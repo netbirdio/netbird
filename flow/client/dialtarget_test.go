@@ -36,6 +36,7 @@ func TestNewClientDefaultsPort(t *testing.T) {
 		"http://flow.example":        "flow.example:443",
 		"https://[2001:db8::1]":      "[2001:db8::1]:443",
 		"https://[2001:db8::1]:8443": "[2001:db8::1]:8443",
+		"https://flow.example:":      "flow.example:443",
 	}
 	for url, want := range tests {
 		c, err := NewClient(url, "payload", "signature", time.Minute)

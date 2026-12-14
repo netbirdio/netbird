@@ -79,7 +79,9 @@ func Applies(target string) bool {
 }
 
 // DialContext connects to target, through the configured proxy when one
-// applies, using dial for the first hop.
+// applies, using dial for the first hop. A proxy carries TCP only, so a
+// proxied connection accepts tcp, tcp4 and tcp6 and uses the requested network
+// for the hop to the proxy.
 func DialContext(ctx context.Context, dial DialFunc, network, target string) (net.Conn, error) {
 	proxyURL, err := ProxyFor(target)
 	if err != nil {
@@ -88,19 +90,26 @@ func DialContext(ctx context.Context, dial DialFunc, network, target string) (ne
 	if proxyURL == nil {
 		return dial(ctx, network, target)
 	}
-	return Tunnel(ctx, dial, proxyURL, target)
+	if !isTCP(network) {
+		return nil, fmt.Errorf("network %q cannot go through a proxy", network)
+	}
+	return tunnel(ctx, dial, network, proxyURL, target)
 }
 
-// Tunnel opens a CONNECT tunnel to target through proxyURL. The returned
+func isTCP(network string) bool {
+	return network == "tcp" || network == "tcp4" || network == "tcp6"
+}
+
+// tunnel opens a CONNECT tunnel to target through proxyURL. The returned
 // connection reports target as its remote address.
-func Tunnel(ctx context.Context, dial DialFunc, proxyURL *url.URL, target string) (net.Conn, error) {
+func tunnel(ctx context.Context, dial DialFunc, network string, proxyURL *url.URL, target string) (net.Conn, error) {
 	proxyAddr, err := proxyAddress(proxyURL)
 	if err != nil {
 		return nil, err
 	}
 
 	log.Debugf("dialing %s through proxy %s", target, proxyAddr)
-	conn, err := dial(ctx, "tcp", proxyAddr)
+	conn, err := dial(ctx, network, proxyAddr)
 	if err != nil {
 		return nil, fmt.Errorf("dial proxy %s: %w", proxyAddr, err)
 	}
@@ -112,12 +121,12 @@ func Tunnel(ctx context.Context, dial DialFunc, proxyURL *url.URL, target string
 		}
 	}
 
-	tunnel, err := connect(ctx, conn, proxyURL, target)
+	tc, err := connect(ctx, conn, proxyURL, target)
 	if err != nil {
 		closeConn(conn)
 		return nil, err
 	}
-	return tunnel, nil
+	return tc, nil
 }
 
 func proxyAddress(u *url.URL) (string, error) {

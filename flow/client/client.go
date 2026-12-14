@@ -326,10 +326,15 @@ func dialTarget(target string) string {
 }
 
 // withDefaultPort adds the port the gRPC dns resolver assumes, so the target
-// reads the same to every resolver and to a proxy CONNECT request.
-func withDefaultPort(host string) string {
-	if _, _, err := net.SplitHostPort(host); err == nil {
-		return host
+// reads the same to every resolver and to a proxy CONNECT request. An empty
+// port counts as missing.
+func withDefaultPort(hostport string) string {
+	host, port, err := net.SplitHostPort(hostport)
+	if err == nil && port != "" {
+		return hostport
+	}
+	if err != nil {
+		host = hostport
 	}
 	return net.JoinHostPort(strings.Trim(host, "[]"), "443")
 }

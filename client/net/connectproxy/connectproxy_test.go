@@ -454,3 +454,45 @@ func TestProxyForAnnouncesOnce(t *testing.T) {
 	assert.NotContains(t, infos[0], "s3cret", "credentials must never be logged")
 	assert.NotContains(t, infos[0], "user", "credentials must never be logged")
 }
+
+func TestDialContext_NetworkFamilyReachesProxyHop(t *testing.T) {
+	clearProxyEnv(t)
+	proxy := startFakeProxy(t, http.StatusOK, startEcho(t))
+	t.Setenv(EnvProxyURL, "http://"+proxy.addr)
+
+	var networks []string
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		networks = append(networks, network)
+		return plainDial(ctx, network, addr)
+	}
+
+	for _, network := range []string{"tcp", "tcp4", "tcp6"} {
+		networks = nil
+		conn, err := DialContext(context.Background(), dial, network, "host.test:443")
+		if network == "tcp6" {
+			// The fake proxy listens on IPv4 only: the request must still
+			// reach the first hop as tcp6 rather than being rewritten.
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err, network)
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+		assert.Equal(t, []string{network}, networks, "first hop must use the requested network")
+	}
+}
+
+func TestDialContext_NonTCPNetworkRefused(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv(EnvProxyURL, "http://proxy.test:3128")
+
+	dialed := false
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		dialed = true
+		return nil, net.ErrClosed
+	}
+
+	_, err := DialContext(context.Background(), dial, "udp", "host.test:443")
+	require.Error(t, err, "a proxy cannot carry UDP")
+	assert.Contains(t, err.Error(), "udp")
+	assert.False(t, dialed, "nothing may be dialed for a network the proxy cannot carry")
+}
