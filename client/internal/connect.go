@@ -89,7 +89,8 @@ type ConnectClient struct {
 	profileOwner        string
 	profileOwnerUnknown bool
 
-	// signalBoot is the boot of the last engine start, read and written only by run.
+	// signalBoot is the boot of the last Signal connect attempt, read and written only
+	// by run.
 	signalBoot uint64
 	// signalBootStoreWarned keeps a failing store to one Warn per client, read and
 	// written only by run.
@@ -610,8 +611,9 @@ func (c *ConnectClient) authKey() ed25519.PrivateKey {
 	return key
 }
 
-// nextSignalBoot returns the boot stamped on every Signal body of this engine start. It
-// also stays above the previous engine's, for when neither the store nor the clock grew.
+// nextSignalBoot returns the boot stamped on every Signal body of this connect attempt.
+// It also stays above the previous attempt's, for when neither the store nor the clock
+// grew.
 func (c *ConnectClient) nextSignalBoot() uint64 {
 	boot, err := c.config.NextSignalBoot(c.signalBoot + 1)
 	switch {
