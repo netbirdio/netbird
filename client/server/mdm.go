@@ -56,12 +56,8 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 	// happens in the function-scope defer of connectWithRetryRuns, on
 	// every exit path (ctx cancel, backoff exhausted, panic) — see the
 	// defer in server.go.
-	if s.clientGiveUpChan != nil {
-		select {
-		case <-s.clientGiveUpChan:
-		case <-time.After(10 * time.Second):
-			return fmt.Errorf("failed to restart the engine due to timeout")
-		}
+	if err := s.waitPreviousRunLocked(); err != nil {
+		return err
 	}
 
 	if err := s.restartEngineForMDMLocked(); err != nil {
@@ -84,6 +80,20 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 		},
 	)
 	return nil
+}
+
+// waitPreviousRunLocked waits for the last connectWithRetryRuns goroutine to
+// exit, so a new run does not share the status recorder and engine with it.
+func (s *Server) waitPreviousRunLocked() error {
+	if s.clientGiveUpChan == nil {
+		return nil
+	}
+	select {
+	case <-s.clientGiveUpChan:
+		return nil
+	case <-time.After(10 * time.Second):
+		return fmt.Errorf("failed to restart the engine due to timeout")
+	}
 }
 
 // publishConfigChangedEvent broadcasts a SystemEvent informing any active
