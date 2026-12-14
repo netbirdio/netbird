@@ -23,10 +23,10 @@ type signalBootFile struct {
 
 // NextSignalBoot returns the boot for the next Signal client of this identity and
 // stores it. Peers drop messages from an older boot as replays, so it is the largest of
-// atLeast, the stored boot plus one and the clock: each keeps it growing when another
+// minBoot, the stored boot plus one and the clock: each keeps it growing when another
 // does not. On error the returned boot is still the one to use.
-func (config *Config) NextSignalBoot(atLeast uint64) (uint64, error) {
-	boot := max(wallClockBoot(), atLeast)
+func (config *Config) NextSignalBoot(minBoot uint64) (uint64, error) {
+	boot := max(wallClockBoot(), minBoot)
 	if config.path == "" {
 		return boot, nil
 	}
