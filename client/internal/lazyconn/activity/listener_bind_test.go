@@ -3,6 +3,7 @@ package activity
 import (
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 
 // mockEndpointManager implements device.EndpointManager for testing
 type mockEndpointManager struct {
+	mu        sync.Mutex
 	endpoints map[netip.Addr]net.Conn
 }
 
@@ -29,14 +31,20 @@ func newMockEndpointManager() *mockEndpointManager {
 }
 
 func (m *mockEndpointManager) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.endpoints[fakeIP] = conn
 }
 
 func (m *mockEndpointManager) RemoveEndpoint(fakeIP netip.Addr) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.endpoints, fakeIP)
 }
 
 func (m *mockEndpointManager) GetEndpoint(fakeIP netip.Addr) net.Conn {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.endpoints[fakeIP]
 }
 
@@ -276,4 +284,21 @@ func TestManager_BindMode_MultiplePeers(t *testing.T) {
 
 	assert.True(t, receivedPeers[cfg1.PeerConnID], "Peer1 activity should be received")
 	assert.True(t, receivedPeers[cfg2.PeerConnID], "Peer2 activity should be received")
+}
+
+func TestBindListener_QueuedActivitySurvivesClose(t *testing.T) {
+	endpoints := newMockEndpointManager()
+	cfg := lazyconn.PeerConfig{
+		PublicKey:  "testPeer1",
+		AllowedIPs: []netip.Prefix{netip.MustParsePrefix("100.64.0.2/32")},
+		Log:        log.WithField("peer", "testPeer1"),
+	}
+	l, err := NewBindListener(&MockWGIfaceBind{endpointMgr: endpoints}, endpoints, cfg)
+	require.NoError(t, err)
+
+	conn := endpoints.GetEndpoint(l.fakeIP)
+	_, err = conn.Write([]byte{1})
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	require.Equal(t, ResultTraffic, l.ReadPackets())
 }

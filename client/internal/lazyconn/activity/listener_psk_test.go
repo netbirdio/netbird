@@ -36,7 +36,7 @@ func (r *pskRecordingIface) installed() []*wgtypes.Key {
 }
 
 type idleListener interface {
-	ReadPackets()
+	ReadPackets() Result
 	Close()
 }
 

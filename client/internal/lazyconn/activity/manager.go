@@ -15,15 +15,29 @@ import (
 	peerid "github.com/netbirdio/netbird/client/internal/peer/id"
 )
 
+// Result tells the activity manager whether ReadPackets detected traffic.
+type Result int
+
+const (
+	// ResultClosed is the zero value and means the listener stopped without
+	// detecting traffic. The manager requests a wake for a still-owned listener
+	// so the idle peer can recover from an unexpected read failure.
+	ResultClosed Result = iota
+	// ResultTraffic means real traffic was consumed (kernel mode: a
+	// frame was captured for reinjection; userspace mode: an activity edge
+	// was signalled).
+	ResultTraffic
+)
+
 // listener defines the contract for activity detection listeners.
 type listener interface {
-	ReadPackets()
+	ReadPackets() Result
 	Close()
 	CapturedPacket() []byte
 }
 
-// Event reports activity on a managed peer. FirstPacket is the bytes that triggered activation,
-// captured for reinjection through the real transport.
+// Event requests activation of a managed peer. FirstPacket, if present, is a
+// captured frame to reinject once the real transport is established.
 type Event struct {
 	PeerConnID  peerid.ConnID
 	FirstPacket []byte
@@ -114,16 +128,23 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) waitForTraffic(l listener, peerConnID peerid.ConnID) {
-	l.ReadPackets()
+	result := l.ReadPackets()
 
 	m.mu.Lock()
-	if _, ok := m.peers[peerConnID]; !ok {
-		m.mu.Unlock()
-		return
+	cur, ok := m.peers[peerConnID]
+	owned := ok && cur == l
+	if owned {
+		delete(m.peers, peerConnID)
 	}
-	delete(m.peers, peerConnID)
 	m.mu.Unlock()
 
+	if !owned && result != ResultTraffic {
+		return
+	}
+
+	// Wake the peer if its own listener failed. Also deliver traffic from a
+	// retired listener because a replacement cannot recover the packet or wake
+	// signal it already consumed.
 	m.notify(Event{PeerConnID: peerConnID, FirstPacket: l.CapturedPacket()})
 }
 
