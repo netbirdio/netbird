@@ -3330,8 +3330,9 @@ type RemotePeerConfig struct {
 	// peer installs no classical key for it, as in strict mode, idle peers included.
 	PqMlkemMode PQMLKEMMode `protobuf:"varint,7,opt,name=pqMlkemMode,proto3,enum=management.PQMLKEMMode" json:"pqMlkemMode,omitempty"`
 	// signalMessageVersion is the PeerSystemMeta.signalMessageVersion this remote peer
-	// reports. The local peer enforces that version on the Signal messages it receives
-	// from the remote; 0 means the remote is not known to support any newer version.
+	// reports. When both peers run ML-KEM, the local peer enforces that version on the
+	// Signal messages it receives from the remote; 0 means the remote is not known to
+	// support any newer version.
 	SignalMessageVersion int32 `protobuf:"varint,8,opt,name=signalMessageVersion,proto3" json:"signalMessageVersion,omitempty"`
 }
 
