@@ -28,6 +28,8 @@ type fakeProxy struct {
 	status   int
 	early    string
 	upstream string
+	// extraHeader is written into the 200 response, e.g. a Content-Length.
+	extraHeader string
 
 	mu      sync.Mutex
 	targets []string
@@ -75,7 +77,7 @@ func (p *fakeProxy) serve(c net.Conn) {
 	}
 	defer up.Close()
 
-	_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"+p.early)
+	_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n"+p.extraHeader+"\r\n"+p.early)
 	go func() { _, _ = io.Copy(up, br) }()
 	_, _ = io.Copy(c, up)
 }
@@ -495,4 +497,64 @@ func TestDialContext_NonTCPNetworkRefused(t *testing.T) {
 	require.Error(t, err, "a proxy cannot carry UDP")
 	assert.Contains(t, err.Error(), "udp")
 	assert.False(t, dialed, "nothing may be dialed for a network the proxy cannot carry")
+}
+
+func TestProxyFor_MalformedSettingIsRefused(t *testing.T) {
+	clearProxyEnv(t)
+	// An invalid escape in the password: x/net drops such a URL and would
+	// select the direct path.
+	t.Setenv(EnvProxyURL, "http://user:p%zz@proxy.test:3128")
+
+	u, err := ProxyFor("host.test:443")
+	require.Error(t, err, "a malformed proxy setting must not fall back to a direct dial")
+	assert.Nil(t, u)
+	assert.True(t, Applies("host.test:443"), "an unusable setting counts as applying")
+	assert.NotContains(t, err.Error(), "p%zz", "credentials must not appear in the error")
+	assert.NotContains(t, err.Error(), "user", "credentials must not appear in the error")
+	assert.Contains(t, err.Error(), EnvProxyURL, "the error names the offending variable")
+
+	dialed := false
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		dialed = true
+		return nil, net.ErrClosed
+	}
+	_, err = DialContext(context.Background(), dial, "tcp", "host.test:443")
+	require.Error(t, err)
+	assert.False(t, dialed, "nothing may be dialed with a malformed proxy setting")
+}
+
+func TestProxyFor_LowercaseVariableWins(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("https_proxy", "http://lower.test:3128")
+	t.Setenv("HTTPS_PROXY", "http://upper.test:3128")
+
+	u, err := ProxyFor("host.test:443")
+	require.NoError(t, err)
+	require.NotNil(t, u)
+	assert.Equal(t, "lower.test:3128", u.Host, "x/net reads the lowercase variable first")
+	assert.Equal(t, "https_proxy", proxySource(), "the logged source must be the variable that was used")
+
+	clearProxyEnv(t)
+	t.Setenv("http_proxy", "http://lower.test:3128")
+	t.Setenv("HTTP_PROXY", "http://upper.test:3128")
+	assert.Equal(t, "http_proxy", proxySource())
+}
+
+func TestDialContext_SuccessResponseBodyIsIgnored(t *testing.T) {
+	clearProxyEnv(t)
+	proxy := startFakeProxy(t, http.StatusOK, startEcho(t))
+	// RFC 9110 section 9.3.6: a client ignores Content-Length on a 2xx CONNECT
+	// response, so these five bytes belong to the tunnel.
+	proxy.extraHeader = "Content-Length: 5\r\n"
+	proxy.early = "early"
+	t.Setenv(EnvProxyURL, "http://"+proxy.addr)
+
+	conn, err := DialContext(context.Background(), plainDial, "tcp", "host.test:443")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	buf := make([]byte, 5)
+	_, err = io.ReadFull(conn, buf)
+	require.NoError(t, err)
+	assert.Equal(t, "early", string(buf), "tunnel bytes must not be consumed as a response body")
 }

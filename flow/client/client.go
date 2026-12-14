@@ -314,12 +314,12 @@ func isContextDone(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// dialTarget keeps the hostname intact up to the dialer when the connection
-// goes through an HTTP CONNECT proxy. The default dns resolver would hand the
-// dialer a resolved address, which needs working local DNS and defeats
-// NO_PROXY host matching.
+// dialTarget keeps the hostname intact up to the dialer when a proxy is
+// configured. The default dns resolver would hand the dialer a resolved
+// address, which needs working local DNS and which NO_PROXY hostnames cannot
+// match, so an excluded host would still be sent through the proxy.
 func dialTarget(target string) string {
-	if connectproxy.Applies(target) {
+	if connectproxy.Configured() {
 		return "passthrough:///" + target
 	}
 	return target

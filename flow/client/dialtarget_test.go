@@ -19,8 +19,10 @@ func TestDialTarget(t *testing.T) {
 	t.Setenv("NB_PROXY_URL", "http://proxy.example.test:3128")
 	assert.Equal(t, "passthrough:///"+target, dialTarget(target), "proxy keeps the hostname for the dialer")
 
+	// An excluded host still needs its name at the dialer: the dns resolver
+	// would hand over an IP that the NO_PROXY hostname cannot match.
 	t.Setenv("NO_PROXY", "flow.example.test")
-	assert.Equal(t, target, dialTarget(target), "excluded host goes direct")
+	assert.Equal(t, "passthrough:///"+target, dialTarget(target), "excluded host keeps its name for the dialer")
 }
 
 // A flow URL without a port must reach the dialer with the port the dns

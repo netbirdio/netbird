@@ -34,7 +34,8 @@ type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // ProxyFor returns the proxy that applies to the host:port target, or nil when
 // the target is reached directly. The proxy comes from NB_PROXY_URL, falling
-// back to HTTPS_PROXY and then HTTP_PROXY, and NO_PROXY is honored.
+// back to HTTPS_PROXY and then HTTP_PROXY, and NO_PROXY is honored. A setting
+// that is not a valid URL is an error rather than a direct connection.
 func ProxyFor(target string) (*url.URL, error) {
 	cfg := httpproxy.FromEnvironment()
 	if v := os.Getenv(EnvProxyURL); v != "" {
@@ -44,6 +45,10 @@ func ProxyFor(target string) (*url.URL, error) {
 	// Tunnels are always CONNECT, so a lone HTTP_PROXY applies to them too.
 	if cfg.HTTPSProxy == "" {
 		cfg.HTTPSProxy = cfg.HTTPProxy
+	}
+	// httpproxy drops a setting it cannot parse and then selects no proxy.
+	if !validProxySetting(cfg.HTTPSProxy) {
+		return nil, fmt.Errorf("proxy setting %s is not a valid URL", proxySource())
 	}
 
 	// Look the target up as an https URL so the HTTPS proxy is picked
@@ -60,9 +65,29 @@ func ProxyFor(target string) (*url.URL, error) {
 	return proxyURL, nil
 }
 
-// proxySource names the environment variable ProxyFor took the proxy from.
+// validProxySetting accepts what httpproxy accepts: a URL, or a bare
+// host[:port] that parses once http:// is prepended.
+func validProxySetting(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if u, err := url.Parse(raw); err == nil && u.Scheme != "" && u.Host != "" {
+		return true
+	}
+	_, err := url.Parse("http://" + raw)
+	return err == nil
+}
+
+// Configured reports whether any proxy setting is present in the environment,
+// whatever NO_PROXY excludes.
+func Configured() bool {
+	return proxySource() != ""
+}
+
+// proxySource names the environment variable ProxyFor took the proxy from, in
+// the order httpproxy reads them.
 func proxySource() string {
-	for _, k := range []string{EnvProxyURL, "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+	for _, k := range []string{EnvProxyURL, "https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"} {
 		if os.Getenv(k) != "" {
 			return k
 		}
@@ -185,14 +210,16 @@ func connect(ctx context.Context, conn net.Conn, proxyURL *url.URL, target strin
 	}
 
 	br := bufio.NewReader(conn)
+	//nolint:bodyclose // the body of a CONNECT response is never read, see below
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		return nil, fmt.Errorf("read CONNECT %s response: %w", target, ctxErr(ctx, err))
 	}
-	if err := resp.Body.Close(); err != nil {
-		log.Debugf("failed to close CONNECT response body: %v", err)
-	}
-	if resp.StatusCode != http.StatusOK {
+	// A 2xx response to CONNECT has no body and starts the tunnel: any
+	// Content-Length or Transfer-Encoding must be ignored (RFC 9110 section
+	// 9.3.6), so the body is left alone. On refusal the caller closes the
+	// connection.
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("proxy refused CONNECT %s: %s", target, resp.Status)
 	}
 
