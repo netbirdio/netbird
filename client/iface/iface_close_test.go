@@ -148,6 +148,7 @@ func TestWGIface_CloseKeepsOSOwnedInterface(t *testing.T) {
 	w := &WGIface{
 		tun:            &osOwnedTunDevice{name: name},
 		tunOwnedByOS:   true,
+		created:        true,
 		wgProxyFactory: fakeProxyFactory{},
 	}
 
@@ -157,6 +158,40 @@ func TestWGIface_CloseKeepsOSOwnedInterface(t *testing.T) {
 
 	assert.NoError(t, err, "Close must not try to remove an interface the OS owns")
 	assert.Less(t, elapsed, time.Second, "Close must not wait for an interface the OS owns to go away")
+}
+
+// TestWGIface_CloseSkipsDestroyWhenNotCreated guards against failed-start cleanup
+// waiting 5 s and destroying a pre-existing interface (such as a persistent FreeBSD
+// tun left behind after persistence is disabled) that this WGIface never acquired.
+func TestWGIface_CloseSkipsDestroyWhenNotCreated(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("must not run as root")
+	}
+
+	ifaces, err := net.Interfaces()
+	require.NoError(t, err)
+	var name string
+	for _, i := range ifaces {
+		if i.Flags&net.FlagLoopback != 0 {
+			name = i.Name
+			break
+		}
+	}
+	require.NotEmpty(t, name, "test needs a loopback interface that stays up")
+
+	w := &WGIface{
+		tun:            &osOwnedTunDevice{name: name},
+		wgProxyFactory: fakeProxyFactory{},
+	}
+
+	require.Error(t, w.Create(), "test expects Create to fail without acquiring the interface")
+
+	start := time.Now()
+	err = w.Close()
+	elapsed := time.Since(start)
+
+	assert.NoError(t, err, "Close must not try to destroy an interface that was never acquired")
+	assert.Less(t, elapsed, time.Second, "Close must not wait for removal when Create did not succeed")
 }
 
 // osOwnedTunDevice closes at once and reports the name of an interface that
