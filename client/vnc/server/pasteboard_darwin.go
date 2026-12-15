@@ -119,7 +119,8 @@ func newNSString(text string) objc.ID {
 	return s.Send(selAutorelease)
 }
 
-// goStringFromNSString copies at most limit bytes of an NSString's UTF-8 form.
+// goStringFromNSString copies at most limit bytes of an NSString's UTF-8 form,
+// dropping a character the limit cut in half.
 // The UTF8String buffer lives only as long as the enclosing autorelease pool,
 // so the copy has to be made inside it.
 func goStringFromNSString(s objc.ID, limit int) string {
@@ -134,7 +135,7 @@ func goStringFromNSString(s objc.ID, limit int) string {
 	if p == nil {
 		return ""
 	}
-	return string(unsafe.Slice((*byte)(p), min(int(n), limit)))
+	return trimPartialRune(string(unsafe.Slice((*byte)(p), min(int(n), limit))))
 }
 
 // pasteboardSetString replaces the general pasteboard's contents with text,
