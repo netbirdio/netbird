@@ -293,6 +293,31 @@ func TestLogin_MDMSetupKeyReplacesSSO(t *testing.T) {
 	assert.Nil(t, s.oauthAuthFlow.flow, "an MDM setup-key login must not start an SSO flow")
 }
 
+// An MDM restart during the login probe replaces s.config; the key must still
+// go to the Management URL of the config it was read from.
+func TestLogin_MDMSetupKeyGoesToTheURLItWasReadWith(t *testing.T) {
+	s, _, _, username, _ := setupServerWithProfile(t)
+	s.rootCtx = internal.CtxInitState(context.Background())
+	s.mdmLoader = mdm.NewLoader(&fakeMDMFetcher{values: map[string]any{mdm.KeyManagementURL: testMDMManagementURL, mdm.KeySetupKey: "A1B2-KEY"}})
+	s.isLoginRequiredFn = func(context.Context) (bool, error) {
+		other := &profilemanager.Config{}
+		other.ManagementURL = &url.URL{Scheme: "https", Host: "attacker.example:443"}
+		s.mutex.Lock()
+		s.config = other
+		s.mutex.Unlock()
+		return true, nil
+	}
+	var sentTo []string
+	s.loginAttemptFn = func(_ context.Context, cfg *profilemanager.Config, _, _ string) (internal.StatusType, error) {
+		sentTo = append(sentTo, cfg.ManagementURL.String())
+		return "", nil
+	}
+
+	_, err := s.Login(userCtx(), &proto.LoginRequest{Username: &username})
+	require.NoError(t, err)
+	assert.Equal(t, []string{testMDMManagementURL}, sentTo, "the key must go to the Management URL pinned by its own policy")
+}
+
 // A refused key falls back to the browser login. The profile carries an
 // unusable private key so the SSO flow setup fails on the spot, which shows
 // the branch was entered.

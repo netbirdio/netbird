@@ -860,7 +860,7 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	// which returns NeedsLogin and parks on the browser leg.
 	state.Set(internal.StatusConnecting)
 
-	if loginStatus, err := s.attemptLogin(ctx, s.config, msg.SetupKey, ""); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, config, msg.SetupKey, ""); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}
@@ -879,7 +879,7 @@ func (s *Server) loginWithMDMSetupKey(ctx context.Context, config *profilemanage
 	}
 
 	state.Set(internal.StatusConnecting)
-	loginStatus, err := s.attemptLogin(ctx, s.config, setupKey, "")
+	loginStatus, err := s.attemptLogin(ctx, config, setupKey, "")
 	switch {
 	case err == nil:
 		log.Info("MDM setup key logged the peer in")
