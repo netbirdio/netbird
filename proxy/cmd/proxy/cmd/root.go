@@ -22,6 +22,7 @@ import (
 	"github.com/netbirdio/netbird/proxy"
 	nbacme "github.com/netbirdio/netbird/proxy/internal/acme"
 	"github.com/netbirdio/netbird/proxy/internal/auth"
+	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
 	"github.com/netbirdio/netbird/trustedproxy"
 	"github.com/netbirdio/netbird/util"
 )
@@ -87,6 +88,8 @@ var (
 	crowdsecAPIURL        string
 	crowdsecAPIKey        string
 	credentialLimits      proxy.CredentialRateLimits
+	sourceLimits          = proxy.DefaultSourceRateLimits()
+	sourceLimitMode       string
 )
 
 var rootCmd = &cobra.Command{
@@ -135,6 +138,25 @@ func init() {
 	rootCmd.Flags().StringVar(&crowdsecAPIURL, "crowdsec-api-url", envStringOrDefault("NB_PROXY_CROWDSEC_API_URL", ""), "CrowdSec LAPI URL for IP reputation checks")
 	rootCmd.Flags().StringVar(&crowdsecAPIKey, "crowdsec-api-key", envStringOrDefault("NB_PROXY_CROWDSEC_API_KEY", ""), "CrowdSec bouncer API key")
 	addCredentialLimitFlags()
+	addSourceLimitFlags()
+}
+
+// addSourceLimitFlags registers the instance-wide per-source limits. Zero
+// disables an individual check.
+func addSourceLimitFlags() {
+	f := rootCmd.Flags()
+	d := proxy.DefaultSourceRateLimits()
+	f.StringVar(&sourceLimitMode, "ratelimit-mode", envStringOrDefault("NB_PROXY_RATELIMIT_MODE", string(d.Mode)), "Instance-wide per-source rate limiting: off, observe (report only) or enforce")
+	f.Float64Var(&sourceLimits.ConnRate, "ratelimit-conn-rate", envFloatOrDefault("NB_PROXY_RATELIMIT_CONN_RATE", d.ConnRate), "New connections per second one source may open (0 = unlimited)")
+	f.IntVar(&sourceLimits.ConnBurst, "ratelimit-conn-burst", envIntOrDefault("NB_PROXY_RATELIMIT_CONN_BURST", d.ConnBurst), "New connections one source may open at once")
+	f.IntVar(&sourceLimits.MaxConnsPerSource, "ratelimit-max-conns", envIntOrDefault("NB_PROXY_RATELIMIT_MAX_CONNS", d.MaxConnsPerSource), "Concurrent connections one source may hold (0 = unlimited)")
+	f.Float64Var(&sourceLimits.RequestRate, "ratelimit-request-rate", envFloatOrDefault("NB_PROXY_RATELIMIT_REQUEST_RATE", d.RequestRate), "HTTP requests per second one source may send across all services (0 = unlimited)")
+	f.IntVar(&sourceLimits.RequestBurst, "ratelimit-request-burst", envIntOrDefault("NB_PROXY_RATELIMIT_REQUEST_BURST", d.RequestBurst), "HTTP requests one source may send at once")
+	f.IntVar(&sourceLimits.MissLimit, "ratelimit-miss-limit", envIntOrDefault("NB_PROXY_RATELIMIT_MISS_LIMIT", d.MissLimit), "Unknown hosts, refused access checks and failed credentials within --ratelimit-miss-window that block a source (0 = never block)")
+	f.DurationVar(&sourceLimits.MissWindow, "ratelimit-miss-window", envDurationOrDefault("NB_PROXY_RATELIMIT_MISS_WINDOW", d.MissWindow), "Rolling window for counting misses and distinct hostnames per source")
+	f.DurationVar(&sourceLimits.BlockDuration, "ratelimit-block-duration", envDurationOrDefault("NB_PROXY_RATELIMIT_BLOCK_DURATION", d.BlockDuration), "How long a source that reached --ratelimit-miss-limit is refused on every service")
+	f.IntVar(&sourceLimits.MaxHostsPerWindow, "ratelimit-max-hosts", envIntOrDefault("NB_PROXY_RATELIMIT_MAX_HOSTS", d.MaxHostsPerWindow), "Distinct hostnames one source may request within --ratelimit-miss-window (0 = unlimited)")
+	f.IntVar(&sourceLimits.MaxSources, "ratelimit-max-sources", envIntOrDefault("NB_PROXY_RATELIMIT_MAX_SOURCES", d.MaxSources), "Maximum client sources tracked at once")
 }
 
 // addCredentialLimitFlags registers the per-service credential guessing limits.
@@ -237,6 +259,12 @@ func runServer(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid domain value %q: %w", proxyDomain, err)
 	}
 
+	mode, err := ratelimit.ParseMode(sourceLimitMode)
+	if err != nil {
+		return fmt.Errorf("invalid --ratelimit-mode: %w", err)
+	}
+	sourceLimits.Mode = mode
+
 	parsedTrustedProxies, err := trustedproxy.Parse(trustedProxies)
 	if err != nil {
 		return fmt.Errorf("invalid --trusted-proxies: %w", err)
@@ -290,6 +318,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 		CrowdSecAPIURL:           crowdsecAPIURL,
 		CrowdSecAPIKey:           crowdsecAPIKey,
 		CredentialRateLimits:     credentialLimits,
+		SourceRateLimits:         sourceLimits,
 	})
 
 	return srv.ListenAndServe(ctx, addr)
@@ -345,6 +374,19 @@ func envIntOrDefault(key string, def int) int {
 	parsed, err := strconv.Atoi(v)
 	if err != nil {
 		log.Warnf("parse %s=%q: %v, using default %d", key, v, err, def)
+		return def
+	}
+	return parsed
+}
+
+func envFloatOrDefault(key string, def float64) float64 {
+	v, exists := os.LookupEnv(key)
+	if !exists || v == "" {
+		return def
+	}
+	parsed, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		log.Warnf("parse %s=%q: %v, using default %v", key, v, err, def)
 		return def
 	}
 	return parsed

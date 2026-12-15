@@ -21,17 +21,17 @@ func TestCredentialLimiterCooldown(t *testing.T) {
 	l.now = func() time.Time { return now }
 	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	for range credentialFailureLimit {
-		attempt, retry := l.begin(key)
+		attempt, retry, _ := l.begin(key)
 		require.Zero(t, retry, "initial guesses must reach verification")
 		l.finish(attempt, credentialRejected)
 	}
-	_, retry := l.begin(key)
+	_, retry, _ := l.begin(key)
 	assert.Equal(t, credentialBlockDuration, retry, "five failures must start a fifteen-minute block")
 	now = now.Add(credentialBlockDuration - time.Second)
-	_, retry = l.begin(key)
+	_, retry, _ = l.begin(key)
 	assert.Equal(t, time.Second, retry, "blocked requests must not extend the deadline")
 	now = now.Add(time.Second)
-	attempt, retry := l.begin(key)
+	attempt, retry, _ := l.begin(key)
 	require.Zero(t, retry, "the source must recover when its block expires")
 	l.finish(attempt, credentialAccepted)
 }
@@ -44,19 +44,19 @@ func TestCredentialLimiterFailureWindowAndSuccess(t *testing.T) {
 			l.now = func() time.Time { return now }
 			key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 			for range 4 {
-				attempt, retry := l.begin(key)
+				attempt, retry, _ := l.begin(key)
 				require.Zero(t, retry, "four failures must fit the budget")
 				l.finish(attempt, credentialRejected)
 			}
-			attempt, retry := l.begin(key)
+			attempt, retry, _ := l.begin(key)
 			require.Zero(t, retry, "fifth check must be allowed")
 			l.finish(attempt, outcome)
 			now = now.Add(credentialCheckInterval)
-			attempt, retry = l.begin(key)
+			attempt, retry, _ = l.begin(key)
 			require.Zero(t, retry, "success or infrastructure error must not start a block")
 			l.finish(attempt, credentialRejected)
 			now = now.Add(credentialCheckInterval)
-			attempt, retry = l.begin(key)
+			attempt, retry, _ = l.begin(key)
 			if outcome == credentialUnavailable {
 				assert.Greater(t, retry, time.Duration(0), "infrastructure errors must preserve earlier failures")
 				return
@@ -65,7 +65,7 @@ func TestCredentialLimiterFailureWindowAndSuccess(t *testing.T) {
 			l.finish(attempt, credentialRejected)
 			now = now.Add(credentialFailureWindow)
 			for range credentialFailureLimit {
-				attempt, retry = l.begin(key)
+				attempt, retry, _ = l.begin(key)
 				require.Zero(t, retry, "old failures must expire")
 				l.finish(attempt, credentialRejected)
 			}
@@ -78,22 +78,22 @@ func TestCredentialLimiterRollingWindow(t *testing.T) {
 	now := time.Now()
 	l.now = func() time.Time { return now }
 	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
-	attempt, retry := l.begin(key)
+	attempt, retry, _ := l.begin(key)
 	require.Zero(t, retry, "the first failure starts the history")
 	l.finish(attempt, credentialRejected)
 	now = now.Add(4 * time.Minute)
 	for range 3 {
-		attempt, retry = l.begin(key)
+		attempt, retry, _ = l.begin(key)
 		require.Zero(t, retry, "three more failures must fit the budget")
 		l.finish(attempt, credentialRejected)
 	}
 	now = now.Add(time.Minute + time.Second)
 	for range 2 {
-		attempt, retry = l.begin(key)
+		attempt, retry, _ = l.begin(key)
 		require.Zero(t, retry, "only the oldest failure must have expired")
 		l.finish(attempt, credentialRejected)
 	}
-	_, retry = l.begin(key)
+	_, retry, _ = l.begin(key)
 	assert.Equal(t, credentialBlockDuration, retry, "five recent failures must block even across the first window boundary")
 }
 
@@ -103,28 +103,28 @@ func TestCredentialLimiterServiceBudget(t *testing.T) {
 	l.now = func() time.Time { return now }
 	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	for range credentialCheckBurst {
-		attempt, retry := l.begin(key)
+		attempt, retry, _ := l.begin(key)
 		require.Zero(t, retry, "initial checks must fit the service burst")
 		l.finish(attempt, credentialAccepted)
 		key.source = netip.PrefixFrom(key.source.Addr().Next(), 32)
 	}
-	_, retry := l.begin(key)
+	_, retry, _ := l.begin(key)
 	assert.Equal(t, credentialCheckInterval, retry, "changing IP must not bypass the service budget")
 	other := key
 	other.service.accountID = "another-account"
-	attempt, retry := l.begin(other)
+	attempt, retry, _ := l.begin(other)
 	require.Zero(t, retry, "accounts must have separate budgets")
 	l.finish(attempt, credentialAccepted)
 	other = key
 	other.service.serviceID = "another-service"
-	attempt, retry = l.begin(other)
+	attempt, retry, _ = l.begin(other)
 	require.Zero(t, retry, "services must have separate budgets")
 	l.finish(attempt, credentialAccepted)
 	now = now.Add(credentialCheckInterval)
-	attempt, retry = l.begin(key)
+	attempt, retry, _ = l.begin(key)
 	require.Zero(t, retry, "one check must refill every six seconds")
 	l.finish(attempt, credentialAccepted)
-	_, retry = l.begin(key)
+	_, retry, _ = l.begin(key)
 	assert.Equal(t, credentialCheckInterval, retry, "refill must only grant one new check")
 }
 
@@ -135,7 +135,7 @@ func TestCredentialLimiterConcurrentReservations(t *testing.T) {
 	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 	var attempts []*credentialSource
 	for range credentialFailureLimit {
-		attempt, retry := l.begin(key)
+		attempt, retry, _ := l.begin(key)
 		require.Zero(t, retry, "initial requests must reserve the failure budget")
 		attempts = append(attempts, attempt)
 	}
@@ -145,7 +145,7 @@ func TestCredentialLimiterConcurrentReservations(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 100 {
 		wg.Go(func() {
-			attempt, retry := l.begin(key)
+			attempt, retry, _ := l.begin(key)
 			if retry == 0 {
 				admitted.Add(1)
 				l.finish(attempt, credentialRejected)
@@ -158,7 +158,7 @@ func TestCredentialLimiterConcurrentReservations(t *testing.T) {
 		wg.Go(func() { l.finish(attempt, credentialRejected) })
 	}
 	wg.Wait()
-	_, retry := l.begin(key)
+	_, retry, _ := l.begin(key)
 	assert.Equal(t, credentialBlockDuration, retry, "concurrent failures must activate the block")
 }
 
@@ -183,10 +183,10 @@ func TestCredentialLimiterCapacityAndCleanup(t *testing.T) {
 					l.services[credentialServiceKey{serviceID: key.service.serviceID, accountID: types.AccountID(strconv.Itoa(i))}] = &credentialService{limiter: limiter}
 				}
 			}
-			_, retry := l.begin(key)
+			_, retry, _ := l.begin(key)
 			assert.Positive(t, retry, "full state must deny new checks without evicting active entries")
 			now = now.Add(credentialBlockDuration)
-			attempt, retry := l.begin(key)
+			attempt, retry, _ := l.begin(key)
 			require.Zero(t, retry, "expired state must release capacity")
 			l.finish(attempt, credentialAccepted)
 		})
@@ -209,7 +209,7 @@ func TestCredentialLimiterKeepsServiceUntilRefilled(t *testing.T) {
 	}
 
 	for range limits.CheckBurst {
-		attempt, retry := l.begin(key)
+		attempt, retry, _ := l.begin(key)
 		require.Zero(t, retry, "checks within the burst must be admitted")
 		l.finish(attempt, credentialAccepted)
 		nextSource()
@@ -219,12 +219,12 @@ func TestCredentialLimiterKeepsServiceUntilRefilled(t *testing.T) {
 	now = now.Add(idle)
 	refilled := int(idle / limits.CheckInterval)
 	for i := range refilled {
-		attempt, retry := l.begin(key)
+		attempt, retry, _ := l.begin(key)
 		require.Zero(t, retry, "refilled check %d must be admitted", i+1)
 		l.finish(attempt, credentialAccepted)
 		nextSource()
 	}
-	_, retry := l.begin(key)
+	_, retry, _ := l.begin(key)
 	assert.Positive(t, retry, "the budget must only hold what refilled while idle, not a fresh burst")
 
 	now = now.Add(time.Duration(limits.CheckBurst) * limits.CheckInterval)
@@ -244,7 +244,7 @@ func TestCredentialLimiterKeepsServiceWhenRefillTimeOverflows(t *testing.T) {
 	l.now = func() time.Time { return now }
 	key := credentialSourceKey{service: credentialServiceKey{"account", "service"}, source: netip.MustParsePrefix("192.0.2.1/32")}
 
-	attempt, retry := l.begin(key)
+	attempt, retry, _ := l.begin(key)
 	require.Zero(t, retry, "the first check must be admitted")
 	l.finish(attempt, credentialAccepted)
 
@@ -257,4 +257,32 @@ func TestCredentialLimiterKeepsServiceWhenRefillTimeOverflows(t *testing.T) {
 	now = now.Add(limits.CheckInterval)
 	l.cleanup(now)
 	assert.Empty(t, l.services, "a bucket that is full again must be evicted")
+}
+
+func TestCredentialLimiterAttributesRefusals(t *testing.T) {
+	limits := DefaultCredentialLimits()
+	limits.CheckBurst = limits.FailureLimit + 1
+	limits.CheckInterval = time.Hour
+	l := newCredentialLimiter(limits)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	service := credentialServiceKey{"account", "service"}
+	guesser := credentialSourceKey{service: service, source: netip.MustParsePrefix("192.0.2.1/32")}
+	bystander := credentialSourceKey{service: service, source: netip.MustParsePrefix("192.0.2.2/32")}
+
+	for range limits.FailureLimit {
+		attempt, retry, _ := l.begin(guesser)
+		require.Zero(t, retry)
+		l.finish(attempt, credentialRejected)
+	}
+	_, retry, bySource := l.begin(guesser)
+	require.Positive(t, retry, "a blocked source must be refused")
+	assert.True(t, bySource, "a source's own block must be attributed to it")
+
+	attempt, retry, _ := l.begin(bystander)
+	require.Zero(t, retry, "the last service token must admit the bystander")
+	l.finish(attempt, credentialAccepted)
+	_, retry, bySource = l.begin(bystander)
+	require.Positive(t, retry, "an empty service budget must refuse")
+	assert.False(t, bySource, "a drained service budget must not be attributed to the source")
 }
