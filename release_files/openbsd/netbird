@@ -2,8 +2,8 @@
 #
 # OpenBSD rc.d(8) script for the NetBird client daemon.
 #
-# kardianos/service has no OpenBSD backend, so `netbird service install`
-# is not available here. Install this script instead:
+# `netbird service install` generates an equivalent script and enables the
+# service on its own. To set up by hand instead:
 #
 #   doas install -m 755 netbird /usr/local/bin/netbird
 #   doas install -m 555 rc.d/netbird /etc/rc.d/netbird

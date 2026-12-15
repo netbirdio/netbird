@@ -381,3 +381,5 @@ tool (
 	github.com/goreleaser/chglog/cmd/chglog
 	go.uber.org/mock/mockgen
 )
+
+replace github.com/kardianos/service => github.com/netbirdio/service v0.0.0-20261215090125-64aee32fef95
