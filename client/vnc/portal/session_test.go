@@ -224,3 +224,38 @@ func TestPressSupersedesAPendingRelease(t *testing.T) {
 	time.Sleep(notifyWait + 500*time.Millisecond)
 	assert.Empty(t, bus.answered(), "the superseded release must not be resent")
 }
+
+// A press that comes in while kept releases are being resent still supersedes
+// its release: the resend picks the release up only after the press is done,
+// and by then the press has dropped it.
+func TestPressDuringResendSupersedesTheRelease(t *testing.T) {
+	bus := &recoveringBus{}
+	s := &Session{obj: bus, devices: DeviceKeyboard, closed: make(chan struct{})}
+	t.Cleanup(func() { close(s.closed) })
+	key := pendingRelease{method: "NotifyKeyboardKeycode", code: 30}
+	s.pendingReleases = map[pendingRelease]uint32{key: DeviceKeyboard}
+	s.flushScheduled = true
+
+	// Hold the press lock as a press in progress would, start the resend, and
+	// let the press drop the release before it lets go.
+	s.pressMu.Lock()
+	flushed := make(chan struct{})
+	go func() {
+		s.flushReleases()
+		close(flushed)
+	}()
+	require.Eventually(t, func() bool {
+		s.stallMu.Lock()
+		defer s.stallMu.Unlock()
+		return !s.flushScheduled
+	}, time.Second, time.Millisecond, "the resend must have taken its snapshot")
+	s.dropPendingRelease(key)
+	s.pressMu.Unlock()
+
+	select {
+	case <-flushed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("resend did not finish")
+	}
+	assert.Empty(t, bus.answered(), "a release superseded during the resend must not be sent")
+}
