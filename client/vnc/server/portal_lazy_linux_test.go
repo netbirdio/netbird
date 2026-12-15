@@ -127,9 +127,13 @@ func TestLazyPortalWaitersShareAFailedOpen(t *testing.T) {
 
 	second := make(chan error, 1)
 	go func() { second <- c.PrepareCapture() }()
-	// Give the second caller time to queue. Had it started an open of its
-	// own, the count below would show it.
-	time.Sleep(50 * time.Millisecond)
+	// Release the open only once the second caller is waiting on it. Had it
+	// started an open of its own, the count below would show it.
+	require.Eventually(t, func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.pending != nil && l.pending.waiters == 1
+	}, 5*time.Second, 5*time.Millisecond, "the second caller must queue behind the open")
 	close(release)
 
 	for _, ch := range []chan error{first, second} {
