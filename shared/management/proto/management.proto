@@ -378,6 +378,28 @@ message RelayConfig {
   repeated string urls = 1;
   string tokenPayload = 2;
   string tokenSignature = 3;
+
+  // servers, when non-empty, replaces urls and the tokens above. Older peers ignore it and
+  // keep using urls, so Management fills both.
+  repeated RelayServer servers = 4;
+}
+
+// RelayServer is a group of Relay instances that accept the same token.
+message RelayServer {
+  // id labels the group in logs only.
+  string id = 1;
+  // token authenticates the peer to every instance of the group. Opaque to the peer.
+  bytes token = 2;
+  // stunPort, when set, makes each instance of the group also a STUN server on that port.
+  uint32 stunPort = 3;
+  repeated RelayURL urls = 4;
+}
+
+message RelayURL {
+  string url = 1;
+  // priority makes the URL a home candidate, lower first. Without it the URL is only dialed
+  // to meet a peer whose home it is.
+  optional uint32 priority = 2;
 }
 
 message FlowConfig {
