@@ -435,4 +435,5 @@ func setAuthToken(cfg *proto.NetbirdConfig, token []byte) {
 		return
 	}
 	cfg.AuthToken = token
+	applyMockRelayServers(cfg, token)
 }
