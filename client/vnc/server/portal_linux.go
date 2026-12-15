@@ -514,10 +514,6 @@ func (p *PortalInjector) sendCode(code int32, down bool) {
 	}
 }
 
-// PrefersScancodes reports that the viewer should send hardware scancodes:
-// the keysym path types printable ASCII as US key positions.
-func (p *PortalInjector) PrefersScancodes() bool { return true }
-
 // InjectKeyScancode presses or releases a key by its QEMU scancode, which does
 // not depend on the keyboard layout, and falls back to the keysym when the
 // scancode has no Linux key code.

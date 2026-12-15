@@ -268,10 +268,6 @@ func (i *LazyPortalInjector) InjectKey(keysym uint32, down bool) {
 	}
 }
 
-// PrefersScancodes reports that the viewer should send hardware scancodes, as
-// the portal injector behind this one does.
-func (i *LazyPortalInjector) PrefersScancodes() bool { return true }
-
 // InjectKeyScancode sends a key by scancode to the open session.
 func (i *LazyPortalInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
 	if _, pi := i.portal.current(); pi != nil {
@@ -343,10 +339,6 @@ func (s *lazySessionInjector) InjectKey(keysym uint32, down bool) {
 		in.InjectKey(keysym, down)
 	}
 }
-
-// PrefersScancodes reports that the viewer should send hardware scancodes, as
-// the portal injector behind this one does.
-func (s *lazySessionInjector) PrefersScancodes() bool { return true }
 
 // InjectKeyScancode sends a key by scancode to the open session.
 func (s *lazySessionInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
