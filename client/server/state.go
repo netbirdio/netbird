@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/go-multierror"
+	log "github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -54,18 +55,22 @@ func (s *Server) CleanState(ctx context.Context, req *proto.CleanStateRequest) (
 
 // cleanAllStates cleans up every saved state and reports how many are gone.
 // A state its cleanup kept because something still uses it stays in the file
-// and is not counted.
+// and is not counted. When the states cannot be counted before the cleanup, it
+// still runs, and a successful run reports none cleaned.
 func cleanAllStates(ctx context.Context, statePath string) (*proto.CleanStateResponse, error) {
-	before, err := statemanager.New(statePath).GetSavedStateNames()
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to get state count: %v", err)
-	}
+	// A failed count must not stop the cleanup: some of its steps, such as
+	// flushing marked routes, do not depend on the state file.
+	before, countErr := statemanager.New(statePath).GetSavedStateNames()
 	if err := RestoreResidualState(ctx, statePath); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to clean all states: %v", err)
 	}
 	after, err := statemanager.New(statePath).GetSavedStateNames()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to get state count: %v", err)
+	}
+	if countErr != nil {
+		log.Warnf("states cleaned, but how many is unknown: count before cleanup: %v", countErr)
+		return &proto.CleanStateResponse{}, nil
 	}
 	return &proto.CleanStateResponse{
 		CleanedStates: int32(max(len(before)-len(after), 0)), //nolint:gosec // bounded by the number of saved states
