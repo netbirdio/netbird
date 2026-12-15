@@ -12,6 +12,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func registerTunCleanup(t *testing.T, dev interface{ Close() error }) func() error {
+	t.Helper()
+	closed := false
+	closeOnce := func() error {
+		if closed {
+			return nil
+		}
+		closed = true
+		return dev.Close()
+	}
+	t.Cleanup(func() {
+		_ = closeOnce()
+	})
+	return closeOnce
+}
+
 func TestPersistentTun_FreeBSDKernelLifecycle(t *testing.T) {
 	t.Setenv(EnvPersistInterface, "true")
 
@@ -37,15 +53,19 @@ func TestPersistentTun_FreeBSDKernelLifecycle(t *testing.T) {
 
 		tunDev, err := createTUN(ifName, mtu)
 		require.NoError(t, err)
+		closeTunDev := registerTunCleanup(t, tunDev)
 
 		gotMTU, err := tunDev.MTU()
 		require.NoError(t, err)
 		assert.Equal(t, mtu, gotMTU, "MTU must be applied to reused interface")
 
-		_, err = createTUN(ifName, mtu)
+		dupDev, err := createTUN(ifName, mtu)
+		if dupDev != nil {
+			_ = dupDev.Close()
+		}
 		assert.Error(t, err, "opening an already-held persistent tun must fail")
 
-		require.NoError(t, tunDev.Close(), "closing persistent tun must succeed")
+		require.NoError(t, closeTunDev(), "closing persistent tun must succeed")
 
 		afterIface, err := net.InterfaceByName(ifName)
 		require.NoError(t, err, "persistent tun must survive Close")
@@ -57,7 +77,8 @@ func TestPersistentTun_FreeBSDKernelLifecycle(t *testing.T) {
 
 		tunDev2, err := createTUN(ifName, mtu)
 		require.NoError(t, err, "re-attaching to persistent tun after Close must succeed")
-		require.NoError(t, tunDev2.Close())
+		closeTunDev2 := registerTunCleanup(t, tunDev2)
+		require.NoError(t, closeTunDev2())
 	})
 
 	t.Run("creates persistent tun when absent and keeps it after close", func(t *testing.T) {
@@ -70,10 +91,11 @@ func TestPersistentTun_FreeBSDKernelLifecycle(t *testing.T) {
 
 		tunDev, err := createTUN(ifName, 1280)
 		require.NoError(t, err)
+		closeTunDev := registerTunCleanup(t, tunDev)
 
 		createdIface, err := net.InterfaceByName(ifName)
 		require.NoError(t, err)
-		require.NoError(t, tunDev.Close())
+		require.NoError(t, closeTunDev())
 
 		persistedIface, err := net.InterfaceByName(ifName)
 		require.NoError(t, err, "auto-created persistent tun must survive Close")
@@ -99,7 +121,10 @@ func TestPersistentTun_FreeBSDKernelLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.NotZero(t, beforeIface.Flags&net.FlagUp, "tap interface must start UP")
 
-		_, err = createTUN(ifName, 1280)
+		tapDev, err := createTUN(ifName, 1280)
+		if tapDev != nil {
+			_ = tapDev.Close()
+		}
 		assert.Error(t, err, "reusing a tap interface as a persistent tun must fail")
 
 		afterIface, err := net.InterfaceByName(ifName)

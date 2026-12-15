@@ -122,11 +122,9 @@ func TestWGIface_CloseReleasesMutexBeforeTunClose(t *testing.T) {
 	}
 }
 
-// TestWGIface_CloseKeepsOSOwnedInterface covers iOS, where the utun belongs to the
-// NEPacketTunnelProvider session and Go closes only its dup of the fd. The interface
-// stays up, so waiting for its removal ran into the 5 s timeout on every engine stop
-// and then failed on "ifconfig destroy", which the iOS sandbox does not allow.
-func TestWGIface_CloseKeepsOSOwnedInterface(t *testing.T) {
+func loopbackInterfaceForTest(t *testing.T) string {
+	t.Helper()
+
 	// Without the fix Close tries to destroy the interface after the timeout. The
 	// test uses the loopback interface as the one that stays up, so never run it
 	// as root.
@@ -136,14 +134,21 @@ func TestWGIface_CloseKeepsOSOwnedInterface(t *testing.T) {
 
 	ifaces, err := net.Interfaces()
 	require.NoError(t, err)
-	var name string
 	for _, i := range ifaces {
 		if i.Flags&net.FlagLoopback != 0 {
-			name = i.Name
-			break
+			return i.Name
 		}
 	}
-	require.NotEmpty(t, name, "test needs a loopback interface that stays up")
+	require.FailNow(t, "test needs a loopback interface that stays up")
+	return ""
+}
+
+// TestWGIface_CloseKeepsOSOwnedInterface covers iOS, where the utun belongs to the
+// NEPacketTunnelProvider session and Go closes only its dup of the fd. The interface
+// stays up, so waiting for its removal ran into the 5 s timeout on every engine stop
+// and then failed on "ifconfig destroy", which the iOS sandbox does not allow.
+func TestWGIface_CloseKeepsOSOwnedInterface(t *testing.T) {
+	name := loopbackInterfaceForTest(t)
 
 	w := &WGIface{
 		tun:            &osOwnedTunDevice{name: name},
@@ -153,7 +158,7 @@ func TestWGIface_CloseKeepsOSOwnedInterface(t *testing.T) {
 	}
 
 	start := time.Now()
-	err = w.Close()
+	err := w.Close()
 	elapsed := time.Since(start)
 
 	assert.NoError(t, err, "Close must not try to remove an interface the OS owns")
@@ -164,20 +169,7 @@ func TestWGIface_CloseKeepsOSOwnedInterface(t *testing.T) {
 // waiting 5 s and destroying a pre-existing interface (such as a persistent FreeBSD
 // tun left behind after persistence is disabled) that this WGIface never acquired.
 func TestWGIface_CloseSkipsDestroyWhenNotCreated(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("must not run as root")
-	}
-
-	ifaces, err := net.Interfaces()
-	require.NoError(t, err)
-	var name string
-	for _, i := range ifaces {
-		if i.Flags&net.FlagLoopback != 0 {
-			name = i.Name
-			break
-		}
-	}
-	require.NotEmpty(t, name, "test needs a loopback interface that stays up")
+	name := loopbackInterfaceForTest(t)
 
 	w := &WGIface{
 		tun:            &osOwnedTunDevice{name: name},
@@ -187,7 +179,7 @@ func TestWGIface_CloseSkipsDestroyWhenNotCreated(t *testing.T) {
 	require.Error(t, w.Create(), "test expects Create to fail without acquiring the interface")
 
 	start := time.Now()
-	err = w.Close()
+	err := w.Close()
 	elapsed := time.Since(start)
 
 	assert.NoError(t, err, "Close must not try to destroy an interface that was never acquired")
