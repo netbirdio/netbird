@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -113,11 +114,21 @@ var vncAgentCmd = &cobra.Command{
 		}
 		log.Infof("vnc-agent listening on %s, ready", vncAgentSocket)
 
-		select {
-		case <-ctx.Done():
+		// The main goroutine waits by serving the calls macOS only allows on
+		// the main thread, so it has to stay here rather than in a goroutine.
+		waitCtx, cancelWait := context.WithCancel(ctx)
+		go func() {
+			select {
+			case <-waitCtx.Done():
+			case <-captureEnded(capturer):
+				log.Info("vnc-agent capture ended, shutting down so the service starts a fresh agent")
+				cancelWait()
+			}
+		}()
+		vncserver.ServeMainThread(waitCtx)
+		cancelWait()
+		if ctx.Err() != nil {
 			log.Info("vnc-agent context cancelled, shutting down")
-		case <-captureEnded(capturer):
-			log.Info("vnc-agent capture ended, shutting down so the service starts a fresh agent")
 		}
 		err = srv.Stop()
 		if c, ok := capturer.(interface{ Close() }); ok {
