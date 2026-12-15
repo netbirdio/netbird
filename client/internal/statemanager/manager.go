@@ -438,10 +438,15 @@ func (m *Manager) cleanupSingleState(name string, rawState json.RawMessage) erro
 
 // keepSavedStates fills every entry of m.states that holds no state with the
 // one saved in rawStates, so a save after acting on a single state writes the
-// others back as they were instead of as null. The caller must hold the mutex.
+// others back as they were instead of as null. An entry marked dirty already
+// has a change waiting, a deletion included, and is left alone. The caller
+// must hold the mutex.
 func (m *Manager) keepSavedStates(rawStates map[string]json.RawMessage) {
 	for name, raw := range rawStates {
 		if m.states[name] != nil {
+			continue
+		}
+		if _, dirty := m.dirty[name]; dirty {
 			continue
 		}
 		m.states[name] = &RawState{data: raw}

@@ -46,6 +46,9 @@ type lazyPortal struct {
 type openAttempt struct {
 	done chan struct{}
 	err  error
+	// waiters counts the callers sharing this attempt's result. Guarded by
+	// lazyPortal.mu.
+	waiters int
 }
 
 // LazyPortalCapturer is the ScreenCapturer of a portal session that is opened
@@ -113,6 +116,7 @@ func (l *lazyPortal) ensure() error {
 		}
 	}
 	if a := l.pending; a != nil {
+		a.waiters++
 		l.mu.Unlock()
 		<-a.done
 		return a.err

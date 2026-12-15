@@ -217,8 +217,12 @@ func TestKillLeftoverAgentEscalates(t *testing.T) {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-exited
 	})
-	// Give the shell time to install the trap before it is signalled.
-	time.Sleep(200 * time.Millisecond)
+	// The shell installs the trap before it starts sleep, so a second group
+	// member means the trap is in place.
+	require.Eventually(t, func() bool {
+		members, err := groupMembers(cmd.Process.Pid)
+		return err == nil && len(members) == 2
+	}, 5*time.Second, 20*time.Millisecond, "the shell must have started sleep")
 
 	state := &AgentState{Processes: map[string]sessionProcess{"vnc-agent:x": describeProcess(cmd.Process.Pid)}}
 	require.NoError(t, state.Cleanup(), "an agent that ignores SIGTERM must still be stopped")
@@ -307,9 +311,12 @@ func TestAgentGoneWaitsForTheGroup(t *testing.T) {
 	})
 	proc := describeProcess(cmd.Process.Pid)
 
-	// Let the shell start its child before the leader goes; the sleeping
-	// child then keeps the group alive.
-	time.Sleep(200 * time.Millisecond)
+	// Wait for the shell's child before the leader goes; the sleeping child
+	// then keeps the group alive.
+	require.Eventually(t, func() bool {
+		members, err := groupMembers(cmd.Process.Pid)
+		return err == nil && len(members) == 2
+	}, 5*time.Second, 20*time.Millisecond, "the shell must have started its child")
 	require.NoError(t, syscall.Kill(cmd.Process.Pid, syscall.SIGKILL))
 	<-exited
 	assert.False(t, agentGone(proc, 200*time.Millisecond), "a group with a member left is not gone")

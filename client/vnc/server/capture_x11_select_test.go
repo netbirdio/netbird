@@ -154,6 +154,7 @@ func TestFindXorgAuth(t *testing.T) {
 		{pid: 4, args: []string{"/usr/bin/Xvfb", ":99", "-screen", "0", "1280x800x24"}},
 		{pid: 5, args: []string{"/usr/bin/bash", "-c", "echo :2 -auth /tmp/decoy"}},
 		{pid: 6, args: []string{"/usr/bin/xterm", "-display", ":2", "-auth", "/tmp/decoy"}},
+		{pid: 7, args: []string{"/usr/bin/Xorg", ":3", "-auth", "/home/jo doe/.serverauth 3", "vt3"}},
 	}
 
 	tests := []struct {
@@ -166,6 +167,7 @@ func TestFindXorgAuth(t *testing.T) {
 		{name: "server without -auth", display: ":99", want: ""},
 		{name: "no server for the display, X clients do not count", display: ":2", want: ""},
 		{name: "display prefix does not match", display: ":10", want: ""},
+		{name: "auth path with spaces stays whole", display: ":3", want: "/home/jo doe/.serverauth 3"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

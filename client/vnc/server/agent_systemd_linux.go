@@ -59,8 +59,8 @@ type listedUnit struct {
 // userManager is the part of a user's systemd manager API the agent code uses.
 // Every call is bounded by its context.
 type userManager interface {
-	// StartTransientUnit starts a transient unit with props, replacing a
-	// queued job for the same unit.
+	// StartTransientUnit starts a transient unit with props. It fails when a
+	// conflicting job for the same unit is already queued.
 	StartTransientUnit(ctx context.Context, name string, props []unitProperty) error
 	// StopUnit queues a stop job for the unit. A unit that is not loaded
 	// reports errNoSuchUnit.

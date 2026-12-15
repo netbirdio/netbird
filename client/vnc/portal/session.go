@@ -125,6 +125,10 @@ type Session struct {
 	stalledUntil    time.Time
 	pendingReleases map[pendingRelease]uint32
 	flushScheduled  bool
+	// pressMu orders presses and releases against the resend of kept
+	// releases, so a release kept from before a press cannot reach the
+	// desktop after it.
+	pressMu sync.Mutex
 }
 
 // pendingRelease names a key or button release by its portal method and code.
@@ -616,6 +620,13 @@ func (s *Session) KeySym(sym int32, down bool) error {
 // answer because the portal is stalled is kept and sent again once the stall
 // is over; a later press of the same key supersedes it.
 func (s *Session) notifyPress(device uint32, method string, code int32, down bool) error {
+	s.pressMu.Lock()
+	defer s.pressMu.Unlock()
+	return s.notifyPressLocked(device, method, code, down)
+}
+
+// notifyPressLocked is notifyPress for a caller that holds pressMu.
+func (s *Session) notifyPressLocked(device uint32, method string, code int32, down bool) error {
 	key := pendingRelease{method: method, code: code}
 	if down {
 		s.dropPendingRelease(key)
@@ -650,23 +661,42 @@ func (s *Session) queueRelease(key pendingRelease, device uint32) {
 }
 
 // flushReleases resends the releases kept during a stall. One that meets a new
-// stall is kept again by notifyPress.
+// stall is kept again by notifyPressLocked. Each release is taken from the
+// pending set only while pressMu is held, so a press that came in meanwhile
+// has already dropped it.
 func (s *Session) flushReleases() {
 	s.stallMu.Lock()
-	pending := s.pendingReleases
-	s.pendingReleases = nil
+	keys := make([]pendingRelease, 0, len(s.pendingReleases))
+	for key := range s.pendingReleases {
+		keys = append(keys, key)
+	}
 	s.flushScheduled = false
 	s.stallMu.Unlock()
 
-	for key, device := range pending {
+	for _, key := range keys {
 		select {
 		case <-s.closed:
 			return
 		default:
 		}
-		if err := s.notifyPress(device, key.method, key.code, false); err != nil {
-			log.Debugf("portal: resend %s release of %d: %v", key.method, key.code, err)
-		}
+		s.resendRelease(key)
+	}
+}
+
+// resendRelease sends one kept release, unless a press has superseded it.
+func (s *Session) resendRelease(key pendingRelease) {
+	s.pressMu.Lock()
+	defer s.pressMu.Unlock()
+
+	s.stallMu.Lock()
+	device, ok := s.pendingReleases[key]
+	delete(s.pendingReleases, key)
+	s.stallMu.Unlock()
+	if !ok {
+		return
+	}
+	if err := s.notifyPressLocked(device, key.method, key.code, false); err != nil {
+		log.Debugf("portal: resend %s release of %d: %v", key.method, key.code, err)
 	}
 }
 

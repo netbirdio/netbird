@@ -46,24 +46,30 @@ func (s *Server) CleanState(ctx context.Context, req *proto.CleanStateRequest) (
 	statePath := s.profileManager.GetStatePath()
 
 	if req.All {
-		// Reuse existing cleanup logic for all states
-		if err := RestoreResidualState(ctx, statePath); err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to clean all states: %v", err)
-		}
-
-		// Get count of cleaned states
-		mgr := statemanager.New(statePath)
-		stateNames, err := mgr.GetSavedStateNames()
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to get state count: %v", err)
-		}
-
-		return &proto.CleanStateResponse{
-			CleanedStates: int32(len(stateNames)),
-		}, nil
+		return cleanAllStates(ctx, statePath)
 	}
 
 	return cleanStateByName(ctx, statePath, req.StateName)
+}
+
+// cleanAllStates cleans up every saved state and reports how many are gone.
+// A state its cleanup kept because something still uses it stays in the file
+// and is not counted.
+func cleanAllStates(ctx context.Context, statePath string) (*proto.CleanStateResponse, error) {
+	before, err := statemanager.New(statePath).GetSavedStateNames()
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to get state count: %v", err)
+	}
+	if err := RestoreResidualState(ctx, statePath); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to clean all states: %v", err)
+	}
+	after, err := statemanager.New(statePath).GetSavedStateNames()
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to get state count: %v", err)
+	}
+	return &proto.CleanStateResponse{
+		CleanedStates: int32(max(len(before)-len(after), 0)), //nolint:gosec // bounded by the number of saved states
+	}, nil
 }
 
 // cleanStateByName cleans up one saved state. A state that is still in use is
