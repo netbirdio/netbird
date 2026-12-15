@@ -1,12 +1,14 @@
 package wgbackend
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
 
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 
 	"github.com/netbirdio/wireguard-go/tun"
 )
@@ -31,7 +33,9 @@ func createTUN(name string, mtu int) (tun.Device, error) {
 	}
 
 	device, err := tun.CreateTUN(name, mtu)
-	if err != nil && created {
+	// A busy device means another process opened the node in the meantime
+	// and now owns it, so it stays.
+	if err != nil && created && !errors.Is(err, unix.EBUSY) {
 		if rmErr := os.Remove("/dev/" + name); rmErr != nil {
 			log.Warnf("failed to remove device node /dev/%s after failed tun create: %v", name, rmErr)
 		}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sync"
 
 	log "github.com/sirupsen/logrus"
 
@@ -123,6 +124,10 @@ func (e *Engine) restartVNCListeners() error {
 	return nil
 }
 
+// vncUnsupportedWarnOnce keeps the unsupported-platform warning to a single
+// line per process.
+var vncUnsupportedWarnOnce sync.Once
+
 // startVNCServer builds and starts the VNC server. authConfig is the
 // fine-grained authorization to open with, and is applied before the server
 // accepts anything: a server that starts listening with an empty authorizer
@@ -135,7 +140,11 @@ func (e *Engine) startVNCServer(authConfig *sshauth.Config) error {
 
 	capturer, injector, ok := newPlatformVNC()
 	if !ok {
-		log.Warn("VNC server was requested but is not supported on this platform")
+		// updateVNC retries on every network map while the flag stays on;
+		// one warning is enough.
+		vncUnsupportedWarnOnce.Do(func() {
+			log.Warn("VNC server was requested but is not supported on this platform")
+		})
 		return nil
 	}
 

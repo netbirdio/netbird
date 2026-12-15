@@ -38,7 +38,11 @@ func (r *SysOps) flushPlatformExtras() error {
 			continue
 		}
 		routeInfo, err := MsgToRoute(rtMsg)
-		if err != nil || !routeInfo.Dst.IsValid() {
+		if err != nil {
+			log.Debugf("Skipping blackhole flush: %v", err)
+			continue
+		}
+		if !routeInfo.Dst.IsValid() {
 			continue
 		}
 		if routeInfo.Dst != splitDefaultv6_1 && routeInfo.Dst != splitDefaultv6_2 {
