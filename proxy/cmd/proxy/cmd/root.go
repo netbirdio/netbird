@@ -394,7 +394,7 @@ func envFloatOrDefault(key string, def float64) float64 {
 
 func envDurationOrDefault(key string, def time.Duration) time.Duration {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := time.ParseDuration(v)
