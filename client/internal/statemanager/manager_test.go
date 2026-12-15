@@ -155,3 +155,21 @@ func TestCleanupStateByNameReportsARetainedState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"retaining_state"}, names, "a kept state must stay in the file")
 }
+
+// Deleting one state and then acting on another before persisting must not
+// bring the deleted state back from the file.
+func TestDeletedStateStaysDeletedAcrossSingleStateOperations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"retaining_state":{"stale":["b"]},"other_state":{"value":"dns"}}`), 0o600))
+
+	m := New(path)
+	m.RegisterState(&retainingState{})
+	m.RegisterState(&otherState{})
+	require.NoError(t, m.DeleteStateByName("other_state"))
+	require.NoError(t, m.CleanupStateByName("retaining_state"))
+	require.NoError(t, m.PersistState(context.Background()))
+
+	names, err := New(path).GetSavedStateNames()
+	require.NoError(t, err)
+	assert.Empty(t, names, "the deleted state must not be written back")
+}
