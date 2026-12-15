@@ -5,6 +5,7 @@ on:
     paths:
       - "**/*.proto"
       - "**/*.pb.go"
+      - "**/*.pb.gw.go"
       - "**/generate.sh"
       - "proto-tools.env"
       - ".github/workflows/proto-version-check.yml"
