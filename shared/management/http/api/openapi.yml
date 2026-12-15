@@ -3356,8 +3356,39 @@ components:
             type: string
             example: "ch8i4ug6lnn4g9hqv7mg"
           description: List of group IDs that can use bearer auth
+        oidc_client:
+          $ref: '#/components/schemas/ServiceOIDCClient'
       required:
         - enabled
+    ServiceOIDCClient:
+      type: object
+      description: |
+        Per-service OIDC client for the SSO login, used instead of the management-wide proxy client so the identity
+        provider shows this service's own client. The OIDC redirect URI is unchanged: register the management callback
+        (`<management URL>/api/reverse-proxy/callback`) on the client. On update, omitting `oidc_client` keeps the
+        stored client, an `oidc_client` with an empty `client_id` removes it, and omitting `client_secret` keeps the
+        stored secret while `issuer` and `client_id` are unchanged.
+      properties:
+        issuer:
+          type: string
+          description: OIDC issuer URL. Must be the management issuer or the issuer of a configured identity provider connector. Defaults to the management issuer.
+          example: "https://idp.example.com"
+        client_id:
+          type: string
+          description: OIDC client ID. An empty value removes the per-service client.
+          example: "3b1f6c1e-6d2a-4c34-9a57-1f0d6f1e2a10"
+        client_secret:
+          type: string
+          writeOnly: true
+          description: OIDC client secret, for confidential clients. Write-only; encrypted at rest and never returned.
+        scopes:
+          type: array
+          items:
+            type: string
+          description: Scopes to request. Must include openid. Defaults to openid, profile and email.
+          example: ["openid", "profile", "email"]
+      required:
+        - client_id
     LinkAuthConfig:
       type: object
       properties:

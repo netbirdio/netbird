@@ -203,3 +203,25 @@ func TestUpdateConnector_AllowsSameTypeUpdate(t *testing.T) {
 	require.NoError(t, json.Unmarshal(conn.Config, &m))
 	assert.Equal(t, "https://login.microsoftonline.com/new/v2.0", m["issuer"])
 }
+
+func TestListConnectors_ReportsUserIDKey(t *testing.T) {
+	p, cleanup := newTestProvider(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	_, err := p.CreateConnector(ctx, &ConnectorConfig{ID: "entra-a", Name: "Entra", Type: "entra", Issuer: "https://login.example.net/t/v2.0", ClientID: "c", RedirectURI: "https://example.com/oauth2/callback"})
+	require.NoError(t, err)
+	_, err = p.CreateConnector(ctx, &ConnectorConfig{ID: "pocketid-b", Name: "Pocket ID", Type: "pocketid", Issuer: "https://id.example.com", ClientID: "c", RedirectURI: "https://example.com/oauth2/callback"})
+	require.NoError(t, err)
+
+	connectors, err := p.ListConnectors(ctx)
+	require.NoError(t, err)
+	byID := map[string]*ConnectorConfig{}
+	for _, c := range connectors {
+		byID[c.ID] = c
+	}
+	require.Contains(t, byID, "entra-a")
+	require.Contains(t, byID, "pocketid-b")
+	assert.Equal(t, "oid", byID["entra-a"].UserIDKey, "the stored user ID claim should be reported")
+	assert.Empty(t, byID["pocketid-b"].UserIDKey, "connectors on Dex's default claim report none")
+}
