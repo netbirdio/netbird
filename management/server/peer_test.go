@@ -2862,7 +2862,7 @@ func TestSyncPeer_IPv6CapabilityChangePropagates(t *testing.T) {
 		drain()
 
 		step(t, "no propagation when capabilities are unchanged", func(t *testing.T) {
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+			_, _, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            peer2.Meta,
 			}, peer2.AccountID)
@@ -2875,7 +2875,7 @@ func TestSyncPeer_IPv6CapabilityChangePropagates(t *testing.T) {
 			newMeta.Capabilities = append([]int32{}, peer2.Meta.Capabilities...)
 			newMeta.Capabilities = append(newMeta.Capabilities, nbpeer.PeerCapabilityIPv6Overlay)
 
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+			_, _, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            newMeta,
 			}, peer2.AccountID)
@@ -2907,7 +2907,7 @@ func TestSyncPeer_PQMLKEMSettingChangePropagates(t *testing.T) {
 		strictMeta.Flags.PQMLKEMStrict = true
 
 		step(t, "a peer turning on strict ML-KEM reaches the peers that see it", func(t *testing.T) {
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+			_, _, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            strictMeta,
 			}, peer2.AccountID)
@@ -2930,7 +2930,7 @@ func TestSyncPeer_PQMLKEMSettingChangePropagates(t *testing.T) {
 		})
 
 		step(t, "no propagation when the ML-KEM setting is unchanged", func(t *testing.T) {
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+			_, _, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            strictMeta,
 			}, peer2.AccountID)
@@ -3430,13 +3430,13 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 		require.NoError(t, err)
 
 		before := networkSerial(t, manager, account.Id)
-		_, _, _, _, err = manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key, Meta: current.Meta}, account.Id)
+		_, _, _, _, _, err = manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key, Meta: current.Meta}, account.Id)
 		require.NoError(t, err)
 		assert.Equal(t, before, networkSerial(t, manager, account.Id))
 
 		meta := current.Meta
 		meta.Hostname = "renamed-host"
-		_, _, _, _, err = manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key, Meta: meta}, account.Id)
+		_, _, _, _, _, err = manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key, Meta: meta}, account.Id)
 		require.NoError(t, err)
 		assert.Greater(t, networkSerial(t, manager, account.Id), before)
 	})
@@ -3501,7 +3501,7 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 		session := time.Now().UTC().UnixNano()
 
 		before := networkSerial(t, manager, account.Id)
-		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil))
+		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil, nil))
 		require.NoError(t, manager.MarkPeerDisconnected(ctx, peer2.Key, account.Id, session))
 		assert.Equal(t, before, networkSerial(t, manager, account.Id), "regular peers must not bump")
 
@@ -3511,7 +3511,7 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 		require.NoError(t, manager.Store.SavePeer(ctx, account.Id, expired))
 
 		session += 2
-		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil))
+		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil, nil))
 		afterExpired := networkSerial(t, manager, account.Id)
 		assert.Equal(t, before, afterExpired, "login-expired reconnect writes no network map data")
 
@@ -3526,7 +3526,7 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 		assert.Greater(t, afterDisconnect, afterExpired, "embedded proxy disconnect must bump")
 
 		session += 2
-		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil))
+		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil, nil))
 		assert.Greater(t, networkSerial(t, manager, account.Id), afterDisconnect, "embedded proxy connect must bump")
 	})
 
@@ -3548,7 +3548,7 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 
 		manager.Store = original
 		before := networkSerial(t, manager, account.Id)
-		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session-1, nil))
+		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session-1, nil, nil))
 		assert.Greater(t, networkSerial(t, manager, account.Id), before, "a write that does not apply still bumped")
 		current, err = original.GetPeerByID(ctx, nbstore.LockingStrengthNone, account.Id, peer2.ID)
 		require.NoError(t, err)
@@ -3585,7 +3585,7 @@ func TestPeerSyncAndLogin_LockOnlyOnChange(t *testing.T) {
 
 	t.Run("SyncPeer without meta change opens no transaction", func(t *testing.T) {
 		counting.txs.Store(0)
-		_, _, _, _, err := manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key, Meta: current.Meta}, account.Id)
+		_, _, _, _, _, err := manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key, Meta: current.Meta}, account.Id)
 		require.NoError(t, err)
 		assert.Zero(t, counting.txs.Load())
 	})
@@ -3594,7 +3594,7 @@ func TestPeerSyncAndLogin_LockOnlyOnChange(t *testing.T) {
 		counting.txs.Store(0)
 		meta := current.Meta
 		meta.Hostname = "lock-on-change-host"
-		_, _, _, _, err := manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key, Meta: meta}, account.Id)
+		_, _, _, _, _, err := manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key, Meta: meta}, account.Id)
 		require.NoError(t, err)
 		assert.Equal(t, int32(1), counting.txs.Load())
 
@@ -3691,7 +3691,7 @@ func TestPeerLookupErrorKeepsTransientStoreErrors(t *testing.T) {
 	require.True(t, ok, "expected a status error, got %v", err)
 	assert.Equal(t, status.Internal, errStatus.Type(), "a store failure must not look like an unregistered peer")
 
-	_, _, _, _, err = manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key}, account.Id)
+	_, _, _, _, _, err = manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peer1.Key}, account.Id)
 	errStatus, ok = status.FromError(err)
 	require.True(t, ok, "expected a status error, got %v", err)
 	assert.Equal(t, status.Internal, errStatus.Type(), "a store failure must not look like an unregistered peer")

@@ -14,7 +14,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
-	"github.com/netbirdio/netbird/shared/management/networkmap"
 )
 
 const storeDNSDomain = "netbird.selfhosted"
@@ -64,7 +63,7 @@ func StoreNetworkMap(t testing.TB, account *types.Account, peerID string) *types
 	if nmData.AccountSettings != nil && nmData.AccountSettings.DNSDomain != "" {
 		dnsDomain = nmData.AccountSettings.DNSDomain
 	}
-	peersCustomZone := networkmap.PeersCustomZone(ctx, stored.Id, dnsDomain, nmData.Peers, controller.IPv6AllowedPeersFromData(nmData))
+	peersCustomZone := nmData.PeersCustomZone(ctx, stored.Id, dnsDomain)
 	return controller.NetworkMapFromData(ctx, nmData, peerID, peersCustomZone, nil)
 }
 

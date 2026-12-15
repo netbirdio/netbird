@@ -194,7 +194,7 @@ func TestPrivateZone_GetPeerNetworkMapFromComponents_ShipsSynthZone(t *testing.T
 		"proxy-peer": {},
 	}
 
-	nm := account.GetPeerNetworkMapFromComponents(ctx, "user-peer", nbdns.CustomZone{}, nil, validated, nil, nil, nil, nil)
+	nm := account.GetPeerNetworkMapFromComponents(ctx, "user-peer", "", nil, validated, nil, nil, nil, nil)
 	require.NotNil(t, nm, "network map must be produced for an in-account peer")
 
 	zone, ok := findCustomZone(nm.DNSConfig.CustomZones, "eu.proxy.netbird.io")
@@ -228,7 +228,7 @@ func TestPrivateZone_GetPeerNetworkMap_PeerOutsideGroups_OmitsSynthZone(t *testi
 		"outsider":   {},
 	}
 
-	nm := account.GetPeerNetworkMapFromComponents(ctx, "outsider", nbdns.CustomZone{}, nil, validated, nil, nil, nil, nil)
+	nm := account.GetPeerNetworkMapFromComponents(ctx, "outsider", "", nil, validated, nil, nil, nil, nil)
 	require.NotNil(t, nm)
 
 	_, ok := findCustomZone(nm.DNSConfig.CustomZones, "eu.proxy.netbird.io")

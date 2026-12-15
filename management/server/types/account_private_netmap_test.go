@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
@@ -25,7 +24,7 @@ func TestPrivateService_NetworkMap_UserPeer_AndProxyPeer(t *testing.T) {
 	}
 
 	t.Run("user-peer update", func(t *testing.T) {
-		nm := account.GetPeerNetworkMapFromComponents(ctx, "user-peer", nbdns.CustomZone{}, nil, validated, nil, nil, nil, nil)
+		nm := account.GetPeerNetworkMapFromComponents(ctx, "user-peer", "", nil, validated, nil, nil, nil, nil)
 		require.NotNil(t, nm)
 
 		zone, ok := findCustomZone(nm.DNSConfig.CustomZones, "eu.proxy.netbird.io")
@@ -40,7 +39,7 @@ func TestPrivateService_NetworkMap_UserPeer_AndProxyPeer(t *testing.T) {
 	})
 
 	t.Run("proxy-peer update", func(t *testing.T) {
-		nm := account.GetPeerNetworkMapFromComponents(ctx, "proxy-peer", nbdns.CustomZone{}, nil, validated, nil, nil, nil, nil)
+		nm := account.GetPeerNetworkMapFromComponents(ctx, "proxy-peer", "", nil, validated, nil, nil, nil, nil)
 		require.NotNil(t, nm)
 
 		assert.Contains(t, netmapPeerIDs(nm.Peers), "user-peer")

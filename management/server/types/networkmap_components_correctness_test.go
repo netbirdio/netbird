@@ -253,7 +253,7 @@ func buildScalableTestAccount(numPeers, numGroups int, withDefaultPolicy bool) (
 // componentsNetworkMap is a convenience wrapper for GetPeerNetworkMapFromComponents.
 func componentsNetworkMap(account *types.Account, peerID string, validatedPeers map[string]struct{}) *types.NetworkMap {
 	return account.GetPeerNetworkMapFromComponents(
-		context.Background(), peerID, nbdns.CustomZone{}, nil,
+		context.Background(), peerID, "", nil,
 		validatedPeers, account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(),
 		nil, account.GetActiveGroupUsers(),
 	)
@@ -747,25 +747,6 @@ func TestComponents_DNSNameServerGroupDistribution(t *testing.T) {
 		}
 	}
 	assert.False(t, hasGroup0NSForPeer10, "peer-10 in group-1 should NOT receive ns-group-0")
-}
-
-func TestComponents_DNSCustomZone(t *testing.T) {
-	account, validatedPeers := scalableTestAccount(20, 2)
-	customZone := nbdns.CustomZone{
-		Domain: "netbird.cloud.",
-		Records: []nbdns.SimpleRecord{
-			{Name: "peer0.netbird.cloud.", Type: 1, Class: "IN", TTL: 300, RData: account.Peers["peer-0"].IP.String()},
-			{Name: "peer1.netbird.cloud.", Type: 1, Class: "IN", TTL: 300, RData: account.Peers["peer-1"].IP.String()},
-		},
-	}
-
-	nm := account.GetPeerNetworkMapFromComponents(
-		context.Background(), "peer-0", customZone, nil,
-		validatedPeers, account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(),
-		nil, account.GetActiveGroupUsers(),
-	)
-	require.NotNil(t, nm)
-	assert.True(t, nm.DNSConfig.ServiceEnable)
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

@@ -31,6 +31,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
+	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/job"
 
@@ -352,10 +353,10 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 
 	var affectedPeerIDs []string
 	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate(ctx, isStatusChanged, false, capabilityChanged, metaDiff) {
-		affectedPeerIDs = s.accountManager.SyncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
+		affectedPeerIDs = s.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
 	}
 	if peer.ProxyMeta.Embedded {
-		affectedPeerIDs = append(affectedPeerIDs, s.accountManager.MarkConnectedAffectedPeers(ctx, accountID, peer.ID, nmapData)...)
+		affectedPeerIDs = append(affectedPeerIDs, s.markConnectedAffectedPeers(ctx, accountID, peer.ID, nmapData)...)
 	}
 	if len(affectedPeerIDs) > 0 {
 		if err = s.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {
@@ -397,6 +398,34 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		trackChallenge,
 		srv, func() { s.cancelPeerRoutines(ctx, accountID, peer, syncStart, updates) }).
 		WithMetrics(s.appMetrics).HandleUpdates(ctx)
+}
+
+// syncPeerAffectedPeers resolves the peers affected by a SyncPeer change. The
+// peer's own validated network map is bidirectional for policy and routing
+// reachability, so when the peer stays valid and no source-posture gate is in
+// play it already lists every affected peer — reuse it and skip the full
+// dependency walk. Posture checks gate the source side of a policy only, so a
+// metadata change that flips a posture result removes this peer from others'
+// maps asymmetrically; that case (and an invalid peer, whose map is empty) falls
+// back to the resolver.
+func (s *Server) syncPeerAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData, peerNotValid, metaChangeAffectedPosture bool) []string {
+	if peerNotValid || metaChangeAffectedPosture {
+		return affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s.accountManager.GetStore(), accountID, []string{peerID})
+	}
+	return nmapData.AffectedPeerIDsFromNetworkMap(peerID)
+}
+
+// markConnectedAffectedPeers resolves the peers affected when an embedded proxy
+// peer connects. The connecting peer's
+// network map already lists them bidirectionally — the synthesized
+// private-service policy puts proxy access-group members in the proxy peer's own
+// map, and these edges carry no source-posture gate. An invalid peer has an
+// empty map, so fall back to the resolver in that case.
+func (s *Server) markConnectedAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData) []string {
+	if nmapData == nil || len(nmapData.Peers) == 0 { // +len(nmap.OfflinePeers) == 0 {
+		return affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s.accountManager.GetStore(), accountID, []string{peerID})
+	}
+	return nmapData.AffectedPeerIDsFromNetworkMap(peerID)
 }
 
 func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, capabilityChanged bool, metaDiff nbpeer.MetaDiff) bool {
@@ -1346,7 +1375,7 @@ func (s *Server) SyncMeta(ctx context.Context, req *proto.EncryptedMessage) (*pr
 
 	var affectedPeerIDs []string
 	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate(ctx, isStatusChanged, false, capabilityChanged, metaDiff) {
-		affectedPeerIDs = s.accountManager.SyncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
+		affectedPeerIDs = s.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
 	}
 	if len(affectedPeerIDs) > 0 {
 		if err = s.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {

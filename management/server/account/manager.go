@@ -23,7 +23,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/users"
 	"github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/domain"
-	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
@@ -115,8 +114,6 @@ type Manager interface {
 	LoginPeer(ctx context.Context, login types.PeerLogin) (*nbpeer.Peer, *types.Network, []*nmdata.PostureChecks, bool, error)    // used by peer gRPC API
 	ExtendPeerSession(ctx context.Context, peerPubKey, userID string) (time.Time, error)                                          // used by peer gRPC API for ExtendAuthSession
 	SyncPeer(ctx context.Context, sync types.PeerSync, accountID string) (*nbpeer.Peer, bool, bool, bool, nbpeer.MetaDiff, error) // used by peer gRPC API
-	SyncPeerAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData, peerNotValid, metaChangeAffectedPosture bool) []string
-	MarkConnectedAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData) []string
 	GetExternalCacheManager() ExternalCacheManager
 	GetPostureChecks(ctx context.Context, accountID, postureChecksID, userID string) (*posture.Checks, error)
 	SavePostureChecks(ctx context.Context, accountID, userID string, postureChecks *posture.Checks, create bool) (*posture.Checks, error)

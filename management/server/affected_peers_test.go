@@ -485,14 +485,14 @@ func TestResolveAffectedPeers_PolicyBetweenTwoGroups(t *testing.T) {
 	}, true)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1]}, result)
 
-	result = manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[1]})
+	result = affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[1]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1]}, result)
 
 	// peerIDs[2] is unrelated to the route; only its own map can change.
-	result = manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
+	result = affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
 	assert.ElementsMatch(t, []string{peerIDs[2]}, result)
 }
 
@@ -513,7 +513,7 @@ func TestResolveAffectedPeers_PolicyThreeGroups(t *testing.T) {
 	}, true)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[2]}, result)
 }
 
@@ -540,14 +540,14 @@ func TestResolveAffectedPeers_RoutePeerGroups(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1]}, result)
 
-	result = manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[1]})
+	result = affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[1]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1]}, result)
 
 	// peerIDs[2] is in no policy; only its own map can change, so it refreshes itself.
-	result = manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
+	result = affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
 	assert.ElementsMatch(t, []string{peerIDs[2]}, result)
 }
 
@@ -574,7 +574,7 @@ func TestResolveAffectedPeers_RouteWithDirectPeer(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[1]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[1]})
 	assert.ElementsMatch(t, []string{peerIDs[1], peerIDs[4]}, result)
 }
 
@@ -602,11 +602,11 @@ func TestResolveAffectedPeers_RouteWithAccessControlGroups(t *testing.T) {
 	require.NoError(t, err)
 
 	// peer2 is only in AccessControlGroups, still should be affected
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1], peerIDs[2]}, result)
 
 	// peer3 is unrelated to the route; only its own map can change.
-	result = manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[3]})
+	result = affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[3]})
 	assert.ElementsMatch(t, []string{peerIDs[3]}, result)
 }
 
@@ -632,7 +632,7 @@ func TestResolveAffectedPeers_NetworkRouter(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[3]}, result)
 }
 
@@ -651,7 +651,7 @@ func TestResolveAffectedPeers_NameServerGroup(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.Contains(t, result, peerIDs[0])
 }
 
@@ -664,7 +664,7 @@ func TestResolveAffectedPeers_DNSSettings(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.Contains(t, result, peerIDs[0])
 }
 
@@ -705,7 +705,7 @@ func TestResolveAffectedPeers_PeerInMultipleGroups(t *testing.T) {
 	// only the changed peer plus the opposite side of each rule: group2 (peer2) via
 	// the group0 policy and group3 (peer3) via the group1 policy. peer1, a co-member
 	// of group1, is a sibling of the changed peer and must NOT refresh.
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[2], peerIDs[3]}, result)
 	assert.NotContains(t, result, peerIDs[1], "co-member of the changed peer's group must not refresh")
 }
@@ -742,7 +742,7 @@ func TestResolveAffectedPeers_MultipleChangedPeers(t *testing.T) {
 	}, true)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0], peerIDs[2]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0], peerIDs[2]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[2], peerIDs[1], peerIDs[3]}, result)
 }
 
@@ -784,7 +784,7 @@ func TestResolveAffectedPeers_SharedGroupAcrossPolicyAndRoute(t *testing.T) {
 	require.NoError(t, err)
 
 	// group0 is shared: policy gives peer0+peer1, route gives peer0+peer2
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1], peerIDs[2]}, result)
 }
 
@@ -810,7 +810,7 @@ func TestResolveAffectedPeers_NoDuplicates(t *testing.T) {
 	}, true)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	count := 0
 	for _, id := range result {
 		if id == peerIDs[0] {
@@ -890,18 +890,18 @@ func TestAffectedPeers_IsolatedPolicies(t *testing.T) {
 	}, true)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1]}, result)
 	assert.NotContains(t, result, peerIDs[2])
 	assert.NotContains(t, result, peerIDs[3])
 
-	result = manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
+	result = affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
 	assert.ElementsMatch(t, []string{peerIDs[2], peerIDs[3]}, result)
 	assert.NotContains(t, result, peerIDs[0])
 	assert.NotContains(t, result, peerIDs[1])
 
 	// peerIDs[4] is in neither isolated policy; only its own map can change.
-	result = manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[4]})
+	result = affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[4]})
 	assert.ElementsMatch(t, []string{peerIDs[4]}, result)
 }
 
@@ -942,12 +942,12 @@ func TestAffectedPeers_IsolatedRouteAndPolicy(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[1]}, result)
 	assert.NotContains(t, result, peerIDs[2])
 	assert.NotContains(t, result, peerIDs[3])
 
-	result = manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
+	result = affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[2]})
 	assert.ElementsMatch(t, []string{peerIDs[2], peerIDs[3]}, result)
 	assert.NotContains(t, result, peerIDs[0])
 	assert.NotContains(t, result, peerIDs[1])
@@ -998,7 +998,7 @@ func TestAffectedPeers_GroupUpdateOnlyAffectsLinkedPeers(t *testing.T) {
 			updateManager.CloseChannel(ctx, peer3.ID)
 		})
 
-		result := manager.resolveAffectedPeersForPeerChanges(ctx, manager.Store, accountID, []string{peer1.ID})
+		result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, manager.Store, accountID, []string{peer1.ID})
 		assert.ElementsMatch(t, []string{peer1.ID, peer2.ID}, result)
 
 		settleAffectedUpdates(updMsg1, updMsg2, updMsg3)
@@ -1030,10 +1030,10 @@ func TestAffectedPeers_GroupUpdateOnlyAffectsLinkedPeers(t *testing.T) {
 
 // A peer in no policy/route refreshes only itself — no other peer is affected.
 func TestAffectedPeers_UnlinkedPeerChange_RefreshesSelfOnly(t *testing.T) {
-	manager, s, accountID, peerIDs, _ := setupAffectedPeersTest(t)
+	_, s, accountID, peerIDs, _ := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
-	result := manager.resolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
+	result := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s, accountID, []string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0]}, result)
 }
 

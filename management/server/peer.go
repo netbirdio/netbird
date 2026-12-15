@@ -23,7 +23,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/permissions/modules"
 	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/shared/management/domain"
-	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 
 	"github.com/netbirdio/netbird/management/server/store"
@@ -211,7 +210,7 @@ func (am *DefaultAccountManager) MarkPeerDisconnected(ctx context.Context, peerP
 	// it so they pull the stale entries instead of waiting out TTL.
 	if peer.ProxyMeta.Embedded {
 		changedPeerIDs := []string{peer.ID}
-		affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
 		if err := am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 			log.WithContext(ctx).Warnf("notify network map controller of embedded proxy %s disconnect: %v", peer.ID, err)
 		}
@@ -413,7 +412,7 @@ func (am *DefaultAccountManager) UpdatePeer(ctx context.Context, accountID, user
 	}
 
 	changedPeerIDs := []string{peer.ID}
-	affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+	affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
 	affectedPeerIDs = append(affectedPeerIDs, peer.ID)
 	err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs)
 	if err != nil {
@@ -1024,7 +1023,7 @@ func (am *DefaultAccountManager) AddPeer(ctx context.Context, accountID, setupKe
 	}
 
 	changedPeerIDs := []string{newPeer.ID}
-	affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+	affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
 	if err := am.networkMapController.OnPeersAdded(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 		log.WithContext(ctx).Errorf("failed to update network map cache for peer %s: %v", newPeer.ID, err)
 	}
@@ -1207,34 +1206,6 @@ func checkPeerMaySync(ctx context.Context, st store.Store, peer *nbpeer.Peer, se
 	return nil
 }
 
-// syncPeerAffectedPeers resolves the peers affected by a SyncPeer change. The
-// peer's own validated network map is bidirectional for policy and routing
-// reachability, so when the peer stays valid and no source-posture gate is in
-// play it already lists every affected peer — reuse it and skip the full
-// dependency walk. Posture checks gate the source side of a policy only, so a
-// metadata change that flips a posture result removes this peer from others'
-// maps asymmetrically; that case (and an invalid peer, whose map is empty) falls
-// back to the resolver.
-func (am *DefaultAccountManager) SyncPeerAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData, peerNotValid, metaChangeAffectedPosture bool) []string {
-	if peerNotValid || metaChangeAffectedPosture {
-		return am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, []string{peerID})
-	}
-	return affectedPeerIDsFromNetworkMap(nmapData, peerID)
-}
-
-// markConnectedAffectedPeers resolves the peers affected when an embedded proxy
-// peer connects. The connecting peer's
-// network map already lists them bidirectionally — the synthesized
-// private-service policy puts proxy access-group members in the proxy peer's own
-// map, and these edges carry no source-posture gate. An invalid peer has an
-// empty map, so fall back to the resolver in that case.
-func (am *DefaultAccountManager) MarkConnectedAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData) []string {
-	if nmapData == nil || len(nmapData.Peers) == 0 { // +len(nmap.OfflinePeers) == 0 {
-		return am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, []string{peerID})
-	}
-	return affectedPeerIDsFromNetworkMap(nmapData, peerID)
-}
-
 func (am *DefaultAccountManager) handlePeerLoginNotFound(ctx context.Context, login types.PeerLogin, err error) (*nbpeer.Peer, *types.Network, []*nmdata.PostureChecks, bool, error) {
 	if errStatus, ok := status.FromError(err); ok && errStatus.Type() == status.NotFound {
 		// we couldn't find this peer by its public key which can mean that peer hasn't been registered yet.
@@ -1322,7 +1293,7 @@ func (am *DefaultAccountManager) LoginPeer(ctx context.Context, login types.Peer
 
 	if shouldUpdatePeers {
 		changedPeerIDs := []string{peer.ID}
-		affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
 		if err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 			return nil, nil, nil, false, fmt.Errorf("notify network map controller of peer update: %w", err)
 		}
@@ -1749,47 +1720,6 @@ func (s affectedPeerSet) add(peerIDs []string) {
 
 func (s affectedPeerSet) ids() []string {
 	return maps.Keys(s)
-}
-
-// affectedPeerIDsFromNetworkMap returns the peer IDs referenced by a peer's
-// network map (its connected and offline peers, which include routing and proxy
-// peers), excluding the peer itself. For a freshly added peer these are, by ACL
-// symmetry, exactly the peers its addition affects.
-func affectedPeerIDsFromNetworkMap(nmapData *networkmap.NetworkMapData, selfPeerID string) []string {
-	if nmapData == nil {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(nmapData.Peers)) //+len(nmap.OfflinePeers))
-	ids := make([]string, 0, len(nmapData.Peers))          //+len(nmap.OfflinePeers))
-	add := func(peers []*nmdata.Peer) {
-		for _, p := range peers {
-			if p == nil || p.ID == "" || p.ID == selfPeerID {
-				continue
-			}
-			if _, ok := seen[p.ID]; ok {
-				continue
-			}
-			seen[p.ID] = struct{}{}
-			ids = append(ids, p.ID)
-		}
-	}
-	add(maps.Values(nmapData.Peers))
-	// add(nmap.OfflinePeers)
-	return ids
-}
-
-// resolveAffectedPeersForPeerChanges loads a snapshot and expands it for a peer
-// change. The graph is unchanged by these paths, so it runs out of the mutating
-// transaction (after commit); the resolver derives the peers' group memberships
-// during the walk, so the caller passes only the changed peer IDs.
-func (am *DefaultAccountManager) resolveAffectedPeersForPeerChanges(ctx context.Context, s store.Store, accountID string, changedPeerIDs []string) []string {
-	change := affectedpeers.Change{ChangedPeerIDs: changedPeerIDs}
-	snap, err := affectedpeers.Load(ctx, s, accountID, change)
-	if err != nil {
-		log.WithContext(ctx).Errorf("failed to load snapshot for affected peers: %v", err)
-		return nil
-	}
-	return snap.Expand(ctx, accountID, change)
 }
 
 func (am *DefaultAccountManager) BufferUpdateAccountPeers(ctx context.Context, accountID string, reason types.UpdateReason) {

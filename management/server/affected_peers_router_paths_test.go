@@ -385,7 +385,7 @@ func runPostureFlipRefreshesRoutingPeer(t *testing.T, policyFor func(s *routerSc
 	syncWithVersion := func(version string) {
 		meta := source.Meta
 		meta.WtVersion = version
-		_, _, _, _, err := s.manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: source.Key, Meta: meta}, s.accountID)
+		_, _, _, _, _, err := s.manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: source.Key, Meta: meta}, s.accountID)
 		require.NoError(t, err)
 	}
 	syncWithVersion("0.31.0")

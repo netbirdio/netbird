@@ -29,7 +29,6 @@ import (
 	route "github.com/netbirdio/netbird/route"
 	auth "github.com/netbirdio/netbird/shared/auth"
 	domain "github.com/netbirdio/netbird/shared/management/domain"
-	networkmap "github.com/netbirdio/netbird/shared/management/networkmap"
 	nmdata "github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -1341,20 +1340,6 @@ func (mr *MockManagerMockRecorder) LoginPeer(ctx, login any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LoginPeer", reflect.TypeOf((*MockManager)(nil).LoginPeer), ctx, login)
 }
 
-// MarkConnectedAffectedPeers mocks base method.
-func (m *MockManager) MarkConnectedAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData) []string {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MarkConnectedAffectedPeers", ctx, accountID, peerID, nmapData)
-	ret0, _ := ret[0].([]string)
-	return ret0
-}
-
-// MarkConnectedAffectedPeers indicates an expected call of MarkConnectedAffectedPeers.
-func (mr *MockManagerMockRecorder) MarkConnectedAffectedPeers(ctx, accountID, peerID, nmapData any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkConnectedAffectedPeers", reflect.TypeOf((*MockManager)(nil).MarkConnectedAffectedPeers), ctx, accountID, peerID, nmapData)
-}
-
 // MarkPeerConnected mocks base method.
 func (m *MockManager) MarkPeerConnected(ctx context.Context, peerKey, accountID string, sessionStartedAt int64, nmap *types.NetworkMap, settings *types.Settings) error {
 	m.ctrl.T.Helper()
@@ -1599,20 +1584,6 @@ func (m *MockManager) SyncPeer(ctx context.Context, sync types.PeerSync, account
 func (mr *MockManagerMockRecorder) SyncPeer(ctx, sync, accountID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SyncPeer", reflect.TypeOf((*MockManager)(nil).SyncPeer), ctx, sync, accountID)
-}
-
-// SyncPeerAffectedPeers mocks base method.
-func (m *MockManager) SyncPeerAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData, peerNotValid, metaChangeAffectedPosture bool) []string {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SyncPeerAffectedPeers", ctx, accountID, peerID, nmapData, peerNotValid, metaChangeAffectedPosture)
-	ret0, _ := ret[0].([]string)
-	return ret0
-}
-
-// SyncPeerAffectedPeers indicates an expected call of SyncPeerAffectedPeers.
-func (mr *MockManagerMockRecorder) SyncPeerAffectedPeers(ctx, accountID, peerID, nmapData, peerNotValid, metaChangeAffectedPosture any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SyncPeerAffectedPeers", reflect.TypeOf((*MockManager)(nil).SyncPeerAffectedPeers), ctx, accountID, peerID, nmapData, peerNotValid, metaChangeAffectedPosture)
 }
 
 // SyncPeerMeta mocks base method.
