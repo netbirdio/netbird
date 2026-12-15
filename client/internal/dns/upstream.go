@@ -518,7 +518,7 @@ func (u *upstreamResolverBase) demoteFailed(failures []upstreamFailure) {
 	defer u.demotedMu.Unlock()
 
 	for _, failure := range failures {
-		if !failure.demote {
+		if !failure.demote || failure.upstream.Addr().IsLoopback() {
 			continue
 		}
 		if u.demoted == nil {

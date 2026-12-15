@@ -1469,6 +1469,58 @@ func TestUpstreamResolver_DemotedUpstreamReturnsWhenOthersFail(t *testing.T) {
 	}
 }
 
+func TestUpstreamResolver_KeepsLoopbackUpstreamInPlace(t *testing.T) {
+	answering := netip.MustParseAddrPort("192.0.2.50:53")
+	answer := mockUpstreamResponse{msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101")}
+	unreachable := mockUpstreamResponse{err: &net.OpError{Op: "read", Err: fmt.Errorf("network is unreachable")}}
+	prohibited := mockUpstreamResponse{msg: msgWithEDE(dns.RcodeRefused, dns.ExtendedErrorCodeProhibited)}
+
+	tests := []struct {
+		name     string
+		loopback netip.AddrPort
+		failure  mockUpstreamResponse
+	}{
+		{name: "unreachable ipv4 loopback", loopback: netip.MustParseAddrPort("127.0.0.1:53"), failure: unreachable},
+		{name: "prohibited ipv4 loopback", loopback: netip.MustParseAddrPort("127.0.0.53:53"), failure: prohibited},
+		{name: "unreachable ipv6 loopback", loopback: netip.MustParseAddrPort("[::1]:53"), failure: unreachable},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var queried []string
+			tracking := &trackingMockClient{
+				inner: &mockUpstreamResolverPerServer{
+					responses: map[string]mockUpstreamResponse{
+						tc.loopback.String(): tc.failure,
+						answering.String():   answer,
+					},
+					rtt: time.Millisecond,
+				},
+				queriedUpstreams: &queried,
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+
+			resolver := &upstreamResolverBase{
+				ctx:             ctx,
+				upstreamClient:  tracking,
+				upstreamTimeout: UpstreamTimeout,
+			}
+			resolver.addRace([]netip.AddrPort{tc.loopback, answering})
+			bothAsked := []string{tc.loopback.String(), answering.String()}
+
+			for _, query := range []string{"first", "second"} {
+				queried = nil
+				written := serveExampleQuery(resolver)
+				require.NotNil(t, written, "%s response must be written", query)
+				assert.Equal(t, dns.RcodeToString[dns.RcodeSuccess], dns.RcodeToString[written.Rcode], "%s rcode", query)
+				assert.Equal(t, bothAsked, queried, "%s query asks the loopback upstream first", query)
+			}
+		})
+	}
+}
+
 func TestUpstreamResolver_KeepOrderEnv(t *testing.T) {
 	first := netip.MustParseAddrPort("192.0.2.60:53")
 	second := netip.MustParseAddrPort("192.0.2.61:53")
