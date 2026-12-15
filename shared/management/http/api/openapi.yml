@@ -3367,11 +3367,11 @@ components:
         provider shows this service's own client. The OIDC redirect URI is unchanged: register the management callback
         (`<management URL>/api/reverse-proxy/callback`) on the client. On update, omitting `oidc_client` keeps the
         stored client, an `oidc_client` with an empty `client_id` removes it, and omitting `client_secret` keeps the
-        stored secret while `issuer` and `client_id` are unchanged.
+        stored secret while `issuer` and `client_id` are unchanged; an empty `client_secret` clears it.
       properties:
         issuer:
           type: string
-          description: OIDC issuer URL. Must be the management issuer or the issuer of a configured identity provider connector. Defaults to the management issuer.
+          description: OIDC issuer URL (https; http only for loopback). Must be the management issuer or the issuer of a configured identity provider connector. Defaults to the management issuer.
           example: "https://idp.example.com"
         client_id:
           type: string

@@ -81,7 +81,10 @@ func (s *ProxyServiceServer) oidcClientForService(ctx context.Context, service *
 			if err != nil {
 				return nil, err
 			}
-			client.Issuer = custom.Issuer
+			// Discover through the connector's own issuer, which the embedded
+			// IdP already uses against this provider, rather than the
+			// configured spelling, which may differ by a trailing slash.
+			client.Issuer = connector.Issuer
 			client.ConnectorID = connector.ID
 			if connector.UserIDKey != "" {
 				client.UserIDClaim = connector.UserIDKey

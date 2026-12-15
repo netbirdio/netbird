@@ -35,10 +35,11 @@ func TestOIDCClient_FromAPIRequestAndResponse(t *testing.T) {
 	require.NoError(t, svc.FromAPIRequest(req, "acc"))
 	require.NotNil(t, svc.Auth.BearerAuth.OIDCClient)
 	assert.Equal(t, OIDCClientConfig{
-		Issuer:       "https://idp.example.com",
-		ClientID:     "app-client",
-		ClientSecret: "app-secret",
-		Scopes:       []string{"openid", "email"},
+		Issuer:               "https://idp.example.com",
+		ClientID:             "app-client",
+		ClientSecret:         "app-secret",
+		Scopes:               []string{"openid", "email"},
+		clientSecretProvided: true,
 	}, *svc.Auth.BearerAuth.OIDCClient, "request fields should map onto the service")
 
 	resp := svc.ToAPIResponse()
@@ -63,6 +64,9 @@ func TestOIDCClient_Validate(t *testing.T) {
 		{name: "secret without client id", client: &OIDCClientConfig{ClientSecret: "s"}, wantErr: "client_id is required"},
 		{name: "relative issuer", client: &OIDCClientConfig{Issuer: "idp.example.com", ClientID: "c"}, wantErr: "issuer must be"},
 		{name: "non http issuer", client: &OIDCClientConfig{Issuer: "ftp://idp.example.com", ClientID: "c"}, wantErr: "issuer must be"},
+		{name: "plaintext issuer", client: &OIDCClientConfig{Issuer: "http://idp.example.com", ClientID: "c"}, wantErr: "issuer must be"},
+		{name: "plaintext loopback issuer", client: &OIDCClientConfig{Issuer: "http://127.0.0.1:8080/oauth2", ClientID: "c"}},
+		{name: "plaintext localhost issuer", client: &OIDCClientConfig{Issuer: "http://localhost:8080", ClientID: "c"}},
 		{name: "scopes without openid", client: &OIDCClientConfig{ClientID: "c", Scopes: []string{"profile"}}, wantErr: "must include openid"},
 		{name: "scope with space", client: &OIDCClientConfig{ClientID: "c", Scopes: []string{"openid", "a b"}}, wantErr: "invalid scope"},
 	}
@@ -113,6 +117,14 @@ func TestAuthConfig_ApplyOIDCClientUpdate(t *testing.T) {
 		update.ApplyOIDCClientUpdate(stored)
 		assert.Equal(t, "stored-secret", update.BearerAuth.OIDCClient.ClientSecret)
 		assert.Equal(t, []string{"openid", "email"}, update.BearerAuth.OIDCClient.Scopes, "the new scopes should apply")
+	})
+
+	t.Run("explicit empty secret clears the stored one", func(t *testing.T) {
+		update := AuthConfig{BearerAuth: &BearerAuthConfig{Enabled: true, OIDCClient: oidcClientFromAPI(&api.ServiceOIDCClient{
+			Issuer: strP("https://idp.example.com"), ClientId: "app-client", ClientSecret: strP(""),
+		})}}
+		update.ApplyOIDCClientUpdate(stored)
+		assert.Empty(t, update.BearerAuth.OIDCClient.ClientSecret, "an explicit empty secret switches the client to PKCE only")
 	})
 
 	t.Run("new secret replaces the stored one", func(t *testing.T) {

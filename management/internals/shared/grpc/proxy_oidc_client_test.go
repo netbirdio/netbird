@@ -103,7 +103,7 @@ func TestOIDCClientForService_ConnectorIssuer(t *testing.T) {
 			Scopes:   []string{"openid", "email"},
 		}))
 		require.NoError(t, err)
-		assert.Equal(t, "https://id.example.com", client.Issuer)
+		assert.Equal(t, "https://id.example.com/", client.Issuer, "discovery should use the connector's own issuer spelling")
 		assert.Equal(t, "app-client", client.ClientID)
 		assert.Equal(t, []string{"openid", "email"}, client.Scopes)
 		assert.Equal(t, "pocketid-abc", client.ConnectorID)

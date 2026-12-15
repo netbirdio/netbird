@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -23,6 +24,10 @@ type OIDCClientConfig struct {
 	// rest and never returned by the API.
 	ClientSecret string   `json:"client_secret,omitempty"`
 	Scopes       []string `json:"scopes,omitempty"`
+	// clientSecretProvided records that an API request carried client_secret,
+	// so an explicit empty value clears the stored secret while an omitted
+	// one keeps it. Never persisted.
+	clientSecretProvided bool
 }
 
 // Copy returns a deep copy of the OIDC client config.
@@ -53,8 +58,8 @@ func (c *OIDCClientConfig) validate() error {
 	}
 	if c.Issuer != "" {
 		u, err := url.Parse(c.Issuer)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return errors.New("bearer_auth.oidc_client: issuer must be an absolute http(s) URL")
+		if err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
+			return errors.New("bearer_auth.oidc_client: issuer must be an absolute https URL")
 		}
 	}
 	if len(c.Scopes) > 0 {
@@ -79,7 +84,7 @@ func (c *OIDCClientConfig) validate() error {
 // stored client, so a caller that does not know the field (such as an older
 // dashboard) cannot drop it; an oidc_client with an empty client_id removes
 // it; an omitted client_secret keeps the stored secret while the issuer and
-// client ID are unchanged.
+// client ID are unchanged, and an empty one clears it.
 func (a *AuthConfig) ApplyOIDCClientUpdate(existing AuthConfig) {
 	if a.BearerAuth == nil {
 		return
@@ -94,7 +99,7 @@ func (a *AuthConfig) ApplyOIDCClientUpdate(existing AuthConfig) {
 		a.BearerAuth.OIDCClient = stored.Copy()
 	case incoming.isClear():
 		a.BearerAuth.OIDCClient = nil
-	case incoming.ClientSecret == "" && stored != nil &&
+	case !incoming.clientSecretProvided && incoming.ClientSecret == "" && stored != nil &&
 		stored.ClientID == incoming.ClientID && stored.Issuer == incoming.Issuer:
 		incoming.ClientSecret = stored.ClientSecret
 	}
@@ -136,9 +141,18 @@ func oidcClientFromAPI(c *api.ServiceOIDCClient) *OIDCClientConfig {
 	}
 	if c.ClientSecret != nil {
 		out.ClientSecret = *c.ClientSecret
+		out.clientSecretProvided = true
 	}
 	if c.Scopes != nil {
 		out.Scopes = slices.Clone(*c.Scopes)
 	}
 	return out
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

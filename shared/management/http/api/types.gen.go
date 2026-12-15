@@ -2684,7 +2684,7 @@ type BearerAuthConfig struct {
 	// provider shows this service's own client. The OIDC redirect URI is unchanged: register the management callback
 	// (`<management URL>/api/reverse-proxy/callback`) on the client. On update, omitting `oidc_client` keeps the
 	// stored client, an `oidc_client` with an empty `client_id` removes it, and omitting `client_secret` keeps the
-	// stored secret while `issuer` and `client_id` are unchanged.
+	// stored secret while `issuer` and `client_id` are unchanged; an empty `client_secret` clears it.
 	OidcClient *ServiceOIDCClient `json:"oidc_client,omitempty"`
 }
 
@@ -5348,7 +5348,7 @@ type ServiceMetaStatus string
 // provider shows this service's own client. The OIDC redirect URI is unchanged: register the management callback
 // (`<management URL>/api/reverse-proxy/callback`) on the client. On update, omitting `oidc_client` keeps the
 // stored client, an `oidc_client` with an empty `client_id` removes it, and omitting `client_secret` keeps the
-// stored secret while `issuer` and `client_id` are unchanged.
+// stored secret while `issuer` and `client_id` are unchanged; an empty `client_secret` clears it.
 type ServiceOIDCClient struct {
 	// ClientId OIDC client ID. An empty value removes the per-service client.
 	ClientId string `json:"client_id"`
@@ -5356,7 +5356,7 @@ type ServiceOIDCClient struct {
 	// ClientSecret OIDC client secret, for confidential clients. Write-only; encrypted at rest and never returned.
 	ClientSecret *string `json:"client_secret,omitempty"`
 
-	// Issuer OIDC issuer URL. Must be the management issuer or the issuer of a configured identity provider connector. Defaults to the management issuer.
+	// Issuer OIDC issuer URL (https; http only for loopback). Must be the management issuer or the issuer of a configured identity provider connector. Defaults to the management issuer.
 	Issuer *string `json:"issuer,omitempty"`
 
 	// Scopes Scopes to request. Must include openid. Defaults to openid, profile and email.
