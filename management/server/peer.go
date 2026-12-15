@@ -128,8 +128,8 @@ func (am *DefaultAccountManager) markPeerConnected(ctx context.Context, peerPubK
 		return err
 	}
 
-	// An embedded proxy peer flipping to connected (which triggers
-	// SynthesizePrivateServiceZones) must refresh the peers reachable from it.
+	// An embedded proxy peer flipping to connected (which changes the
+	// private-service DNS records) must refresh the peers reachable from it.
 	// The fan-out tolerates a dispatch error.
 	if peer.ProxyMeta.Embedded {
 		affectedPeerIDs := am.markConnectedAffectedPeers(ctx, accountID, peer.ID, nmap)
