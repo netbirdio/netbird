@@ -72,6 +72,9 @@ var (
 	acmeDNSResolvers      []string
 	acmeDNSWildcard       bool
 	acmeDNSFollowCNAME    bool
+	tlsMinVersion         string
+	tlsCipherSuites       string
+	tlsNoSessionTickets   bool
 	debugEndpoint         bool
 	debugEndpointAddr     string
 	healthAddr            string
@@ -123,6 +126,9 @@ func init() {
 	rootCmd.Flags().StringSliceVar(&acmeDNSResolvers, "acme-dns-resolvers", envStringSliceOrDefault("NB_PROXY_ACME_DNS_RESOLVERS", nil), "Comma-separated recursive DNS resolvers (host or host:port) used to check dns-01 record propagation (default: system resolvers)")
 	rootCmd.Flags().BoolVar(&acmeDNSWildcard, "acme-dns-wildcard", envBoolOrDefault("NB_PROXY_ACME_DNS_WILDCARD", true), "With dns-01, cover each service domain with a wildcard certificate for its parent domain, shared by sibling services. Set to false for one certificate per service domain")
 	rootCmd.Flags().BoolVar(&acmeDNSFollowCNAME, "acme-dns-follow-cname", envBoolOrDefault("NB_PROXY_ACME_DNS_FOLLOW_CNAME", false), "With dns-01, follow a CNAME at each _acme-challenge name and publish the challenge record at its target. Each challenge name needs its own explicit CNAME")
+	rootCmd.Flags().StringVar(&tlsMinVersion, "tls-min-version", envStringOrDefault("NB_PROXY_TLS_MIN_VERSION", ""), "Minimum TLS version offered to clients: 1.2 or 1.3 (default: Go's default)")
+	rootCmd.Flags().StringVar(&tlsCipherSuites, "tls-cipher-suites", envStringOrDefault("NB_PROXY_TLS_CIPHER_SUITES", ""), "Comma-separated TLS 1.2 cipher suite names (Go names, e.g. TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256); TLS 1.3 suites are not configurable (default: Go's default)")
+	rootCmd.Flags().BoolVar(&tlsNoSessionTickets, "tls-disable-session-tickets", envBoolOrDefault("NB_PROXY_TLS_DISABLE_SESSION_TICKETS", false), "Disable TLS session tickets")
 	rootCmd.Flags().BoolVar(&debugEndpoint, "debug-endpoint", envBoolOrDefault("NB_PROXY_DEBUG_ENDPOINT", false), "Enable debug HTTP endpoint")
 	rootCmd.Flags().StringVar(&debugEndpointAddr, "debug-endpoint-addr", envStringOrDefault("NB_PROXY_DEBUG_ENDPOINT_ADDRESS", "localhost:8444"), "Address for the debug HTTP endpoint")
 	rootCmd.Flags().StringVar(&healthAddr, "health-addr", envStringOrDefault("NB_PROXY_HEALTH_ADDRESS", "localhost:8080"), "Address for the health probe endpoint (liveness/readiness/startup)")
@@ -308,29 +314,34 @@ func runServer(cmd *cobra.Command, args []string) error {
 		ACMEDNSResolvers:         acmeDNSResolvers,
 		ACMEDNSWildcard:          acmeDNSWildcard,
 		ACMEDNSFollowCNAME:       acmeDNSFollowCNAME,
-		DebugEndpointEnabled:     debugEndpoint,
-		DebugEndpointAddress:     debugEndpointAddr,
-		HealthAddr:               healthAddr,
-		ForwardedProto:           forwardedProto,
-		TrustedProxies:           parsedTrustedProxies,
-		CertLockMethod:           nbacme.CertLockMethod(certLockMethod),
-		WildcardCertDir:          wildcardCertDir,
-		WireguardPort:            wgPort,
-		NATExternalIPs:           externalIPMap,
-		Performance:              perf,
-		ProxyProtocol:            proxyProtocol,
-		PreSharedKey:             preSharedKey,
-		SupportsCustomPorts:      supportsCustomPorts,
-		RequireSubdomain:         requireSubdomain,
-		Private:                  private,
-		MaxDialTimeout:           maxDialTimeout,
-		MaxSessionIdleTimeout:    maxSessionIdleTimeout,
-		MappingBatchWatchdog:     envDurationOrDefault("NB_PROXY_MAPPING_BATCH_WATCHDOG", 0),
-		GeoDataDir:               geoDataDir,
-		CrowdSecAPIURL:           crowdsecAPIURL,
-		CrowdSecAPIKey:           crowdsecAPIKey,
-		CredentialRateLimits:     credentialLimits,
-		SourceRateLimits:         sourceLimits,
+		TLS: proxy.TLSOptions{
+			MinVersion:            tlsMinVersion,
+			CipherSuites:          tlsCipherSuites,
+			DisableSessionTickets: tlsNoSessionTickets,
+		},
+		DebugEndpointEnabled:  debugEndpoint,
+		DebugEndpointAddress:  debugEndpointAddr,
+		HealthAddr:            healthAddr,
+		ForwardedProto:        forwardedProto,
+		TrustedProxies:        parsedTrustedProxies,
+		CertLockMethod:        nbacme.CertLockMethod(certLockMethod),
+		WildcardCertDir:       wildcardCertDir,
+		WireguardPort:         wgPort,
+		NATExternalIPs:        externalIPMap,
+		Performance:           perf,
+		ProxyProtocol:         proxyProtocol,
+		PreSharedKey:          preSharedKey,
+		SupportsCustomPorts:   supportsCustomPorts,
+		RequireSubdomain:      requireSubdomain,
+		Private:               private,
+		MaxDialTimeout:        maxDialTimeout,
+		MaxSessionIdleTimeout: maxSessionIdleTimeout,
+		MappingBatchWatchdog:  envDurationOrDefault("NB_PROXY_MAPPING_BATCH_WATCHDOG", 0),
+		GeoDataDir:            geoDataDir,
+		CrowdSecAPIURL:        crowdsecAPIURL,
+		CrowdSecAPIKey:        crowdsecAPIKey,
+		CredentialRateLimits:  credentialLimits,
+		SourceRateLimits:      sourceLimits,
 	})
 
 	return srv.ListenAndServe(ctx, addr)

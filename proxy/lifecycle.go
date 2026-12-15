@@ -78,6 +78,8 @@ type Config struct {
 	// ACMEDNSFollowCNAME makes "dns-01" follow a CNAME at the
 	// _acme-challenge name and publish the challenge record at its target.
 	ACMEDNSFollowCNAME bool
+	// TLS restricts the TLS versions, cipher suites and session tickets.
+	TLS TLSOptions
 	// CertLockMethod controls how ACME certificate locks are coordinated
 	// across replicas.
 	CertLockMethod acme.CertLockMethod
@@ -179,6 +181,7 @@ func New(ctx context.Context, cfg Config) *Server {
 		ACMEDNSResolvers:         cfg.ACMEDNSResolvers,
 		ACMEDNSWildcard:          cfg.ACMEDNSWildcard,
 		ACMEDNSFollowCNAME:       cfg.ACMEDNSFollowCNAME,
+		TLS:                      cfg.TLS,
 		CertLockMethod:           cfg.CertLockMethod,
 		WildcardCertDir:          cfg.WildcardCertDir,
 		DebugEndpointEnabled:     cfg.DebugEndpointEnabled,
