@@ -108,6 +108,9 @@ type session struct {
 	// flips the client into extended-pointer mode. Sticky for the
 	// session because the client only needs to see it once.
 	extMouseAckSent bool
+	// qemuKeyAckSent is set once the QEMU Extended Key Event ack went out.
+	// After it the client sends hardware scancodes instead of keysyms.
+	qemuKeyAckSent  bool
 	extClipCapsSent bool
 	// lastCursorSerial is the serial of the cursor sprite last emitted.
 	// The encoder re-queries the source each cycle and only emits when
@@ -430,7 +433,7 @@ func (s *session) handleSetEncodings() error {
 		return err
 	}
 
-	encs, sendExtClipCaps, sendExtMouseAck := s.applyEncodings(buf, int(numEnc))
+	encs, sendExtClipCaps, sendExtMouseAck, sendQEMUKeyAck := s.applyEncodings(buf, int(numEnc))
 	if len(encs) > 0 {
 		s.log.Debugf("client supports encodings: %s", strings.Join(encs, ", "))
 	}
@@ -444,13 +447,19 @@ func (s *session) handleSetEncodings() error {
 			return fmt.Errorf("send ext mouse ack: %w", err)
 		}
 	}
+	if sendQEMUKeyAck {
+		if err := s.sendQEMUKeyAck(); err != nil {
+			return fmt.Errorf("send qemu key ack: %w", err)
+		}
+		s.log.Debugf("client sends keys as scancodes: the injector does not follow the viewer's keyboard layout by keysym")
+	}
 	return nil
 }
 
 // applyEncodings parses the SetEncodings body, updates capability flags,
 // rebuilds the tight state if quality/level changed, and reports which
 // one-shot acknowledgements still need to be sent.
-func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendExtClipCaps, sendExtMouseAck bool) {
+func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendExtClipCaps, sendExtMouseAck, sendQEMUKeyAck bool) {
 	s.encMu.Lock()
 	defer s.encMu.Unlock()
 	// Per RFC 6143 §7.5.3 each SetEncodings replaces the previous list, so
@@ -472,7 +481,23 @@ func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendEx
 	if sendExtMouseAck {
 		s.extMouseAckSent = true
 	}
-	return names, sendExtClipCaps, sendExtMouseAck
+	sendQEMUKeyAck = s.clientSupportsQEMUKey && !s.qemuKeyAckSent && prefersScancodes(s.injector)
+	if sendQEMUKeyAck {
+		s.qemuKeyAckSent = true
+	}
+	return names, sendExtClipCaps, sendExtMouseAck, sendQEMUKeyAck
+}
+
+// scancodeKeyboard is implemented by injectors whose keysym path cannot
+// follow the keyboard layout of the viewer, so that the viewer should send
+// hardware scancodes and let the desktop's own layout produce the characters.
+type scancodeKeyboard interface {
+	PrefersScancodes() bool
+}
+
+func prefersScancodes(in InputInjector) bool {
+	sk, ok := in.(scancodeKeyboard)
+	return ok && sk.PrefersScancodes()
 }
 
 // refreshTightStateLocked reallocates s.tight when the requested quality

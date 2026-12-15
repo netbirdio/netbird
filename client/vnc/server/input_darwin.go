@@ -547,6 +547,11 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 	m.postMacKey(src, keycode, down)
 }
 
+// PrefersScancodes reports that the viewer should send hardware scancodes:
+// the keysym path maps characters to US key positions, which the host's
+// layout then reads as other characters.
+func (m *MacInputInjector) PrefersScancodes() bool { return true }
+
 // InjectKeyScancode injects using the QEMU scancode, mapped via the
 // qemuToMacVK table to Apple's virtual-keycode space. Apple uses an
 // entirely different scheme from PC AT scancodes, so the table is the

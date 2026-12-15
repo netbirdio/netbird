@@ -325,6 +325,27 @@ func (s *session) sendExtMouseAck() error {
 	return err
 }
 
+// sendQEMUKeyAck emits the pseudo-rect that flips the client into QEMU
+// Extended Key Event mode, where each key event carries the hardware
+// scancode next to the keysym. The rect has zero geometry and no body.
+func (s *session) sendQEMUKeyAck() error {
+	header := make([]byte, 4)
+	header[0] = serverFramebufferUpdate
+	binary.BigEndian.PutUint16(header[2:4], 1)
+
+	rect := make([]byte, 12)
+	enc := int32(pseudoEncQEMUExtendedKeyEvent)
+	binary.BigEndian.PutUint32(rect[8:12], uint32(enc))
+
+	defer s.lockWrite()()
+	defer s.markFBU(1)()
+	if _, err := s.conn.Write(header); err != nil {
+		return err
+	}
+	_, err := s.conn.Write(rect)
+	return err
+}
+
 // refreshCopyRectIndex does a full hash sweep of the just-swapped prevFrame.
 // Used after full-frame sends, where we don't have a per-tile dirty list to
 // drive an incremental update.
