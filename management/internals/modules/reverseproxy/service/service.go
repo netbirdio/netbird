@@ -150,104 +150,6 @@ type BearerAuthConfig struct {
 	OIDCClient *OIDCClientConfig `json:"oidc_client,omitempty"`
 }
 
-// OIDCClientConfig is a per-service OIDC client used for the SSO login of one
-// service, so the identity provider can present that service's own client
-// (name, logo, access policy) instead of the shared proxy client. The issuer
-// must be the management issuer or the issuer of one of the embedded IdP's
-// connectors, so the login still resolves to an existing NetBird user.
-type OIDCClientConfig struct {
-	// Issuer is the OIDC issuer URL. Empty means the management issuer.
-	Issuer   string `json:"issuer,omitempty"`
-	ClientID string `json:"client_id"`
-	// ClientSecret is optional (public clients use PKCE alone). Encrypted at
-	// rest and never returned by the API.
-	ClientSecret string   `json:"client_secret,omitempty"`
-	Scopes       []string `json:"scopes,omitempty"`
-}
-
-// Copy returns a deep copy of the OIDC client config.
-func (c *OIDCClientConfig) Copy() *OIDCClientConfig {
-	if c == nil {
-		return nil
-	}
-	cp := *c
-	cp.Scopes = slices.Clone(c.Scopes)
-	return &cp
-}
-
-// isClear reports whether the config is the explicit "remove the per-service
-// client" request: an oidc_client object with no client ID.
-func (c *OIDCClientConfig) isClear() bool {
-	return c != nil && c.ClientID == ""
-}
-
-func (c *OIDCClientConfig) validate() error {
-	if c == nil {
-		return nil
-	}
-	if c.isClear() {
-		if c.Issuer != "" || c.ClientSecret != "" || len(c.Scopes) > 0 {
-			return errors.New("bearer_auth.oidc_client: client_id is required")
-		}
-		return nil
-	}
-	if c.Issuer != "" {
-		u, err := url.Parse(c.Issuer)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			return errors.New("bearer_auth.oidc_client: issuer must be an absolute http(s) URL")
-		}
-	}
-	if len(c.Scopes) > 0 {
-		hasOpenID := false
-		for _, scope := range c.Scopes {
-			if scope == "" || strings.ContainsAny(scope, " \t\r\n") {
-				return fmt.Errorf("bearer_auth.oidc_client: invalid scope %q", scope)
-			}
-			if scope == "openid" {
-				hasOpenID = true
-			}
-		}
-		if !hasOpenID {
-			return errors.New("bearer_auth.oidc_client: scopes must include openid")
-		}
-	}
-	return nil
-}
-
-// ApplyOIDCClientUpdate resolves the per-service OIDC client of an update
-// against the stored service. An update that omits oidc_client keeps the
-// stored client, so a caller that does not know the field (such as an older
-// dashboard) cannot drop it; an oidc_client with an empty client_id removes
-// it; an omitted client_secret keeps the stored secret while the issuer and
-// client ID are unchanged.
-func (a *AuthConfig) ApplyOIDCClientUpdate(existing AuthConfig) {
-	if a.BearerAuth == nil {
-		return
-	}
-	var stored *OIDCClientConfig
-	if existing.BearerAuth != nil {
-		stored = existing.BearerAuth.OIDCClient
-	}
-	incoming := a.BearerAuth.OIDCClient
-	switch {
-	case incoming == nil:
-		a.BearerAuth.OIDCClient = stored.Copy()
-	case incoming.isClear():
-		a.BearerAuth.OIDCClient = nil
-	case incoming.ClientSecret == "" && stored != nil &&
-		stored.ClientID == incoming.ClientID && stored.Issuer == incoming.Issuer:
-		incoming.ClientSecret = stored.ClientSecret
-	}
-}
-
-// NormalizeOIDCClient drops an explicit "remove" oidc_client on create, where
-// there is nothing stored to remove.
-func (a *AuthConfig) NormalizeOIDCClient() {
-	if a.BearerAuth != nil && a.BearerAuth.OIDCClient.isClear() {
-		a.BearerAuth.OIDCClient = nil
-	}
-}
-
 // HeaderAuthConfig defines a static header-value auth check.
 // The proxy compares the incoming header value against the stored hash.
 type HeaderAuthConfig struct {
@@ -396,18 +298,7 @@ func (s *Service) ToAPIResponse() *api.Service {
 			Enabled:            s.Auth.BearerAuth.Enabled,
 			DistributionGroups: &s.Auth.BearerAuth.DistributionGroups,
 		}
-		if c := s.Auth.BearerAuth.OIDCClient; c != nil {
-			// client_secret is write-only and never returned.
-			apiClient := &api.ServiceOIDCClient{ClientId: c.ClientID}
-			if c.Issuer != "" {
-				apiClient.Issuer = &c.Issuer
-			}
-			if len(c.Scopes) > 0 {
-				scopes := slices.Clone(c.Scopes)
-				apiClient.Scopes = &scopes
-			}
-			authConfig.BearerAuth.OidcClient = apiClient
-		}
+		authConfig.BearerAuth.OidcClient = s.Auth.BearerAuth.OIDCClient.toAPI()
 	}
 
 	if len(s.Auth.HeaderAuths) > 0 {
@@ -900,19 +791,7 @@ func authFromAPI(reqAuth *api.ServiceAuthConfig) AuthConfig {
 		if reqAuth.BearerAuth.DistributionGroups != nil {
 			bearerAuth.DistributionGroups = *reqAuth.BearerAuth.DistributionGroups
 		}
-		if c := reqAuth.BearerAuth.OidcClient; c != nil {
-			client := &OIDCClientConfig{ClientID: c.ClientId}
-			if c.Issuer != nil {
-				client.Issuer = *c.Issuer
-			}
-			if c.ClientSecret != nil {
-				client.ClientSecret = *c.ClientSecret
-			}
-			if c.Scopes != nil {
-				client.Scopes = slices.Clone(*c.Scopes)
-			}
-			bearerAuth.OIDCClient = client
-		}
+		bearerAuth.OIDCClient = oidcClientFromAPI(reqAuth.BearerAuth.OidcClient)
 		auth.BearerAuth = bearerAuth
 	}
 	if reqAuth.HeaderAuths != nil {
