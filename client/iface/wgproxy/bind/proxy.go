@@ -18,7 +18,7 @@ import (
 
 type Bind interface {
 	SetEndpoint(addr netip.Addr, conn net.Conn)
-	RemoveEndpoint(addr netip.Addr)
+	RemoveEndpoint(addr netip.Addr, conn net.Conn)
 	ReceiveFromEndpoint(ctx context.Context, ep *bind.Endpoint, buf []byte)
 }
 
@@ -164,7 +164,7 @@ func (p *ProxyBind) close() error {
 	p.pausedCond.Signal()
 	p.pausedCond.L.Unlock()
 
-	p.bind.RemoveEndpoint(p.wgRelayedEndpoint.Addr())
+	p.bind.RemoveEndpoint(p.wgRelayedEndpoint.Addr(), p.remoteConn)
 
 	if rErr := p.remoteConn.Close(); rErr != nil && !errors.Is(rErr, net.ErrClosed) {
 		return rErr

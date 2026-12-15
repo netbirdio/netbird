@@ -39,6 +39,7 @@ const (
 
 	labelError                   = "error"
 	labelErrorMissingId          = "missing_id"
+	labelErrorInvalidId          = "invalid_id"
 	labelErrorMissingMeta        = "missing_meta"
 	labelErrorFailedHeader       = "failed_header"
 	labelErrorFailedRegistration = "failed_registration"
@@ -62,12 +63,19 @@ var (
 	ErrPeerRegisteredAgain = errors.New("peer registered again")
 )
 
+// messageDispatcher carries messages between peers connected to different
+// Signal nodes.
+type messageDispatcher interface {
+	SendMessage(ctx context.Context, msg *proto.EncryptedMessage) (*proto.EncryptedMessage, error)
+	ListenForMessages(ctx context.Context, id string, messageHandler func(context.Context, *proto.EncryptedMessage)) error
+}
+
 // Server an instance of a Signal server
 type Server struct {
 	lifecycle.StopHandlers
 	registry *peer.Registry
 	proto.UnimplementedSignalExchangeServer
-	dispatcher *dispatcher.Dispatcher
+	dispatcher messageDispatcher
 	metrics    *metrics.AppMetrics
 
 	successHeader metadata.MD
@@ -129,6 +137,15 @@ func (s *Server) Stop() {
 
 // Send forwards a message to the signal peer
 func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.EncryptedMessage, error) {
+	if msg.GetRemoteKey() == legacyHealthCheckKey {
+		s.recordReceived(ctx, msg, labelRouteRemote)
+		s.recordSendResult(ctx, labelRouteRemote, labelResultDelivered)
+		return &proto.EncryptedMessage{}, nil
+	}
+	if err := validatePeerKey(msg.GetRemoteKey()); err != nil {
+		return nil, err
+	}
+
 	log.Tracef("received a new message to send from peer [%s] to peer [%s]", msg.Key, msg.RemoteKey)
 
 	s.metrics.SendInflight.Add(ctx, 1)
@@ -217,6 +234,10 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 	if id == nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorMissingId)))
 		return nil, status.Errorf(codes.FailedPrecondition, "missing connection header: %s", proto.HeaderId)
+	}
+	if err := validatePeerKey(id[0]); err != nil {
+		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorInvalidId)))
+		return nil, err
 	}
 
 	md, _ := metadata.FromIncomingContext(stream.Context())

@@ -289,6 +289,12 @@ func (h *handler) updateAccountRequestSettings(req api.PutApiAccountsAccountIdJS
 	if req.Settings.MetricsPushEnabled != nil {
 		returnSettings.MetricsPushEnabled = *req.Settings.MetricsPushEnabled
 	}
+	if req.Settings.PqMlkemMode != nil {
+		if !req.Settings.PqMlkemMode.Valid() {
+			return nil, status.Errorf(status.InvalidArgument, "invalid pq_mlkem_mode %q", *req.Settings.PqMlkemMode)
+		}
+		returnSettings.PQMLKEMMode = types.PQMLKEMMode(*req.Settings.PqMlkemMode)
+	}
 	if req.Settings.PeerHostnameCollisionRejected != nil {
 		returnSettings.PeerHostnameCollisionRejected = *req.Settings.PeerHostnameCollisionRejected
 	}
@@ -443,6 +449,7 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 		EmbeddedIdpEnabled:              &settings.EmbeddedIdpEnabled,
 		LocalAuthDisabled:               &settings.LocalAuthDisabled,
 		LocalMfaEnabled:                 &settings.LocalMfaEnabled,
+		PqMlkemMode:                     toAPIPQMLKEMMode(settings.PQMLKEMMode),
 	}
 
 	if settings.NetworkRange.IsValid() {
@@ -484,4 +491,12 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 		DomainCategory: meta.DomainCategory,
 		Onboarding:     apiOnboarding,
 	}
+}
+
+func toAPIPQMLKEMMode(mode types.PQMLKEMMode) *api.AccountSettingsPqMlkemMode {
+	if mode == "" {
+		mode = types.PQMLKEMModeOff
+	}
+	apiMode := api.AccountSettingsPqMlkemMode(mode)
+	return &apiMode
 }
