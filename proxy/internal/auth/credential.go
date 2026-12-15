@@ -20,6 +20,9 @@ var errCredentialClientIP = errors.New("invalid client address")
 
 type credentialLimitError struct {
 	retryAfter time.Duration
+	// bySource reports that the source's own block or failure budget caused
+	// the refusal, so it counts as that source's miss.
+	bySource bool
 }
 
 func (e *credentialLimitError) Error() string {
@@ -42,9 +45,9 @@ func (mw *Middleware) authenticateScheme(r *http.Request, config DomainConfig, s
 	if !ok {
 		return "", "", errCredentialClientIP
 	}
-	source, retry := mw.credentials.begin(key)
+	source, retry, bySource := mw.credentials.begin(key)
 	if retry > 0 {
-		return "", "", &credentialLimitError{retryAfter: retry}
+		return "", "", &credentialLimitError{retryAfter: retry, bySource: bySource}
 	}
 	token, prompt, err := scheme.Authenticate(r)
 	outcome := credentialUnavailable
@@ -96,6 +99,10 @@ func (mw *Middleware) writeAuthenticationError(w http.ResponseWriter, r *http.Re
 		cd.SetAuthMethod(method.String())
 	}
 	if retry := credentialRetryAfter(err); retry > 0 {
+		var limitErr *credentialLimitError
+		if errors.As(err, &limitErr) && limitErr.bySource {
+			ratelimit.MarkMiss(r.Context(), ratelimit.MissAuthThrottled)
+		}
 		writeTooManyAttempts(w, retry)
 		return
 	}

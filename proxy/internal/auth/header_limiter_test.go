@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"sync"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netbirdio/netbird/proxy/internal/types"
 )
 
 // headerLimiterHandler serves one header-protected service whose limiter
@@ -311,4 +314,91 @@ func TestHeaderAuthVerifiedValueSkipsPendingScheme(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("request waited on another scheme's verification")
 	}
+}
+
+// multiHeaderHandler serves one service protected by three header schemes, so
+// a request can carry three uncached values at once.
+func multiHeaderHandler(t *testing.T) (*Middleware, http.Handler) {
+	t.Helper()
+	mw := NewMiddleware(log.StandardLogger(), nil, nil)
+	now := time.Now()
+	mw.headers.now = func() time.Time { return now }
+	kp := generateTestKeyPair(t)
+	schemes := []Scheme{
+		newHeaderScheme(t, "X-Api-Key", "api-secret"),
+		newHeaderScheme(t, "X-Token", "token-secret"),
+		newHeaderScheme(t, "X-Other", "other-secret"),
+	}
+	require.NoError(t, mw.AddDomain("example.com", schemes, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	return mw, handler
+}
+
+func multiHeaderRequest(handler http.Handler, remoteAddr, guess string) int {
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	req.RemoteAddr = remoteAddr
+	req.Header.Set("X-Api-Key", guess+"-1")
+	req.Header.Set("X-Token", guess+"-2")
+	req.Header.Set("X-Other", guess+"-3")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func TestHeaderAuthCountsEachPresentedValue(t *testing.T) {
+	// Each request tests three secrets, so it must spend three failure slots:
+	// two requests (six rejected values) are enough to block the source,
+	// instead of five requests testing fifteen values.
+	_, handler := multiHeaderHandler(t)
+	const attacker = "198.51.100.7:4000"
+
+	rejected := 0
+	for i := range credentialFailureLimit {
+		code := multiHeaderRequest(handler, attacker, "guess"+strconv.Itoa(i))
+		if code != http.StatusUnauthorized {
+			assert.Equal(t, http.StatusTooManyRequests, code, "a request past the failure limit must be throttled")
+			break
+		}
+		rejected++
+	}
+	assert.Equal(t, 2, rejected, "three values per request must block the source after two requests")
+}
+
+func TestHeaderAuthChargesServiceBudgetPerValue(t *testing.T) {
+	// The service budget of ten checks must admit three three-value requests,
+	// not ten, even from addresses with no failure history.
+	_, handler := multiHeaderHandler(t)
+
+	admitted := 0
+	for i := range headerCheckBurst {
+		code := multiHeaderRequest(handler, "198.51.100."+strconv.Itoa(i+1)+":4000", "guess")
+		if code == http.StatusTooManyRequests {
+			break
+		}
+		require.Equal(t, http.StatusUnauthorized, code, "an admitted request must reach verification")
+		admitted++
+	}
+	assert.Equal(t, headerCheckBurst/3, admitted, "each presented value must spend one check of the service budget")
+}
+
+func TestHeaderAuthFullTableAdmitsOtherService(t *testing.T) {
+	// Guessers spread across many services fill the source table with
+	// rejected, unblocked entries. A valid but not yet cached credential for
+	// another service must still be verified rather than refused.
+	mw, handler, _ := headerLimiterHandler(t)
+	now := mw.headers.now()
+	ip := netip.MustParseAddr("198.18.0.1")
+	for i := range credentialMaxSources {
+		key := credentialSourceKey{
+			service: credentialServiceKey{accountID: "attacker", serviceID: types.ServiceID("svc-" + strconv.Itoa(i%60))},
+			source:  netip.PrefixFrom(ip, 32),
+		}
+		mw.headers.sources[key] = &credentialSource{failures: []time.Time{now}, expiresAt: now.Add(credentialFailureWindow)}
+		ip = ip.Next()
+	}
+
+	rec := headerRequest(t, handler, "192.0.2.50:4000", "secret-key")
+	assert.Equal(t, http.StatusOK, rec.Code, "a full table of unblocked guessers must not lock out another service")
 }
