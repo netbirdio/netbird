@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/netbirdio/netbird/util"
@@ -14,6 +15,11 @@ import (
 
 // SignalBootFileSuffix names the sidecar next to a profile that stores its Signal boot.
 const SignalBootFileSuffix = ".signalboot.json"
+
+// signalBootMu serializes the read, compute and write of the sidecar. Two connection
+// loops can overlap when Down stops waiting for the old one, and a late write of the
+// older boot would otherwise replace the newer one.
+var signalBootMu sync.Mutex
 
 // signalBootFile is the sidecar holding the last Signal boot of a profile. It is kept
 // out of the profile itself so the write on every start races no other config writer.
@@ -30,6 +36,9 @@ func (config *Config) NextSignalBoot(minBoot uint64) (uint64, error) {
 	if config.path == "" {
 		return boot, nil
 	}
+
+	signalBootMu.Lock()
+	defer signalBootMu.Unlock()
 
 	path := signalBootPath(config.path)
 	stored := &signalBootFile{}

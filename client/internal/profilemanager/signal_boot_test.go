@@ -1,8 +1,10 @@
 package profilemanager
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -147,4 +149,37 @@ func TestNextSignalBoot_UpdatedProfileStoresBoot(t *testing.T) {
 			assert.Equal(t, boot, storedBoot(t, path), "a reloaded profile must store its boot")
 		})
 	}
+}
+
+// Two connection loops can overlap after Down gives up waiting for the old one, so
+// boots drawn at the same time must still be distinct and the stored one the largest.
+func TestNextSignalBoot_ConcurrentStartsNeverStoreAnOlderBoot(t *testing.T) {
+	cfg, path := newStoredConfig(t)
+	// Ahead of the clock, so every boot comes from the stored value and not the clock.
+	ahead := wallClockBoot() + uint64(time.Hour)
+	require.NoError(t, util.WriteJson(context.Background(), signalBootPath(path), &signalBootFile{Boot: ahead}))
+
+	const starts = 16
+	boots := make(chan uint64, starts)
+	var wg sync.WaitGroup
+	for range starts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			boot, err := cfg.NextSignalBoot(0)
+			assert.NoError(t, err)
+			boots <- boot
+		}()
+	}
+	wg.Wait()
+	close(boots)
+
+	seen := make(map[uint64]bool, starts)
+	var highest uint64
+	for b := range boots {
+		assert.False(t, seen[b], "boot %d was handed to two starts", b)
+		seen[b] = true
+		highest = max(highest, b)
+	}
+	assert.Equal(t, highest, storedBoot(t, path), "the stored boot must be the largest one handed out")
 }
