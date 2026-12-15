@@ -23,6 +23,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/permissions/modules"
 	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/shared/management/domain"
+	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 
 	"github.com/netbirdio/netbird/management/server/store"
@@ -86,13 +87,7 @@ func (am *DefaultAccountManager) GetPeers(ctx context.Context, accountID, userID
 //
 // Disconnects use MarkPeerDisconnected and require the session to match exactly; see
 // PeerStatus.SessionStartedAt for the protocol.
-func (am *DefaultAccountManager) MarkPeerConnected(ctx context.Context, peerPubKey string, accountID string, sessionStartedAt int64, nmap *types.NetworkMap) error {
-	return am.markPeerConnected(ctx, peerPubKey, accountID, sessionStartedAt, nmap, nil)
-}
-
-// markPeerConnected is MarkPeerConnected with the account settings the caller already
-// read; nil settings are loaded when needed.
-func (am *DefaultAccountManager) markPeerConnected(ctx context.Context, peerPubKey string, accountID string, sessionStartedAt int64, nmap *types.NetworkMap, settings *types.Settings) error {
+func (am *DefaultAccountManager) MarkPeerConnected(ctx context.Context, peerPubKey string, accountID string, sessionStartedAt int64, nmap *types.NetworkMap, settings *types.Settings) error {
 	start := time.Now()
 	defer func() {
 		am.metrics.AccountManagerMetrics().RecordPeerStatusUpdateDuration(telemetry.PeerStatusConnect, time.Since(start))
@@ -131,12 +126,12 @@ func (am *DefaultAccountManager) markPeerConnected(ctx context.Context, peerPubK
 	// An embedded proxy peer flipping to connected (which triggers
 	// SynthesizePrivateServiceZones) must refresh the peers reachable from it.
 	// The fan-out tolerates a dispatch error.
-	if peer.ProxyMeta.Embedded {
-		affectedPeerIDs := am.markConnectedAffectedPeers(ctx, accountID, peer.ID, nmap)
-		if err := am.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {
-			log.WithContext(ctx).Warnf("notify network map controller of embedded proxy %s connect: %v", peer.ID, err)
-		}
-	}
+	// if peer.ProxyMeta.Embedded {
+	// 	affectedPeerIDs := am.markConnectedAffectedPeers(ctx, accountID, peer.ID, nmap)
+	// 	if err := am.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {
+	// 		log.WithContext(ctx).Warnf("notify network map controller of embedded proxy %s connect: %v", peer.ID, err)
+	// 	}
+	// }
 
 	return nil
 }
@@ -1070,7 +1065,7 @@ func getPeerIPDNSLabel(ip netip.Addr, peerHostName string) (string, error) {
 }
 
 // SyncPeer checks whether peer is eligible for receiving NetworkMap (authenticated) and returns its NetworkMap if eligible
-func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSync, accountID string) (*nbpeer.Peer, *types.NetworkMap, []*nmdata.PostureChecks, int64, error) {
+func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSync, accountID string) (*nbpeer.Peer, bool, bool, bool, nbpeer.MetaDiff, error) {
 	var peer *nbpeer.Peer
 	var capabilityChanged bool
 	var metaDiff nbpeer.MetaDiff
@@ -1078,12 +1073,12 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 
 	settings, err := am.accountSettings(ctx, accountID, sync.Settings)
 	if err != nil {
-		return nil, nil, nil, 0, err
+		return nil, false, false, false, nbpeer.MetaDiff{}, err
 	}
 
 	peer, metaDiff, capabilityChanged, err = am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
 	if err != nil {
-		return nil, nil, nil, 0, err
+		return nil, false, false, false, nbpeer.MetaDiff{}, err
 	}
 
 	if metaDiff.Updated() {
@@ -1103,35 +1098,35 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 			return nil
 		})
 		if err != nil {
-			return nil, nil, nil, 0, err
+			return nil, false, false, false, nbpeer.MetaDiff{}, err
 		}
 	}
 
 	peerGroupIDs, err := getPeerGroupIDs(ctx, am.Store, accountID, peer.ID)
 	if err != nil {
-		return nil, nil, nil, 0, err
+		return nil, false, false, false, nbpeer.MetaDiff{}, err
 	}
 
 	peerNotValid, isStatusChanged, err := am.integratedPeerValidator.IsNotValidPeer(ctx, accountID, peer, peerGroupIDs, settings.Extra)
 	if err != nil {
-		return nil, nil, nil, 0, err
+		return nil, false, false, false, nbpeer.MetaDiff{}, err
 	}
 
-	nmap, resPostureChecks, dnsFwdPort, err := am.networkMapController.GetValidatedPeerWithMap(ctx, peerNotValid, accountID, peer.ID)
-	if err != nil {
-		return nil, nil, nil, 0, err
-	}
+	// nmap, resPostureChecks, dnsFwdPort, err := am.networkMapController.GetValidatedPeerWithMap(ctx, peerNotValid, accountID, peer.ID)
+	// if err != nil {
+	// 	return nil, nil, nil, 0, err
+	// }
 
-	metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, resPostureChecks)
-	if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, capabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
-		changedPeerIDs := []string{peer.ID}
-		affectedPeerIDs := am.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmap, peerNotValid, metaDiffAffectsPosture)
-		if err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
-			return nil, nil, nil, 0, fmt.Errorf("notify network map controller of peer update: %w", err)
-		}
-	}
+	// metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, resPostureChecks)
+	// if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, capabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
+	// 	changedPeerIDs := []string{peer.ID}
+	// 	affectedPeerIDs := am.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmap, peerNotValid, metaDiffAffectsPosture)
+	// 	if err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
+	// 		return nil, nil, nil, 0, fmt.Errorf("notify network map controller of peer update: %w", err)
+	// 	}
+	// }
 
-	return peer, nmap, resPostureChecks, dnsFwdPort, nil
+	return peer, peerNotValid, isStatusChanged, capabilityChanged, metaDiff, nil //  nmap, resPostureChecks, dnsFwdPort, nil
 }
 
 // prepareSyncPeer loads the syncing peer with lockStrength, checks that it may sync and
@@ -1212,37 +1207,6 @@ func checkPeerMaySync(ctx context.Context, st store.Store, peer *nbpeer.Peer, se
 	return nil
 }
 
-// metaDiffAffectsPosture reports whether the meta change flips the verdict of any of
-// the peer's posture checks, replaying them against the old and new state.
-func metaDiffAffectsPosture(diff *nbpeer.MetaDiff, checks []*nmdata.PostureChecks) bool {
-	oldPeer := types.TwinPeer(&nbpeer.Peer{Meta: diff.OldMeta, Location: diff.OldLocation})
-	newPeer := types.TwinPeer(&nbpeer.Peer{Meta: diff.NewMeta, Location: diff.NewLocation})
-	return nmdata.PostureVerdictChanged(checks, oldPeer, newPeer)
-}
-
-func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, capabilityChanged, metaDiffAffectsPosture, versionChanged, hostname bool) bool {
-	var reason string
-	switch {
-	case isStatusChanged:
-		reason = "status changed"
-	case updateAccountPeers:
-		reason = "update account peers"
-	case capabilityChanged:
-		reason = "ipv6 or ML-KEM capability changed"
-	case metaDiffAffectsPosture:
-		reason = "meta diff affects posture"
-	case versionChanged:
-		reason = "version changed"
-	case hostname:
-		reason = "hostname changed"
-	default:
-		return false
-	}
-
-	log.WithContext(ctx).Tracef("peer update required: %s", reason)
-	return true
-}
-
 // syncPeerAffectedPeers resolves the peers affected by a SyncPeer change. The
 // peer's own validated network map is bidirectional for policy and routing
 // reachability, so when the peer stays valid and no source-posture gate is in
@@ -1251,11 +1215,11 @@ func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers
 // metadata change that flips a posture result removes this peer from others'
 // maps asymmetrically; that case (and an invalid peer, whose map is empty) falls
 // back to the resolver.
-func (am *DefaultAccountManager) syncPeerAffectedPeers(ctx context.Context, accountID, peerID string, nmap *types.NetworkMap, peerNotValid, metaChangeAffectedPosture bool) []string {
+func (am *DefaultAccountManager) SyncPeerAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData, peerNotValid, metaChangeAffectedPosture bool) []string {
 	if peerNotValid || metaChangeAffectedPosture {
 		return am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, []string{peerID})
 	}
-	return affectedPeerIDsFromNetworkMap(nmap, peerID)
+	return affectedPeerIDsFromNetworkMap(nmapData, peerID)
 }
 
 // markConnectedAffectedPeers resolves the peers affected when an embedded proxy
@@ -1264,11 +1228,11 @@ func (am *DefaultAccountManager) syncPeerAffectedPeers(ctx context.Context, acco
 // private-service policy puts proxy access-group members in the proxy peer's own
 // map, and these edges carry no source-posture gate. An invalid peer has an
 // empty map, so fall back to the resolver in that case.
-func (am *DefaultAccountManager) markConnectedAffectedPeers(ctx context.Context, accountID, peerID string, nmap *types.NetworkMap) []string {
-	if nmap == nil || len(nmap.Peers)+len(nmap.OfflinePeers) == 0 {
+func (am *DefaultAccountManager) MarkConnectedAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData) []string {
+	if nmapData == nil || len(nmapData.Peers) == 0 { // +len(nmap.OfflinePeers) == 0 {
 		return am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, []string{peerID})
 	}
-	return affectedPeerIDsFromNetworkMap(nmap, peerID)
+	return affectedPeerIDsFromNetworkMap(nmapData, peerID)
 }
 
 func (am *DefaultAccountManager) handlePeerLoginNotFound(ctx context.Context, login types.PeerLogin, err error) (*nbpeer.Peer, *types.Network, []*nmdata.PostureChecks, bool, error) {
@@ -1791,12 +1755,12 @@ func (s affectedPeerSet) ids() []string {
 // network map (its connected and offline peers, which include routing and proxy
 // peers), excluding the peer itself. For a freshly added peer these are, by ACL
 // symmetry, exactly the peers its addition affects.
-func affectedPeerIDsFromNetworkMap(nmap *types.NetworkMap, selfPeerID string) []string {
-	if nmap == nil {
+func affectedPeerIDsFromNetworkMap(nmapData *networkmap.NetworkMapData, selfPeerID string) []string {
+	if nmapData == nil {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(nmap.Peers)+len(nmap.OfflinePeers))
-	ids := make([]string, 0, len(nmap.Peers)+len(nmap.OfflinePeers))
+	seen := make(map[string]struct{}, len(nmapData.Peers)) //+len(nmap.OfflinePeers))
+	ids := make([]string, 0, len(nmapData.Peers))          //+len(nmap.OfflinePeers))
 	add := func(peers []*nmdata.Peer) {
 		for _, p := range peers {
 			if p == nil || p.ID == "" || p.ID == selfPeerID {
@@ -1809,8 +1773,8 @@ func affectedPeerIDsFromNetworkMap(nmap *types.NetworkMap, selfPeerID string) []
 			ids = append(ids, p.ID)
 		}
 	}
-	add(nmap.Peers)
-	add(nmap.OfflinePeers)
+	add(maps.Values(nmapData.Peers))
+	// add(nmap.OfflinePeers)
 	return ids
 }
 

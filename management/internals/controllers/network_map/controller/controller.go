@@ -561,6 +561,22 @@ func (c *Controller) GetValidatedPeerWithComponents(ctx context.Context, isRequi
 	return peer, components, postureChecks, dnsFwdPort, nil
 }
 
+func (c *Controller) GetValidatedPeerWithNetworkMapData(ctx context.Context, isRequiresApproval bool, accountID string, peer *nbpeer.Peer) (*nbpeer.Peer, *networkmap.NetworkMapData, []*nmdata.PostureChecks, int64, error) {
+	if isRequiresApproval {
+		return peer, nil, nil, 0, nil
+	}
+
+	nmData, err := c.getNetworkMapData(ctx, accountID)
+	if err != nil {
+		return nil, nil, nil, 0, err
+	}
+
+	postureChecks := peerPostureChecksFromData(nmData, peer.ID)
+	dnsFwdPort := ComputeForwarderPortFromData(nmData.Peers, network_map.DnsForwarderPortMinVersion)
+
+	return peer, nmData, postureChecks, dnsFwdPort, nil
+}
+
 // BufferUpdateAffectedPeers accumulates peer IDs and flushes them after the buffer interval.
 func (c *Controller) BufferUpdateAffectedPeers(ctx context.Context, accountID string, peerIDs []string, reason types.UpdateReason) error {
 	if len(peerIDs) == 0 {
