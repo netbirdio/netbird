@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -361,6 +362,20 @@ type MacInputInjector struct {
 	// modifiers is the CGEventFlags state the remote client has built up with
 	// its modifier key events, stamped onto everything posted afterwards.
 	modifiers atomic.Uint64
+	// layout is the host's keyboard layout, read on the main thread. Guarded
+	// by keyMu.
+	layout hostLayout
+	// pressed records how each held keysym was posted, so its release goes to
+	// the same key with the same modifiers. Guarded by keyMu.
+	pressed map[uint32]pressedKey
+}
+
+// pressedKey is how a held keysym was posted: as a key with the given
+// modifiers, or as literal text, which has no release to post.
+type pressedKey struct {
+	keycode uint16
+	flags   uint64
+	literal bool
 }
 
 // NewMacInputInjector creates a macOS input injector.
@@ -369,7 +384,7 @@ func NewMacInputInjector() (*MacInputInjector, error) {
 	if !darwinInputReady {
 		return nil, fmt.Errorf("CoreGraphics not available for input injection")
 	}
-	m := &MacInputInjector{}
+	m := &MacInputInjector{pressed: make(map[uint32]pressedKey)}
 	if postEventAllowed() {
 		m.axDone.Store(true)
 	} else {
@@ -530,7 +545,10 @@ func openPrivacyPane(pane string) {
 	}
 }
 
-// InjectKey simulates a key press or release.
+// InjectKey simulates a key press or release. A keysym that types a character
+// goes to the key that types that character on the host's current keyboard
+// layout, so the result does not depend on the viewer's layout. Characters
+// the layout cannot type arrive as literal text.
 func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 	m.ensureAccessibility()
 	wakeDisplay()
@@ -538,13 +556,67 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 	if src == 0 {
 		return
 	}
+	m.keyMu.Lock()
+	defer m.keyMu.Unlock()
+
+	if !down {
+		if p, ok := m.pressed[keysym]; ok {
+			delete(m.pressed, keysym)
+			if !p.literal {
+				m.postKeyEvent(src, p.keycode, false, p.flags)
+			}
+			return
+		}
+	} else if r, ok := keysymRune(keysym); ok && m.postCharDown(src, keysym, r) {
+		return
+	}
+
 	keycode := keysymToMacKeycode(keysym)
 	if keycode == 0xFFFF {
 		return
 	}
-	m.keyMu.Lock()
-	defer m.keyMu.Unlock()
 	m.postMacKey(src, keycode, down)
+}
+
+// postCharDown presses the key that types r on the host's layout, or types r
+// as literal text when the layout has no key for it. It reports false when the
+// press should go through the US keycode table instead: when the layout cannot
+// be read, or when Command or Control is held and the table has the key, since
+// shortcuts are matched on key positions. Caller holds keyMu.
+func (m *MacInputInjector) postCharDown(src uintptr, keysym uint32, r rune) bool {
+	held := m.modifiers.Load()
+	keys := m.layoutKeys()
+	if k, ok := keys[r]; ok {
+		flags := (held &^ layoutModifierMask) | k.flags
+		m.pressed[keysym] = pressedKey{keycode: k.keycode, flags: flags}
+		m.postKeyEvent(src, k.keycode, true, flags)
+		return true
+	}
+	usKeycode := keysymToMacKeycode(keysym)
+	shortcut := held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0
+	if usKeycode != 0xFFFF && (keys == nil || shortcut) {
+		return false
+	}
+	if m.typeUnicodeRune(src, r) {
+		m.pressed[keysym] = pressedKey{literal: true}
+	}
+	return true
+}
+
+// layoutKeys returns the reverse table of the host's current keyboard layout,
+// or nil when it cannot be read. Caller holds keyMu.
+func (m *MacInputInjector) layoutKeys() map[rune]layoutKey {
+	var err error
+	if !runOnMainThread(func() { err = m.layout.refresh() }) {
+		m.layout.logRefreshError(errors.New("main thread not available for keyboard layout lookups"))
+		return nil
+	}
+	if err != nil {
+		m.layout.logRefreshError(err)
+		return nil
+	}
+	m.layout.lastErr = ""
+	return m.layout.keys
 }
 
 // InjectKeyScancode injects using the QEMU scancode, mapped via the
