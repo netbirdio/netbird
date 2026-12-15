@@ -904,7 +904,7 @@ func (s *Server) prepareLoginResponse(ctx context.Context, peer *nbpeer.Peer, ne
 		PeerConfig:    toPeerConfig(types.TwinPeer(peer), types.TwinNetwork(network), s.networkMapController.GetDNSDomain(settings), types.TwinAccountSettings(settings), s.config.HttpConfig, s.config.DeviceAuthorizationFlow, enableSSH, false),
 		Checks:        toProtocolChecks(ctx, postureChecks),
 	}
-	setAuthToken(loginResp.NetbirdConfig, authToken)
+	setAuthToken(loginResp.NetbirdConfig, authToken, peerAuthKeys(peer))
 
 	// settings is always non-nil here, so we never emit nil — encoder returns
 	// either a valid deadline or the explicit-zero "disabled" sentinel.
@@ -1027,7 +1027,7 @@ func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer 
 		plainResp = ToSyncResponse(ctx, s.config, s.config.HttpConfig, s.config.DeviceAuthorizationFlow, types.TwinPeer(peer), turnToken, relayToken, networkMap, dnsName, postureChecks, nil, types.TwinAccountSettings(settings), settings.Extra, peerGroups, dnsFwdPort)
 	}
 
-	setAuthToken(plainResp.NetbirdConfig, authToken)
+	setAuthToken(plainResp.NetbirdConfig, authToken, peerAuthKeys(peer))
 
 	key, err := s.secretsManager.GetWGKey()
 	if err != nil {

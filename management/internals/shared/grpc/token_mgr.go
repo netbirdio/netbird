@@ -278,7 +278,7 @@ func (m *TimeBasedAuthSecretsManager) pushNewAuthToken(ctx context.Context, acco
 	}
 	update := &proto.SyncResponse{NetbirdConfig: &proto.NetbirdConfig{}}
 	m.extendNetbirdConfig(ctx, peerID, accountID, update)
-	setAuthToken(update.NetbirdConfig, authToken)
+	setAuthToken(update.NetbirdConfig, authToken, keys)
 
 	log.WithContext(ctx).Debugf("sending new auth token to peer %s", peerID)
 	m.updateManager.SendUpdate(ctx, peerID, &network_map.UpdateMessage{
@@ -329,7 +329,7 @@ func (m *TimeBasedAuthSecretsManager) pushNewTURNAndRelayTokens(ctx context.Cont
 	}
 
 	m.extendNetbirdConfig(ctx, peerID, accountID, update)
-	setAuthToken(update.NetbirdConfig, authToken)
+	setAuthToken(update.NetbirdConfig, authToken, keys)
 
 	log.WithContext(ctx).Debugf("sending new TURN credentials to peer %s", peerID)
 	m.updateManager.SendUpdate(ctx, peerID, &network_map.UpdateMessage{
@@ -358,7 +358,7 @@ func (m *TimeBasedAuthSecretsManager) pushNewRelayTokens(ctx context.Context, ac
 	}
 
 	m.extendNetbirdConfig(ctx, peerID, accountID, update)
-	setAuthToken(update.NetbirdConfig, authToken)
+	setAuthToken(update.NetbirdConfig, authToken, keys)
 
 	log.WithContext(ctx).Debugf("sending new relay credentials to peer %s", peerID)
 	m.updateManager.SendUpdate(ctx, peerID, &network_map.UpdateMessage{
@@ -430,10 +430,10 @@ func (i *peerAuthIssuer) issue(keys PeerAuthKeys) ([]byte, error) {
 }
 
 // setAuthToken puts the auth token in the config after any extension, so it cannot be dropped.
-func setAuthToken(cfg *proto.NetbirdConfig, token []byte) {
+func setAuthToken(cfg *proto.NetbirdConfig, token []byte, keys PeerAuthKeys) {
 	if cfg == nil || token == nil {
 		return
 	}
 	cfg.AuthToken = token
-	applyMockRelayServers(cfg, token)
+	applyMockRelayServers(cfg, token, keys)
 }
