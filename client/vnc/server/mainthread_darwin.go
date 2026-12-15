@@ -31,7 +31,7 @@ var (
 // which the keyboard layout lookup needs, must run on the main thread.
 func ServeMainThread(ctx context.Context) {
 	if !isMainThread() {
-		log.Warn("vnc-agent is not on the main thread: typed characters follow a US keyboard layout")
+		log.Warn("vnc-agent is not on the main thread, or cannot tell: typed characters follow a US keyboard layout")
 		<-ctx.Done()
 		return
 	}
