@@ -23,6 +23,11 @@ if [[ "$actual_protoc" != "$PROTOC_VERSION" ]]; then
   exit 1
 fi
 
+# protoc finds its plugins on PATH: put the pinned ones that go install builds first.
+gobin=$(go env GOBIN)
+gopath=$(go env GOPATH)
+export PATH="${gobin:-${gopath%%:*}/bin}:$PATH"
+
 go install "google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}"
 go install "google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}"
 protoc -I ./ ./management.proto --go_out=../ --go-grpc_out=../
