@@ -278,8 +278,9 @@ func displayNumber(display string) int {
 	return n
 }
 
-// detectX11FromSockets checks /tmp/.X11-unix/ for X sockets and uses ps to find
-// the auth file. Works on FreeBSD and other systems without /proc.
+// detectX11FromSockets checks /tmp/.X11-unix/ for X sockets and finds the auth
+// file in the X server's arguments from the process list. Works on FreeBSD and
+// other systems without /proc.
 //
 // A socket carries no hint of which seat it serves, so the display is only used
 // when exactly one exists. Picking among several would attach the VNC session to
