@@ -181,7 +181,7 @@ type Server struct {
 	// loginAttemptFn stands in for the Management login round trip. Tests set
 	// it to drive the login outcomes that need a server on the other end;
 	// production leaves it nil, and every login goes through loginAttempt.
-	loginAttemptFn func(ctx context.Context, setupKey, jwtToken string) (internal.StatusType, error)
+	loginAttemptFn func(ctx context.Context, cfg *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error)
 
 	isLoginRequiredFn func(ctx context.Context) (bool, error)
 	// connectFn stands in for one engine run. Tests set it.
@@ -516,11 +516,11 @@ func (s *Server) connectionGoroutineRunning() bool {
 
 // attemptLogin runs a login round trip against Management, or the stand-in a
 // test installed in place of it.
-func (s *Server) attemptLogin(ctx context.Context, setupKey, jwtToken string) (internal.StatusType, error) {
+func (s *Server) attemptLogin(ctx context.Context, cfg *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
 	if s.loginAttemptFn != nil {
-		return s.loginAttemptFn(ctx, setupKey, jwtToken)
+		return s.loginAttemptFn(ctx, cfg, setupKey, jwtToken)
 	}
-	return s.loginAttempt(ctx, setupKey, jwtToken)
+	return s.loginAttempt(ctx, cfg, setupKey, jwtToken)
 }
 
 func (s *Server) isLoginRequired(ctx context.Context) (bool, error) {
@@ -542,8 +542,8 @@ func (s *Server) isLoginRequired(ctx context.Context) (bool, error) {
 // StatusNeedsLogin when Management refused the peer's credentials and
 // StatusLoginFailed for every other failure, so callers can tell an
 // authentication decision apart from a login that never got made.
-func (s *Server) loginAttempt(ctx context.Context, setupKey, jwtToken string) (internal.StatusType, error) {
-	authClient, err := auth.NewAuth(ctx, s.config.PrivateKey, s.config.ManagementURL, s.config)
+func (s *Server) loginAttempt(ctx context.Context, cfg *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
+	authClient, err := auth.NewAuth(ctx, cfg.PrivateKey, cfg.ManagementURL, cfg)
 	if err != nil {
 		log.Errorf("failed to create auth client: %v", err)
 		return internal.StatusLoginFailed, err
@@ -860,7 +860,7 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	// which returns NeedsLogin and parks on the browser leg.
 	state.Set(internal.StatusConnecting)
 
-	if loginStatus, err := s.attemptLogin(ctx, msg.SetupKey, ""); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, s.config, msg.SetupKey, ""); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}
@@ -879,7 +879,7 @@ func (s *Server) loginWithMDMSetupKey(ctx context.Context, config *profilemanage
 	}
 
 	state.Set(internal.StatusConnecting)
-	loginStatus, err := s.attemptLogin(ctx, setupKey, "")
+	loginStatus, err := s.attemptLogin(ctx, s.config, setupKey, "")
 	switch {
 	case err == nil:
 		log.Info("MDM setup key logged the peer in")
@@ -1202,7 +1202,7 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 		log.Warnf("login still returned a different account after the prompt, continuing with it")
 	}
 
-	if loginStatus, err := s.attemptLogin(ctx, "", tokenInfo.GetTokenToUse()); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, s.config, "", tokenInfo.GetTokenToUse()); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}

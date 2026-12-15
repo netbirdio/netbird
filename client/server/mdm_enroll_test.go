@@ -281,7 +281,7 @@ func TestLogin_MDMSetupKeyReplacesSSO(t *testing.T) {
 		return true, nil
 	}
 	var keysTried []string
-	s.loginAttemptFn = func(_ context.Context, setupKey, _ string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(_ context.Context, _ *profilemanager.Config, setupKey, _ string) (internal.StatusType, error) {
 		keysTried = append(keysTried, setupKey)
 		return "", nil
 	}
@@ -305,7 +305,7 @@ func TestLogin_RefusedMDMSetupKeyFallsBackToSSO(t *testing.T) {
 		return true, nil
 	}
 	attempts := 0
-	s.loginAttemptFn = func(context.Context, string, string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(context.Context, *profilemanager.Config, string, string) (internal.StatusType, error) {
 		attempts++
 		return internal.StatusNeedsLogin, gstatus.Error(codes.PermissionDenied, "setup key is expired")
 	}
@@ -369,7 +369,7 @@ func TestLogin_UnreachableManagementWithMDMSetupKeyReturnsTheError(t *testing.T)
 	s.isLoginRequiredFn = func(context.Context) (bool, error) {
 		return true, nil
 	}
-	s.loginAttemptFn = func(context.Context, string, string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(context.Context, *profilemanager.Config, string, string) (internal.StatusType, error) {
 		return internal.StatusLoginFailed, gstatus.Error(codes.Unavailable, "connection refused")
 	}
 
