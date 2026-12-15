@@ -126,8 +126,7 @@ func stateClean(cmd *cobra.Command, args []string) error {
 	})
 	if st := status.Convert(err); err != nil && st.Code() == codes.Aborted && !allFlag {
 		// The daemon kept the state because something still uses it.
-		cmd.Printf("State %q was not cleaned: %s\n", stateName, st.Message())
-		return nil
+		return fmt.Errorf("state %q was not cleaned: %s", stateName, st.Message())
 	}
 	if err != nil {
 		return fmt.Errorf("failed to clean state: %v", status.Convert(err).Message())

@@ -67,3 +67,24 @@ func TestCleanStateByNameKeepsAgentsOfARunningOwner(t *testing.T) {
 	assert.Contains(t, string(states["vnc_agents_state"]), "app-io.netbird.vncagent@1-1.service", "the record must be kept")
 	assert.JSONEq(t, `{"x":1}`, string(states["other"]), "other states must be untouched")
 }
+
+// Cleaning every state does not count one that its cleanup kept. This test
+// process stands in for the daemon that recorded the VNC agents, so their
+// record is kept.
+func TestCleanAllStatesDoesNotCountKeptStates(t *testing.T) {
+	raw, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		t.Skip("no procfs")
+	}
+	fields := strings.Fields(string(raw[bytes.LastIndexByte(raw, ')')+1:]))
+	require.Greater(t, len(fields), 19)
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	residual := fmt.Sprintf(`{"vnc_agents_state":{"owner":{"pid":%d,"startTime":%s},"units":{"app-io.netbird.vncagent@1-1.service":4242424}}}`,
+		os.Getpid(), fields[19])
+	require.NoError(t, os.WriteFile(path, []byte(residual), 0o600))
+
+	resp, err := cleanAllStates(context.Background(), path)
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), resp.CleanedStates, "a kept state must not be counted as cleaned")
+}
