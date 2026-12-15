@@ -283,14 +283,15 @@ func (config *Config) Policy() *mdm.Policy {
 
 // ManagementURLPinnedByMDM reports whether the config uses the Management URL
 // its MDM policy sets. An unusable policy URL leaves the previous one in
-// place, which does not count as pinned.
+// place, which does not count as pinned, and neither does a URL without a
+// host, which dials the local machine.
 func (config *Config) ManagementURLPinnedByMDM() bool {
 	v, ok := config.Policy().GetString(mdm.KeyManagementURL)
 	if !ok || config.ManagementURL == nil {
 		return false
 	}
 	u, err := parseURL("Management URL", v)
-	return err == nil && u.String() == config.ManagementURL.String()
+	return err == nil && u.Hostname() != "" && u.String() == config.ManagementURL.String()
 }
 
 var ConfigDirOverride string

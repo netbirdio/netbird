@@ -404,6 +404,17 @@ func TestLogin_UnreachableManagementWithMDMSetupKeyReturnsTheError(t *testing.T)
 	assert.Nil(t, s.oauthAuthFlow.flow, "an unreachable Management must not start an SSO flow")
 }
 
+func TestMDMSetupKey_IgnoredWhenThePolicyURLHasNoHost(t *testing.T) {
+	// "https://" parses and takes effect as ":443", which dials the local
+	// machine, where any local user may listen.
+	cfg := policyConfig(map[string]any{mdm.KeyManagementURL: "https://", mdm.KeySetupKey: "A1B2-KEY"})
+	require.NotNil(t, cfg.ManagementURL, "precondition: the host-less URL takes effect")
+	require.Empty(t, cfg.ManagementURL.Hostname(), "precondition: the URL has no host")
+
+	_, ok := mdmSetupKey(cfg)
+	assert.False(t, ok, "the key must not be sent to a Management URL without a host")
+}
+
 func TestMDMSetupKey_IgnoredWhenThePolicyURLIsUnusable(t *testing.T) {
 	// An unparsable managementURL leaves the profile's previous URL in place,
 	// here one a user pointed at their own server. The key must not follow it.
