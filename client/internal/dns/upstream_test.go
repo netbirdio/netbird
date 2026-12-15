@@ -1469,6 +1469,55 @@ func TestUpstreamResolver_DemotedUpstreamReturnsWhenOthersFail(t *testing.T) {
 	}
 }
 
+func TestUpstreamResolver_KeepOrderEnv(t *testing.T) {
+	first := netip.MustParseAddrPort("192.0.2.60:53")
+	second := netip.MustParseAddrPort("192.0.2.61:53")
+	bothAsked := []string{first.String(), second.String()}
+
+	tests := []struct {
+		name     string
+		val      string
+		wantNext []string
+	}{
+		{name: "unset reorders", val: "", wantNext: []string{second.String()}},
+		{name: "true keeps the order", val: "true", wantNext: bothAsked},
+		{name: "false reorders", val: "false", wantNext: []string{second.String()}},
+		{name: "invalid reorders", val: "maybe", wantNext: []string{second.String()}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envKeepUpstreamOrder, tc.val)
+
+			var queried []string
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+
+			resolver := newUpstreamResolverBase(ctx, nil, "")
+			resolver.upstreamClient = &trackingMockClient{
+				inner: &mockUpstreamResolverPerServer{
+					responses: map[string]mockUpstreamResponse{
+						first.String():  {err: &net.OpError{Op: "read", Err: fmt.Errorf("network is unreachable")}},
+						second.String(): {msg: buildMockResponse(dns.RcodeSuccess, "192.0.2.101")},
+					},
+					rtt: time.Millisecond,
+				},
+				queriedUpstreams: &queried,
+			}
+			resolver.addRace([]netip.AddrPort{first, second})
+
+			written := serveExampleQuery(resolver)
+			require.NotNil(t, written, "first response must be written")
+			assert.Equal(t, bothAsked, queried, "upstreams asked by the first query")
+
+			queried = nil
+			written = serveExampleQuery(resolver)
+			require.NotNil(t, written, "second response must be written")
+			assert.Equal(t, tc.wantNext, queried, "upstreams asked by the second query")
+		})
+	}
+}
+
 func TestUpstreamResolver_DemotesSilentUpstream(t *testing.T) {
 	t.Parallel()
 
