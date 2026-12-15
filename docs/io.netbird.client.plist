@@ -59,7 +59,8 @@
         Setup key: secret, readable by every local user. Enrolls the device
         whenever the management server does not know it, also after the device
         was removed or logged out, while the key is here. Ignored unless
-        managementURL is set too. Every registration spends a use: use a
+        managementURL is set too, to a valid URL with a host. Every
+        registration spends a use: use a
         reusable key with a usage limit that leaves room for registrations
         again, and a short expiry.
     -->

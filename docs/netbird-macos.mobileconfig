@@ -115,8 +115,9 @@
                                      Enrolls the device whenever the management server
                                      does not know it, also after the device was
                                      removed or logged out. Ignored unless
-                                     managementURL is set too. Every
-                                     registration spends a use: use a reusable
+                                     managementURL is set too, to a valid
+                                     URL with a host. Every registration
+                                     spends a use: use a reusable
                                      key with a usage limit that leaves room
                                      for registrations again, and a short
                                      expiry. -->
