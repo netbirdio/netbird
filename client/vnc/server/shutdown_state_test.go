@@ -52,7 +52,8 @@ func TestProcStatParsersTolerateOddCommName(t *testing.T) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
+		// The whole group, so the shell's sleep goes too.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_, _ = cmd.Process.Wait()
 	})
 	pid := cmd.Process.Pid
