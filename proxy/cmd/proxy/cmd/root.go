@@ -68,6 +68,9 @@ var (
 	acmeEABKID            string
 	acmeEABHMACKey        string
 	acmeChallengeType     string
+	tlsMinVersion         string
+	tlsCipherSuites       string
+	tlsNoSessionTickets   bool
 	debugEndpoint         bool
 	debugEndpointAddr     string
 	healthAddr            string
@@ -115,6 +118,9 @@ func init() {
 	rootCmd.Flags().StringVar(&acmeEABKID, "acme-eab-kid", envStringOrDefault("NB_PROXY_ACME_EAB_KID", ""), "ACME EAB KID for account registration")
 	rootCmd.Flags().StringVar(&acmeEABHMACKey, "acme-eab-hmac-key", envStringOrDefault("NB_PROXY_ACME_EAB_HMAC_KEY", ""), "ACME EAB HMAC key for account registration")
 	rootCmd.Flags().StringVar(&acmeChallengeType, "acme-challenge-type", envStringOrDefault("NB_PROXY_ACME_CHALLENGE_TYPE", "tls-alpn-01"), "ACME challenge type: tls-alpn-01 (default, port 443 only) or http-01 (requires port 80)")
+	rootCmd.Flags().StringVar(&tlsMinVersion, "tls-min-version", envStringOrDefault("NB_PROXY_TLS_MIN_VERSION", ""), "Minimum TLS version offered to clients: 1.2 or 1.3 (default: Go's default)")
+	rootCmd.Flags().StringVar(&tlsCipherSuites, "tls-cipher-suites", envStringOrDefault("NB_PROXY_TLS_CIPHER_SUITES", ""), "Comma-separated TLS 1.2 cipher suite names (Go names, e.g. TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256); TLS 1.3 suites are not configurable (default: Go's default)")
+	rootCmd.Flags().BoolVar(&tlsNoSessionTickets, "tls-disable-session-tickets", envBoolOrDefault("NB_PROXY_TLS_DISABLE_SESSION_TICKETS", false), "Disable TLS session tickets")
 	rootCmd.Flags().BoolVar(&debugEndpoint, "debug-endpoint", envBoolOrDefault("NB_PROXY_DEBUG_ENDPOINT", false), "Enable debug HTTP endpoint")
 	rootCmd.Flags().StringVar(&debugEndpointAddr, "debug-endpoint-addr", envStringOrDefault("NB_PROXY_DEBUG_ENDPOINT_ADDRESS", "localhost:8444"), "Address for the debug HTTP endpoint")
 	rootCmd.Flags().StringVar(&healthAddr, "health-addr", envStringOrDefault("NB_PROXY_HEALTH_ADDRESS", "localhost:8080"), "Address for the health probe endpoint (liveness/readiness/startup)")
@@ -296,29 +302,34 @@ func runServer(cmd *cobra.Command, args []string) error {
 		ACMEEABKID:               acmeEABKID,
 		ACMEEABHMACKey:           acmeEABHMACKey,
 		ACMEChallengeType:        acmeChallengeType,
-		DebugEndpointEnabled:     debugEndpoint,
-		DebugEndpointAddress:     debugEndpointAddr,
-		HealthAddr:               healthAddr,
-		ForwardedProto:           forwardedProto,
-		TrustedProxies:           parsedTrustedProxies,
-		CertLockMethod:           nbacme.CertLockMethod(certLockMethod),
-		WildcardCertDir:          wildcardCertDir,
-		WireguardPort:            wgPort,
-		NATExternalIPs:           externalIPMap,
-		Performance:              perf,
-		ProxyProtocol:            proxyProtocol,
-		PreSharedKey:             preSharedKey,
-		SupportsCustomPorts:      supportsCustomPorts,
-		RequireSubdomain:         requireSubdomain,
-		Private:                  private,
-		MaxDialTimeout:           maxDialTimeout,
-		MaxSessionIdleTimeout:    maxSessionIdleTimeout,
-		MappingBatchWatchdog:     envDurationOrDefault("NB_PROXY_MAPPING_BATCH_WATCHDOG", 0),
-		GeoDataDir:               geoDataDir,
-		CrowdSecAPIURL:           crowdsecAPIURL,
-		CrowdSecAPIKey:           crowdsecAPIKey,
-		CredentialRateLimits:     credentialLimits,
-		SourceRateLimits:         sourceLimits,
+		TLS: proxy.TLSOptions{
+			MinVersion:            tlsMinVersion,
+			CipherSuites:          tlsCipherSuites,
+			DisableSessionTickets: tlsNoSessionTickets,
+		},
+		DebugEndpointEnabled:  debugEndpoint,
+		DebugEndpointAddress:  debugEndpointAddr,
+		HealthAddr:            healthAddr,
+		ForwardedProto:        forwardedProto,
+		TrustedProxies:        parsedTrustedProxies,
+		CertLockMethod:        nbacme.CertLockMethod(certLockMethod),
+		WildcardCertDir:       wildcardCertDir,
+		WireguardPort:         wgPort,
+		NATExternalIPs:        externalIPMap,
+		Performance:           perf,
+		ProxyProtocol:         proxyProtocol,
+		PreSharedKey:          preSharedKey,
+		SupportsCustomPorts:   supportsCustomPorts,
+		RequireSubdomain:      requireSubdomain,
+		Private:               private,
+		MaxDialTimeout:        maxDialTimeout,
+		MaxSessionIdleTimeout: maxSessionIdleTimeout,
+		MappingBatchWatchdog:  envDurationOrDefault("NB_PROXY_MAPPING_BATCH_WATCHDOG", 0),
+		GeoDataDir:            geoDataDir,
+		CrowdSecAPIURL:        crowdsecAPIURL,
+		CrowdSecAPIKey:        crowdsecAPIKey,
+		CredentialRateLimits:  credentialLimits,
+		SourceRateLimits:      sourceLimits,
 	})
 
 	return srv.ListenAndServe(ctx, addr)

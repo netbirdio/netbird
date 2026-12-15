@@ -64,6 +64,8 @@ type Config struct {
 	// ACMEChallengeType is the ACME challenge type ("tls-alpn-01" or
 	// "http-01"). Empty defaults to "tls-alpn-01".
 	ACMEChallengeType string
+	// TLS restricts the TLS versions, cipher suites and session tickets.
+	TLS TLSOptions
 	// CertLockMethod controls how ACME certificate locks are coordinated
 	// across replicas.
 	CertLockMethod acme.CertLockMethod
@@ -161,6 +163,7 @@ func New(ctx context.Context, cfg Config) *Server {
 		ACMEEABKID:               cfg.ACMEEABKID,
 		ACMEEABHMACKey:           cfg.ACMEEABHMACKey,
 		ACMEChallengeType:        cfg.ACMEChallengeType,
+		TLS:                      cfg.TLS,
 		CertLockMethod:           cfg.CertLockMethod,
 		WildcardCertDir:          cfg.WildcardCertDir,
 		DebugEndpointEnabled:     cfg.DebugEndpointEnabled,
