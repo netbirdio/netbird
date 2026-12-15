@@ -88,3 +88,16 @@ func TestCleanAllStatesDoesNotCountKeptStates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), resp.CleanedStates, "a kept state must not be counted as cleaned")
 }
+
+// A state file that cannot be read still goes through the cleanup on clean
+// --all: the error reported is the cleanup's, not the count's, so the steps
+// the cleanup runs regardless of the file, such as flushing marked routes, ran.
+func TestCleanAllStatesRunsTheCleanupForAnUnreadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{not json`), 0o600))
+
+	_, err := cleanAllStates(context.Background(), path)
+	require.Error(t, err, "an unreadable file fails the cleanup")
+	assert.Contains(t, status.Convert(err).Message(), "failed to clean all states",
+		"the failed count must not stop the cleanup from running")
+}
