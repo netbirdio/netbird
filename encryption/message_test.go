@@ -2,7 +2,6 @@ package encryption
 
 import (
 	"bytes"
-	"os"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
@@ -40,8 +39,9 @@ func TestEncryptMessageRejectsNil(t *testing.T) {
 // and JWTs. Invalid UTF-8 in a proto3 string field is a reliable way to make Marshal fail.
 func TestEncryptMessageMarshalFailureDoesNotLogPayload(t *testing.T) {
 	var buf bytes.Buffer
+	prev := log.StandardLogger().Out
 	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { log.SetOutput(prev) })
 
 	key, err := wgtypes.GeneratePrivateKey()
 	require.NoError(t, err)
