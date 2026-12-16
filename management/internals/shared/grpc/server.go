@@ -323,7 +323,7 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		return status.Errorf(codes.Internal, "error handling request")
 	}
 
-	peer, peerNotValid, isStatusChanged, capabilityChanged, metaDiff, err := s.accountManager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerKey.String(), Meta: peerMeta, RealIP: realIP, Settings: settings}, accountID)
+	syncedPeer, peerNotValid, isStatusChanged, capabilityChanged, metaDiff, err := s.accountManager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerKey.String(), Meta: peerMeta, RealIP: realIP, Settings: settings}, accountID)
 	if err != nil {
 		log.WithContext(ctx).Debugf("error while syncing peer %s: %v", peerKey.String(), err)
 		s.syncSem.Add(-1)
@@ -336,10 +336,10 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		return mapError(ctx, err)
 	}
 
-	peer, nmapData, postureChecks, dnsFwdPort, err := s.networkMapController.GetValidatedPeerWithNetworkMapData(ctx, false, accountID, peer)
+	peer, nmapData, postureChecks, dnsFwdPort, err := s.networkMapController.GetValidatedPeerWithNetworkMapData(ctx, false, accountID, syncedPeer)
 	if err != nil {
 		s.syncSem.Add(-1)
-		s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, peer, syncStart, nil)
+		s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, syncedPeer, syncStart, nil)
 		return mapError(ctx, err)
 	}
 
