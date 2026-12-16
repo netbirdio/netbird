@@ -21,6 +21,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/posture"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/route"
+	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
 // scalableTestAccountWithoutDefaultPolicy creates an account without the blanket "Allow All" policy.
@@ -64,6 +65,10 @@ func buildScalableTestAccount(numPeers, numGroups int, withDefaultPolicy bool) (
 			p.LoginExpirationEnabled = true
 			pastTimestamp := time.Now().Add(-2 * time.Hour)
 			p.LastLogin = &pastTimestamp
+		}
+
+		if i == numPeers-3 {
+			p.Status.LoginExpired = true
 		}
 
 		peers[peerID] = p
@@ -337,14 +342,13 @@ func TestComponents_ExpiredPeerInOfflineList(t *testing.T) {
 	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
-	offlineIDs := make(map[string]bool, len(nm.OfflinePeers))
+	offlineIDs := make(map[string]any, len(nm.OfflinePeers))
 	for _, p := range nm.OfflinePeers {
-		offlineIDs[p.ID] = true
+		offlineIDs[p.ID] = struct{}{}
 	}
-	assert.True(t, offlineIDs["peer-98"], "expired peer should be in OfflinePeers")
-	for _, p := range nm.Peers {
-		assert.NotEqual(t, "peer-98", p.ID, "expired peer should not be in active Peers")
-	}
+
+	assert.Equal(t, map[string]any{"peer-98": struct{}{}, "peer-97": struct{}{}}, offlineIDs, "expired peer should be in OfflinePeers")
+	assert.False(t, slices.ContainsFunc(nm.Peers, func(p *nmdata.Peer) bool { return p.ID == "peer-98" || p.ID == "peer-97" }))
 }
 
 func TestComponents_ExpirationDisabledSetting(t *testing.T) {
