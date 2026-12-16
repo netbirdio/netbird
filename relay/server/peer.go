@@ -12,6 +12,7 @@ import (
 	"github.com/netbirdio/netbird/relay/metrics"
 	"github.com/netbirdio/netbird/relay/server/listener"
 	"github.com/netbirdio/netbird/relay/server/store"
+	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/healthcheck"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
@@ -189,9 +190,12 @@ func (p *Peer) CloseGracefully(ctx context.Context) {
 		p.log.Errorf("failed to send close message to peer: %s", p.String())
 	}
 
+	waitCtx, cancel := context.WithTimeout(ctx, nbRelay.GracefulCloseTimeout)
+	defer cancel()
+
 	// The context is cancelled last: cancelling it stops Work, which closes the
 	// connection at once.
-	if err := p.conn.CloseGracefully(ctx); err != nil {
+	if err := p.conn.CloseGracefully(waitCtx); err != nil {
 		p.log.Errorf(errCloseConn, err)
 	}
 	p.ctxCancel()

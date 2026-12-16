@@ -13,6 +13,7 @@ import (
 
 	nbnet "github.com/netbirdio/netbird/client/net"
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
@@ -29,7 +30,7 @@ func (d Dialer) DatagramSized() {
 	// Intentional marker method; presence is the capability signal.
 }
 
-func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn, error) {
+func (d Dialer) Dial(ctx context.Context, address, serverName string) (dialer.Conn, error) {
 	quicURL, err := prepareURL(address)
 	if err != nil {
 		return nil, err
@@ -78,8 +79,7 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn,
 		return nil, err
 	}
 
-	conn := NewConn(session)
-	return conn, nil
+	return NewConn(session), nil
 }
 
 func prepareURL(address string) (string, error) {
