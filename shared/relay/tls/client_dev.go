@@ -18,9 +18,11 @@ func ClientQUICTLSConfig() *tls.Config {
 		certPool = embeddedroots.Get()
 	}
 
-	return &tls.Config{
+	cfg := &tls.Config{
 		InsecureSkipVerify: true, // Debug mode allows insecure connections
 		NextProtos:         clientALPNs(),
 		RootCAs:            certPool,
 	}
+	ApplyMinVersion(cfg)
+	return cfg
 }

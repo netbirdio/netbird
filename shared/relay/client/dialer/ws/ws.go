@@ -15,6 +15,7 @@ import (
 
 	nbnet "github.com/netbirdio/netbird/client/net"
 	"github.com/netbirdio/netbird/shared/relay"
+	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 	"github.com/netbirdio/netbird/util/embeddedroots"
 )
 
@@ -111,6 +112,12 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 		certPool = embeddedroots.Get()
 	}
 
+	tlsClientConfig := &tls.Config{
+		RootCAs:    certPool,
+		ServerName: serverName,
+	}
+	relaytls.ApplyMinVersion(tlsClientConfig)
+
 	customTransport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := customDialer.DialContext(ctx, network, addr)
@@ -119,10 +126,7 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 			}
 			return c, err
 		},
-		TLSClientConfig: &tls.Config{
-			RootCAs:    certPool,
-			ServerName: serverName,
-		},
+		TLSClientConfig: tlsClientConfig,
 	}
 
 	return &http.Client{
