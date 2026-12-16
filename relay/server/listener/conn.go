@@ -11,14 +11,11 @@ type Conn interface {
 	Write(ctx context.Context, b []byte) (n int, err error)
 	RemoteAddr() net.Addr
 	Close() error
+	// CloseGracefully lets the peer read the messages already written before it
+	// closes. A transport that cannot wait for that closes at once.
+	CloseGracefully(ctx context.Context) error
 	// Protocol returns the transport name.
 	Protocol() string
 	// MaxMessageSize returns the largest message a single Write carries.
 	MaxMessageSize() int
-}
-
-// GracefulCloser is implemented by a Conn that can let the peer read the messages
-// already written before it closes.
-type GracefulCloser interface {
-	CloseGracefully(ctx context.Context) error
 }

@@ -175,7 +175,7 @@ func TestPeer_CloseGracefullyLetsConnDeliverCloseMessage(t *testing.T) {
 
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
-	require.True(t, conn.called, "a connection that can close gracefully must be asked to")
+	require.True(t, conn.called, "the connection must be asked to close gracefully")
 	require.Len(t, conn.framesAtClose, 2, "the auth response and the close message must be written first")
 	assert.Equal(t, messages.MarshalCloseMsg(), conn.framesAtClose[1], "the close message must be the last message")
 	assert.False(t, conn.closedEarly, "nothing may close the connection while it waits for the client")
