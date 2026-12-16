@@ -1,14 +1,17 @@
 package peerauth
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
+
+	"github.com/netbirdio/netbird/util"
 )
 
 const pemTypePrivateKey = "PRIVATE KEY"
@@ -16,9 +19,17 @@ const pemTypePrivateKey = "PRIVATE KEY"
 // ErrEd25519Key is returned for an Ed25519 key where an ML-DSA-44 + Ed25519 key is expected.
 var ErrEd25519Key = errors.New("Ed25519 key, peer auth takes ML-DSA-44 + Ed25519 keys from peer-auth-keygen")
 
-// CreateSigningKeyFile generates Management's signing key and writes it to path, which must not
-// exist yet.
-func CreateSigningKeyFile(path string) (*PrivateKey, error) {
+// CreateSigningKeyFile generates Management's signing key and writes it to path. An existing file
+// is kept and fails with fs.ErrExist.
+func CreateSigningKeyFile(ctx context.Context, path string) (*PrivateKey, error) {
+	_, err := os.Stat(path)
+	switch {
+	case err == nil:
+		return nil, fmt.Errorf("peer auth signing key %s: %w", path, fs.ErrExist)
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("check peer auth signing key: %w", err)
+	}
+
 	key, err := GenerateKey()
 	if err != nil {
 		return nil, fmt.Errorf("generate peer auth signing key: %w", err)
@@ -27,19 +38,7 @@ func CreateSigningKeyFile(path string) (*PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return nil, fmt.Errorf("create peer auth signing key directory: %w", err)
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("create peer auth signing key: %w", err)
-	}
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(path)
+	if err := util.WriteBytesWithRestrictedPermission(ctx, path, data); err != nil {
 		return nil, fmt.Errorf("write peer auth signing key: %w", err)
 	}
 	return key, nil

@@ -850,7 +850,7 @@ func EnsurePeerAuthSigningKey(ctx context.Context, cfg *CombinedConfig) error {
 	if path == "" {
 		return nil
 	}
-	_, err := peerauth.CreateSigningKeyFile(path)
+	_, err := peerauth.CreateSigningKeyFile(ctx, path)
 	if errors.Is(err, fs.ErrExist) {
 		return nil
 	}

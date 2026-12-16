@@ -1,6 +1,7 @@
 package peerauth
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -74,8 +75,9 @@ func TestParseSigningKeyPEM(t *testing.T) {
 
 func TestCreateSigningKeyFile(t *testing.T) {
 	t.Run("new file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "keys", "peer_auth.pem")
-		key, err := CreateSigningKeyFile(path)
+		dir := filepath.Join(t.TempDir(), "keys")
+		path := filepath.Join(dir, "peer_auth.pem")
+		key, err := CreateSigningKeyFile(context.Background(), path)
 		require.NoError(t, err)
 
 		info, err := os.Stat(path)
@@ -84,23 +86,39 @@ func TestCreateSigningKeyFile(t *testing.T) {
 		loaded, err := LoadSigningKeyFile(path)
 		require.NoError(t, err, "the key must load as Management loads it")
 		assert.Equal(t, key.Seed(), loaded.Seed(), "the file must hold the returned key")
+
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Len(t, entries, 1, "no temporary file may be left next to the key")
 	})
 
 	t.Run("existing file is kept", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "peer_auth.pem")
 		require.NoError(t, os.WriteFile(path, []byte("existing"), 0o600))
 
-		_, err := CreateSigningKeyFile(path)
+		_, err := CreateSigningKeyFile(context.Background(), path)
 		assert.ErrorIs(t, err, fs.ErrExist, "an existing file must be refused")
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Equal(t, "existing", string(data), "an existing file must never be replaced")
 	})
 
+	t.Run("cancelled write leaves no file", func(t *testing.T) {
+		dir := t.TempDir()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := CreateSigningKeyFile(ctx, filepath.Join(dir, "peer_auth.pem"))
+		assert.ErrorIs(t, err, context.Canceled)
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "a write that did not finish must leave no file")
+	})
+
 	t.Run("parent is not a directory", func(t *testing.T) {
 		notADir := filepath.Join(t.TempDir(), "file")
 		require.NoError(t, os.WriteFile(notADir, nil, 0o600))
-		_, err := CreateSigningKeyFile(filepath.Join(notADir, "peer_auth.pem"))
+		_, err := CreateSigningKeyFile(context.Background(), filepath.Join(notADir, "peer_auth.pem"))
 		assert.Error(t, err)
 	})
 }

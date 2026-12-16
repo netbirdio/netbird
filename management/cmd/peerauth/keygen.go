@@ -21,7 +21,7 @@ An existing file is never replaced.`,
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			key, err := peerauth.CreateSigningKeyFile(args[0])
+			key, err := peerauth.CreateSigningKeyFile(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
