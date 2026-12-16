@@ -343,12 +343,14 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 	}
 
 	trackChallenge := func() { s.accountManager.TrackCertificateChallenges(ctx, accountID, peer.ID, syncStart) }
-	initialSyncErr := s.sendInitialSync(ctx, peerKey, peer, nmapData, postureChecks, srv, dnsFwdPort, settings, trackChallenge)
-	if initialSyncErr != nil {
+	err = s.sendInitialSync(ctx, peerKey, peer, nmapData, postureChecks, srv, dnsFwdPort, settings, trackChallenge)
+	if err != nil {
 		log.WithContext(ctx).Debugf("error while sending initial sync for %s: %v", peerKey.String(), err)
+		s.syncSem.Add(-1)
+		s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, peer, syncStart, nil)
+		return err
 	}
 
-	// try to update affected peers even if the initial sync has failed
 	var affectedPeerIDs []string
 	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate(ctx, isStatusChanged, false, capabilityChanged, metaDiff) {
 		affectedPeerIDs = s.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
@@ -363,14 +365,6 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 			s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, peer, syncStart, nil)
 			return err
 		}
-	}
-
-	// bail if the initial sync has failed
-	if initialSyncErr != nil {
-		log.WithContext(ctx).Debugf("initial sync for %s failed", peerKey.String())
-		s.syncSem.Add(-1)
-		s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, peer, syncStart, nil)
-		return err
 	}
 
 	updates, err := s.networkMapController.OnPeerConnected(ctx, accountID, peer.ID)
