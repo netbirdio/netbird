@@ -597,6 +597,9 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 		return err
 	}
 
+	// Signal ignores it on Send. A load balancer can route on it.
+	parentCtx = metadata.AppendToOutgoingContext(parentCtx, proto.HeaderId, c.key.PublicKey().String())
+
 	attemptTimeout := client.ConnectTimeout
 
 	for attempt := 0; attempt < 4; attempt++ {

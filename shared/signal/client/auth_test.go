@@ -180,9 +180,8 @@ func TestSignalHostname(t *testing.T) {
 	}
 }
 
-// The stream and every Send must carry credentials a Signal verifier accepts, for the
-// hostname the client dialed.
 // The stream presents the credentials, and once Signal accepted them Send presents their digest.
+// Send names the peer as the stream does, so a load balancer can keep the peer on one instance.
 func TestClient_PresentsCredentialsOnStreamAndDigestOnSend(t *testing.T) {
 	realServer, err := server.NewServer(context.Background(), otel.Meter(""))
 	require.NoError(t, err)
@@ -242,6 +241,9 @@ func TestClient_PresentsCredentialsOnStreamAndDigestOnSend(t *testing.T) {
 	digest, err := peerauth.DigestFromMetadata(sendMD)
 	require.NoError(t, err, "Send must carry the digest of the accepted credentials")
 	assert.Equal(t, peerauth.CredentialsDigest(gotToken, proof), digest, "the Send digest must be the stream credentials'")
+
+	assert.Equal(t, streamMD.Get(sigProto.HeaderId), sendMD.Get(sigProto.HeaderId), "Send must carry the peer ID header of the stream")
+	assert.Equal(t, []string{self}, sendMD.Get(sigProto.HeaderId), "the peer ID header must be the peer's public key")
 }
 
 // A real Signal verifier that refuses legacy peers must accept the credentials the client presents
