@@ -179,6 +179,10 @@ func readFromTx(ctx context.Context, tx NetworkMapDBStoreConn, accountId string,
 	if err != nil {
 		return rollbackAndReturnError(ctx, tx, fmt.Errorf("failed to get network routers: %w", err))
 	}
+	exitNodePeers, err := tx.GetExitNodePeers(ctx, accountId)
+	if err != nil {
+		return rollbackAndReturnError(ctx, tx, fmt.Errorf("failed to get exit node peers: %w", err))
+	}
 	peers, _, err := tx.GetPeers(ctx, accountId)
 	if err != nil {
 		return rollbackAndReturnError(ctx, tx, fmt.Errorf("failed to get peers: %w", err))
@@ -219,6 +223,11 @@ func readFromTx(ctx context.Context, tx NetworkMapDBStoreConn, accountId string,
 	if err = tx.CommitTx(ctx); err != nil {
 		log.WithContext(ctx).Warnf("failed to commit network map read transaction: %v", err)
 	}
+
+	exitResources, exitRouters, exitNetworkPublicIDs := exitNodeNetworkObjects(accountId, exitNodePeers)
+	networkResources = append(networkResources, exitResources...)
+	maps.Copy(routers, exitRouters)
+	maps.Copy(networkXIDToPublicID, exitNetworkPublicIDs)
 
 	resourcePolicies := buildResourcePolicies(
 		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx)
