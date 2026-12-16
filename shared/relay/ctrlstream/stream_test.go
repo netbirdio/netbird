@@ -552,6 +552,20 @@ func TestStream_WriteAfterFinishKeepsConnectionOpen(t *testing.T) {
 	}
 }
 
+// Finish before the peer has opened the stream refuses the writes after it, also
+// once the peer opens the stream.
+func TestStream_WriteAfterFinishOnStreamOpenedLater(t *testing.T) {
+	s, peer := acceptTestStream(t)
+	s.Finish(context.Background())
+
+	auth := testAuthMsg(t)
+	openPeerStream(t, peer, auth)
+	require.Equal(t, auth, readStream(t, s), "the auth message must arrive from the stream")
+
+	_, err := s.Write(testAuthResponse(t), testWait)
+	assert.ErrorIs(t, err, net.ErrClosed, "a write after Finish must be refused")
+}
+
 // testSessions returns the client and the server end of a QUIC connection. The
 // client may open maxStreams streams.
 func testSessions(t *testing.T, maxStreams int64) (*quic.Conn, *quic.Conn) {

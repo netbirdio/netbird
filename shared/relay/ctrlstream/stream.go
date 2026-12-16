@@ -308,15 +308,15 @@ func (s *Stream) Write(b []byte, timeout time.Duration) (int, error) {
 }
 
 // Finish closes the write side of the stream and waits for the peer to close
-// its side.
+// its side. Writes fail from then on, also on a stream the peer opens later.
 func (s *Stream) Finish(ctx context.Context) {
-	stream := s.stream.Load()
-	if stream == nil {
-		return
-	}
-
 	s.writeMu.Lock()
 	s.finished = true
+	stream := s.stream.Load()
+	if stream == nil {
+		s.writeMu.Unlock()
+		return
+	}
 	err := stream.Close()
 	s.writeMu.Unlock()
 	if err != nil {
