@@ -1099,17 +1099,6 @@ func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer 
 		// format is what the peer actually consumes. The streaming path
 		// (network_map.Controller.UpdateAccountPeers) skips this duplication
 		// because it dispatches by capability before computing.
-		//
-		// TODO: refactor SyncPeer / SyncAndMarkPeer / their mocks + manager
-		// interfaces to return the components shape so the initial-sync path
-		// stops doing duplicate work. Deferred until the client-side
-		// decoder lands and there's a real deployment of capability=3 peers
-		// worth optimizing for.
-		// freshPeer, components, freshPostureChecks, freshDnsFwdPort, err := s.networkMapController.GetValidatedPeerWithComponents(ctx, false, peer.AccountID, peer)
-		// if err != nil {
-		// 	log.WithContext(ctx).Errorf("failed to build components for peer %s on initial sync: %v", peer.ID, err)
-		// 	return status.Errorf(codes.Internal, "failed to build initial sync envelope")
-		// }
 		components := nmapData.GetPeerNetworkMapComponents(peer.ID, peersCustomZone)
 		plainResp = ToComponentSyncResponse(ctx, s.config, s.config.HttpConfig, s.config.DeviceAuthorizationFlow, types.TwinPeer(peer), turnToken, relayToken, components, dnsName, postureChecks, types.TwinAccountSettings(settings), settings.Extra, peerGroups, dnsFwdPort)
 	} else {
