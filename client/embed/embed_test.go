@@ -216,6 +216,15 @@ func TestNewRejectsRoutedDialerWithoutServerRoutes(t *testing.T) {
 		NoUserspace:        true,
 	})
 	assert.ErrorIs(t, err, ErrRoutedDialerUnsupported, "RoutedDialer with NoUserspace must be rejected")
+
+	_, err = New(Options{
+		DeviceName:         "embed-routed-dialer-test",
+		SetupKey:           "test-setup-key",
+		RoutedDialer:       notDialled,
+		EnableServerRoutes: true,
+		BlockInbound:       true,
+	})
+	assert.ErrorIs(t, err, ErrRoutedDialerUnsupported, "RoutedDialer with BlockInbound must be rejected")
 }
 
 func TestNewKeepsRoutedDialerWithServerRoutes(t *testing.T) {

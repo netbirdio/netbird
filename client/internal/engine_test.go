@@ -246,20 +246,31 @@ func TestEngine_SSHServerConsistency(t *testing.T) {
 	})
 }
 
-func TestEngine_CreateFirewallRejectsRoutedDialerWithoutFirewall(t *testing.T) {
-	dialled := false
-	e := &Engine{config: &EngineConfig{
-		DisableFirewall: true,
-		RoutedDialer: func(context.Context, string, netip.AddrPort, netip.AddrPort) (net.Conn, error) {
-			dialled = true
-			return nil, errors.New("not dialled")
-		},
-	}}
+func TestEngine_CreateFirewallRejectsInertRoutedDialer(t *testing.T) {
+	// In both cases no userspace forwarder is created, so the dialer would never be called.
+	tests := []struct {
+		name   string
+		config EngineConfig
+	}{
+		{"firewall disabled", EngineConfig{DisableFirewall: true}},
+		{"server routes disabled", EngineConfig{DisableServerRoutes: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dialled := false
+			config := tc.config
+			config.RoutedDialer = func(context.Context, string, netip.AddrPort, netip.AddrPort) (net.Conn, error) {
+				dialled = true
+				return nil, errors.New("not dialled")
+			}
+			e := &Engine{config: &config}
 
-	err := e.createFirewall()
-	require.Error(t, err, "a routed dialer without a firewall would never be called, so it must be rejected")
-	assert.Nil(t, e.firewall, "no firewall must be created")
-	assert.False(t, dialled, "the dialer must not be called")
+			err := e.createFirewall()
+			require.Error(t, err, "an inert routed dialer must be rejected")
+			assert.Nil(t, e.firewall, "no firewall must be created")
+			assert.False(t, dialled, "the dialer must not be called")
+		})
+	}
 }
 
 func TestEngine_FirstSyncInfoCarriesLoginChecks(t *testing.T) {

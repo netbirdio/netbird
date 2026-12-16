@@ -35,7 +35,7 @@ var (
 	ErrEngineNotStarted     = errors.New("engine not started")
 	ErrConfigNotInitialized = errors.New("config not initialized")
 	// ErrRoutedDialerUnsupported is returned by New when RoutedDialer is set
-	// without EnableServerRoutes or with NoUserspace.
+	// without EnableServerRoutes, or with NoUserspace or BlockInbound.
 	ErrRoutedDialerUnsupported = errors.New("RoutedDialer needs EnableServerRoutes and userspace networking")
 )
 
@@ -112,8 +112,9 @@ type Options struct {
 	// flow instead of a host socket to the original destination. src is the
 	// peer that opened the flow and dst is the address and port it dialled.
 	// Returning an error refuses the flow. Needs EnableServerRoutes and
-	// userspace networking. For UDP it runs on the packet path of the peer, so
-	// return quickly and do slow setup in the returned connection.
+	// userspace networking, and does not work with BlockInbound. For UDP it
+	// runs on the packet path of the peer, so return quickly and do slow setup
+	// in the returned connection.
 	RoutedDialer func(ctx context.Context, network string, src, dst netip.AddrPort) (net.Conn, error)
 	// LazyConnectionEnabled is a tri-state local override for lazy connections,
 	// mirroring the NB_LAZY_CONN env var. Nil defers to the management feature
@@ -186,7 +187,7 @@ func New(opts Options) (*Client, error) {
 		return nil, err
 	}
 
-	if opts.RoutedDialer != nil && (!opts.EnableServerRoutes || opts.NoUserspace) {
+	if opts.RoutedDialer != nil && (!opts.EnableServerRoutes || opts.NoUserspace || opts.BlockInbound) {
 		return nil, ErrRoutedDialerUnsupported
 	}
 

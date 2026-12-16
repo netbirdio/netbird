@@ -905,10 +905,12 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 }
 
 func (e *Engine) createFirewall() error {
+	// DisableServerRoutes is the effective value, after BlockInbound and MDM policy.
+	if e.config.RoutedDialer != nil && (e.config.DisableFirewall || e.config.DisableServerRoutes) {
+		return errors.New("create firewall manager: routed dialer needs the firewall and server routes")
+	}
+
 	if e.config.DisableFirewall {
-		if e.config.RoutedDialer != nil {
-			return errors.New("create firewall manager: routed dialer needs the firewall, but it is disabled")
-		}
 		log.Infof("firewall is disabled")
 		return nil
 	}
