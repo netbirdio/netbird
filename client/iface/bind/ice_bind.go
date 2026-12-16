@@ -172,11 +172,13 @@ func (b *ICEBind) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
 	b.endpointsMu.Unlock()
 }
 
-func (b *ICEBind) RemoveEndpoint(fakeIP netip.Addr) {
+func (b *ICEBind) RemoveEndpoint(fakeIP netip.Addr, conn net.Conn) {
 	b.endpointsMu.Lock()
 	defer b.endpointsMu.Unlock()
 
-	delete(b.endpoints, fakeIP)
+	if b.endpoints[fakeIP] == conn {
+		delete(b.endpoints, fakeIP)
+	}
 }
 
 func (b *ICEBind) ReceiveFromEndpoint(ctx context.Context, ep *Endpoint, buf []byte) {
