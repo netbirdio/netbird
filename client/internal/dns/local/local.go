@@ -369,7 +369,9 @@ func (d *Resolver) lookupCNAMEChain(logger *log.Entry, cnameQuestion dns.Questio
 
 	for range maxDepth {
 		cnameRecords := d.getRecords(cnameQuestion)
-		if len(cnameRecords) == 0 && supportsWildcard(targetType) {
+		// RFC 4592 section 2.2.1, as in lookupRecords: the wildcard only
+		// matches names that do not exist in the zone.
+		if len(cnameRecords) == 0 && supportsWildcard(targetType) && !d.domainExists(cnameQuestion.Name) {
 			wildQuestion := transformToWildcard(cnameQuestion)
 			if wildRecords := d.getRecords(wildQuestion); len(wildRecords) > 0 {
 				cnameRecords = responseFromWildRecords(cnameQuestion.Name, wildQuestion.Name, wildRecords).records
@@ -452,6 +454,13 @@ func (d *Resolver) resolveCNAMETarget(logger *log.Entry, targetName string, targ
 	}
 
 	return d.resolveExternal(logger, targetName, targetType)
+}
+
+func (d *Resolver) domainExists(name string) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	_, ok := d.domains[domain.Domain(name)]
+	return ok
 }
 
 func (d *Resolver) getRecords(q dns.Question) []dns.RR {
