@@ -22,6 +22,7 @@ import (
 	"github.com/netbirdio/netbird/shared/peerauth"
 	auth "github.com/netbirdio/netbird/shared/relay/auth/hmac"
 	authv2 "github.com/netbirdio/netbird/shared/relay/auth/hmac/v2"
+	"github.com/netbirdio/netbird/util"
 )
 
 const defaultDuration = 12 * time.Hour
@@ -43,6 +44,8 @@ type TimeBasedAuthSecretsManager struct {
 	mux             sync.Mutex
 	turnCfg         *nbconfig.TURNConfig
 	relayCfg        *nbconfig.Relay
+	turnTTL         time.Duration
+	relayTTL        time.Duration
 	turnHmacToken   *auth.TimedHMAC
 	relayHmacToken  *authv2.Generator
 	updateManager   network_map.PeersUpdateManager
@@ -97,29 +100,24 @@ func NewTimeBasedAuthSecretsManager(updateManager network_map.PeersUpdateManager
 		opt(mgr)
 	}
 
-	if mgr.peerAuth, err = newPeerAuthIssuer(mgr.peerAuthCfg, relayCfg); err != nil {
+	mgr.relayTTL = defaultDuration
+	if relayCfg != nil {
+		mgr.relayTTL = credentialsTTL("Relay", relayCfg.CredentialsTTL)
+	}
+
+	if mgr.peerAuth, err = newPeerAuthIssuer(mgr.peerAuthCfg, mgr.relayTTL); err != nil {
 		return nil, err
 	}
 
 	if turnCfg != nil {
-		duration := turnCfg.CredentialsTTL.Duration
-		if turnCfg.CredentialsTTL.Duration <= 0 {
-			log.Warnf("TURN credentials TTL is not set or invalid, using default value %s", defaultDuration)
-			duration = defaultDuration
-		}
-		mgr.turnHmacToken = auth.NewTimedHMAC(turnCfg.Secret, duration)
+		mgr.turnTTL = credentialsTTL("TURN", turnCfg.CredentialsTTL)
+		mgr.turnHmacToken = auth.NewTimedHMAC(turnCfg.Secret, mgr.turnTTL)
 	}
 
 	if relayCfg != nil {
-		duration := relayCfg.CredentialsTTL.Duration
-		if relayCfg.CredentialsTTL.Duration <= 0 {
-			log.Warnf("Relay credentials TTL is not set or invalid, using default value %s", defaultDuration)
-			duration = defaultDuration
-		}
-
 		hashedSecret := sha256.Sum256([]byte(relayCfg.Secret))
 		var err error
-		if mgr.relayHmacToken, err = authv2.NewGenerator(authv2.AuthAlgoHMACSHA256, hashedSecret[:], duration); err != nil {
+		if mgr.relayHmacToken, err = authv2.NewGenerator(authv2.AuthAlgoHMACSHA256, hashedSecret[:], mgr.relayTTL); err != nil {
 			log.Errorf("failed to create relay token generator: %s", err)
 		}
 	}
@@ -225,7 +223,7 @@ func (m *TimeBasedAuthSecretsManager) SetupRefresh(ctx context.Context, accountI
 }
 
 func (m *TimeBasedAuthSecretsManager) refreshTURNTokens(ctx context.Context, accountID, peerID string, keys PeerAuthKeys, cancel chan struct{}) {
-	ticker := time.NewTicker(m.turnCfg.CredentialsTTL.Duration / 4 * 3)
+	ticker := time.NewTicker(m.turnTTL / 4 * 3)
 	defer ticker.Stop()
 
 	for {
@@ -240,7 +238,7 @@ func (m *TimeBasedAuthSecretsManager) refreshTURNTokens(ctx context.Context, acc
 }
 
 func (m *TimeBasedAuthSecretsManager) refreshRelayTokens(ctx context.Context, accountID, peerID string, keys PeerAuthKeys, cancel chan struct{}) {
-	ticker := time.NewTicker(m.relayCfg.CredentialsTTL.Duration / 4 * 3)
+	ticker := time.NewTicker(m.relayTTL / 4 * 3)
 	defer ticker.Stop()
 
 	for {
@@ -392,7 +390,7 @@ func (m *TimeBasedAuthSecretsManager) authTokenOrLog(ctx context.Context, peerID
 	return token
 }
 
-func newPeerAuthIssuer(cfg nbconfig.PeerAuth, relayCfg *nbconfig.Relay) (*peerAuthIssuer, error) {
+func newPeerAuthIssuer(cfg nbconfig.PeerAuth, ttl time.Duration) (*peerAuthIssuer, error) {
 	if cfg.SigningKeyFile == "" {
 		return nil, nil //nolint:nilnil // no signing key: peers keep the legacy relay token
 	}
@@ -403,10 +401,6 @@ func newPeerAuthIssuer(cfg nbconfig.PeerAuth, relayCfg *nbconfig.Relay) (*peerAu
 	pub := signingKey.Public().(ed25519.PublicKey)
 	log.Infof("peer auth signing key id %d, public key %s", peerauth.Ed25519KeyID(pub), base64.StdEncoding.EncodeToString(pub))
 
-	ttl := defaultDuration
-	if relayCfg != nil && relayCfg.CredentialsTTL.Duration > 0 {
-		ttl = relayCfg.CredentialsTTL.Duration
-	}
 	return &peerAuthIssuer{signingKey: signingKey, ttl: ttl}, nil
 }
 
@@ -435,4 +429,14 @@ func setAuthToken(cfg *proto.NetbirdConfig, token []byte) {
 		return
 	}
 	cfg.AuthToken = token
+}
+
+// credentialsTTL resolves an optional CredentialsTTL once, so the token lifetime and the refresh
+// interval derived from it cannot disagree.
+func credentialsTTL(service string, ttl util.Duration) time.Duration {
+	if ttl.Duration > 0 {
+		return ttl.Duration
+	}
+	log.Warnf("%s credentials TTL is not set or invalid, using default value %s", service, defaultDuration)
+	return defaultDuration
 }
