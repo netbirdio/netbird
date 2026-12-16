@@ -3501,7 +3501,7 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 		session := time.Now().UTC().UnixNano()
 
 		before := networkSerial(t, manager, account.Id)
-		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil, nil))
+		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil))
 		require.NoError(t, manager.MarkPeerDisconnected(ctx, peer2.Key, account.Id, session))
 		assert.Equal(t, before, networkSerial(t, manager, account.Id), "regular peers must not bump")
 
@@ -3511,7 +3511,7 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 		require.NoError(t, manager.Store.SavePeer(ctx, account.Id, expired))
 
 		session += 2
-		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil, nil))
+		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil))
 		afterExpired := networkSerial(t, manager, account.Id)
 		assert.Equal(t, before, afterExpired, "login-expired reconnect writes no network map data")
 
@@ -3526,7 +3526,7 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 		assert.Greater(t, afterDisconnect, afterExpired, "embedded proxy disconnect must bump")
 
 		session += 2
-		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil, nil))
+		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session, nil))
 		assert.Greater(t, networkSerial(t, manager, account.Id), afterDisconnect, "embedded proxy connect must bump")
 	})
 
@@ -3548,7 +3548,7 @@ func TestPeerWrites_BumpNetworkSerial(t *testing.T) {
 
 		manager.Store = original
 		before := networkSerial(t, manager, account.Id)
-		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session-1, nil, nil))
+		require.NoError(t, manager.MarkPeerConnected(ctx, peer2.Key, account.Id, session-1, nil))
 		assert.Greater(t, networkSerial(t, manager, account.Id), before, "a write that does not apply still bumped")
 		current, err = original.GetPeerByID(ctx, nbstore.LockingStrengthNone, account.Id, peer2.ID)
 		require.NoError(t, err)

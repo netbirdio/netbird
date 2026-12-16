@@ -330,7 +330,7 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		return mapError(ctx, err)
 	}
 
-	if err := s.accountManager.MarkPeerConnected(ctx, peerKey.String(), accountID, syncStart.UnixNano(), nil, settings); err != nil {
+	if err := s.accountManager.MarkPeerConnected(ctx, peerKey.String(), accountID, syncStart.UnixNano(), settings); err != nil {
 		log.WithContext(ctx).Warnf("failed marking peer as connected %s %v", peerKey.String(), err)
 		s.syncSem.Add(-1)
 		return mapError(ctx, err)
