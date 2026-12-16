@@ -906,6 +906,9 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 
 func (e *Engine) createFirewall() error {
 	if e.config.DisableFirewall {
+		if e.config.RoutedDialer != nil {
+			return errors.New("create firewall manager: routed dialer needs the firewall, but it is disabled")
+		}
 		log.Infof("firewall is disabled")
 		return nil
 	}

@@ -246,6 +246,22 @@ func TestEngine_SSHServerConsistency(t *testing.T) {
 	})
 }
 
+func TestEngine_CreateFirewallRejectsRoutedDialerWithoutFirewall(t *testing.T) {
+	dialled := false
+	e := &Engine{config: &EngineConfig{
+		DisableFirewall: true,
+		RoutedDialer: func(context.Context, string, netip.AddrPort, netip.AddrPort) (net.Conn, error) {
+			dialled = true
+			return nil, errors.New("not dialled")
+		},
+	}}
+
+	err := e.createFirewall()
+	require.Error(t, err, "a routed dialer without a firewall would never be called, so it must be rejected")
+	assert.Nil(t, e.firewall, "no firewall must be created")
+	assert.False(t, dialled, "the dialer must not be called")
+}
+
 func TestEngine_FirstSyncInfoCarriesLoginChecks(t *testing.T) {
 	key, err := wgtypes.GeneratePrivateKey()
 	require.NoError(t, err)
