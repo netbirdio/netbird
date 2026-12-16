@@ -56,6 +56,20 @@ func FromMetadata(md metadata.MD) ([]byte, Proof, error) {
 	return []byte(token), Proof{Timestamp: time.Unix(unix, 0), Hostname: host, Signature: []byte(sig)}, nil
 }
 
+// DigestFromMetadata returns the credentials digest a call presents in place of the credentials.
+func DigestFromMetadata(md metadata.MD) (Digest, error) {
+	v := first(md, MetadataDigest)
+	if v == "" {
+		return Digest{}, ErrMissingCredentials
+	}
+	var d Digest
+	if len(v) != len(d) {
+		return Digest{}, ErrMalformedCredentials
+	}
+	copy(d[:], v)
+	return d, nil
+}
+
 func first(md metadata.MD, key string) string {
 	if v := md.Get(key); len(v) > 0 {
 		return v[0]
