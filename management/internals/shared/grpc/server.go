@@ -339,6 +339,7 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 	peer, nmapData, postureChecks, dnsFwdPort, err := s.networkMapController.GetValidatedPeerWithNetworkMapData(ctx, false, accountID, peer)
 	if err != nil {
 		s.syncSem.Add(-1)
+		s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, peer, syncStart, nil)
 		return mapError(ctx, err)
 	}
 
