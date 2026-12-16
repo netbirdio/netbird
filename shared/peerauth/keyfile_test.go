@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -80,9 +81,12 @@ func TestCreateSigningKeyFile(t *testing.T) {
 		key, err := CreateSigningKeyFile(context.Background(), path)
 		require.NoError(t, err)
 
-		info, err := os.Stat(path)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the private key must be readable by the owner only")
+		// Windows has no Unix permission bits.
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the private key must be readable by the owner only")
+		}
 		loaded, err := LoadSigningKeyFile(path)
 		require.NoError(t, err, "the key must load as Management loads it")
 		assert.Equal(t, key.Seed(), loaded.Seed(), "the file must hold the returned key")
