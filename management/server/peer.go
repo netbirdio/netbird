@@ -122,16 +122,6 @@ func (am *DefaultAccountManager) MarkPeerConnected(ctx context.Context, peerPubK
 		return err
 	}
 
-	// An embedded proxy peer flipping to connected (which changes the
-	// private-service DNS records) must refresh the peers reachable from it.
-	// The fan-out tolerates a dispatch error.
-	// if peer.ProxyMeta.Embedded {
-	// 	affectedPeerIDs := am.markConnectedAffectedPeers(ctx, accountID, peer.ID, nmap)
-	// 	if err := am.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {
-	// 		log.WithContext(ctx).Warnf("notify network map controller of embedded proxy %s connect: %v", peer.ID, err)
-	// 	}
-	// }
-
 	return nil
 }
 
@@ -1110,20 +1100,6 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 	if err != nil {
 		return nil, false, false, false, nbpeer.MetaDiff{}, err
 	}
-
-	// nmap, resPostureChecks, dnsFwdPort, err := am.networkMapController.GetValidatedPeerWithMap(ctx, peerNotValid, accountID, peer.ID)
-	// if err != nil {
-	// 	return nil, nil, nil, 0, err
-	// }
-
-	// metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, resPostureChecks)
-	// if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, capabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
-	// 	changedPeerIDs := []string{peer.ID}
-	// 	affectedPeerIDs := am.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmap, peerNotValid, metaDiffAffectsPosture)
-	// 	if err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
-	// 		return nil, nil, nil, 0, fmt.Errorf("notify network map controller of peer update: %w", err)
-	// 	}
-	// }
 
 	return peer, peerNotValid, isStatusChanged, capabilityChanged, metaDiff, nil //  nmap, resPostureChecks, dnsFwdPort, nil
 }
