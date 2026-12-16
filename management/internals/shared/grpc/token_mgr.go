@@ -27,6 +27,10 @@ import (
 
 const defaultDuration = 12 * time.Hour
 
+// minCredentialsTTL bounds a configured TTL: a shorter one can truncate the refresh interval to
+// zero and leaves almost no margin for clock skew at the verifiers, which allow no tolerance.
+const minCredentialsTTL = time.Minute
+
 // SecretsManager used to manage TURN and relay secrets
 //
 //go:generate go tool mockgen -source=./token_mgr.go -destination=./token_mgr_mock.go -package=grpc
@@ -434,9 +438,14 @@ func setAuthToken(cfg *proto.NetbirdConfig, token []byte) {
 // credentialsTTL resolves an optional CredentialsTTL once, so the token lifetime and the refresh
 // interval derived from it cannot disagree.
 func credentialsTTL(service string, ttl util.Duration) time.Duration {
-	if ttl.Duration > 0 {
+	switch {
+	case ttl.Duration <= 0:
+		log.Warnf("%s credentials TTL is not set or invalid, using default value %s", service, defaultDuration)
+		return defaultDuration
+	case ttl.Duration < minCredentialsTTL:
+		log.Warnf("%s credentials TTL %s is below the minimum, using %s", service, ttl.Duration, minCredentialsTTL)
+		return minCredentialsTTL
+	default:
 		return ttl.Duration
 	}
-	log.Warnf("%s credentials TTL is not set or invalid, using default value %s", service, defaultDuration)
-	return defaultDuration
 }
