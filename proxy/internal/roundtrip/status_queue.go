@@ -61,6 +61,9 @@ func (q *statusQueue) run(ch chan statusUpdate) {
 		case <-q.ctx.Done():
 			return
 		case u := <-ch:
+			if q.ctx.Err() != nil {
+				return
+			}
 			callCtx, cancel := context.WithTimeout(q.ctx, statusCallTimeout)
 			_ = u.call(callCtx)
 			cancel()

@@ -710,8 +710,10 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // StopAll stops all clients.
 func (n *NetBird) StopAll(ctx context.Context) error {
+	// Stop status updates first, so a queued connect cannot reach management after
+	// its client is gone.
 	if n.statusQueue != nil {
-		defer n.statusQueue.stop()
+		n.statusQueue.stop()
 	}
 	n.clientsMux.Lock()
 	defer n.clientsMux.Unlock()

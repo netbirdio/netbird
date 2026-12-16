@@ -559,3 +559,49 @@ func TestNotifyClientReady_UsesBackgroundCtx(t *testing.T) {
 	require.NoError(t, calls[0].ctxErr,
 		"NotifyStatus must receive a background context, not an inherited cancelled one")
 }
+
+// StopAll ends the status queue before it tears down any client: a call still in
+// flight is cancelled, and a connect queued behind it never runs, so management
+// is not told a tunnel is up after its client stopped.
+func TestNetBird_StopAll_StopsStatusQueueBeforeClients(t *testing.T) {
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, &mockStatusNotifier{}, &mockMgmtClient{})
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	accountID := types.AccountID("acct-stop")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "svc.example", "key-1", types.ServiceID("svc-1")))
+
+	var mu sync.Mutex
+	var events []string
+	record := func(e string) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}
+	nb.SetClientLifecycle(nil, func(types.AccountID, any) { record("client teardown") })
+	nb.clientsMux.Lock()
+	nb.clients[accountID].inbound = struct{}{}
+	nb.clientsMux.Unlock()
+
+	started := make(chan struct{})
+	require.NoError(t, nb.SendStatus(context.Background(), "svc-1", func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		record("in-flight call ended")
+		return ctx.Err()
+	}), "queue the in-flight call")
+	require.NoError(t, nb.SendStatus(context.Background(), "svc-1", func(context.Context) error {
+		record("queued connect sent")
+		return nil
+	}), "queue the connect")
+	<-started
+
+	// The client was never started, so its Stop reports an error; only the order matters here.
+	_ = nb.StopAll(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"in-flight call ended", "client teardown"}, events,
+		"the status queue must stop before clients are torn down, dropping what is still queued")
+}
