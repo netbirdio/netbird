@@ -14,6 +14,15 @@ type resolver interface {
 	LookupCNAME(context.Context, string) (string, error)
 }
 
+// cnameRecordResolver is implemented by resolvers that can return the target of
+// the single CNAME record at a name, instead of the end of its chain.
+type cnameRecordResolver interface {
+	// LookupCNAMERecord returns the target of the CNAME record at name, or ""
+	// when name has no CNAME record. It returns errRecordLookupUnavailable when
+	// it cannot query records, and the validator then uses LookupCNAME.
+	LookupCNAMERecord(ctx context.Context, name string) (string, error)
+}
+
 type Validator struct {
 	Resolver resolver
 }
@@ -86,7 +95,7 @@ func (v *Validator) Validate(ctx context.Context, domain string, accept []string
 		"acceptList":   accept,
 	}).Debug("looking up CNAME for domain validation")
 
-	cname, err := v.Resolver.LookupCNAME(ctx, lookupDomain)
+	cname, err := v.nextHop(ctx, lookupDomain)
 	if err != nil {
 		log.WithFields(log.Fields{
 			"domain":       domain,
@@ -100,37 +109,102 @@ func (v *Validator) Validate(ctx context.Context, domain string, accept []string
 		return "", NewValidationError(ValidationReasonLookupFailed, "DNS lookup for %s failed; retry the validation", lookupDomain)
 	}
 
-	nakedCNAME := strings.TrimSuffix(cname, ".")
+	firstHop := strings.TrimSuffix(cname, ".")
 	// A name without a CNAME record resolves to itself.
-	if strings.EqualFold(nakedCNAME, lookupDomain) {
+	if strings.EqualFold(firstHop, lookupDomain) {
 		return "", cnameNotFound(lookupDomain, accept)
 	}
-	log.WithFields(log.Fields{
-		"domain":     domain,
-		"cname":      cname,
-		"nakedCNAME": nakedCNAME,
-		"acceptList": accept,
-	}).Debug("CNAME lookup result for domain validation")
 
-	for _, acceptDomain := range accept {
-		normalizedAccept := strings.TrimSuffix(acceptDomain, ".")
-		if strings.EqualFold(nakedCNAME, normalizedAccept) {
+	// Follow the chain and accept a match at any hop. With net.Resolver a lookup
+	// can return any name in the chain: Go sends the A and CNAME queries
+	// concurrently and keeps whichever answer arrives first, so a chain such as
+	// validation.example.com -> token.proxy.example.com -> proxy.example.com can
+	// come back as either hop. A cnameRecordResolver returns each hop in order.
+	hop := firstHop
+	seen := map[string]struct{}{strings.ToLower(lookupDomain): {}}
+	for i := 0; i < maxCNAMEHops; i++ {
+		log.WithFields(log.Fields{
+			"domain":     domain,
+			"cname":      hop,
+			"hop":        i + 1,
+			"acceptList": accept,
+		}).Debug("CNAME lookup result for domain validation")
+
+		if cluster, ok := matchAccepted(hop, accept); ok {
 			log.WithFields(log.Fields{
 				"domain":  domain,
-				"cname":   nakedCNAME,
-				"cluster": acceptDomain,
+				"cname":   hop,
+				"cluster": cluster,
 			}).Info("domain CNAME matched cluster")
-			return acceptDomain, nil
+			return cluster, nil
 		}
+
+		key := strings.ToLower(hop)
+		if _, loop := seen[key]; loop || i == maxCNAMEHops-1 {
+			break
+		}
+		seen[key] = struct{}{}
+
+		next, err := v.nextHop(ctx, hop)
+		if err != nil {
+			log.WithFields(log.Fields{
+				"domain": domain,
+				"cname":  hop,
+			}).WithError(err).Warn("CNAME chain lookup failed for domain validation")
+			var dnsErr *net.DNSError
+			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+				break
+			}
+			return "", NewValidationError(ValidationReasonLookupFailed, "DNS lookup for %s failed; retry the validation", lookupDomain)
+		}
+		next = strings.TrimSuffix(next, ".")
+		if strings.EqualFold(next, hop) {
+			break
+		}
+		hop = next
 	}
 
 	log.WithFields(log.Fields{
 		"domain":     domain,
-		"cname":      nakedCNAME,
+		"cname":      firstHop,
+		"lastHop":    hop,
 		"acceptList": accept,
 	}).Warn("domain CNAME does not match any accepted cluster")
 	return "", NewValidationError(ValidationReasonCNAMEMismatch, "CNAME record %s points to %s; point it to %s",
-		lookupDomain, nakedCNAME, strings.Join(accept, ", "))
+		lookupDomain, firstHop, strings.Join(accept, ", "))
+}
+
+// nextHop returns the next name in the CNAME chain at name, or name itself
+// when there is no CNAME record.
+// The name is always looked up as an absolute name, so the resolver's search
+// list never applies.
+func (v *Validator) nextHop(ctx context.Context, name string) (string, error) {
+	fqdn := name + "."
+	if r, ok := v.Resolver.(cnameRecordResolver); ok {
+		target, err := r.LookupCNAMERecord(ctx, fqdn)
+		switch {
+		case errors.Is(err, errRecordLookupUnavailable):
+		case err != nil:
+			return "", err
+		case target == "":
+			return name, nil
+		default:
+			return target, nil
+		}
+	}
+	return v.Resolver.LookupCNAME(ctx, fqdn)
+}
+
+// maxCNAMEHops bounds how far Validate follows a CNAME chain.
+const maxCNAMEHops = 8
+
+func matchAccepted(name string, accept []string) (string, bool) {
+	for _, acceptDomain := range accept {
+		if strings.EqualFold(name, strings.TrimSuffix(acceptDomain, ".")) {
+			return acceptDomain, true
+		}
+	}
+	return "", false
 }
 
 func cnameNotFound(lookupDomain string, accept []string) *ValidationError {
