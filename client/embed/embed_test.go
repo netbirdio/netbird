@@ -5,13 +5,16 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
 
+	"github.com/netbirdio/netbird/client/iface/netstack"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/update_channel"
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
@@ -191,14 +194,43 @@ func startManagement(t *testing.T, signalAddr string) string {
 	return lis.Addr().String()
 }
 
+func notDialled(context.Context, string, netip.AddrPort, netip.AddrPort) (net.Conn, error) {
+	return nil, errors.New("not dialled")
+}
+
 func TestNewRejectsRoutedDialerWithoutServerRoutes(t *testing.T) {
-	dial := func(context.Context, string, netip.AddrPort, netip.AddrPort) (net.Conn, error) {
-		return nil, errors.New("not dialled")
-	}
+	// A valid credential gets New past credential validation, so the
+	// RoutedDialer check is what rejects these options.
+	_, err := New(Options{
+		DeviceName:   "embed-routed-dialer-test",
+		SetupKey:     "test-setup-key",
+		RoutedDialer: notDialled,
+	})
+	assert.ErrorIs(t, err, ErrRoutedDialerUnsupported, "RoutedDialer without EnableServerRoutes must be rejected")
 
-	_, err := New(Options{DeviceName: "embed-routed-dialer-test", RoutedDialer: dial})
-	require.Error(t, err)
+	_, err = New(Options{
+		DeviceName:         "embed-routed-dialer-test",
+		SetupKey:           "test-setup-key",
+		RoutedDialer:       notDialled,
+		EnableServerRoutes: true,
+		NoUserspace:        true,
+	})
+	assert.ErrorIs(t, err, ErrRoutedDialerUnsupported, "RoutedDialer with NoUserspace must be rejected")
+}
 
-	_, err = New(Options{DeviceName: "embed-routed-dialer-test", RoutedDialer: dial, EnableServerRoutes: true, NoUserspace: true})
-	require.Error(t, err)
+func TestNewKeepsRoutedDialerWithServerRoutes(t *testing.T) {
+	// New switches the process to netstack mode. Restore it after the test.
+	t.Setenv(netstack.EnvUseNetstackMode, os.Getenv(netstack.EnvUseNetstackMode))
+	t.Setenv(netstack.EnvSkipProxy, os.Getenv(netstack.EnvSkipProxy))
+
+	c, err := New(Options{
+		DeviceName:         "embed-routed-dialer-test",
+		SetupKey:           "test-setup-key",
+		RoutedDialer:       notDialled,
+		EnableServerRoutes: true,
+	})
+	require.NoError(t, err)
+
+	assert.NotNil(t, c.routedDialer, "the dialer must reach the client, which passes it to the connect client on Start")
+	assert.False(t, c.config.DisableServerRoutes, "EnableServerRoutes must turn on server routes in the config")
 }

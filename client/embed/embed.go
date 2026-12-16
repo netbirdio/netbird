@@ -34,6 +34,9 @@ var (
 	ErrClientNotStarted     = errors.New("client not started")
 	ErrEngineNotStarted     = errors.New("engine not started")
 	ErrConfigNotInitialized = errors.New("config not initialized")
+	// ErrRoutedDialerUnsupported is returned by New when RoutedDialer is set
+	// without EnableServerRoutes or with NoUserspace.
+	ErrRoutedDialerUnsupported = errors.New("RoutedDialer needs EnableServerRoutes and userspace networking")
 )
 
 const (
@@ -103,13 +106,14 @@ type Options struct {
 	// the host's local network (e.g. the proxy's overlay peer).
 	BlockLANAccess bool
 	// EnableServerRoutes lets this peer act as a routing peer for the
-	// networks that management assigns to it. Routed flows are forwarded in
-	// userspace, so it needs userspace networking.
+	// networks that management assigns to it.
 	EnableServerRoutes bool
 	// RoutedDialer, when set, opens the outbound connection of each routed
 	// flow instead of a host socket to the original destination. src is the
 	// peer that opened the flow and dst is the address and port it dialled.
-	// Returning an error refuses the flow. Needs EnableServerRoutes.
+	// Returning an error refuses the flow. Needs EnableServerRoutes and
+	// userspace networking. For UDP it runs on the packet path of the peer, so
+	// return quickly and do slow setup in the returned connection.
 	RoutedDialer func(ctx context.Context, network string, src, dst netip.AddrPort) (net.Conn, error)
 	// LazyConnectionEnabled is a tri-state local override for lazy connections,
 	// mirroring the NB_LAZY_CONN env var. Nil defers to the management feature
@@ -182,6 +186,10 @@ func New(opts Options) (*Client, error) {
 		return nil, err
 	}
 
+	if opts.RoutedDialer != nil && (!opts.EnableServerRoutes || opts.NoUserspace) {
+		return nil, ErrRoutedDialerUnsupported
+	}
+
 	if opts.MTU != nil {
 		if err := iface.ValidateMTU(*opts.MTU); err != nil {
 			return nil, fmt.Errorf("invalid MTU: %w", err)
@@ -219,10 +227,6 @@ func New(opts Options) (*Client, error) {
 	var parsedLabels domain.List
 	if parsedLabels, err = domain.FromStringList(opts.DNSLabels); err != nil {
 		return nil, fmt.Errorf("invalid dns labels: %w", err)
-	}
-
-	if opts.RoutedDialer != nil && (!opts.EnableServerRoutes || opts.NoUserspace) {
-		return nil, errors.New("RoutedDialer needs EnableServerRoutes and userspace networking")
 	}
 
 	disableServerRoutes := !opts.EnableServerRoutes

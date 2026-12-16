@@ -12,6 +12,10 @@ import (
 // RoutedDialFunc opens the outbound connection of a routed flow instead of a
 // host socket to the original destination. src is the peer that opened the
 // flow and dst is the address and port it dialled.
+//
+// A UDP flow is dialled on the packet path of the peer, so later packets from that
+// peer wait until the call returns. Return quickly, and do slow setup in the
+// returned connection.
 type RoutedDialFunc func(ctx context.Context, network string, src, dst netip.AddrPort) (net.Conn, error)
 
 // SetDialer sets the dialer for routed flows. A nil dialer restores host
