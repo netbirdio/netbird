@@ -92,7 +92,8 @@ func (q *statusQueue) shard(serviceID types.ServiceID) chan statusUpdate {
 
 // enqueue queues an update without waiting for management. Room in the shard is
 // taken even when ctx has already ended; ctx only limits the wait for room. It
-// returns ctx's error or errStatusQueueStopped when the update was dropped.
+// returns ctx's error or errStatusQueueStopped when the update was not queued;
+// stop still drops whatever is queued.
 func (q *statusQueue) enqueue(ctx context.Context, u statusUpdate) error {
 	if q.ctx.Err() != nil {
 		return errStatusQueueStopped

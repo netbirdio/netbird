@@ -535,7 +535,7 @@ func (n *NetBird) notifyConnected(ctx context.Context, accountID types.AccountID
 
 // SendStatus queues a status call to management behind the other status calls
 // for the same service and returns without waiting for it; the call reports its
-// own result. It returns an error only when the call was dropped. Without a
+// own result. It returns an error only when the call was not queued. Without a
 // status queue the call runs inline with a background context.
 func (n *NetBird) SendStatus(ctx context.Context, serviceID types.ServiceID, call func(ctx context.Context) error) error {
 	if n.statusQueue == nil {
