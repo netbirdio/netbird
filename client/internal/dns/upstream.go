@@ -232,7 +232,7 @@ func setUpstreamProtocol(ctx context.Context, protocol string) {
 	}
 }
 
-func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d domain.Domain) *upstreamResolverBase {
+func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d domain.Domain, keepOrder bool) *upstreamResolverBase {
 	ctx, cancel := context.WithCancel(ctx)
 
 	return &upstreamResolverBase{
@@ -241,7 +241,7 @@ func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d
 		domain:          d,
 		upstreamTimeout: UpstreamTimeout,
 		statusRecorder:  statusRecorder,
-		keepOrder:       keepUpstreamOrderFromEnv(),
+		keepOrder:       keepOrder,
 	}
 }
 
