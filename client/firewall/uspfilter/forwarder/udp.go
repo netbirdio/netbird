@@ -356,21 +356,25 @@ func (c *udpPacketConn) copy(ctx context.Context, dst net.Conn, src net.Conn, bu
 			return totalBytes, fmt.Errorf("set read deadline: %w", err)
 		}
 
-		n, err := src.Read(buffer)
-		if err != nil {
-			if isTimeout(err) {
+		n, readErr := src.Read(buffer)
+		// A routed dialer's connection may return a last datagram together with an error, so forward it first.
+		// A zero-length datagram without an error is forwarded too.
+		if n > 0 || readErr == nil {
+			nWritten, err := dst.Write(buffer[:n])
+			if err != nil {
+				return totalBytes, fmt.Errorf("write to %s: %w", direction, err)
+			}
+
+			totalBytes += int64(nWritten)
+			c.updateLastSeen()
+		}
+
+		if readErr != nil {
+			if isTimeout(readErr) {
 				continue
 			}
-			return totalBytes, fmt.Errorf("read from %s: %w", direction, err)
+			return totalBytes, fmt.Errorf("read from %s: %w", direction, readErr)
 		}
-
-		nWritten, err := dst.Write(buffer[:n])
-		if err != nil {
-			return totalBytes, fmt.Errorf("write to %s: %w", direction, err)
-		}
-
-		totalBytes += int64(nWritten)
-		c.updateLastSeen()
 	}
 }
 
