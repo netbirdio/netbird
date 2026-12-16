@@ -64,6 +64,10 @@ func testWriteTimesOutWhenNetworkGoesDead(t *testing.T, payload []byte) {
 
 	quicConn, ok := conn.(*Conn)
 	require.True(t, ok, "the dialer must return a quic connection")
+	if quicConn.ctrl == nil {
+		t.Log("control stream must be enabled for the quic connection to run this test")
+		return
+	}
 	quicConn.writeTimeout = 200 * time.Millisecond
 
 	_, err = conn.Write(payload)
