@@ -131,3 +131,30 @@ func TestInfoToMetaData_CarriesCertificateProofs(t *testing.T) {
 
 	assert.Empty(t, infoToMetaData(&system.Info{}).GetCertificateProofs(), "a device without proofs sends none")
 }
+
+// Management reads the ML-KEM mode a peer runs from its Flags and the capability to decide
+// whether to send it a floor, so both must reach the meta.
+func TestInfoToMetaData_CarriesPQMLKEM(t *testing.T) {
+	info := &system.Info{}
+	info.SetPQMLKEM(true, true)
+
+	meta := infoToMetaData(info)
+
+	assert.True(t, meta.GetFlags().GetPqMlkemEnabled(), "running ML-KEM must be reported")
+	assert.True(t, meta.GetFlags().GetPqMlkemStrict(), "running strict must be reported")
+	assert.Contains(t, meta.GetCapabilities(), mgmtProto.PeerCapability_PeerCapabilityPQMLKEM,
+		"the capability is advertised so Management sends the floor")
+
+	off := infoToMetaData(&system.Info{})
+	assert.False(t, off.GetFlags().GetPqMlkemEnabled(), "a client not running ML-KEM reports it off")
+	assert.Contains(t, off.GetCapabilities(), mgmtProto.PeerCapability_PeerCapabilityPQMLKEM,
+		"the capability is advertised whether or not ML-KEM runs locally")
+}
+
+// Strict without enabled is not a mode a client can run, so it is never reported.
+func TestSetPQMLKEM_StrictOnlyWithEnabled(t *testing.T) {
+	info := &system.Info{}
+	info.SetPQMLKEM(false, true)
+
+	assert.False(t, infoToMetaData(info).GetFlags().GetPqMlkemStrict(), "strict must not be reported without enabled")
+}

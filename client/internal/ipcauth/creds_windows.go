@@ -20,66 +20,55 @@ var (
 	procImpersonateNamedPipeClient = modadvapi32.NewProc("ImpersonateNamedPipeClient")
 )
 
-// DefaultPipeSDDL is the security descriptor for the daemon control pipe.
-//
-//	D:P          protected DACL, no inheritance
-//	(A;;GA;;;SY) allow GENERIC_ALL to LocalSystem (the daemon's service account)
-//	(A;;GA;;;WD) allow GENERIC_ALL to Everyone
-//
-// Any local caller may connect, as with a Unix socket at 0666; what a caller may
-// actually do is decided from its token, not from the DACL. Remote callers are not
-// a concern here: winio.ListenPipe creates the pipe with
-// FILE_PIPE_REJECT_REMOTE_CLIENTS, so NPFS rejects connections from other machines
-// before the descriptor is consulted.
-//
-// A deny ACE on the NETWORK SID would not add anything and would break callers:
-// that SID is present in any network-logon token, which includes OpenSSH and WinRM
-// sessions, so it denies administrators driving the CLI over SSH and denies the
-// daemon itself when started from such a session.
-func DefaultPipeSDDL() string {
-	return "D:P(A;;GA;;;SY)(A;;GA;;;WD)"
+// pipeClientMask lets a client read and write the pipe but not create an instance
+// (FILE_APPEND_DATA, 0x4) or rewrite the DACL. Clients dial without GENERIC_WRITE,
+// which carries 0x4. See dialPipe.
+const pipeClientMask = "0x12019b"
+
+// pipeSDDL grants server principals GENERIC_ALL and clients pipeClientMask, skipping
+// a client that is already a server.
+func pipeSDDL(serverSIDs, clientSIDs []string) string {
+	var b strings.Builder
+	b.WriteString("D:P")
+	for _, sid := range serverSIDs {
+		fmt.Fprintf(&b, "(A;;GA;;;%s)", sid)
+	}
+	for _, sid := range clientSIDs {
+		if slices.Contains(serverSIDs, sid) {
+			continue
+		}
+		fmt.Fprintf(&b, "(A;;%s;;;%s)", pipeClientMask, sid)
+	}
+	return b.String()
 }
 
-// RestrictedPipeSDDL returns the security descriptor for a daemon control pipe
-// that only the named principals may open, replacing DefaultPipeSDDL's ACE for
-// Everyone. Each SID is a user or group SID in string form; the caller is
-// expected to have resolved and validated them already. An empty list yields
-// the default descriptor, so a missing configuration cannot silently produce a
-// pipe nobody can reach.
-//
-// Three ACEs are always present besides the configured ones:
-//
-//	SY  LocalSystem, the account the daemon runs as when installed as a service
-//	BA  BUILTIN\Administrators, so an elevated caller is never locked out
-//	the daemon's own user SID, so a daemon an ordinary user runs themselves can
-//	still dial itself, which is what the JSON gateway does
-//
-// BUILTIN\Administrators carries no access for a UAC-filtered administrator,
-// whose token has that group deny-only, which matches the authorization model:
-// such a caller is not privileged either.
+// pipeServerSIDs may create pipe instances, so hold GENERIC_ALL: LocalSystem, any
+// extra principals, and the running user when it is not LocalSystem (netstack mode).
+func pipeServerSIDs(extra ...string) []string {
+	servers := append([]string{"SY"}, extra...)
+	if selfIdentity.Known() && selfIdentity.SID != "" && selfIdentity.SID != sidLocalSystem {
+		servers = append(servers, selfIdentity.SID)
+	}
+	return servers
+}
+
+// DefaultPipeSDDL is the control pipe descriptor: LocalSystem (and the running user
+// in netstack mode) full control, Everyone connect-only (pipeClientMask). No deny
+// ACE on NETWORK: that SID is in any network-logon token (SSH, WinRM) and would lock
+// out the CLI over SSH and a daemon started from such a session.
+func DefaultPipeSDDL() string {
+	return pipeSDDL(pipeServerSIDs(), []string{"WD"})
+}
+
+// RestrictedPipeSDDL grants the configured principals connect-only access
+// (pipeClientMask), replacing DefaultPipeSDDL's Everyone ACE. SY, BA and the running
+// user keep full control so the pipe can be served and admins are not locked out. An
+// empty list yields the default descriptor.
 func RestrictedPipeSDDL(sids []string) string {
 	if len(sids) == 0 {
 		return DefaultPipeSDDL()
 	}
-
-	allowed := []string{"SY", "BA"}
-	if selfIdentity.Known() && selfIdentity.SID != "" {
-		allowed = append(allowed, selfIdentity.SID)
-	}
-	for _, sid := range sids {
-		if !slices.Contains(allowed, sid) {
-			allowed = append(allowed, sid)
-		}
-	}
-
-	var b strings.Builder
-	b.WriteString("D:P")
-	for _, sid := range allowed {
-		b.WriteString("(A;;GA;;;")
-		b.WriteString(sid)
-		b.WriteString(")")
-	}
-	return b.String()
+	return pipeSDDL(pipeServerSIDs("BA"), sids)
 }
 
 // NewTransportCredentials returns gRPC transport credentials that derive the

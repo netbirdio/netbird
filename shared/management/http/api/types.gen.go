@@ -38,6 +38,27 @@ func (e AccessRestrictionsCrowdsecMode) Valid() bool {
 	}
 }
 
+// Defines values for AccountSettingsPqMlkemMode.
+const (
+	AccountSettingsPqMlkemModeOff        AccountSettingsPqMlkemMode = "off"
+	AccountSettingsPqMlkemModePermissive AccountSettingsPqMlkemMode = "permissive"
+	AccountSettingsPqMlkemModeStrict     AccountSettingsPqMlkemMode = "strict"
+)
+
+// Valid indicates whether the value is a known member of the AccountSettingsPqMlkemMode enum.
+func (e AccountSettingsPqMlkemMode) Valid() bool {
+	switch e {
+	case AccountSettingsPqMlkemModeOff:
+		return true
+	case AccountSettingsPqMlkemModePermissive:
+		return true
+	case AccountSettingsPqMlkemModeStrict:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentNetworkAccessLogErrorSource.
 const (
 	AgentNetworkAccessLogErrorSourceAuth     AgentNetworkAccessLogErrorSource = "auth"
@@ -218,6 +239,9 @@ const (
 	EventActivityCodeDnsZoneRecordDelete                           EventActivityCode = "dns.zone.record.delete"
 	EventActivityCodeDnsZoneRecordUpdate                           EventActivityCode = "dns.zone.record.update"
 	EventActivityCodeDnsZoneUpdate                                 EventActivityCode = "dns.zone.update"
+	EventActivityCodeExitNodeCreate                                EventActivityCode = "exit.node.create"
+	EventActivityCodeExitNodeDelete                                EventActivityCode = "exit.node.delete"
+	EventActivityCodeExitNodeUpdate                                EventActivityCode = "exit.node.update"
 	EventActivityCodeGroupAdd                                      EventActivityCode = "group.add"
 	EventActivityCodeGroupDelete                                   EventActivityCode = "group.delete"
 	EventActivityCodeGroupUpdate                                   EventActivityCode = "group.update"
@@ -362,6 +386,12 @@ func (e EventActivityCode) Valid() bool {
 	case EventActivityCodeDnsZoneRecordUpdate:
 		return true
 	case EventActivityCodeDnsZoneUpdate:
+		return true
+	case EventActivityCodeExitNodeCreate:
+		return true
+	case EventActivityCodeExitNodeDelete:
+		return true
+	case EventActivityCodeExitNodeUpdate:
 		return true
 	case EventActivityCodeGroupAdd:
 		return true
@@ -922,16 +952,19 @@ func (e ProxyClusterType) Valid() bool {
 
 // Defines values for ResourceType.
 const (
-	ResourceTypeDomain ResourceType = "domain"
-	ResourceTypeHost   ResourceType = "host"
-	ResourceTypePeer   ResourceType = "peer"
-	ResourceTypeSubnet ResourceType = "subnet"
+	ResourceTypeDomain   ResourceType = "domain"
+	ResourceTypeExitNode ResourceType = "exit_node"
+	ResourceTypeHost     ResourceType = "host"
+	ResourceTypePeer     ResourceType = "peer"
+	ResourceTypeSubnet   ResourceType = "subnet"
 )
 
 // Valid indicates whether the value is a known member of the ResourceType enum.
 func (e ResourceType) Valid() bool {
 	switch e {
 	case ResourceTypeDomain:
+		return true
+	case ResourceTypeExitNode:
 		return true
 	case ResourceTypeHost:
 		return true
@@ -1735,12 +1768,18 @@ type AccountSettings struct {
 	// PeerLoginExpirationEnabled Enables or disables peer login expiration globally. After peer's login has expired the user has to log in (authenticate). Applies only to peers that were added by a user (interactive SSO login).
 	PeerLoginExpirationEnabled bool `json:"peer_login_expiration_enabled"`
 
+	// PqMlkemMode Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
+	PqMlkemMode *AccountSettingsPqMlkemMode `json:"pq_mlkem_mode,omitempty"`
+
 	// RegularUsersViewBlocked Allows blocking regular users from viewing parts of the system.
 	RegularUsersViewBlocked bool `json:"regular_users_view_blocked"`
 
 	// RoutingPeerDnsResolutionEnabled Enables or disables DNS resolution on the routing peers
 	RoutingPeerDnsResolutionEnabled *bool `json:"routing_peer_dns_resolution_enabled,omitempty"`
 }
+
+// AccountSettingsPqMlkemMode Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
+type AccountSettingsPqMlkemMode string
 
 // AgentNetworkAccessLog One per-request agent-network (LLM) access log entry with flattened, queryable LLM dimensions.
 type AgentNetworkAccessLog struct {
@@ -2963,6 +3002,9 @@ type EDRFalconRequest struct {
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
 	StaleGraceMinutes *int `json:"stale_grace_minutes,omitempty"`
 
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+	StaleGraceNewPeers *bool `json:"stale_grace_new_peers,omitempty"`
+
 	// SyncInterval How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
 	SyncInterval *int `json:"sync_interval,omitempty"`
 
@@ -3002,6 +3044,9 @@ type EDRFalconResponse struct {
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
 	StaleGraceMinutes int `json:"stale_grace_minutes"`
 
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
+	StaleGraceNewPeers bool `json:"stale_grace_new_peers"`
+
 	// SyncInterval How often devices are synced from the integration, in minutes.
 	SyncInterval int `json:"sync_interval"`
 
@@ -3034,6 +3079,9 @@ type EDRFleetDMRequest struct {
 
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
 	StaleGraceMinutes *int `json:"stale_grace_minutes,omitempty"`
+
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+	StaleGraceNewPeers *bool `json:"stale_grace_new_peers,omitempty"`
 
 	// SyncInterval How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
 	SyncInterval *int `json:"sync_interval,omitempty"`
@@ -3074,6 +3122,9 @@ type EDRFleetDMResponse struct {
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
 	StaleGraceMinutes int `json:"stale_grace_minutes"`
 
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
+	StaleGraceNewPeers bool `json:"stale_grace_new_peers"`
+
 	// SyncInterval How often devices are synced from the integration, in minutes.
 	SyncInterval int `json:"sync_interval"`
 
@@ -3103,6 +3154,9 @@ type EDRHuntressRequest struct {
 
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
 	StaleGraceMinutes *int `json:"stale_grace_minutes,omitempty"`
+
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+	StaleGraceNewPeers *bool `json:"stale_grace_new_peers,omitempty"`
 
 	// SyncInterval How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
 	SyncInterval *int `json:"sync_interval,omitempty"`
@@ -3140,6 +3194,9 @@ type EDRHuntressResponse struct {
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
 	StaleGraceMinutes int `json:"stale_grace_minutes"`
 
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
+	StaleGraceNewPeers bool `json:"stale_grace_new_peers"`
+
 	// SyncInterval How often devices are synced from the integration, in minutes.
 	SyncInterval int `json:"sync_interval"`
 
@@ -3166,6 +3223,9 @@ type EDRIntuneRequest struct {
 
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
 	StaleGraceMinutes *int `json:"stale_grace_minutes,omitempty"`
+
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+	StaleGraceNewPeers *bool `json:"stale_grace_new_peers,omitempty"`
 
 	// SyncInterval How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
 	SyncInterval *int `json:"sync_interval,omitempty"`
@@ -3206,6 +3266,9 @@ type EDRIntuneResponse struct {
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
 	StaleGraceMinutes int `json:"stale_grace_minutes"`
 
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
+	StaleGraceNewPeers bool `json:"stale_grace_new_peers"`
+
 	// SyncInterval How often devices are synced from the integration, in minutes.
 	SyncInterval int `json:"sync_interval"`
 
@@ -3238,6 +3301,9 @@ type EDRSentinelOneRequest struct {
 
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 disables it, maximum is 240.
 	StaleGraceMinutes *int `json:"stale_grace_minutes,omitempty"`
+
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet. When false, they are denied until it does.
+	StaleGraceNewPeers *bool `json:"stale_grace_new_peers,omitempty"`
 
 	// SyncInterval How often devices are synced from the integration, in minutes. Minimum value is 1 minute, maximum is 1440 minutes.
 	SyncInterval *int `json:"sync_interval,omitempty"`
@@ -3277,6 +3343,9 @@ type EDRSentinelOneResponse struct {
 
 	// StaleGraceMinutes Minutes a previously approved device keeps access after a stale check-in. 0 means disabled.
 	StaleGraceMinutes int `json:"stale_grace_minutes"`
+
+	// StaleGraceNewPeers Whether newly added peers get the grace period while the EDR has not reported them compliant yet.
+	StaleGraceNewPeers bool `json:"stale_grace_new_peers"`
 
 	// SyncInterval How often devices are synced from the integration, in minutes.
 	SyncInterval int `json:"sync_interval"`
@@ -3329,6 +3398,57 @@ type Event struct {
 
 // EventActivityCode The string code of the activity that occurred during the event
 type EventActivityCode string
+
+// ExitNode defines model for ExitNode.
+type ExitNode struct {
+	// AutoApply Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client. Defaults to true when omitted
+	AutoApply bool `json:"auto_apply"`
+
+	// Description Exit node description
+	Description *string `json:"description,omitempty"`
+
+	// Enabled Exit node status. A disabled exit node is not distributed to any peer
+	Enabled bool `json:"enabled"`
+
+	// Id Exit node ID
+	Id string `json:"id"`
+
+	// Name Exit node name, shown to users in the NetBird client
+	Name string `json:"name"`
+
+	// Peers Peers that route internet traffic for this exit node. More than one enabled peer enables high availability
+	Peers []ExitNodePeer `json:"peers"`
+}
+
+// ExitNodePeer defines model for ExitNodePeer.
+type ExitNodePeer struct {
+	// Enabled Whether this peer routes traffic for the exit node
+	Enabled bool `json:"enabled"`
+
+	// Metric Peer priority within the exit node. The enabled peer with the lowest metric is the primary, the others take over when it is unavailable
+	Metric int `json:"metric"`
+
+	// PeerId ID of a peer that routes internet traffic for this exit node
+	PeerId string `json:"peer_id"`
+}
+
+// ExitNodeRequest defines model for ExitNodeRequest.
+type ExitNodeRequest struct {
+	// AutoApply Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client. Defaults to true when omitted
+	AutoApply *bool `json:"auto_apply,omitempty"`
+
+	// Description Exit node description
+	Description *string `json:"description,omitempty"`
+
+	// Enabled Exit node status. A disabled exit node is not distributed to any peer
+	Enabled bool `json:"enabled"`
+
+	// Name Exit node name, shown to users in the NetBird client
+	Name string `json:"name"`
+
+	// Peers Peers that route internet traffic for this exit node. More than one enabled peer enables high availability
+	Peers []ExitNodePeer `json:"peers"`
+}
 
 // FleetDMMatchAttributes Attribute conditions to match when approving FleetDM hosts. Most attributes work with FleetDM's free/open source version. Premium-only attributes are marked accordingly
 type FleetDMMatchAttributes struct {
@@ -4362,6 +4482,12 @@ type PeerLocalFlags struct {
 	// LazyConnectionEnabled Indicates whether lazy connection is enabled on this peer
 	LazyConnectionEnabled *bool `json:"lazy_connection_enabled,omitempty"`
 
+	// PqMlkemEnabled Indicates whether ML-KEM post-quantum key exchange is enabled in this peer's local settings, before the account's minimum mode is applied
+	PqMlkemEnabled *bool `json:"pq_mlkem_enabled,omitempty"`
+
+	// PqMlkemStrict Indicates whether ML-KEM post-quantum key exchange is in strict mode in this peer's local settings, before the account's minimum mode is applied
+	PqMlkemStrict *bool `json:"pq_mlkem_strict,omitempty"`
+
 	// RemoteJobsAllowed Indicates whether the peer has opted into management-requested remote jobs (e.g. debug bundles)
 	RemoteJobsAllowed *bool `json:"remote_jobs_allowed,omitempty"`
 
@@ -4373,6 +4499,9 @@ type PeerLocalFlags struct {
 
 	// ServerSshAllowed Indicates whether SSH access this peer is allowed or not
 	ServerSshAllowed *bool `json:"server_ssh_allowed,omitempty"`
+
+	// ServerVncAllowed Indicates whether the embedded VNC server is enabled on this peer
+	ServerVncAllowed *bool `json:"server_vnc_allowed,omitempty"`
 }
 
 // PeerMinimum defines model for PeerMinimum.
@@ -4422,6 +4551,9 @@ type PeerTemporaryAccessRequest struct {
 	// Rules List of temporary access rules
 	Rules []string `json:"rules"`
 
+	// SessionPubKey Ephemeral base64-encoded X25519 public key used with Noise_IK to bind the VNC session. Required for VNC rules; ignored for SSH and L4.
+	SessionPubKey *string `json:"session_pub_key,omitempty"`
+
 	// WgPubKey Peer's WireGuard public key
 	WgPubKey string `json:"wg_pub_key"`
 }
@@ -4436,6 +4568,9 @@ type PeerTemporaryAccessResponse struct {
 
 	// Rules List of temporary access rules
 	Rules []string `json:"rules"`
+
+	// TargetPubKey Identity public key of the destination peer the temporary access was requested for. Used by the requester to verify the destination daemon's identity before transmitting credentials.
+	TargetPubKey string `json:"target_pub_key"`
 }
 
 // PersonalAccessToken defines model for PersonalAccessToken.
@@ -4909,11 +5044,13 @@ type ProxyTokenRequest struct {
 // Resource defines model for Resource.
 type Resource struct {
 	// Id ID of the resource
-	Id   string       `json:"id"`
+	Id string `json:"id"`
+
+	// Type Type of a policy rule resource. host, subnet and domain are network resource types
 	Type ResourceType `json:"type"`
 }
 
-// ResourceType defines model for ResourceType.
+// ResourceType Type of a policy rule resource. host, subnet and domain are network resource types
 type ResourceType string
 
 // ReverseProxyDomain defines model for ReverseProxyDomain.
@@ -6321,6 +6458,12 @@ type CreateIntegrationJSONRequestBody = CreateIntegrationRequest
 
 // UpdateIntegrationJSONRequestBody defines body for UpdateIntegration for application/json ContentType.
 type UpdateIntegrationJSONRequestBody = CreateIntegrationRequest
+
+// PostApiExitNodesJSONRequestBody defines body for PostApiExitNodes for application/json ContentType.
+type PostApiExitNodesJSONRequestBody = ExitNodeRequest
+
+// PutApiExitNodesExitNodeIdJSONRequestBody defines body for PutApiExitNodesExitNodeId for application/json ContentType.
+type PutApiExitNodesExitNodeIdJSONRequestBody = ExitNodeRequest
 
 // PostApiGroupsJSONRequestBody defines body for PostApiGroups for application/json ContentType.
 type PostApiGroupsJSONRequestBody = GroupRequest

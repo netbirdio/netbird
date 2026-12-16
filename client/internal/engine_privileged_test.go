@@ -36,6 +36,8 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	"github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
+	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/internals/server/config"
 	nbgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
 	"github.com/netbirdio/netbird/management/server"
@@ -46,7 +48,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/job"
 	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
-	"github.com/netbirdio/netbird/management/server/store"
+	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/management/server/types"
 	mgmt "github.com/netbirdio/netbird/shared/management/client"
@@ -277,21 +279,24 @@ func TestEngine_Sync(t *testing.T) {
 func TestEngine_MultiplePeers(t *testing.T) {
 	// log.SetLevel(log.DebugLevel)
 
+	// t.Cleanup runs after a t.Fatal too, LIFO: engines, servers, context. A deferred
+	// GracefulStop would block on the engines' open streams until the package timeout,
+	// leaking their kernel interfaces and ports into the next package.
 	ctx, cancel := context.WithCancel(CtxInitState(context.Background()))
-	defer cancel()
+	t.Cleanup(cancel)
 
 	sigServer, signalAddr, err := startSignal(t)
 	if err != nil {
 		t.Fatal(err)
 		return
 	}
-	defer sigServer.Stop()
+	t.Cleanup(sigServer.Stop)
 	mgmtServer, mgmtAddr, err := startManagement(t, t.TempDir(), "../testdata/store.sql")
 	if err != nil {
 		t.Fatal(err)
 		return
 	}
-	defer mgmtServer.GracefulStop()
+	t.Cleanup(mgmtServer.Stop)
 
 	setupKey := "A2C8E62B-38F5-4553-B31E-DD66C696CEBB"
 
@@ -318,6 +323,10 @@ func TestEngine_MultiplePeers(t *testing.T) {
 			err = engine.Start(nil, nil)
 			if err != nil {
 				t.Errorf("unable to start engine for peer %d with error %v", j, err)
+				// A failed Start tears down its own state but not the Management client.
+				if errClose := engine.mgmClient.Close(); errClose != nil {
+					t.Logf("close management client of peer %d: %v", j, errClose)
+				}
 				wg.Done()
 				return
 			}
@@ -328,6 +337,9 @@ func TestEngine_MultiplePeers(t *testing.T) {
 
 	// wait until all have been created and started
 	wg.Wait()
+	for _, engine := range engines {
+		t.Cleanup(func() { stopMultiPeerEngine(t, engine) })
+	}
 	if len(engines) != numPeers {
 		t.Fatal("not all peers were started")
 	}
@@ -358,17 +370,15 @@ loop:
 			log.Infof("total connected=%d", totalConnected)
 		}
 	}
-	// cleanup test
-	for n, peerEngine := range engines {
-		t.Logf("stopping peer with interface %s from multipeer test, loopIndex %d", peerEngine.wgInterface.Name(), n)
-		errStop := peerEngine.mgmClient.Close()
-		if errStop != nil {
-			log.Infoln("got error trying to close management clients from engine: ", errStop)
-		}
-		errStop = peerEngine.Stop()
-		if errStop != nil {
-			log.Infoln("got error trying to close testing peers engine: ", errStop)
-		}
+}
+
+func stopMultiPeerEngine(t *testing.T, engine *Engine) {
+	t.Logf("stopping peer with interface %s from multipeer test", engine.wgInterface.Name())
+	if err := engine.mgmClient.Close(); err != nil {
+		log.Infoln("got error trying to close management clients from engine: ", err)
+	}
+	if err := engine.Stop(); err != nil {
+		log.Infoln("got error trying to close testing peers engine: ", err)
 	}
 }
 
@@ -413,7 +423,12 @@ func createEngine(ctx context.Context, cancel context.CancelFunc, setupKey strin
 		ifaceName = fmt.Sprintf("wt%d", i)
 	}
 
-	wgPort := 33100 + i
+	// The fixed port sits in the ephemeral range, where the other engines' ICE sockets
+	// can already hold it; pick a free one as connect.go does for a real client.
+	wgPort, err := freePort(33100 + i)
+	if err != nil {
+		return nil, err
+	}
 	conf := &EngineConfig{
 		WgIfaceName:    ifaceName,
 		WgAddr:         wgaddr.MustParseWGAddress(resp.PeerConfig.Address),
@@ -482,7 +497,7 @@ func startManagement(t *testing.T, dataDir, testFile string) (*grpc.Server, stri
 	}
 	s := grpc.NewServer(grpc.KeepaliveEnforcementPolicy(kaep), grpc.KeepaliveParams(kasp))
 
-	store, cleanUp, err := store.NewTestStoreFromSQL(context.Background(), testFile, config.Datadir)
+	store, cleanUp, err := nbstore.NewTestStoreFromSQL(context.Background(), testFile, config.Datadir)
 	if err != nil {
 		return nil, "", err
 	}
@@ -524,7 +539,26 @@ func startManagement(t *testing.T, dataDir, testFile string) (*grpc.Server, stri
 
 	updateManager := update_channel.NewPeersUpdateManager(metrics)
 	requestBuffer := server.NewAccountRequestBuffer(context.Background(), store)
-	networkMapController := controller.NewController(context.Background(), store, metrics, updateManager, requestBuffer, server.MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", manager.NewEphemeralManager(store, peersManager), config, nil)
+
+	nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+		WithKind(nbstore.GetStoreEngineFromEnv()).
+		WithSqliteDataDir(config.Datadir).
+		WithPostgresDSNFromSQLStore(store).
+		Finish()
+	require.NoError(t, err)
+
+	nmapDbStore, err := networkmapdbfactory.NewNetworkMapDBStore(
+		context.Background(),
+		nmapStoreConfig,
+		ia,
+		settingsMockManager,
+		nil,
+		metrics.GetMeter(),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
+
+	networkMapController := controller.NewController(context.Background(), store, metrics, updateManager, requestBuffer, server.MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", manager.NewEphemeralManager(store, peersManager), config, nmapDbStore)
 	accountManager, err := server.BuildManager(context.Background(), config, store, networkMapController, jobManager, nil, "", eventStore, nil, false, ia, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	if err != nil {
 		return nil, "", err
