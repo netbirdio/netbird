@@ -368,15 +368,7 @@ func (d *Resolver) lookupCNAMEChain(logger *log.Entry, cnameQuestion dns.Questio
 	var chain []dns.RR
 
 	for range maxDepth {
-		cnameRecords := d.getRecords(cnameQuestion)
-		// RFC 4592 section 2.2.1, as in lookupRecords: the wildcard only
-		// matches names that do not exist in the zone.
-		if len(cnameRecords) == 0 && supportsWildcard(targetType) && !d.domainExists(cnameQuestion.Name) {
-			wildQuestion := transformToWildcard(cnameQuestion)
-			if wildRecords := d.getRecords(wildQuestion); len(wildRecords) > 0 {
-				cnameRecords = responseFromWildRecords(cnameQuestion.Name, wildQuestion.Name, wildRecords).records
-			}
-		}
+		cnameRecords := d.cnameRecordsFor(cnameQuestion, targetType)
 
 		if len(cnameRecords) == 0 {
 			break
@@ -456,11 +448,27 @@ func (d *Resolver) resolveCNAMETarget(logger *log.Entry, targetName string, targ
 	return d.resolveExternal(logger, targetName, targetType)
 }
 
-func (d *Resolver) domainExists(name string) bool {
+// cnameRecordsFor returns q's CNAME RRset or, failing that, the wildcard CNAME,
+// read under one lock. Per RFC 4592 section 2.2.1 the wildcard only matches names
+// that do not exist in the zone, as in lookupRecords.
+func (d *Resolver) cnameRecordsFor(q dns.Question, targetType uint16) []dns.RR {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	_, ok := d.domains[domain.Domain(name)]
-	return ok
+
+	if records := d.records[q]; len(records) > 0 {
+		return records
+	}
+	if !supportsWildcard(targetType) {
+		return nil
+	}
+	if _, exists := d.domains[domain.Domain(q.Name)]; exists {
+		return nil
+	}
+	wildQuestion := transformToWildcard(q)
+	if wildRecords := d.records[wildQuestion]; len(wildRecords) > 0 {
+		return responseFromWildRecords(q.Name, wildQuestion.Name, wildRecords).records
+	}
+	return nil
 }
 
 func (d *Resolver) getRecords(q dns.Question) []dns.RR {
