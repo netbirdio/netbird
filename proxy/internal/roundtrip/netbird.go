@@ -844,7 +844,7 @@ func NewNetBird(ctx context.Context, proxyID, proxyAddr string, clientCfg Client
 		transportCfg:   loadTransportConfig(logger),
 	}
 	if notifier != nil {
-		n.statusQueue = newStatusQueue(ctx, statusQueueShards, statusQueueDepth)
+		n.statusQueue = newStatusQueue(ctx, statusQueueShards, statusQueueDepth, statusCallTimeout)
 	}
 	return n
 }

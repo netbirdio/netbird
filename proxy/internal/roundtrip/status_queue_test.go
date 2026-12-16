@@ -22,7 +22,7 @@ func TestStatusQueue_SendsInParallel(t *testing.T) {
 	const services = 160
 	const rtt = 50 * time.Millisecond
 
-	q := newStatusQueue(context.Background(), statusQueueShards, statusQueueDepth)
+	q := newStatusQueue(context.Background(), statusQueueShards, statusQueueDepth, statusCallTimeout)
 	t.Cleanup(q.stop)
 	var sent atomic.Int32
 	call := func(context.Context) error {
@@ -47,7 +47,7 @@ func TestStatusQueue_SendsInParallel(t *testing.T) {
 // slow connect is not overtaken by an error or a disconnect queued after it.
 func TestStatusQueue_KeepsOrderPerService(t *testing.T) {
 	const services = 20
-	q := newStatusQueue(context.Background(), statusQueueShards, statusQueueDepth)
+	q := newStatusQueue(context.Background(), statusQueueShards, statusQueueDepth, statusCallTimeout)
 	t.Cleanup(q.stop)
 	var mu sync.Mutex
 	order := map[types.ServiceID][]string{}
@@ -89,31 +89,42 @@ func TestStatusQueue_KeepsOrderPerService(t *testing.T) {
 	}
 }
 
-// Each call runs with its own deadline, so a call that never returns on its own
-// is cut off.
+// Each call runs with its own deadline: a call that never returns on its own is
+// cancelled when the deadline passes, and the shard moves on to the next update.
 func TestStatusQueue_BoundsEachCall(t *testing.T) {
-	q := newStatusQueue(context.Background(), 1, 1)
+	const callTimeout = 50 * time.Millisecond
+	q := newStatusQueue(context.Background(), 1, 1, callTimeout)
 	t.Cleanup(q.stop)
-	deadlines := make(chan time.Time, 1)
+
+	hungErr := make(chan error, 1)
 	require.NoError(t, q.enqueue(context.Background(), statusUpdate{serviceID: "svc", call: func(ctx context.Context) error {
-		dl, _ := ctx.Deadline()
-		deadlines <- dl
+		<-ctx.Done()
+		hungErr <- ctx.Err()
+		return ctx.Err()
+	}}), "enqueue the hung call")
+	nextRan := make(chan struct{})
+	require.NoError(t, q.enqueue(context.Background(), statusUpdate{serviceID: "svc", call: func(context.Context) error {
+		close(nextRan)
 		return nil
-	}}), "enqueue")
+	}}), "enqueue the next call")
 
 	select {
-	case dl := <-deadlines:
-		require.False(t, dl.IsZero(), "the call must get a deadline")
-		assert.WithinDuration(t, time.Now().Add(statusCallTimeout), dl, time.Second, "deadline must be statusCallTimeout away")
+	case err := <-hungErr:
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "the hung call must be cut off by its deadline")
 	case <-time.After(5 * time.Second):
-		t.Fatal("the call never ran")
+		t.Fatal("the hung call was never cancelled")
+	}
+	select {
+	case <-nextRan:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the shard did not move on after the hung call was cancelled")
 	}
 }
 
 // stop ends the workers even while the parent context is still live, and later
 // updates are dropped instead of blocking.
 func TestStatusQueue_StopWithLiveParent(t *testing.T) {
-	q := newStatusQueue(context.Background(), 1, 0)
+	q := newStatusQueue(context.Background(), 1, 0, statusCallTimeout)
 	started := make(chan struct{})
 	require.NoError(t, q.enqueue(context.Background(), statusUpdate{serviceID: "busy", call: func(ctx context.Context) error {
 		close(started)
@@ -138,7 +149,7 @@ func TestStatusQueue_StopWithLiveParent(t *testing.T) {
 // A full shard gives up when the caller's context ends, so a cancelled mapping
 // batch is not held.
 func TestStatusQueue_EnqueueHonoursCallerContext(t *testing.T) {
-	q := newStatusQueue(context.Background(), 1, 0)
+	q := newStatusQueue(context.Background(), 1, 0, statusCallTimeout)
 	t.Cleanup(q.stop)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })

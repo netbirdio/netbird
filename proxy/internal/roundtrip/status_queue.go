@@ -36,15 +36,21 @@ type statusUpdate struct {
 // in the order it was queued: an error or a disconnect never overtakes an
 // earlier connect for the same service.
 type statusQueue struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	shards []chan statusUpdate
-	wg     sync.WaitGroup
+	ctx         context.Context
+	cancel      context.CancelFunc
+	shards      []chan statusUpdate
+	callTimeout time.Duration
+	wg          sync.WaitGroup
 }
 
-func newStatusQueue(parent context.Context, shards, depth int) *statusQueue {
+func newStatusQueue(parent context.Context, shards, depth int, callTimeout time.Duration) *statusQueue {
 	ctx, cancel := context.WithCancel(parent)
-	q := &statusQueue{ctx: ctx, cancel: cancel, shards: make([]chan statusUpdate, shards)}
+	q := &statusQueue{
+		ctx:         ctx,
+		cancel:      cancel,
+		shards:      make([]chan statusUpdate, shards),
+		callTimeout: callTimeout,
+	}
 	for i := range q.shards {
 		ch := make(chan statusUpdate, depth)
 		q.shards[i] = ch
@@ -64,7 +70,7 @@ func (q *statusQueue) run(ch chan statusUpdate) {
 			if q.ctx.Err() != nil {
 				return
 			}
-			callCtx, cancel := context.WithTimeout(q.ctx, statusCallTimeout)
+			callCtx, cancel := context.WithTimeout(q.ctx, q.callTimeout)
 			_ = u.call(callCtx)
 			cancel()
 		}
