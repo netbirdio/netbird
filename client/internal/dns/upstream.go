@@ -39,7 +39,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +115,12 @@ const (
 	protoTCP = "tcp"
 )
 
+// envKeepUpstreamOrder, when set to true, stops moving a failed upstream to the
+// end of its group, so every query starts with the first upstream of the group.
+// The reordering assumes the upstreams of a group are backups of each other
+// that know the same names. Set it when they are not.
+const envKeepUpstreamOrder = "NB_DNS_KEEP_UPSTREAM_ORDER"
+
 type dnsProtocolKey struct{}
 
 type upstreamProtocolKey struct{}
@@ -163,6 +171,7 @@ type upstreamResolverBase struct {
 	demotedMu  sync.Mutex
 	demoted    map[netip.AddrPort]uint64
 	demotedSeq uint64
+	keepOrder  bool
 
 	statusRecorder *peer.Status
 	// selectedRoutes returns the current set of client routes the admin
@@ -223,7 +232,7 @@ func setUpstreamProtocol(ctx context.Context, protocol string) {
 	}
 }
 
-func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d domain.Domain) *upstreamResolverBase {
+func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d domain.Domain, keepOrder bool) *upstreamResolverBase {
 	ctx, cancel := context.WithCancel(ctx)
 
 	return &upstreamResolverBase{
@@ -232,6 +241,7 @@ func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d
 		domain:          d,
 		upstreamTimeout: UpstreamTimeout,
 		statusRecorder:  statusRecorder,
+		keepOrder:       keepOrder,
 	}
 }
 
@@ -500,11 +510,15 @@ func (u *upstreamResolverBase) raceOrder(group upstreamRace) upstreamRace {
 }
 
 func (u *upstreamResolverBase) demoteFailed(failures []upstreamFailure) {
+	if u.keepOrder {
+		return
+	}
+
 	u.demotedMu.Lock()
 	defer u.demotedMu.Unlock()
 
 	for _, failure := range failures {
-		if !failure.demote {
+		if !failure.demote || failure.upstream.Addr().IsLoopback() {
 			continue
 		}
 		if u.demoted == nil {
@@ -1006,4 +1020,17 @@ func hasEDECode(rm *dns.Msg, code uint16) bool {
 		ede, ok := o.(*dns.EDNS0_EDE)
 		return ok && ede.InfoCode == code
 	})
+}
+
+func keepUpstreamOrderFromEnv() bool {
+	val := os.Getenv(envKeepUpstreamOrder)
+	if val == "" {
+		return false
+	}
+	keep, err := strconv.ParseBool(val)
+	if err != nil {
+		log.Warnf("failed to parse %s: %v", envKeepUpstreamOrder, err)
+		return false
+	}
+	return keep
 }
