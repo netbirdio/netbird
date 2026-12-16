@@ -160,36 +160,10 @@ func (s *SqlStore) GetAccountUsersPaginated(ctx context.Context,
 	filters UserFilters,
 	sorting UserSorting,
 ) ([]*types.User, int, error) {
-	engine := s.conn.Engine()
-
-	// A fresh statement per query keeps the page's LIMIT/OFFSET out of the count.
-	listedUsers := func() *gorm.DB {
-		tx := s.db
-		if lockStrength != LockingStrengthNone {
-			tx = tx.Clauses(clause.Locking{Strength: string(lockStrength)})
-		}
-		tx = whereBool(tx.Where(accountIDCondition, accountID), "users.non_deletable", false)
-		return filters.AsConditions(tx, engine, s.fieldEncrypt)
-	}
-
-	var users []*types.User
-	{
-		query := listedUsers()
-		query = pagination.AsScope(query)
-		query = sorting.AsOrderBy(query)
-
-		if err := query.Find(&users).Error; err != nil {
-			log.WithContext(ctx).Errorf("failed to get users from the store: %s", err)
-			return nil, 0, status.Errorf(status.Internal, "failed to get users from store")
-		}
-	}
-
-	var count int64
-	{
-		if err := listedUsers().Table("users").Select("count(distinct(users.id))").Count(&count).Error; err != nil {
-			log.WithContext(ctx).Errorf("failed to get total number of users from the store: %s", err)
-			return nil, 0, status.Errorf(status.Internal, "failed to get total number of users from store")
-		}
+	users, count, err := s.getAccountUsersPage(lockStrength, accountID, pagination, filters, sorting)
+	if err != nil {
+		log.WithContext(ctx).Errorf("failed to get users from the store: %s", err)
+		return nil, 0, status.Errorf(status.Internal, "failed to get users from store")
 	}
 
 	for _, user := range users {
@@ -204,6 +178,66 @@ func (s *SqlStore) GetAccountUsersPaginated(ctx context.Context,
 	}
 
 	return users, int(count), nil
+}
+
+// getAccountUsersPage reads the page's user ids and the total from the users search index, then
+// loads only the page's users from the table.
+func (s *SqlStore) getAccountUsersPage(lockStrength LockingStrength, accountID string,
+	pagination PaginationState, filters UserFilters, sorting UserSorting) ([]*types.User, int64, error) {
+	engine := s.conn.Engine()
+
+	// A fresh statement per query keeps the page's LIMIT/OFFSET out of the count.
+	listedUsers := func() *gorm.DB {
+		tx := whereBool(s.db.Table("users").Where(accountIDCondition, accountID), "users.non_deletable", false)
+		return filters.AsConditions(tx, engine, s.fieldEncrypt)
+	}
+
+	ids, count, err := pageUserIDs(listedUsers, pagination, sorting, filters.Name != "")
+	if err != nil || len(ids) == 0 {
+		return nil, count, err
+	}
+
+	tx := s.db
+	if lockStrength != LockingStrengthNone {
+		tx = tx.Clauses(clause.Locking{Strength: string(lockStrength)})
+	}
+	var users []*types.User
+	err = sorting.AsOrderBy(tx.Where(accountIDCondition, accountID).Where("id IN ?", ids)).Find(&users).Error
+	return users, count, err
+}
+
+// pageUserIDs returns the page's user ids in order and how many users are listed. A search gets
+// both from one scan of the account instead of two. A listing counts separately, as every user of
+// the account would otherwise pass through the window.
+func pageUserIDs(listedUsers func() *gorm.DB, pagination PaginationState, sorting UserSorting, search bool) ([]string, int64, error) {
+	var ids []string
+	var count int64
+	if !search {
+		if err := sorting.AsOrderBy(pagination.AsScope(listedUsers())).Pluck("users.id", &ids).Error; err != nil {
+			return nil, 0, err
+		}
+		err := listedUsers().Count(&count).Error
+		return ids, count, err
+	}
+
+	var rows []struct {
+		ID    string
+		Total int64
+	}
+	query := listedUsers().Select("users.id, count(*) OVER () AS total")
+	if err := sorting.AsOrderBy(pagination.AsScope(query)).Scan(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	if len(rows) == 0 && pagination.Page > 1 {
+		// past the last page no row carries the total
+		err := listedUsers().Count(&count).Error
+		return nil, count, err
+	}
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		count = row.Total
+	}
+	return ids, count, nil
 }
 
 // UserFilters narrows the users GetAccountUsersPaginated lists. Empty fields don't filter.

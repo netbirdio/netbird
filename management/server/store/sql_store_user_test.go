@@ -517,6 +517,35 @@ func TestSqlStore_GetAccountUsersPaginated(t *testing.T) {
 			assert.Equal(t, []string{"paged-user-00", "paged-service-00", "paged-user-01"}, ids, "the user who logged in, then the rest by id")
 		})
 
+		t.Run("a page past the end still reports the total", func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				filters UserFilters
+				want    int
+			}{
+				{name: "listing", filters: UserFilters{}, want: listedUsers},
+				{name: "name search", filters: UserFilters{Name: "smith"}, want: 3},
+			} {
+				ids, count := listIDs(t, PaginationState{Page: 9, PageSize: 5}, tc.filters, UserSorting{})
+				assert.Empty(t, ids, "%s past the last page should have no users", tc.name)
+				assert.Equal(t, tc.want, count, "%s past the last page should still report the total", tc.name)
+			}
+		})
+
+		t.Run("the index holds every column the listing and search read", func(t *testing.T) {
+			indexes, err := db.Migrator().GetIndexes(&types.User{})
+			require.NoError(t, err)
+			var columns []string
+			for _, index := range indexes {
+				if index.Name() == "idx_users_search" {
+					columns = index.Columns()
+				}
+			}
+			// the migrator lists the columns in table order, not index order
+			want := []string{"account_id", "id", "name_hash_1", "name_hash_2", "name_hash_3", "non_deletable"}
+			assert.ElementsMatch(t, want, columns, "a page and its total should come from idx_users_search without reading the table")
+		})
+
 		t.Run("users saved before the search hashes existed are found once migrated", func(t *testing.T) {
 			require.NoError(t, db.Exec("UPDATE users SET name_hash_1 = NULL, name_hash_2 = NULL, name_hash_3 = NULL, email_hash = NULL WHERE id IN ?",
 				[]string{users[0].Id, users[7].Id}).Error)

@@ -84,13 +84,13 @@ type UserInfo struct {
 
 // User represents a user of the system
 type User struct {
-	Id string `gorm:"primaryKey"`
+	Id string `gorm:"primaryKey;index:idx_users_search,priority:2"`
 	// AccountID is a reference to Account that this object belongs
-	AccountID     string `json:"-" gorm:"index"`
+	AccountID     string `json:"-" gorm:"index;index:idx_users_search,priority:1"`
 	Role          UserRole
 	IsServiceUser bool
 	// NonDeletable indicates whether the service user can be deleted
-	NonDeletable bool
+	NonDeletable bool `gorm:"index:idx_users_search,priority:6"`
 	// ServiceUserName is only set if IsServiceUser is true
 	ServiceUserName string
 	// AutoGroups is a list of Group IDs to auto-assign to peers registered by this user
@@ -115,9 +115,12 @@ type User struct {
 	Email string `gorm:"default:''"`
 
 	// Name and Email are encrypted at rest, so searches match these hashes of them.
-	NameHash1 int64  `json:"-" gorm:"column:name_hash_1;->:false;<-"`
-	NameHash2 int64  `json:"-" gorm:"column:name_hash_2;->:false;<-"`
-	NameHash3 int64  `json:"-" gorm:"column:name_hash_3;->:false;<-"`
+	// idx_users_search holds every column the listing and the name search read, so a page and
+	// its total come from the index alone. Keep last_login out of it, so logins don't have to
+	// update the indexes.
+	NameHash1 int64  `json:"-" gorm:"column:name_hash_1;->:false;<-;index:idx_users_search,priority:3"`
+	NameHash2 int64  `json:"-" gorm:"column:name_hash_2;->:false;<-;index:idx_users_search,priority:4"`
+	NameHash3 int64  `json:"-" gorm:"column:name_hash_3;->:false;<-;index:idx_users_search,priority:5"`
 	EmailHash string `json:"-" gorm:"index;->:false;<-"`
 }
 
