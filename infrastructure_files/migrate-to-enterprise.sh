@@ -110,11 +110,6 @@ rand_password() {
   openssl rand -hex 32
 }
 
-# Drop a stray line ending left by a paste so it cannot answer the next prompt.
-drain_tty() {
-  while read -rs -t 1 < /dev/tty; do :; done
-}
-
 read_required() {
   local prompt="$1"
   local value=""
@@ -125,7 +120,6 @@ read_required() {
       echo "Value cannot be empty." > /dev/stderr
     fi
   done
-  drain_tty
   echo "$value"
 }
 
@@ -140,25 +134,26 @@ read_secret() {
       echo "Value cannot be empty." > /dev/stderr
     fi
   done
-  drain_tty
   echo "$value"
 }
 
+# read_yes_no "<prompt>" [<default y|n|"">]. An empty default asks again on an
+# empty line, so a line ending left by a paste cannot answer for the operator.
 read_yes_no() {
   local prompt="$1"
-  local default="${2:-n}"
-  local hint
+  local default="${2-n}"
+  local hint="[y/N]"
   if [[ "$default" == "y" ]]; then
     hint="[Y/n]"
-  else
-    hint="[y/N]"
+  elif [[ -z "$default" ]]; then
+    hint="[y/n]"
   fi
-  echo -n "${prompt} ${hint}: " > /dev/stderr
   local ans=""
-  read -r ans < /dev/tty
-  if [[ -z "$ans" ]]; then
-    ans="$default"
-  fi
+  while [[ -z "$ans" ]]; do
+    echo -n "${prompt} ${hint}: " > /dev/stderr
+    read -r ans < /dev/tty || ans="${ans:-${default:-n}}"
+    ans="${ans:-$default}"
+  done
   case "$ans" in
     [Yy] | [Yy][Ee][Ss]) echo "yes" ;;
     *) echo "no" ;;
@@ -855,7 +850,7 @@ configure_existing_postgres() {
 }
 
 configure_sqlite_store() {
-  MIGRATE_POSTGRES=$(read_yes_no "Step 2: Migrate storage from SQLite to Postgres? (recommended)" "n")
+  MIGRATE_POSTGRES=$(read_yes_no "Step 2: Migrate storage from SQLite to Postgres? (recommended)" "")
   [[ "$MIGRATE_POSTGRES" == "yes" ]] || return 0
 
   # The override would otherwise merge into a service of the same name and
@@ -901,7 +896,7 @@ configure_unsupported_store() {
   echo "     unavailable here. The store configuration will be left untouched."
   echo ""
   local proceed
-  proceed=$(read_yes_no "Step 2 skipped. Continue with the image swap only?" "n")
+  proceed=$(read_yes_no "Step 2 skipped. Continue with the image swap only?" "")
   if [[ "$proceed" != "yes" ]]; then
     echo "Aborted."
     exit 0
@@ -926,7 +921,7 @@ confirm_plan() {
   echo "  Storage:       $storage"
   echo "  Traffic flow:  $flow"
   local apply
-  apply=$(read_yes_no "Apply these changes?" "y")
+  apply=$(read_yes_no "Apply these changes?" "")
   if [[ "$apply" != "yes" ]]; then
     echo "Aborted."
     exit 0
@@ -1020,7 +1015,7 @@ init_migration() {
   # Step 3 — optional, only if Postgres is on (flow requires Postgres)
   echo ""
   if [[ "$MIGRATE_POSTGRES" == "yes" ]] || [[ "$EXISTING_POSTGRES" == "yes" ]]; then
-    ENABLE_FLOW=$(read_yes_no "Step 3: Enable traffic flow? (requires Postgres)" "n")
+    ENABLE_FLOW=$(read_yes_no "Step 3: Enable traffic flow? (requires Postgres)" "")
     if [[ "$ENABLE_FLOW" == "yes" ]]; then
       NB_FLOW_AUTH_SECRET=$(detect_relay_auth_secret)
       if [[ -z "$NB_FLOW_AUTH_SECRET" ]] || [[ "$NB_FLOW_AUTH_SECRET" == "null" ]]; then
