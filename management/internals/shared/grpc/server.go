@@ -28,6 +28,9 @@ import (
 	"github.com/netbirdio/netbird/shared/management/grpc"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/idp"
@@ -61,8 +64,9 @@ const (
 
 // Server an instance of a Management gRPC API server
 type Server struct {
-	accountManager  account.Manager
-	settingsManager settings.Manager
+	accountManager     account.Manager
+	settingsManager    settings.Manager
+	permissionsManager permissions.Manager
 	proto.UnimplementedManagementServiceServer
 	jobManager     *job.Manager
 	config         *nbconfig.Config
@@ -100,6 +104,7 @@ func NewServer(
 	config *nbconfig.Config,
 	accountManager account.Manager,
 	settingsManager settings.Manager,
+	permissionsManager permissions.Manager,
 	jobManager *job.Manager,
 	secretsManager SecretsManager,
 	appMetrics telemetry.AppMetrics,
@@ -147,6 +152,7 @@ func NewServer(
 		jobManager:               jobManager,
 		accountManager:           accountManager,
 		settingsManager:          settingsManager,
+		permissionsManager:       permissionsManager,
 		config:                   config,
 		secretsManager:           secretsManager,
 		authManager:              authManager,
@@ -1301,6 +1307,14 @@ func (s *Server) Logout(ctx context.Context, req *proto.EncryptedMessage) (*prot
 	userID := peer.UserID
 	if userID == "" {
 		userID = activity.SystemInitiator
+	}
+
+	allowed, ctx, err := s.permissionsManager.ValidateUserPermissions(ctx, peer.AccountID, userID, modules.Peers, operations.Delete)
+	if err != nil {
+		return nil, mapError(ctx, internalStatus.NewPermissionValidationError(err))
+	}
+	if !allowed {
+		return nil, mapError(ctx, internalStatus.NewPermissionDeniedError())
 	}
 
 	if err = s.accountManager.DeletePeer(ctx, peer.AccountID, peer.ID, userID); err != nil {

@@ -273,6 +273,7 @@ func startServer(
 		config,
 		accountManager,
 		settingsMockManager,
+		permissionsManager,
 		jobManager,
 		secretsManager,
 		nil,
