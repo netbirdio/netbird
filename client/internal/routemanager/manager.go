@@ -272,6 +272,11 @@ func (m *DefaultManager) initSelector() *routeselector.RouteSelector {
 	var state *SelectorState
 	m.stateManager.RegisterState(state)
 
+	if m.selectionLocked {
+		m.dropSavedSelection(state)
+		return routeselector.NewRouteSelector()
+	}
+
 	// restore selector state if it exists
 	if err := m.stateManager.LoadState(state); err != nil {
 		if errors.Is(err, syscall.ENOSYS) {
@@ -291,6 +296,21 @@ func (m *DefaultManager) initSelector() *routeselector.RouteSelector {
 	}
 
 	return routeselector.NewRouteSelector()
+}
+
+// dropSavedSelection deletes the selection saved before the lock: the user can no
+// longer undo it, and it must not come back once the lock is lifted.
+func (m *DefaultManager) dropSavedSelection(state *SelectorState) {
+	if err := m.stateManager.LoadState(state); err != nil {
+		log.Debugf("failed to load the saved route selection: %v", err)
+	}
+	if m.stateManager.GetState(state) != nil {
+		log.Info("Network selection is locked by the administrator, dropping the saved network selection")
+	}
+
+	if err := m.stateManager.DeleteState(state); err != nil {
+		log.Warnf("failed to drop the saved route selection: %v", err)
+	}
 }
 
 // SetFirewall sets the firewall manager for the DefaultManager

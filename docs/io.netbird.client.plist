@@ -287,7 +287,9 @@
                                    update indicator, tray icon or notification).
          disableProfiles         : hide the profile menu, reject profile CRUD.
          disableNetworks         : hide the Networks / Exit Node menus,
-                                   reject the related RPCs.
+                                   reject the related RPCs, drop the
+                                   user's saved selection (exit nodes
+                                   follow Auto Apply).
          disableAdvancedView     : hide the advanced-view section of the new
                                    UI. Tristate at the daemon: set to true to
                                    hide, false to explicitly show, omit the
