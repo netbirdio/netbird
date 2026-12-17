@@ -2280,14 +2280,7 @@ func (e *Engine) receiveSignalEvents() error {
 				return e.ctx.Err()
 			}
 
-			// Self-addressed heartbeat: the signal client's receive watchdog
-			// round-trips this through the server to confirm the receive stream
-			// is delivering. Liveness is already recorded before this handler.
-			if msg.GetBody().GetType() == sProto.Body_HEARTBEAT {
-				return nil
-			}
-
-			if !e.signalGuard.Accept(msg) {
+			if e.skipSignalMessage(msg) {
 				return nil
 			}
 
@@ -2345,6 +2338,19 @@ func (e *Engine) receiveSignalEvents() error {
 		return fmt.Errorf("wait for signal stream: %w", err)
 	}
 	return nil
+}
+
+// skipSignalMessage reports whether a received Signal message is not meant for a peer
+// connection.
+func (e *Engine) skipSignalMessage(msg *sProto.Message) bool {
+	// Self-addressed heartbeat: the signal client's receive watchdog
+	// round-trips this through the server to confirm the receive stream
+	// is delivering. Liveness is already recorded before this handler.
+	if msg.GetBody().GetType() == sProto.Body_HEARTBEAT {
+		return true
+	}
+
+	return !e.signalGuard.Accept(msg)
 }
 
 func (e *Engine) parseNATExternalIPMappings() []string {
