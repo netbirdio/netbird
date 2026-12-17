@@ -673,6 +673,25 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 		return err
 	}
 
+	return c.sendEncrypted(parentCtx, encryptedMessage)
+}
+
+// sendUnary delivers a message through Send even when the stream could carry it.
+func (c *GrpcClient) sendUnary(parentCtx context.Context, msg *proto.Message) error {
+	if !c.Ready() {
+		return fmt.Errorf("no connection to signal")
+	}
+
+	encryptedMessage, err := c.encryptMessage(msg)
+	if err != nil {
+		return err
+	}
+	return c.sendEncrypted(parentCtx, encryptedMessage)
+}
+
+// sendEncrypted delivers an encrypted message through Send, deriving per-attempt
+// timeouts from parentCtx.
+func (c *GrpcClient) sendEncrypted(parentCtx context.Context, encryptedMessage *proto.EncryptedMessage) error {
 	authPairs, err := c.auth.metadataPairs(time.Now())
 	if err != nil {
 		return fmt.Errorf("auth credentials: %w", err)
@@ -772,7 +791,7 @@ func (c *GrpcClient) watchReceiveStream(ctx context.Context, cancelStream contex
 // path the watchdog guards.
 func (c *GrpcClient) sendReceiveProbe(ctx context.Context) error {
 	self := c.key.PublicKey().String()
-	return c.send(ctx, &proto.Message{
+	return c.sendUnary(ctx, &proto.Message{
 		Key:       self,
 		RemoteKey: self,
 		Body:      &proto.Body{Type: proto.Body_HEARTBEAT},
