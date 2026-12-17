@@ -677,10 +677,6 @@ func (am *DefaultAccountManager) handleUserAddedPeer(ctx context.Context, accoun
 	if user.PendingApproval {
 		return status.Errorf(status.PermissionDenied, "user pending approval cannot add peers")
 	}
-	if temporary && !user.IsAdminOrServiceUser() {
-		return status.Errorf(status.PermissionDenied, "only admin or service users can add peers")
-	}
-
 	if !temporary {
 		config.AccountID = user.AccountID
 		config.GroupsToAdd = user.AutoGroups

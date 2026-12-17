@@ -2620,18 +2620,21 @@ func TestHandleUserAddedPeer(t *testing.T) {
 		assert.Contains(t, err.Error(), "user not found")
 	})
 
-	t.Run("temporary peer requires permissions", func(t *testing.T) {
+	t.Run("temporary peer keeps the caller's account and groups unset", func(t *testing.T) {
 		regularUser := types.NewRegularUser("regular-user-2", "", "")
 		regularUser.AccountID = account.Id
+		regularUser.AutoGroups = []string{"group1"}
 		err = manager.Store.SaveUser(context.Background(), regularUser)
 		require.NoError(t, err)
 
 		opEvent := &activity.Event{}
 		config := &peerAddAuthConfig{}
 
-		// Should fail because user doesn't have permissions for temporary peers
 		err = manager.handleUserAddedPeer(context.Background(), account.Id, regularUser.Id, true, opEvent, config)
-		require.Error(t, err)
+		require.NoError(t, err)
+		assert.Empty(t, config.AccountID)
+		assert.Empty(t, config.GroupsToAdd)
+		assert.Equal(t, activity.PeerAddedByUser, opEvent.Activity)
 	})
 }
 
