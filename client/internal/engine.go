@@ -177,6 +177,9 @@ type EngineConfig struct {
 	DisableIPv6         bool
 	SyncMessageVersion  *int
 
+	// NetworkSelectionLocked means the user cannot change the network selection.
+	NetworkSelectionLocked bool
+
 	// LazyConnection is the MDM-sourced lazy-connection override; StateUnset defers to
 	// the env var and management feature flag.
 	LazyConnection lazyconn.State
@@ -783,6 +786,7 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 		PeerStore:           e.peerStore,
 		DisableClientRoutes: e.config.DisableClientRoutes,
 		DisableServerRoutes: e.config.DisableServerRoutes,
+		SelectionLocked:     e.config.NetworkSelectionLocked,
 	})
 	if err := e.routeManager.Init(); err != nil {
 		log.Errorf("Failed to initialize route manager: %s", err)

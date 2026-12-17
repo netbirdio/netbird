@@ -82,6 +82,8 @@ type ManagerConfig struct {
 	PeerStore           *peerstore.Store
 	DisableClientRoutes bool
 	DisableServerRoutes bool
+	// SelectionLocked means the user cannot change the route selection.
+	SelectionLocked bool
 }
 
 // DefaultManager is the default instance of a route manager
@@ -112,6 +114,7 @@ type DefaultManager struct {
 	useNewDNSRoute      bool
 	disableClientRoutes bool
 	disableServerRoutes bool
+	selectionLocked     bool
 	activeRoutes        map[route.HAUniqueID]client.RouteHandler
 	fakeIPManager       *fakeip.Manager
 	dnsForwarderPort    atomic.Uint32
@@ -143,6 +146,7 @@ func NewManager(config ManagerConfig) *DefaultManager {
 		dnsServer:           config.DNSServer,
 		peerStore:           config.PeerStore,
 		disableClientRoutes: config.DisableClientRoutes,
+		selectionLocked:     config.SelectionLocked,
 		disableServerRoutes: config.DisableServerRoutes,
 		activeRoutes:        make(map[route.HAUniqueID]client.RouteHandler),
 	}

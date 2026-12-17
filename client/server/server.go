@@ -3212,7 +3212,11 @@ func (s *Server) connect(ctx context.Context, config *profilemanager.Config, sta
 		return s.connectFn(ctx)
 	}
 	log.Tracef("running client connection")
-	client := internal.NewConnectClient(ctx, config, statusRecorder, profileOwnerOption(config), internal.WithNetEventsWhenUsed(s.netEvents))
+	client := internal.NewConnectClient(ctx, config, statusRecorder,
+		profileOwnerOption(config),
+		internal.WithNetEventsWhenUsed(s.netEvents),
+		internal.WithNetworkSelectionLocked(s.networksDisabledFor(config)),
+	)
 	client.SetUpdateManager(s.updateManager)
 	client.SetSyncResponsePersistence(s.persistSyncResponse)
 
@@ -3251,8 +3255,14 @@ func (s *Server) checkProfilesDisabled() bool {
 // silent on the key. Mirrors checkProfilesDisabled and
 // checkUpdateSettingsDisabled.
 func (s *Server) checkNetworksDisabled() bool {
-	if s.config != nil {
-		if v, ok := s.config.Policy().GetBool(mdm.KeyDisableNetworks); ok {
+	return s.networksDisabledFor(s.config)
+}
+
+// networksDisabledFor resolves checkNetworksDisabled against the given config
+// rather than s.config, for a run that starts on a config of its own.
+func (s *Server) networksDisabledFor(config *profilemanager.Config) bool {
+	if config != nil {
+		if v, ok := config.Policy().GetBool(mdm.KeyDisableNetworks); ok {
 			return v
 		}
 	}
