@@ -137,8 +137,8 @@ read_secret() {
   echo "$value"
 }
 
-# read_yes_no "<prompt>" [<default y|n|"">]. An empty default asks again on an
-# empty line, so a line ending left by a paste cannot answer for the operator.
+# read_yes_no "<prompt>" [<default y|n|"">]. Anything but y or n asks again, as
+# does an empty line with an empty default, so stray pasted input cannot answer.
 read_yes_no() {
   local prompt="$1"
   local default="${2-n}"
@@ -148,16 +148,19 @@ read_yes_no() {
   elif [[ -z "$default" ]]; then
     hint="[y/n]"
   fi
-  local ans=""
-  while [[ -z "$ans" ]]; do
+  local ans
+  while :; do
     echo -n "${prompt} ${hint}: " > /dev/stderr
-    read -r ans < /dev/tty || ans="${ans:-${default:-n}}"
-    ans="${ans:-$default}"
+    ans=""
+    if ! read -r ans < /dev/tty && [[ -z "$ans" ]]; then
+      ans="${default:-n}"
+    fi
+    case "${ans:-$default}" in
+      [Yy] | [Yy][Ee][Ss]) echo "yes"; return ;;
+      [Nn] | [Nn][Oo]) echo "no"; return ;;
+    esac
+    echo "Please answer y or n." > /dev/stderr
   done
-  case "$ans" in
-    [Yy] | [Yy][Ee][Ss]) echo "yes" ;;
-    *) echo "no" ;;
-  esac
 }
 
 # Gate the migration on explicit acceptance of the NetBird On-Premise EULA.
