@@ -81,7 +81,7 @@ func TestServer_ControlStreamOverQUIC(t *testing.T) {
 	require.Equal(t, byte(messages.MsgTypePeersWentOffline), offlineFrame[1], "the offline notification must arrive on the stream")
 	offline, err := messages.UnMarshalPeersWentOffline(offlineFrame)
 	require.NoError(t, err)
-	assert.Equal(t, []messages.PeerID{legacyID}, offline)
+	assert.Equal(t, []messages.PeerID{legacyID}, offline, "the offline notification must identify the disconnected peer")
 
 	shutdownErr := make(chan error, 1)
 	go func() {

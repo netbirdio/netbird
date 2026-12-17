@@ -69,6 +69,7 @@ disableClientRoutes="$NULL"
 disableServerRoutes="$NULL"
 disableMetricsCollection="$NULL"
 disableUpdateSettings="$NULL"
+disableUpdateNotifications="$NULL"
 disableProfiles="$NULL"
 disableNetworks="$NULL"
 disableAdvancedView="$NULL"                # UI-only: hides the advanced section, rejects nothing
@@ -105,6 +106,7 @@ defaultViewMode="$NULL"                    # applied once: "default" or "advance
 defaultTheme="$NULL"                       # applied once: "system", "light" or "dark"
 splitTunnelMode="$NULL"                    # "allow" or "disallow", Android-only at the daemon level
 splitTunnelApps="$NULL"                    # comma-separated app IDs, Android-only
+allowGroups="$NULL"                        # one gid:<id> on macOS (e.g. gid:1001); omit to defer to --allow-group
 ##############################################################################
 
 readonly PLIST_DIR='/Library/Managed Preferences'
@@ -247,6 +249,7 @@ main() {
   is_set "$disableServerRoutes"       && emit_bool    disableServerRoutes       "$disableServerRoutes"
   is_set "$disableMetricsCollection"  && emit_bool    disableMetricsCollection  "$disableMetricsCollection"
   is_set "$disableUpdateSettings"     && emit_bool    disableUpdateSettings     "$disableUpdateSettings"
+  is_set "$disableUpdateNotifications" && emit_bool   disableUpdateNotifications "$disableUpdateNotifications"
   is_set "$disableProfiles"           && emit_bool    disableProfiles           "$disableProfiles"
   is_set "$disableNetworks"           && emit_bool    disableNetworks           "$disableNetworks"
   is_set "$disableAdvancedView"       && emit_bool    disableAdvancedView       "$disableAdvancedView"
@@ -283,6 +286,7 @@ main() {
   is_set "$defaultTheme"              && emit_string  defaultTheme              "$defaultTheme"
   is_set "$splitTunnelMode"           && emit_split_tunnel_mode                  "$splitTunnelMode"
   is_set "$splitTunnelApps"           && emit_string  splitTunnelApps           "$splitTunnelApps"
+  is_set "$allowGroups"               && emit_string  allowGroups               "$allowGroups"
 
   end_plist
 

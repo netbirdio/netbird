@@ -623,14 +623,15 @@ func (e *Engine) startRosenpassManager(publicKey wgtypes.Key) error {
 }
 
 // startPQKEMManager brings up the ML-KEM post-quantum PSK exchange when pqMode enables
-// it. It binds the dedicated UDP transport on the WG overlay IP, so the interface must
-// already be up. In strict mode a bind failure is fatal (fail closed); in opportunistic
-// mode it is logged and the exchange stays disabled.
+// it. It opens the dedicated UDP transport on the WG overlay IP, on iOS on a private stack
+// wired to the tunnel, so the interface must already be up. In strict mode a failure to
+// open it is fatal (fail closed); in opportunistic mode it is logged and the exchange
+// stays disabled.
 func (e *Engine) startPQKEMManager(publicKey wgtypes.Key) error {
 	if !e.pqMode.Enabled() {
 		return nil
 	}
-	tr, err := newPQTransport(e.config.WgAddr.IP, e.wgInterface.GetNet())
+	tr, err := e.openPQTransport()
 	if err != nil {
 		if e.pqMode.Strict() {
 			return fmt.Errorf("pqkem: strict mode enabled but transport bind failed: %w", err)

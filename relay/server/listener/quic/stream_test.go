@@ -41,7 +41,7 @@ func TestConn_LegacyClientUsesDatagramsOnly(t *testing.T) {
 	select {
 	case err := <-closed:
 		assert.NoError(t, err)
-		assert.Less(t, time.Since(start), ctrlstream.GracefulCloseTimeout, "without a stream there is nothing to wait for")
+		assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "without a stream there is nothing to wait for")
 	case <-time.After(testWait):
 		t.Fatal("CloseGracefully did not return")
 	}
@@ -228,7 +228,7 @@ func TestConn_CloseGracefullyWaitsForClient(t *testing.T) {
 	select {
 	case err := <-closed:
 		assert.NoError(t, err)
-		assert.Less(t, time.Since(start), ctrlstream.GracefulCloseTimeout, "the close must not wait for the timeout")
+		assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "the close must not wait for the timeout")
 	case <-time.After(testWait):
 		t.Fatal("CloseGracefully did not return after the client closed its side")
 	}
