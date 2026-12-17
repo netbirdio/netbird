@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/shared/management/integration_reference"
 	"github.com/netbirdio/netbird/util/crypt"
 )
@@ -98,6 +97,8 @@ type User struct {
 	Blocked bool
 	// PendingApproval indicates whether the user requires approval before being activated
 	PendingApproval bool
+	// InvitePending is set while a user invited through the IdP has not logged in yet
+	InvitePending bool `gorm:"default:false"`
 	// LastLogin is the last time the user logged in to IdP
 	LastLogin *time.Time
 	// CreatedAt records the time the user was created
@@ -150,56 +151,36 @@ func (u *User) IsRestrictable() bool {
 }
 
 // ToUserInfo converts a User object to a UserInfo object.
-func (u *User) ToUserInfo(userData *idp.UserData) (*UserInfo, error) {
+func (u *User) ToUserInfo() *UserInfo {
 	autoGroups := u.AutoGroups
 	if autoGroups == nil {
 		autoGroups = []string{}
 	}
 
-	if userData == nil {
-
-		name := u.Name
-		if u.IsServiceUser {
-			name = u.ServiceUserName
-		}
-
-		return &UserInfo{
-			ID:              u.Id,
-			Email:           u.Email,
-			Name:            name,
-			Role:            string(u.Role),
-			AutoGroups:      u.AutoGroups,
-			Status:          string(UserStatusActive),
-			IsServiceUser:   u.IsServiceUser,
-			IsBlocked:       u.Blocked,
-			LastLogin:       u.GetLastLogin(),
-			Issued:          u.Issued,
-			PendingApproval: u.PendingApproval,
-		}, nil
-	}
-	if userData.ID != u.Id {
-		return nil, fmt.Errorf("wrong UserData provided for user %s", u.Id)
+	name := u.Name
+	if u.IsServiceUser {
+		name = u.ServiceUserName
 	}
 
 	userStatus := UserStatusActive
-	if userData.AppMetadata.WTPendingInvite != nil && *userData.AppMetadata.WTPendingInvite {
+	if u.InvitePending {
 		userStatus = UserStatusInvited
 	}
 
 	return &UserInfo{
 		ID:              u.Id,
-		Email:           userData.Email,
-		Name:            userData.Name,
+		Email:           u.Email,
+		Name:            name,
 		Role:            string(u.Role),
 		AutoGroups:      autoGroups,
 		Status:          string(userStatus),
 		IsServiceUser:   u.IsServiceUser,
 		IsBlocked:       u.Blocked,
+		NonDeletable:    u.NonDeletable,
 		LastLogin:       u.GetLastLogin(),
 		Issued:          u.Issued,
 		PendingApproval: u.PendingApproval,
-		Password:        userData.Password,
-	}, nil
+	}
 }
 
 // Copy the user
@@ -221,6 +202,7 @@ func (u *User) Copy() *User {
 		PATs:                 pats,
 		Blocked:              u.Blocked,
 		PendingApproval:      u.PendingApproval,
+		InvitePending:        u.InvitePending,
 		LastLogin:            u.LastLogin,
 		CreatedAt:            u.CreatedAt,
 		Issued:               u.Issued,

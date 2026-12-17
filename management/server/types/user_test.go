@@ -297,6 +297,45 @@ func TestUser_EncryptDecryptRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUser_ToUserInfo(t *testing.T) {
+	tests := []struct {
+		name       string
+		user       *User
+		wantName   string
+		wantStatus UserStatus
+	}{
+		{
+			name:       "stored user",
+			user:       &User{Id: "u1", Email: "db@example.com", Name: "DB Name"},
+			wantName:   "DB Name",
+			wantStatus: UserStatusActive,
+		},
+		{
+			name:       "pending invite",
+			user:       &User{Id: "u1", Email: "db@example.com", Name: "DB Name", InvitePending: true},
+			wantName:   "DB Name",
+			wantStatus: UserStatusInvited,
+		},
+		{
+			name:       "service user",
+			user:       &User{Id: "u1", IsServiceUser: true, ServiceUserName: "deployer", NonDeletable: true},
+			wantName:   "deployer",
+			wantStatus: UserStatusActive,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			info := tt.user.ToUserInfo()
+			assert.Equal(t, tt.user.Email, info.Email, "email")
+			assert.Equal(t, tt.wantName, info.Name, "name")
+			assert.Equal(t, string(tt.wantStatus), info.Status, "status")
+			assert.Equal(t, tt.user.NonDeletable, info.NonDeletable, "non deletable")
+			assert.NotNil(t, info.AutoGroups, "auto groups must be a list even when none are set")
+		})
+	}
+}
+
 func TestMaskEmail(t *testing.T) {
 	testCases := []struct {
 		name     string

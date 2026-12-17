@@ -1331,8 +1331,6 @@ func createRouterManager(t *testing.T) (*DefaultAccountManager, *update_channel.
 	if err != nil {
 		return nil, nil, err
 	}
-	cacheManager := am.cacheManager
-	t.Cleanup(func() { _ = cacheManager.Close() })
 	return am, updateManager, nil
 }
 
