@@ -261,8 +261,9 @@ func clientStreamVersion(ctx context.Context) int {
 }
 
 // echoStreamProbes echoes every probe the client writes on its stream, so the
-// client's receive watchdog tests the exact path it receives on. Messages that
-// are not from and to the stream's peer are dropped. It returns when the stream
+// client's receive watchdog tests the stream both ways up to this Signal instance,
+// not what lies beyond it. Messages that are not from and to the stream's peer are
+// dropped. It returns when the stream
 // ends, on any read error including EOF.
 func (s *Server) echoStreamProbes(p *peer.Peer) {
 	for {
