@@ -105,7 +105,13 @@ func (t *TunDevice) Create() (WGConfigurer, error) {
 			}
 		}
 	}
+	// The adapter GUID is a request: the live one is what the registry keys by.
 	t.dnsRegGUID = guid.String()
+	if liveGUID, err := luid.GUID(); err != nil {
+		log.Warnf("failed to read the interface GUID, using the requested one: %v", err)
+	} else {
+		t.dnsRegGUID = liveGUID.String()
+	}
 	if err := DisableDNSRegistration(t.dnsRegGUID); err != nil {
 		log.Warnf("failed to disable DNS registration before assigning the address: %v", err)
 	} else {
