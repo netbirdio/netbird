@@ -143,9 +143,9 @@ func (t *upstreamTransport) CloseIdleConnections() {
 }
 
 // mayDowngrade reports whether a failed request is a downgrade
-// candidate. Only upstreamHTTPAuto downgrades, and only for TLS
-// upstreams: the proxy speaks no h2c, so a cleartext upstream is
-// already on HTTP/1.1 and an error there says nothing about h2.
+// candidate. Only upstreamHTTPAuto downgrades, and only for TLS upstreams.
+// Plain HTTP targets already use HTTP/1.1; explicit h2c targets use a
+// separate transport without downgrade handling.
 func (t *upstreamTransport) mayDowngrade(req *http.Request) bool {
 	return t.version == upstreamHTTPAuto && req.URL != nil && req.URL.Scheme == "https"
 }

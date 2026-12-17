@@ -65,6 +65,68 @@ func TestMultiTransport_DispatchesByContextFlag(t *testing.T) {
 	})
 }
 
+func TestMultiTransport_H2C(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		version   string
+		http1Only bool
+	}{
+		{name: "auto", version: "auto"},
+		{name: "HTTP1 preference", version: "1.1"},
+		{name: "HTTP2 preference", version: "2"},
+		{name: "HTTP1 backend rejected", version: "auto", http1Only: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvUpstreamHTTPVersion, tc.version)
+			t.Setenv(EnvDirectUpstreamBlockPrivate, "false")
+
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.WriteString(w, "backend received "+r.Proto); err != nil {
+					t.Errorf("write backend response: %v", err)
+				}
+			}))
+			protocols := new(http.Protocols)
+			protocols.SetHTTP1(tc.http1Only)
+			protocols.SetUnencryptedHTTP2(!tc.http1Only)
+			srv.Config.Protocols = protocols
+			srv.Start()
+			t.Cleanup(srv.Close)
+
+			mt := NewMultiTransport(nil, nil)
+			t.Cleanup(func() {
+				mt.h2c.CloseIdleConnections()
+				mt.direct.CloseIdleConnections()
+				mt.insecure.CloseIdleConnections()
+			})
+
+			ctx, cancel := context.WithTimeout(WithDirectUpstream(context.Background()), 5*time.Second)
+			t.Cleanup(cancel)
+			target := "h2c" + strings.TrimPrefix(srv.URL, "http") + "/"
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+			require.NoError(t, err)
+
+			resp, err := mt.RoundTrip(req)
+			if resp != nil {
+				t.Cleanup(func() { _ = resp.Body.Close() })
+			}
+			assert.Equal(t, target, req.URL.String(), "dispatch must preserve the caller's target URL")
+			if tc.http1Only {
+				require.Error(t, err, "an explicit h2c target must not fall back to HTTP/1.1")
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusOK, resp.StatusCode, "backend response should succeed")
+			assert.Equal(t, "HTTP/2.0", resp.Proto, "client should receive cleartext HTTP/2")
+			assert.Equal(t, "backend received HTTP/2.0", string(body),
+				"backend should receive HTTP/2 and its response body should reach the caller")
+		})
+	}
+}
+
 // TestMultiTransport_AppliesEnvOverridesToDirect verifies that the
 // NB_PROXY_* env vars consumed by loadTransportConfig flow into the
 // direct branches (previously they only applied to the embedded

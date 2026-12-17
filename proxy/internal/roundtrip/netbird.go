@@ -86,9 +86,11 @@ type clientEntry struct {
 	// insecureTransport is a clone of transport with TLS verification disabled,
 	// used when per-target skip_tls_verify is set.
 	insecureTransport *upstreamTransport
-	services          map[ServiceKey]serviceInfo
-	createdAt         time.Time
-	started           bool
+	// h2cTransport is a clone of transport for HTTP/2 communication without TLS
+	h2cTransport *http.Transport
+	services     map[ServiceKey]serviceInfo
+	createdAt    time.Time
+	started      bool
 	// inbound is opaque per-account state owned by the NetBird parent's
 	// ReadyHandler. The roundtrip package never inspects this value; it
 	// only stores it so RemovePeer / StopAll can hand it back to the
@@ -434,11 +436,18 @@ func (n *NetBird) createClientEntry(ctx context.Context, accountID types.Account
 	insecureTransport := transport.Clone()
 	insecureTransport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 
+	h2cTransport := transport.Clone()
+
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	h2cTransport.Protocols = protocols
+
 	return &clientEntry{
 		client:            client,
 		services:          map[ServiceKey]serviceInfo{key: si},
 		transport:         newUpstreamTransport(transport, n.transportCfg.upstreamHTTPVersion, n.logger),
 		insecureTransport: newUpstreamTransport(insecureTransport, n.transportCfg.upstreamHTTPVersion, n.logger),
+		h2cTransport:      h2cTransport,
 		createdAt:         time.Now(),
 		started:           false,
 		inflightMap:       make(map[backendKey]chan struct{}),
@@ -597,6 +606,9 @@ func (n *NetBird) stopClientLocked(accountID types.AccountID, lifecycle *sync.Mu
 	if entry.insecureTransport != nil {
 		entry.insecureTransport.CloseIdleConnections()
 	}
+	if entry.h2cTransport != nil {
+		entry.h2cTransport.CloseIdleConnections()
+	}
 	if entry.client == nil {
 		return
 	}
@@ -641,8 +653,15 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("%w for account: %s", ErrNoPeerConnection, accountID)
 	}
 	client := entry.client
-	transport := entry.transport
-	if skipTLSVerifyFromContext(req.Context()) {
+	var transport http.RoundTripper = entry.transport
+	switch {
+	case req.URL.Scheme == "h2c":
+		transport = entry.h2cTransport
+
+		req = req.Clone(req.Context())
+		req.URL.Scheme = "http"
+
+	case skipTLSVerifyFromContext(req.Context()):
 		transport = entry.insecureTransport
 	}
 	n.clientsMux.RUnlock()
@@ -692,6 +711,7 @@ func (n *NetBird) StopAll(ctx context.Context) error {
 		}
 		entry.transport.CloseIdleConnections()
 		entry.insecureTransport.CloseIdleConnections()
+		entry.h2cTransport.CloseIdleConnections()
 		if err := entry.client.Stop(ctx); err != nil {
 			n.logger.WithFields(log.Fields{
 				"account_id": accountID,

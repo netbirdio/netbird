@@ -30,6 +30,77 @@ func TestValidate_Valid(t *testing.T) {
 	require.NoError(t, validProxy().Validate())
 }
 
+func TestValidate_HTTPTargetProtocol(t *testing.T) {
+	for _, protocol := range []string{"", TargetProtoHTTP, TargetProtoHTTPS, TargetProtoH2C} {
+		t.Run("accept/"+protocol, func(t *testing.T) {
+			s := validProxy()
+			s.Targets[0].Protocol = protocol
+			require.NoError(t, s.Validate())
+		})
+	}
+	for _, protocol := range []string{TargetProtoTCP, TargetProtoUDP, "invalid"} {
+		t.Run("reject/"+protocol, func(t *testing.T) {
+			s := validProxy()
+			s.Targets[0].Protocol = protocol
+			assert.ErrorContains(t, s.Validate(), "unsupported HTTP target protocol")
+		})
+	}
+}
+
+func TestValidate_H2CRejectedForL4(t *testing.T) {
+	for _, mode := range []string{ModeTCP, ModeUDP, ModeTLS} {
+		t.Run(mode, func(t *testing.T) {
+			s := validProxy()
+			s.Mode = mode
+			s.ListenPort = 8080
+			s.Targets[0].Protocol = TargetProtoH2C
+			assert.ErrorContains(t, s.Validate(), "h2c is only supported for HTTP services")
+		})
+	}
+}
+
+func TestH2CTargetMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		host string
+		port int
+		want string
+	}{
+		{name: "default port", host: "10.0.0.1", port: 80, want: "h2c://10.0.0.1/"},
+		{name: "custom port", host: "10.0.0.1", port: 8080, want: "h2c://10.0.0.1:8080/"},
+		{name: "IPv6", host: "2001:db8::1", port: 8080, want: "h2c://[2001:db8::1]:8080/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/grpc"
+			targets := []api.ServiceTarget{{
+				TargetId: "peer-1", TargetType: api.ServiceTargetTargetTypePeer,
+				Protocol: api.ServiceTargetProtocolH2c, Host: &tc.host,
+				Port: tc.port, Path: &path, Enabled: true,
+			}}
+			parsed, err := targetsFromAPI("account-1", &targets)
+			require.NoError(t, err)
+			s := validProxy()
+			s.Targets = parsed
+			s.Targets[0].Options = TargetOptions{RequestTimeout: 30 * time.Second}
+			require.NoError(t, s.Validate())
+
+			response := s.ToAPIResponse()
+			require.Len(t, response.Targets, 1)
+			assert.Equal(t, api.ServiceTargetProtocolH2c, response.Targets[0].Protocol,
+				"API response should preserve the h2c protocol")
+
+			mapping := s.ToProtoMapping(Create, "token", proxy.OIDCValidationConfig{})
+			require.Len(t, mapping.Path, 1)
+			assert.Equal(t, tc.want, mapping.Path[0].Target, "mapping should preserve h2c and format the port")
+			assert.Equal(t, path, mapping.Path[0].Path, "mapping should preserve the target path")
+			require.NotNil(t, mapping.Path[0].Options)
+			require.NotNil(t, mapping.Path[0].Options.RequestTimeout)
+			assert.Equal(t, int64(30), mapping.Path[0].Options.RequestTimeout.Seconds,
+				"mapping should preserve the request timeout")
+		})
+	}
+}
+
 func TestValidate_EmptyName(t *testing.T) {
 	rp := validProxy()
 	rp.Name = ""
