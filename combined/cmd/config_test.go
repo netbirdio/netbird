@@ -1239,7 +1239,7 @@ func TestApplySimplifiedDefaultsWithAdditionalRelays(t *testing.T) {
 		"rels://relay-eu.example.com:443",
 		"rels://relay-us.example.com:443",
 	}
-	assert.ElementsMatch(t, wantAddresses, cfg.Management.Relays.Addresses)
+	assert.Equal(t, wantAddresses, cfg.Management.Relays.Addresses)
 	if cfg.Management.Relays.Secret != cfg.Server.AuthSecret {
 		t.Fatalf("relay secret = %q, want server auth secret", cfg.Management.Relays.Secret)
 	}
@@ -1316,5 +1316,5 @@ func TestLoadConfigParsesAdditionalRelays(t *testing.T) {
 		"rels://relay-eu.example.com:443",
 		"rels://relay-us.example.com:443",
 	}
-	assert.ElementsMatch(t, wantAddresses, cfg.Management.Relays.Addresses)
+	assert.Equal(t, wantAddresses, cfg.Management.Relays.Addresses)
 }
