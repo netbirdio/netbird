@@ -399,14 +399,6 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		WithMetrics(s.appMetrics).HandleUpdates(ctx)
 }
 
-// metaDiffAffectsPosture reports whether the meta change flips the verdict of any of
-// the peer's posture checks, replaying them against the old and new state.
-func metaDiffAffectsPosture(diff *nbpeer.MetaDiff, checks []*nmdata.PostureChecks) bool {
-	oldPeer := types.TwinPeer(&nbpeer.Peer{Meta: diff.OldMeta, Location: diff.OldLocation})
-	newPeer := types.TwinPeer(&nbpeer.Peer{Meta: diff.NewMeta, Location: diff.NewLocation})
-	return nmdata.PostureVerdictChanged(checks, oldPeer, newPeer)
-}
-
 func (s *Server) handleHandshake(ctx context.Context, srv proto.ManagementService_JobServer) (wgtypes.Key, error) {
 	hello, err := srv.Recv()
 	if err != nil {

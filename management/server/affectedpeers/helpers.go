@@ -11,7 +11,7 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-type AffectedPeersHelper struct {
+type AffectedPeersHelper struct { //nolint:revive
 	ctx       context.Context
 	s         store.Store
 	accountId string
