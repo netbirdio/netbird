@@ -1,6 +1,7 @@
 package peerauth
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -14,6 +15,8 @@ const (
 	MetadataTimestamp = "x-netbird-auth-ts"
 	MetadataHostname  = "x-netbird-auth-host"
 	MetadataSignature = "x-netbird-auth-sig-bin"
+	// MetadataDigest carries the digest of credentials Signal verified before, in their place.
+	MetadataDigest = "x-netbird-auth-digest-bin"
 )
 
 const (
@@ -80,4 +83,25 @@ func MetadataPairs(token []byte, p Proof) []string {
 		MetadataHostname, p.Hostname,
 		MetadataSignature, string(p.Signature),
 	}
+}
+
+// Digest identifies the credentials of one Signal call.
+type Digest [sha256.Size]byte
+
+// CredentialsDigest covers every presented byte a verification depends on.
+func CredentialsDigest(token []byte, p Proof) Digest {
+	h := sha256.New()
+	for _, field := range [][]byte{token, []byte(p.Hostname), p.Signature} {
+		_ = binary.Write(h, binary.BigEndian, uint32(len(field)))
+		h.Write(field)
+	}
+	_ = binary.Write(h, binary.BigEndian, p.Timestamp.Unix())
+	var d Digest
+	h.Sum(d[:0])
+	return d
+}
+
+// DigestMetadataPairs returns the gRPC metadata key-value pair carrying the digest.
+func DigestMetadataPairs(d Digest) []string {
+	return []string{MetadataDigest, string(d[:])}
 }

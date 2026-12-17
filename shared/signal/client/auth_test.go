@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,8 @@ type recordingSignalServer struct {
 	streamMD  metadata.MD
 	sendMD    []metadata.MD
 	sendCount chan struct{}
+	// refuseDigests refuses that many calls presenting a digest, as a Signal that does not hold it.
+	refuseDigests int
 }
 
 func (s *recordingSignalServer) ConnectStream(stream sigProto.SignalExchange_ConnectStreamServer) error {
@@ -43,10 +46,18 @@ func (s *recordingSignalServer) ConnectStream(stream sigProto.SignalExchange_Con
 
 func (s *recordingSignalServer) Send(ctx context.Context, msg *sigProto.EncryptedMessage) (*sigProto.EncryptedMessage, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
+	_, digestErr := peerauth.DigestFromMetadata(md)
 	s.mu.Lock()
 	s.sendMD = append(s.sendMD, md)
+	refuse := digestErr == nil && s.refuseDigests > 0
+	if refuse {
+		s.refuseDigests--
+	}
 	s.mu.Unlock()
 	s.sendCount <- struct{}{}
+	if refuse {
+		return nil, status.Error(codes.Unauthenticated, "credentials digest not verified")
+	}
 	return s.Server.Send(ctx, msg)
 }
 
@@ -55,9 +66,11 @@ func TestAuthCredentials_NoTokenSendsNothing(t *testing.T) {
 	require.NoError(t, err)
 	a := authCredentials{key: priv, hostname: "signal.netbird.io"}
 
-	pairs, err := a.metadataPairs(time.Now())
-	require.NoError(t, err)
-	assert.Nil(t, pairs, "without the auth token the client must call Signal as today")
+	for _, digestOK := range []bool{false, true} {
+		creds, err := a.credentials(time.Now(), digestOK)
+		require.NoError(t, err)
+		assert.Nil(t, creds.pairs, "without the auth token the client must call Signal as today")
+	}
 }
 
 func TestAuthCredentials_ProofIsReusedWithinTheWindow(t *testing.T) {
@@ -67,30 +80,73 @@ func TestAuthCredentials_ProofIsReusedWithinTheWindow(t *testing.T) {
 	a.update([]byte("token-1"))
 	now := time.Now()
 
-	first, err := a.metadataPairs(now)
+	first, err := a.credentials(now, false)
 	require.NoError(t, err)
-	again, err := a.metadataPairs(now.Add(proofRefreshInterval - time.Second))
+	again, err := a.credentials(now.Add(proofRefreshInterval-time.Second), false)
 	require.NoError(t, err)
 	assert.Equal(t, first, again, "a proof must be reused within the window so Signal can cache it")
 
-	later, err := a.metadataPairs(now.Add(proofRefreshInterval))
+	later, err := a.credentials(now.Add(proofRefreshInterval), false)
 	require.NoError(t, err)
 	assert.NotEqual(t, first, later, "a proof must be renewed once the window is over")
 
 	// NTP steps a fast clock back by an hour: the cached proof now looks signed in the future.
-	steppedBack, err := a.metadataPairs(now.Add(proofRefreshInterval - time.Hour))
+	steppedBack, err := a.credentials(now.Add(proofRefreshInterval-time.Hour), false)
 	require.NoError(t, err)
 	assert.NotEqual(t, later, steppedBack, "a proof must be renewed when the clock steps back")
 
 	a.update([]byte("token-1"))
-	resent, err := a.metadataPairs(now.Add(proofRefreshInterval - time.Hour + time.Second))
+	resent, err := a.credentials(now.Add(proofRefreshInterval-time.Hour+time.Second), false)
 	require.NoError(t, err)
 	assert.Equal(t, steppedBack, resent, "the same token sent again must keep its proof")
 
 	a.update([]byte("token-2"))
-	renewed, err := a.metadataPairs(now)
+	renewed, err := a.credentials(now, false)
 	require.NoError(t, err)
 	assert.NotEqual(t, first, renewed, "a new token must get its own proof")
+}
+
+func TestAuthCredentials_DigestOnceAccepted(t *testing.T) {
+	priv, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	a := authCredentials{key: priv, hostname: "signal.netbird.io"}
+	a.update([]byte("token-1"))
+	now := time.Now()
+	call := func(digestOK bool) callCredentials {
+		t.Helper()
+		c, err := a.credentials(now, digestOK)
+		require.NoError(t, err)
+		return c
+	}
+
+	full := call(true)
+	require.True(t, full.full, "credentials Signal has not accepted must be presented in full")
+	token, proof, err := peerauth.FromMetadata(metadata.Pairs(full.pairs...))
+	require.NoError(t, err)
+
+	a.answered(full, status.Error(codes.Unavailable, "down"))
+	assert.True(t, call(true).full, "credentials Signal never answered must stay in full")
+
+	a.answered(full, nil)
+	digest := call(true)
+	assert.False(t, digest.full, "accepted credentials must be presented as their digest")
+	assert.Equal(t, peerauth.DigestMetadataPairs(peerauth.CredentialsDigest(token, proof)), digest.pairs,
+		"the digest must be the one Signal computes from the accepted credentials")
+	assert.True(t, call(false).full, "a stream must always present the credentials in full")
+
+	a.answered(digest, status.Error(codes.Unavailable, "down"))
+	assert.False(t, call(true).full, "a digest that failed for another reason must be kept")
+	a.answered(digest, status.Error(codes.Unauthenticated, "unknown digest"))
+	assert.True(t, call(true).full, "a refused digest must be followed by the credentials in full")
+
+	a.answered(full, nil)
+	now = now.Add(proofRefreshInterval)
+	assert.True(t, call(true).full, "a new proof must be presented in full")
+
+	stale := call(true)
+	a.update([]byte("token-2"))
+	a.answered(stale, nil)
+	assert.True(t, call(true).full, "an answer about a replaced token must not mark the new one accepted")
 }
 
 func TestAuthCredentials_EmptyTokenStopsPresenting(t *testing.T) {
@@ -101,15 +157,15 @@ func TestAuthCredentials_EmptyTokenStopsPresenting(t *testing.T) {
 
 	// Management stops issuing the auth token: the client goes back to calling Signal as today.
 	a.update(nil)
-	pairs, err := a.metadataPairs(time.Now())
+	creds, err := a.credentials(time.Now(), true)
 	require.NoError(t, err)
-	assert.Nil(t, pairs, "no auth token must mean no credentials, never stale ones")
+	assert.Nil(t, creds.pairs, "no auth token must mean no credentials, never stale ones")
 }
 
 func TestAuthCredentials_TokenWithoutKeyFails(t *testing.T) {
 	var a authCredentials
 	a.update([]byte("token"))
-	_, err := a.metadataPairs(time.Now())
+	_, err := a.credentials(time.Now(), false)
 	assert.Error(t, err, "an auth token cannot be presented without the key that signs its proof")
 }
 
@@ -124,9 +180,9 @@ func TestSignalHostname(t *testing.T) {
 	}
 }
 
-// The stream and every Send must carry credentials a Signal verifier accepts, for the
-// hostname the client dialed.
-func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
+// The stream presents the credentials, and once Signal accepted them Send presents their digest.
+// Send names the peer as the stream does, so a load balancer can keep the peer on one instance.
+func TestClient_PresentsCredentialsOnStreamAndDigestOnSend(t *testing.T) {
 	realServer, err := server.NewServer(context.Background(), otel.Meter(""))
 	require.NoError(t, err)
 	t.Cleanup(realServer.Stop)
@@ -174,17 +230,25 @@ func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
 	streamMD, sendMD := recorder.streamMD, recorder.sendMD[0]
 	recorder.mu.Unlock()
 
-	for name, md := range map[string]metadata.MD{"stream": streamMD, "send": sendMD} {
-		gotToken, proof, err := peerauth.FromMetadata(md)
-		require.NoError(t, err, "%s must carry the credentials", name)
-		assert.Equal(t, token, gotToken, "%s must carry the auth token unchanged", name)
-		assert.NoError(t, peerauth.VerifyProof(pub, peerauth.ServiceSignal, gotToken, proof, []string{"127.0.0.1"}, time.Now(), peerauth.DefaultSkew),
-			"%s proof must verify for the dialed hostname", name)
-	}
+	gotToken, proof, err := peerauth.FromMetadata(streamMD)
+	require.NoError(t, err, "the stream must carry the credentials")
+	assert.Equal(t, token, gotToken, "the stream must carry the auth token unchanged")
+	assert.NoError(t, peerauth.VerifyProof(pub, peerauth.ServiceSignal, gotToken, proof, []string{"127.0.0.1"}, time.Now(), peerauth.DefaultSkew),
+		"the stream proof must verify for the dialed hostname")
+
+	_, _, err = peerauth.FromMetadata(sendMD)
+	assert.ErrorIs(t, err, peerauth.ErrMissingCredentials, "Send must not repeat the credentials Signal accepted")
+	digest, err := peerauth.DigestFromMetadata(sendMD)
+	require.NoError(t, err, "Send must carry the digest of the accepted credentials")
+	assert.Equal(t, peerauth.CredentialsDigest(gotToken, proof), digest, "the Send digest must be the stream credentials'")
+
+	assert.Equal(t, streamMD.Get(sigProto.HeaderId), sendMD.Get(sigProto.HeaderId), "Send must carry the peer ID header of the stream")
+	assert.Equal(t, []string{self}, sendMD.Get(sigProto.HeaderId), "the peer ID header must be the peer's public key")
 }
 
-// A real Signal verifier must accept the credentials the client presents on the stream and on
-// every Send, even when it refuses legacy peers.
+// A real Signal verifier that refuses legacy peers must accept the credentials the client presents
+// on the stream and their digest on Send. A Send reaching a Signal that does not hold the digest,
+// as another instance behind a balancer, is repeated with the credentials.
 func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
 	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
@@ -197,7 +261,8 @@ func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(signal.Stop)
-	addr := serveTestSignalExchange(t, signal)
+	recorder := &recordingSignalServer{Server: signal, sendCount: make(chan struct{}, 8), refuseDigests: 1}
+	addr := serveTestSignalExchange(t, recorder)
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
@@ -240,17 +305,38 @@ func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
 	require.True(t, client.StreamConnected(), "the authenticated stream must register")
 
 	self := key.PublicKey().String()
-	require.NoError(t, client.Send(&sigProto.Message{Key: self, RemoteKey: self, Body: &sigProto.Body{Type: sigProto.Body_OFFER}}),
-		"the authenticated send must be accepted")
-	select {
-	case <-received:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the message never came back through the authenticated stream")
+	for i := 0; i < 2; i++ {
+		require.NoError(t, client.Send(&sigProto.Message{Key: self, RemoteKey: self, Body: &sigProto.Body{Type: sigProto.Body_OFFER}}),
+			"the authenticated send must be accepted")
+		select {
+		case <-received:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the message never came back through the authenticated stream")
+		}
 	}
+
+	recorder.mu.Lock()
+	sendMD := recorder.sendMD
+	recorder.mu.Unlock()
+	presented := make([]string, 0, len(sendMD))
+	for _, md := range sendMD {
+		_, _, credsErr := peerauth.FromMetadata(md)
+		_, digestErr := peerauth.DigestFromMetadata(md)
+		switch {
+		case credsErr == nil && digestErr != nil:
+			presented = append(presented, "credentials")
+		case digestErr == nil && errors.Is(credsErr, peerauth.ErrMissingCredentials):
+			presented = append(presented, "digest")
+		default:
+			presented = append(presented, "other")
+		}
+	}
+	assert.Equal(t, []string{"digest", "credentials", "digest"}, presented,
+		"a refused digest must be repeated with the credentials, and Signal must accept the digest after")
 }
 
-// Bound credentials put about 9 KB of headers on every Signal call. They must pass a gRPC server
-// with default limits, which grpc-go plans to lower to 8 KB.
+// Bound credentials put about 9 KB of headers on the stream and on a Send whose digest Signal does
+// not hold. They must pass a gRPC server with default limits, which grpc-go plans to lower to 8 KB.
 func TestClient_CredentialsFitDefaultHeaderLimit(t *testing.T) {
 	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
@@ -263,7 +349,9 @@ func TestClient_CredentialsFitDefaultHeaderLimit(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(signal.Stop)
-	addr := serveTestSignalExchange(t, signal)
+	// The refused digest makes the Send fall back to the credentials.
+	recorder := &recordingSignalServer{Server: signal, sendCount: make(chan struct{}, 8), refuseDigests: 1}
+	addr := serveTestSignalExchange(t, recorder)
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
@@ -282,9 +370,9 @@ func TestClient_CredentialsFitDefaultHeaderLimit(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	client.UpdateAuthToken(token)
-	pairs, err := client.auth.metadataPairs(time.Now())
+	creds, err := client.auth.credentials(time.Now(), false)
 	require.NoError(t, err)
-	size := headerListSize(pairs)
+	size := headerListSize(creds.pairs)
 
 	receiveDone := make(chan struct{})
 	go func() {
@@ -303,7 +391,14 @@ func TestClient_CredentialsFitDefaultHeaderLimit(t *testing.T) {
 
 	self := key.PublicKey().String()
 	err = client.Send(&sigProto.Message{Key: self, RemoteKey: self, Body: &sigProto.Body{Type: sigProto.Body_OFFER}})
-	assert.NoError(t, err, "Signal must accept a Send with %d bytes of credential headers", size)
+	require.NoError(t, err, "Signal must accept a Send with %d bytes of credential headers", size)
+
+	recorder.mu.Lock()
+	sendMD := recorder.sendMD
+	recorder.mu.Unlock()
+	require.NotEmpty(t, sendMD, "Signal must have received the Send")
+	_, _, err = peerauth.FromMetadata(sendMD[len(sendMD)-1])
+	assert.NoError(t, err, "the accepted Send must carry the credentials")
 }
 
 // headerListSize is the HTTP/2 header list size (RFC 9113 section 6.5.2) of gRPC metadata, with

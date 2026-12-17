@@ -9,6 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/netbirdio/netbird/shared/peerauth"
 )
 
@@ -23,6 +26,16 @@ type authCredentials struct {
 	hostname string
 	token    []byte
 	proof    peerauth.Proof
+	digest   peerauth.Digest
+	// accepted is set once Signal accepted the token and the proof.
+	accepted bool
+}
+
+// callCredentials are what one Signal call presents: the token and the proof, or their digest.
+type callCredentials struct {
+	pairs  []string
+	digest peerauth.Digest
+	full   bool
 }
 
 // update replaces the auth token; an empty one means none, so Signal is called as by a legacy peer.
@@ -40,28 +53,55 @@ func (a *authCredentials) update(token []byte) bool {
 		a.token = append([]byte(nil), token...)
 	}
 	a.proof = peerauth.Proof{}
+	a.digest = peerauth.Digest{}
+	a.accepted = false
 	return had != (a.token != nil)
 }
 
-// metadataPairs returns the token and a proof as gRPC metadata, or nil without an auth token.
-func (a *authCredentials) metadataPairs(now time.Time) ([]string, error) {
+// credentials returns the gRPC metadata of one call: the token and a proof, or only their digest
+// when digestOK is set and Signal accepted them. Without an auth token it holds nothing.
+func (a *authCredentials) credentials(now time.Time, digestOK bool) (callCredentials, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.token == nil {
-		return nil, nil
+		return callCredentials{}, nil
 	}
 	if a.key == nil {
-		return nil, errors.New("auth token without auth key")
+		return callCredentials{}, errors.New("auth token without auth key")
 	}
 	// A negative age means the clock stepped back: the cached proof would look stale to Signal.
 	if age := now.Sub(a.proof.Timestamp); a.proof.Signature == nil || age < 0 || age >= proofRefreshInterval {
 		proof, err := peerauth.SignProof(a.key, peerauth.ServiceSignal, a.token, a.hostname, now)
 		if err != nil {
-			return nil, err
+			return callCredentials{}, err
 		}
 		a.proof = proof
+		a.digest = peerauth.CredentialsDigest(a.token, proof)
+		a.accepted = false
 	}
-	return peerauth.MetadataPairs(a.token, a.proof), nil
+	if digestOK && a.accepted {
+		return callCredentials{pairs: peerauth.DigestMetadataPairs(a.digest), digest: a.digest}, nil
+	}
+	return callCredentials{pairs: peerauth.MetadataPairs(a.token, a.proof), digest: a.digest, full: true}, nil
+}
+
+// answered records Signal's answer to a call made with c: accepted credentials let later calls
+// present their digest, and a refused digest makes the next call present them again.
+func (a *authCredentials) answered(c callCredentials, err error) {
+	if c.pairs == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.token == nil || a.digest != c.digest {
+		return
+	}
+	switch {
+	case c.full && err == nil:
+		a.accepted = true
+	case !c.full && status.Code(err) == codes.Unauthenticated:
+		a.accepted = false
+	}
 }
 
 // signalHostname returns the host part of the Signal address, which may carry a scheme and a port.

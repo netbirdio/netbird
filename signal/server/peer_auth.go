@@ -2,8 +2,7 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"sync"
@@ -29,6 +28,7 @@ const repeatedRefusalLogInterval = time.Minute
 var (
 	errPeerAuthRequired = errors.New("peer auth credentials required")
 	errPeerIDMismatch   = errors.New("token is bound to another peer")
+	errUnverifiedDigest = errors.New("credentials digest not verified")
 )
 
 // PeerAuthConfig configures the check of the token bound to the peer keys. Without keys Signal
@@ -106,16 +106,14 @@ func (a *peerAuth) authenticate(md metadata.MD, peerKey string) (bool, error) {
 	}
 	token, proof, err := peerauth.FromMetadata(md)
 	switch {
-	case errors.Is(err, peerauth.ErrMissingCredentials) && !a.required:
-		return false, nil
 	case errors.Is(err, peerauth.ErrMissingCredentials):
-		return false, a.refused(peerKey, errPeerAuthRequired)
+		return a.authenticateDigest(md, peerKey)
 	case err != nil:
 		return false, a.refused(peerKey, err)
 	}
 
 	now := time.Now()
-	digest := credentialsDigest(token, proof)
+	digest := peerauth.CredentialsDigest(token, proof)
 	if a.cache.valid(peerKey, digest, now) {
 		return true, nil
 	}
@@ -125,7 +123,25 @@ func (a *peerAuth) authenticate(md metadata.MD, peerKey string) (bool, error) {
 	return true, nil
 }
 
-func (a *peerAuth) verify(peerKey string, token []byte, proof peerauth.Proof, digest [sha256.Size]byte, now time.Time) error {
+// authenticateDigest checks a call that presents the digest of credentials verified before in
+// place of them. A call with neither is a legacy one.
+func (a *peerAuth) authenticateDigest(md metadata.MD, peerKey string) (bool, error) {
+	digest, err := peerauth.DigestFromMetadata(md)
+	switch {
+	case errors.Is(err, peerauth.ErrMissingCredentials) && !a.required:
+		return false, nil
+	case errors.Is(err, peerauth.ErrMissingCredentials):
+		return false, a.refused(peerKey, errPeerAuthRequired)
+	case err != nil:
+		return false, a.refused(peerKey, err)
+	}
+	if !a.cache.valid(peerKey, digest, time.Now()) {
+		return false, a.refused(peerKey, errUnverifiedDigest)
+	}
+	return true, nil
+}
+
+func (a *peerAuth) verify(peerKey string, token []byte, proof peerauth.Proof, digest peerauth.Digest, now time.Time) error {
 	t, err := a.verifier.Verify(token, proof, now)
 	if err != nil {
 		return err
@@ -141,20 +157,6 @@ func (a *peerAuth) verify(peerKey string, token []byte, proof peerauth.Proof, di
 	return nil
 }
 
-// credentialsDigest covers every presented byte a verification depends on, so a cache hit stands
-// for exactly the credentials that were verified.
-func credentialsDigest(token []byte, p peerauth.Proof) [sha256.Size]byte {
-	h := sha256.New()
-	for _, field := range [][]byte{token, []byte(p.Hostname), p.Signature} {
-		_ = binary.Write(h, binary.BigEndian, uint32(len(field)))
-		h.Write(field)
-	}
-	_ = binary.Write(h, binary.BigEndian, p.Timestamp.Unix())
-	var d [sha256.Size]byte
-	h.Sum(d[:0])
-	return d
-}
-
 // proofCache keeps the last verified credentials of each peer, so a proof reused within its window
 // is verified once. One entry per peer: a newer proof replaces the older one.
 type proofCache struct {
@@ -163,7 +165,7 @@ type proofCache struct {
 }
 
 type proofCacheEntry struct {
-	digest [sha256.Size]byte
+	digest peerauth.Digest
 	expiry time.Time
 }
 
@@ -171,14 +173,14 @@ func newProofCache() *proofCache {
 	return &proofCache{entries: make(map[string]proofCacheEntry)}
 }
 
-func (c *proofCache) valid(peerKey string, digest [sha256.Size]byte, now time.Time) bool {
+func (c *proofCache) valid(peerKey string, digest peerauth.Digest, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[peerKey]
-	return ok && e.digest == digest && now.Before(e.expiry)
+	return ok && subtle.ConstantTimeCompare(e.digest[:], digest[:]) == 1 && now.Before(e.expiry)
 }
 
-func (c *proofCache) store(peerKey string, digest [sha256.Size]byte, expiry time.Time) {
+func (c *proofCache) store(peerKey string, digest peerauth.Digest, expiry time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries[peerKey] = proofCacheEntry{digest: digest, expiry: expiry}
@@ -210,11 +212,11 @@ func (c *proofCache) sweepLoop(ctx context.Context, interval time.Duration, done
 }
 
 // refused logs refused credentials at debug when a peer repeats them on every retry (none, or an
-// expired token), at info when they do not verify, and at info once per interval when a hostname
-// list or a peer clock makes every retry fail.
+// expired token) or presents a digest Signal does not hold, at info when they do not verify, and
+// at info once per interval when a hostname list or a peer clock makes every retry fail.
 func (a *peerAuth) refused(peerKey string, err error) error {
 	switch {
-	case errors.Is(err, errPeerAuthRequired), errors.Is(err, peerauth.ErrTokenExpired):
+	case errors.Is(err, errPeerAuthRequired), errors.Is(err, peerauth.ErrTokenExpired), errors.Is(err, errUnverifiedDigest):
 		log.Debugf("refused peer [%s]: %v", peerKey, err)
 	case errors.Is(err, peerauth.ErrHostMismatch):
 		logRepeatedRefusal(a.hostnameLog, "refused peer [%s], check --peer-auth-hostnames: %v", peerKey, err)

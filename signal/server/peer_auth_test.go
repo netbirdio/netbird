@@ -277,6 +277,54 @@ func TestSignal_ProofCache(t *testing.T) {
 	assert.Error(t, sendWith(s, md, other.message()), "cached credentials must not vouch for another peer key")
 }
 
+// A call may present the digest of credentials Signal verified for the same peer in place of
+// them. Any other digest is refused, never served as a legacy call.
+func TestSignal_CredentialsDigest(t *testing.T) {
+	digestOf := func(t *testing.T, md metadata.MD) metadata.MD {
+		t.Helper()
+		token, proof, err := peerauth.FromMetadata(md)
+		require.NoError(t, err)
+		return metadata.Pairs(peerauth.DigestMetadataPairs(peerauth.CredentialsDigest(token, proof))...)
+	}
+	mgmtKey := signalTestMgmtKey(t, "management")
+
+	for _, required := range []bool{false, true} {
+		t.Run(map[bool]string{false: "optional", true: "required"}[required], func(t *testing.T) {
+			s := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t), Required: required})
+			p := newSignalPeer(t, mgmtKey)
+			md := p.metadata(t, "signal.example.com", time.Now())
+			digest := digestOf(t, md)
+
+			assert.Equal(t, codes.Unauthenticated, status.Code(sendWith(s, digest, p.message())),
+				"a digest of credentials never verified must be refused")
+
+			require.NoError(t, registerWith(t, s, p.key, md))
+			assert.NoError(t, sendWith(s, digest, p.message()), "the digest of verified credentials must be accepted")
+
+			other := newSignalPeer(t, mgmtKey)
+			assert.Equal(t, codes.Unauthenticated, status.Code(sendWith(s, digest, other.message())),
+				"a digest must not vouch for another peer key")
+			renewed := digestOf(t, p.metadata(t, "signal.example.com", time.Now().Add(time.Second)))
+			assert.Equal(t, codes.Unauthenticated, status.Code(sendWith(s, renewed, p.message())),
+				"the digest of other credentials must be refused")
+			short := metadata.Pairs(peerauth.MetadataDigest, "short")
+			assert.Equal(t, codes.Unauthenticated, status.Code(sendWith(s, short, p.message())),
+				"a malformed digest must be refused")
+
+			s.peerAuth.cache.sweep(time.Now().Add(2 * time.Hour))
+			assert.Equal(t, codes.Unauthenticated, status.Code(sendWith(s, digest, p.message())),
+				"the digest of expired credentials must be refused")
+		})
+	}
+
+	t.Run("without keys", func(t *testing.T) {
+		s := newPeerAuthTestSignal(t, PeerAuthConfig{})
+		p := newSignalPeer(t, mgmtKey)
+		assert.NoError(t, sendWith(s, digestOf(t, p.metadata(t, "signal.example.com", time.Now())), p.message()),
+			"a Signal without keys must ignore the digest as it ignores the credentials")
+	})
+}
+
 // A verified proof stays cached as long as it would verify again: until the token expires, or,
 // with the timestamp check, until the proof leaves the skew if that comes first.
 func TestSignal_ProofCacheExpiry(t *testing.T) {
@@ -306,7 +354,7 @@ func TestSignal_ProofCacheExpiry(t *testing.T) {
 
 func TestProofCache_ExpiresAndSweeps(t *testing.T) {
 	c := newProofCache()
-	digest := sha256.Sum256([]byte("credentials"))
+	digest := peerauth.Digest(sha256.Sum256([]byte("credentials")))
 	now := time.Now()
 	c.store("peer-a", digest, now.Add(time.Minute))
 	c.store("peer-b", digest, now.Add(time.Hour))
@@ -322,7 +370,7 @@ func TestProofCache_ExpiresAndSweeps(t *testing.T) {
 	assert.False(t, aKept, "sweep must drop expired entries")
 	assert.True(t, bKept, "sweep must keep live entries")
 
-	newer := sha256.Sum256([]byte("newer credentials"))
+	newer := peerauth.Digest(sha256.Sum256([]byte("newer credentials")))
 	c.store("peer-b", newer, now.Add(time.Hour))
 	assert.False(t, c.valid("peer-b", digest, now), "a newer proof must replace the older one")
 	assert.True(t, c.valid("peer-b", newer, now), "the newer proof must be cached")

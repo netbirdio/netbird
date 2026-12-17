@@ -373,12 +373,12 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 
 	// add key fingerprint to the request header to be identified on the server side
 	md := metadata.New(map[string]string{proto.HeaderId: key})
-	authPairs, err := c.auth.metadataPairs(time.Now())
+	creds, err := c.auth.credentials(time.Now(), false)
 	if err != nil {
 		return nil, fmt.Errorf("auth credentials: %w", err)
 	}
-	for i := 0; i < len(authPairs); i += 2 {
-		md.Append(authPairs[i], authPairs[i+1])
+	for i := 0; i < len(creds.pairs); i += 2 {
+		md.Append(creds.pairs[i], creds.pairs[i+1])
 	}
 	metaCtx := metadata.NewOutgoingContext(ctx, md)
 	stream, err := c.realClient.ConnectStream(metaCtx, grpc.WaitForReady(true))
@@ -391,6 +391,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if err := awaitRegistration(stream, c.registrationTimeout, cancel); err != nil {
 		return nil, err
 	}
+	c.auth.answered(creds, nil)
 
 	return stream, nil
 }
@@ -596,13 +597,8 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 		return err
 	}
 
-	authPairs, err := c.auth.metadataPairs(time.Now())
-	if err != nil {
-		return fmt.Errorf("auth credentials: %w", err)
-	}
-	if len(authPairs) > 0 {
-		parentCtx = metadata.AppendToOutgoingContext(parentCtx, authPairs...)
-	}
+	// Signal ignores it on Send. A load balancer can route on it.
+	parentCtx = metadata.AppendToOutgoingContext(parentCtx, proto.HeaderId, c.key.PublicKey().String())
 
 	attemptTimeout := client.ConnectTimeout
 
@@ -610,11 +606,20 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 		if attempt > 1 {
 			attemptTimeout = time.Duration(attempt) * 5 * time.Second
 		}
-		ctx, cancel := context.WithTimeout(parentCtx, attemptTimeout)
+		creds, credsErr := c.auth.credentials(time.Now(), true)
+		if credsErr != nil {
+			return fmt.Errorf("auth credentials: %w", credsErr)
+		}
+		callCtx := parentCtx
+		if len(creds.pairs) > 0 {
+			callCtx = metadata.AppendToOutgoingContext(parentCtx, creds.pairs...)
+		}
+		ctx, cancel := context.WithTimeout(callCtx, attemptTimeout)
 
 		_, err = c.realClient.Send(ctx, encryptedMessage)
 
 		cancel()
+		c.auth.answered(creds, err)
 
 		if s, ok := status.FromError(err); ok && s.Code() == codes.Canceled {
 			return err
