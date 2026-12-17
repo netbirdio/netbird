@@ -47,12 +47,15 @@ type statusCall struct {
 	// ctx is captured so tests can assert the notifier received a
 	// fresh background context rather than an inherited request ctx.
 	ctx context.Context
+	// ctxErr is ctx.Err() at the time of the call; the status queue ends
+	// a call's ctx once the call returns.
+	ctxErr error
 }
 
 func (m *mockStatusNotifier) NotifyStatus(ctx context.Context, accountID types.AccountID, serviceID types.ServiceID, connected bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.statuses = append(m.statuses, statusCall{accountID, serviceID, connected, ctx})
+	m.statuses = append(m.statuses, statusCall{accountID, serviceID, connected, ctx, ctx.Err()})
 	return nil
 }
 
@@ -325,13 +328,15 @@ func TestNetBird_AddPeer_ExistingStartedClient_NotifiesStatus(t *testing.T) {
 	err = nb.AddPeer(cancelledCtx, accountID, "domain2.test", "key-1", types.ServiceID("svc-2"))
 	require.NoError(t, err)
 
+	require.Eventually(t, func() bool { return len(notifier.calls()) == 1 }, 5*time.Second, 10*time.Millisecond,
+		"the notification is sent in the background")
 	calls := notifier.calls()
 	require.Len(t, calls, 1)
 	assert.Equal(t, accountID, calls[0].accountID)
 	assert.Equal(t, types.ServiceID("svc-2"), calls[0].serviceID)
 	assert.True(t, calls[0].connected)
 	require.NotNil(t, calls[0].ctx, "NotifyStatus must receive a context")
-	require.NoError(t, calls[0].ctx.Err(),
+	require.NoError(t, calls[0].ctxErr,
 		"already-started NotifyStatus must use a background ctx, not the cancelled caller ctx")
 }
 
@@ -384,6 +389,8 @@ func TestNetBird_RemovePeer_NotifiesDisconnection(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, nb.HasClient(accountID))
 
+	require.Eventually(t, func() bool { return len(notifier.calls()) == 1 }, 5*time.Second, 10*time.Millisecond,
+		"the disconnection is sent in the background")
 	calls := notifier.calls()
 	require.Len(t, calls, 1)
 	assert.Equal(t, types.ServiceID("svc-1"), calls[0].serviceID)
@@ -544,9 +551,57 @@ func TestNotifyClientReady_UsesBackgroundCtx(t *testing.T) {
 	deadline, ok := capturedReadyCtx.Deadline()
 	assert.False(t, ok, "readyHandler ctx must have no deadline (background); got %v", deadline)
 
+	require.Eventually(t, func() bool { return len(notifier.calls()) == 1 }, 5*time.Second, 10*time.Millisecond,
+		"the notification is sent in the background")
 	calls := notifier.calls()
 	require.Len(t, calls, 1, "NotifyStatus must be invoked once per registered service")
 	require.NotNil(t, calls[0].ctx, "NotifyStatus must receive a context")
-	require.NoError(t, calls[0].ctx.Err(),
+	require.NoError(t, calls[0].ctxErr,
 		"NotifyStatus must receive a background context, not an inherited cancelled one")
+}
+
+// StopAll ends the status queue before it tears down any client: a call still in
+// flight is cancelled, and a connect queued behind it never runs, so management
+// is not told a tunnel is up after its client stopped.
+func TestNetBird_StopAll_StopsStatusQueueBeforeClients(t *testing.T) {
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, &mockStatusNotifier{}, &mockMgmtClient{})
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	accountID := types.AccountID("acct-stop")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "svc.example", "key-1", types.ServiceID("svc-1")))
+
+	var mu sync.Mutex
+	var events []string
+	record := func(e string) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}
+	nb.SetClientLifecycle(nil, func(types.AccountID, any) { record("client teardown") })
+	nb.clientsMux.Lock()
+	nb.clients[accountID].inbound = struct{}{}
+	nb.clientsMux.Unlock()
+
+	started := make(chan struct{})
+	require.NoError(t, nb.SendStatus(context.Background(), "svc-1", func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		record("in-flight call ended")
+		return ctx.Err()
+	}), "queue the in-flight call")
+	require.NoError(t, nb.SendStatus(context.Background(), "svc-1", func(context.Context) error {
+		record("queued connect sent")
+		return nil
+	}), "queue the connect")
+	<-started
+
+	// The client was never started, so its Stop reports an error; only the order matters here.
+	_ = nb.StopAll(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"in-flight call ended", "client teardown"}, events,
+		"the status queue must stop before clients are torn down, dropping what is still queued")
 }
