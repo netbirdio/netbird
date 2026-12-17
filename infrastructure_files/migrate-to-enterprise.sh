@@ -110,6 +110,11 @@ rand_password() {
   openssl rand -hex 32
 }
 
+# Drop a stray line ending left by a paste so it cannot answer the next prompt.
+drain_tty() {
+  while read -rs -t 1 < /dev/tty; do :; done
+}
+
 read_required() {
   local prompt="$1"
   local value=""
@@ -120,6 +125,7 @@ read_required() {
       echo "Value cannot be empty." > /dev/stderr
     fi
   done
+  drain_tty
   echo "$value"
 }
 
@@ -134,8 +140,7 @@ read_secret() {
       echo "Value cannot be empty." > /dev/stderr
     fi
   done
-  # Drop a stray line ending left by a paste so it cannot answer the next prompt.
-  while read -rs -t 1 < /dev/tty; do :; done
+  drain_tty
   echo "$value"
 }
 
