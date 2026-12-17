@@ -429,27 +429,6 @@ func (s *Server) markConnectedAffectedPeers(ctx context.Context, accountID, peer
 	return nmapData.AffectedPeerIDsFromNetworkMap(peerID)
 }
 
-func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, capabilityChanged bool, metaDiff nbpeer.MetaDiff) bool {
-	var reason string
-	switch {
-	case isStatusChanged:
-		reason = "status changed"
-	case updateAccountPeers:
-		reason = "update account peers"
-	case capabilityChanged:
-		reason = "ipv6 or ML-KEM capability changed"
-	case metaDiff.VersionChanged():
-		reason = "version changed"
-	case metaDiff.HostnameChanged():
-		reason = "hostname changed"
-	default:
-		return false
-	}
-
-	log.WithContext(ctx).Tracef("peer update required: %s", reason)
-	return true
-}
-
 // metaDiffAffectsPosture reports whether the meta change flips the verdict of any of
 // the peer's posture checks, replaying them against the old and new state.
 func metaDiffAffectsPosture(diff *nbpeer.MetaDiff, checks []*nmdata.PostureChecks) bool {
