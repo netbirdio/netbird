@@ -25,6 +25,10 @@ const (
 	bufferSize            = 8820
 	serverResponseTimeout = 8 * time.Second
 	connChannelSize       = 100
+
+	// legacyRelayTTL bounds how long a Relay stays on v1 after a v2 handshake failed, so a Relay
+	// upgraded in place, or one that dropped the v2 handshake for another reason, gets v2 again.
+	legacyRelayTTL = time.Hour
 )
 
 var (
@@ -35,6 +39,12 @@ var (
 	// ErrPeerDisconnected is the cancellation cause of a relayed Conn when the
 	// remote peer went offline.
 	ErrPeerDisconnected = fmt.Errorf("remote peer disconnected")
+
+	errReadTimeout = errors.New("read operation timed out")
+	// errClosedWithoutAuthResponse marks a v2 handshake of a legacy token whose response read
+	// failed for a reason other than a timeout. A Relay predating v2 rejects it that way, but so
+	// does any connection dropped mid-handshake.
+	errClosedWithoutAuthResponse = errors.New("relay closed the v2 handshake without a response")
 )
 
 type internalStopFlag struct {
@@ -195,6 +205,10 @@ type Client struct {
 	// read loop reports the disconnect and the guard reconnects. Shared via
 	// the manager.
 	netEvents NetEvents
+
+	// legacyRelayUntil is when connects stop skipping the v2 attempt after the Relay accepted the
+	// legacy token only with v1. Guarded by connectMu.
+	legacyRelayUntil time.Time
 }
 
 // SetTransportFallback wires the shared datagram-transport fallback tracker.
@@ -300,7 +314,7 @@ func (c *Client) ConnectSession(ctx context.Context) (*session, error) {
 		return s, nil
 	}
 
-	s, err := c.connect(ctx)
+	s, err := c.connectWithV1Fallback(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +345,26 @@ func (c *Client) CurrentSession() *session {
 	return c.session
 }
 
-func (c *Client) connect(ctx context.Context) (*session, error) {
+// connectWithV1Fallback retries once with v1 when the Relay closed the v2 handshake of a legacy
+// token, and remembers v1 only when that retry succeeds: a Relay that refuses the token itself
+// fails both, and must not lose v2 for later connects.
+func (c *Client) connectWithV1Fallback(ctx context.Context) (*session, error) {
+	s, err := c.connect(ctx, time.Now().Before(c.legacyRelayUntil))
+	if !errors.Is(err, errClosedWithoutAuthResponse) {
+		return s, err
+	}
+
+	c.log.Infof("relay closed the v2 handshake without a response, retrying with protocol v1")
+	s, err = c.connect(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	c.log.Infof("relay accepts the token only with protocol v1, using v1 for the next %s", legacyRelayTTL)
+	c.legacyRelayUntil = time.Now().Add(legacyRelayTTL)
+	return s, nil
+}
+
+func (c *Client) connect(ctx context.Context, legacyV1 bool) (*session, error) {
 	// A sweep cancels this context, so a dial started on the old network
 	// aborts instead of waiting out its handshake timeout.
 	var dial *sweep.Dial
@@ -380,7 +413,7 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		return nil, fmt.Errorf("register connection: %w", err)
 	}
 
-	instanceURL, version, err := c.handShake(ctx, conn)
+	instanceURL, version, err := c.handShake(ctx, conn, legacyV1)
 	if err != nil {
 		cErr := conn.Close()
 		if cErr != nil {
@@ -441,8 +474,8 @@ func substituteHost(serverURL string, ip netip.Addr) (string, string, error) {
 	return u.String(), origHost, nil
 }
 
-func (c *Client) handShake(ctx context.Context, conn net.Conn) (*RelayAddr, messages.ProtocolVersion, error) {
-	msg, advertised, err := c.authMsg()
+func (c *Client) handShake(ctx context.Context, conn net.Conn, legacyV1 bool) (*RelayAddr, messages.ProtocolVersion, error) {
+	msg, advertised, bound, err := c.authMsg(legacyV1)
 	if err != nil {
 		c.log.Errorf("failed to marshal auth message: %s", err)
 		return nil, 0, err
@@ -456,7 +489,11 @@ func (c *Client) handShake(ctx context.Context, conn net.Conn) (*RelayAddr, mess
 	buf := make([]byte, messages.MaxHandshakeRespSize)
 	n, err := c.readWithTimeout(ctx, conn, buf)
 	if err != nil {
-		c.log.Errorf("failed to read auth response, bound token presented: %t: %s", advertised == messages.ProtocolV2, err)
+		if canRetryWithV1(ctx, advertised, bound, err) {
+			c.log.Debugf("failed to read auth response to protocol version %d: %s", advertised, err)
+			return nil, 0, fmt.Errorf("%w: %w", errClosedWithoutAuthResponse, err)
+		}
+		c.log.Errorf("failed to read auth response, protocol version: %d, bound token presented: %t: %s", advertised, bound, err)
 		return nil, 0, err
 	}
 
@@ -485,30 +522,41 @@ func (c *Client) handShake(ctx context.Context, conn net.Conn) (*RelayAddr, mess
 }
 
 // authMsg builds the auth envelope with a proof when the store holds the auth token, otherwise
-// the legacy auth message, and returns the version it advertises.
-func (c *Client) authMsg() ([]byte, messages.ProtocolVersion, error) {
+// the legacy token message, and returns the version it advertises and whether the token is bound.
+func (c *Client) authMsg(legacyV1 bool) ([]byte, messages.ProtocolVersion, bool, error) {
 	token, isAuthToken := c.authTokenStore.Credentials()
 	if !isAuthToken {
-		msg, err := messages.MarshalAuthMsg(c.hashedID, token)
-		return msg, messages.CurrentProtocolVersion, err
+		msg, version, err := c.legacyAuthMsg(token, legacyV1)
+		return msg, version, false, err
 	}
 	if c.authKey == nil {
-		return nil, 0, errors.New("auth token without auth key")
+		return nil, 0, true, errors.New("auth token without auth key")
 	}
 
 	u, err := url.Parse(c.connectionURL)
 	if err != nil {
-		return nil, 0, fmt.Errorf("parse relay URL: %w", err)
+		return nil, 0, true, fmt.Errorf("parse relay URL: %w", err)
 	}
 	proof, err := peerauth.SignProof(c.authKey, peerauth.ServiceRelay, token, u.Hostname(), time.Now())
 	if err != nil {
-		return nil, 0, fmt.Errorf("sign proof: %w", err)
+		return nil, 0, true, fmt.Errorf("sign proof: %w", err)
 	}
 	ext, err := peerauth.MarshalRelayExtension(proof)
 	if err != nil {
-		return nil, 0, fmt.Errorf("marshal proof: %w", err)
+		return nil, 0, true, fmt.Errorf("marshal proof: %w", err)
 	}
 	msg, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, c.hashedID, token, ext)
+	return msg, messages.ProtocolV2, true, err
+}
+
+// legacyAuthMsg sends the legacy token in the v2 envelope with no proof entry, which the Relay
+// validates as before. An empty token has no envelope form and keeps the v1 message.
+func (c *Client) legacyAuthMsg(token []byte, legacyV1 bool) ([]byte, messages.ProtocolVersion, error) {
+	if legacyV1 || len(token) == 0 {
+		msg, err := messages.MarshalAuthMsg(c.hashedID, token)
+		return msg, messages.CurrentProtocolVersion, err
+	}
+	msg, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, c.hashedID, token, nil)
 	return msg, messages.ProtocolV2, err
 }
 
@@ -537,10 +585,17 @@ func (c *Client) readWithTimeout(ctx context.Context, conn net.Conn, buf []byte)
 
 	select {
 	case <-ctx.Done():
-		return 0, fmt.Errorf("read operation timed out")
+		return 0, errReadTimeout
 	case <-readDone:
 		return n, err
 	}
+}
+
+// canRetryWithV1 reports whether a failed read of the auth response looks like a Relay predating
+// v2, which closes the connection on a version it does not know. A bound token is never retried:
+// such a Relay cannot verify it with any version.
+func canRetryWithV1(ctx context.Context, advertised messages.ProtocolVersion, bound bool, readErr error) bool {
+	return advertised >= messages.ProtocolV2 && !bound && ctx.Err() == nil && !errors.Is(readErr, errReadTimeout)
 }
 
 func connectedIP(conn net.Conn) netip.Addr {
