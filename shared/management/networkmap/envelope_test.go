@@ -284,6 +284,37 @@ func TestEnvelopeToNetworkMap_CarriesRemotePeerPQMLKEMMode(t *testing.T) {
 	}
 }
 
+func TestEnvelopeToNetworkMap_CarriesRemotePeerSignalMessageVersion(t *testing.T) {
+	c, localPeerKey := buildSmokeComponents(t)
+	c.Peers["peer-B"].Meta.SignalMessageVersion = 1
+	upgradedKey := c.Peers["peer-B"].Key
+
+	envelope := mgmtgrpc.EncodeNetworkMapEnvelope(mgmtgrpc.ComponentsEnvelopeInput{
+		Components: c,
+		DNSDomain:  "netbird.cloud",
+	})
+	wire, err := goproto.Marshal(envelope)
+	require.NoError(t, err)
+	var decoded proto.NetworkMapEnvelope
+	require.NoError(t, goproto.Unmarshal(wire, &decoded))
+
+	result, err := nbnetworkmap.EnvelopeToNetworkMap(context.Background(), &decoded, localPeerKey, "netbird.cloud", false)
+	require.NoError(t, err)
+
+	versions := map[string]int32{}
+	for _, rp := range result.NetworkMap.RemotePeers {
+		versions[rp.WgPubKey] = rp.GetSignalMessageVersion()
+	}
+	require.Contains(t, versions, upgradedKey)
+	for key, version := range versions {
+		if key == upgradedKey {
+			assert.Equal(t, int32(1), version, "the upgraded peer's version must survive the envelope")
+		} else {
+			assert.Equal(t, int32(0), version, "peer %s reported no version", key)
+		}
+	}
+}
+
 // TestEnvelopeRoundTrip_AllGroupShortCircuitParity reproduces prod accounts
 // with several groups literally named "All" where the "All"-named group does
 // not contain every peer. Server-side Calculate short-circuits destination

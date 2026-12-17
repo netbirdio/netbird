@@ -546,7 +546,7 @@ func (c *GrpcClient) decryptMessage(msg *proto.EncryptedMessage) (*proto.Message
 	}
 
 	return &proto.Message{
-		Key:       msg.Key,
+		Key:       remoteKey.String(),
 		RemoteKey: msg.RemoteKey,
 		Body:      body,
 	}, nil

@@ -228,10 +228,11 @@ func TestGetAccount_ComprehensiveFieldValidation(t *testing.T) {
 				{NetIP: netip.MustParsePrefix("192.168.1.10/32"), Mac: "00:11:22:33:44:55"},
 				{NetIP: netip.MustParsePrefix("10.0.0.5/32"), Mac: "00:11:22:33:44:66"},
 			},
-			SystemSerialNumber: "ABC123",
-			SystemProductName:  "Server Model X",
-			SystemManufacturer: "Dell Inc.",
-			SystemHardwareUUID: "4C4C4544-0042-3510-8051-B4C04F4E3332",
+			SystemSerialNumber:   "ABC123",
+			SystemProductName:    "Server Model X",
+			SystemManufacturer:   "Dell Inc.",
+			SystemHardwareUUID:   "4C4C4544-0042-3510-8051-B4C04F4E3332",
+			SignalMessageVersion: 1,
 		},
 		Status: &nbpeer.PeerStatus{
 			LastSeen:         now.Add(-1 * time.Minute),
@@ -804,6 +805,7 @@ func TestGetAccount_ComprehensiveFieldValidation(t *testing.T) {
 		assert.Equal(t, "Server Model X", p1.Meta.SystemProductName, "Peer 1 product name mismatch")
 		assert.Equal(t, "Dell Inc.", p1.Meta.SystemManufacturer, "Peer 1 manufacturer mismatch")
 		assert.Equal(t, "4C4C4544-0042-3510-8051-B4C04F4E3332", p1.Meta.SystemHardwareUUID, "Peer 1 hardware UUID mismatch")
+		assert.Equal(t, 1, p1.Meta.SignalMessageVersion, "Peer 1 Signal message version mismatch")
 
 		// Validate Network Addresses
 		assert.Len(t, p1.Meta.NetworkAddresses, 2, "Peer 1 should have 2 network addresses")

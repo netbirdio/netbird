@@ -649,9 +649,10 @@ func extractPeerMeta(ctx context.Context, meta *proto.PeerSystemMeta) nbpeer.Pee
 			PQMLKEMEnabled:        meta.GetFlags().GetPqMlkemEnabled(),
 			PQMLKEMStrict:         meta.GetFlags().GetPqMlkemStrict(),
 		},
-		Files:              files,
-		Capabilities:       capabilitiesToInt32(meta.GetCapabilities()),
-		SyncMessageVersion: int(meta.GetSyncMessageVersion()),
+		Files:                files,
+		Capabilities:         capabilitiesToInt32(meta.GetCapabilities()),
+		SyncMessageVersion:   int(meta.GetSyncMessageVersion()),
+		SignalMessageVersion: int(meta.GetSignalMessageVersion()),
 	}
 }
 
