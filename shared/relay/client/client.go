@@ -367,7 +367,7 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 	}
 	conn = &registeredConn{Conn: conn, release: release}
 
-	instanceURL, version, err := c.handShake(ctx, conn)
+	instanceURL, version, err := c.handShake(ctx, conn, authMsg, advertised)
 	if err != nil {
 		cErr := conn.Close()
 		if cErr != nil {
@@ -428,14 +428,8 @@ func substituteHost(serverURL string, ip netip.Addr) (string, string, error) {
 	return u.String(), origHost, nil
 }
 
-func (c *Client) handShake(ctx context.Context, conn dialer.Conn) (*RelayAddr, messages.ProtocolVersion, error) {
-	msg, advertised, err := c.authMsg()
-	if err != nil {
-		c.log.Errorf("failed to marshal auth message: %s", err)
-		return nil, 0, err
-	}
-
-	_, err = conn.Write(msg)
+func (c *Client) handShake(ctx context.Context, conn dialer.Conn, authMsg []byte, advertised messages.ProtocolVersion) (*RelayAddr, messages.ProtocolVersion, error) {
+	_, err := conn.Write(authMsg)
 	if err != nil {
 		c.log.Errorf("failed to send auth message: %s", err)
 		return nil, 0, err
