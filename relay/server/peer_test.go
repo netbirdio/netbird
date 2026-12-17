@@ -116,7 +116,7 @@ func TestRelay_StalledTargetDoesNotHoldOtherTargets(t *testing.T) {
 	require.NoError(t, err)
 	sender.deliver(t, toStalled)
 	require.True(t, signaled(stalled.entered), "the forwarded frame must stall on the stalled target")
-	for i := 0; i < sendQueueSize+10; i++ {
+	for i := 0; i < DefaultSendQueueSize+10; i++ {
 		sender.deliver(t, toStalled)
 	}
 
