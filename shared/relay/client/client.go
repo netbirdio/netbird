@@ -367,7 +367,7 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 	}
 	conn = &registeredConn{Conn: conn, release: release}
 
-	instanceURL, version, err := c.handShake(ctx, conn, authMsg, advertised)
+	instanceURL, version, err := c.handShake(ctx, conn)
 	if err != nil {
 		cErr := conn.Close()
 		if cErr != nil {
