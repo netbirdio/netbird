@@ -18,8 +18,10 @@ func ClientQUICTLSConfig() *tls.Config {
 		certPool = embeddedroots.Get()
 	}
 
-	return &tls.Config{
+	cfg := &tls.Config{
 		NextProtos: []string{NBalpn},
 		RootCAs:    certPool,
 	}
+	ApplyMinVersion(cfg)
+	return cfg
 }

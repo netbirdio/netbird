@@ -4,6 +4,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/netbirdio/netbird/shared/management/networkmap"
+	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
+	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
 func TestExtraSettings_Copy(t *testing.T) {
@@ -62,4 +66,49 @@ func TestExtraSettings_CopyIntegrationFieldsFrom(t *testing.T) {
 
 	src.FlowGroups[0] = "changed"
 	assert.Equal(t, "g1", dst.FlowGroups[0], "destination should not share the source groups slice")
+}
+
+func TestRunningPQMLKEMMode(t *testing.T) {
+	capable := []int32{nmdata.PeerCapabilityPQMLKEM}
+	tests := []struct {
+		name     string
+		caps     []int32
+		flags    nmdata.Flags
+		embedded bool
+		account  PQMLKEMMode
+		want     proto.PQMLKEMMode
+	}{
+		{name: "no capability runs nothing even with local strict", flags: nmdata.Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true}, account: PQMLKEMModeStrict, want: proto.PQMLKEMMode_PQMLKEMModeUnspecified},
+		{name: "capable, off everywhere", caps: capable, account: PQMLKEMModeOff, want: proto.PQMLKEMMode_PQMLKEMModeUnspecified},
+		{name: "local enabled", caps: capable, flags: nmdata.Flags{PQMLKEMEnabled: true}, want: proto.PQMLKEMMode_PQMLKEMModePermissive},
+		{name: "local strict", caps: capable, flags: nmdata.Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true}, want: proto.PQMLKEMMode_PQMLKEMModeStrict},
+		{name: "account raises a local off peer", caps: capable, account: PQMLKEMModePermissive, want: proto.PQMLKEMMode_PQMLKEMModePermissive},
+		{name: "account strict raises local permissive", caps: capable, flags: nmdata.Flags{PQMLKEMEnabled: true}, account: PQMLKEMModeStrict, want: proto.PQMLKEMMode_PQMLKEMModeStrict},
+		{name: "account off keeps local strict", caps: capable, flags: nmdata.Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true}, account: PQMLKEMModeOff, want: proto.PQMLKEMMode_PQMLKEMModeStrict},
+		{name: "embedded proxy capped by the account", caps: capable, embedded: true, account: PQMLKEMModeStrict, want: proto.PQMLKEMMode_PQMLKEMModePermissive},
+		{name: "embedded proxy keeps its own strict", caps: capable, embedded: true, flags: nmdata.Flags{PQMLKEMEnabled: true, PQMLKEMStrict: true}, account: PQMLKEMModePermissive, want: proto.PQMLKEMMode_PQMLKEMModeStrict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			peer := &nmdata.Peer{
+				Meta:      nmdata.PeerSystemMeta{Capabilities: tt.caps, Flags: tt.flags},
+				ProxyMeta: nmdata.ProxyMeta{Embedded: tt.embedded},
+			}
+			assert.Equal(t, tt.want, RunningPQMLKEMMode(peer, tt.account))
+		})
+	}
+}
+
+func TestSetRunningPQMLKEMModes(t *testing.T) {
+	capable := &nmdata.Peer{Meta: nmdata.PeerSystemMeta{Capabilities: []int32{nmdata.PeerCapabilityPQMLKEM}}}
+	legacy := &nmdata.Peer{}
+	data := &networkmap.NetworkMapData{
+		Peers:           map[string]*nmdata.Peer{"capable": capable, "legacy": legacy, "missing": nil},
+		AccountSettings: &nmdata.AccountSettingsInfo{PQMLKEMMode: string(PQMLKEMModePermissive)},
+	}
+
+	SetRunningPQMLKEMModes(data)
+
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModePermissive), capable.PQMLKEMMode)
+	assert.Equal(t, int32(proto.PQMLKEMMode_PQMLKEMModeUnspecified), legacy.PQMLKEMMode)
 }

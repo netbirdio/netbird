@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"syscall"
 
 	"github.com/google/nftables"
@@ -17,6 +18,18 @@ import (
 	nberrors "github.com/netbirdio/netbird/client/errors"
 	firewall "github.com/netbirdio/netbird/client/firewall/manager"
 	"github.com/netbirdio/netbird/client/internal/routemanager/refcounter"
+)
+
+const (
+	// nftUserDataMaxLen is the kernel's NFT_USERDATA_MAXLEN. A set whose user
+	// data is longer is rejected with ERANGE.
+	nftUserDataMaxLen = 256
+	// maxSetCommentLen is what an interval set's user data leaves for the
+	// comment: the key byte order attribute takes 2+4 bytes, the comment's
+	// attribute header and terminating NUL another 2+1.
+	maxSetCommentLen = nftUserDataMaxLen - 6 - 3
+
+	setCommentEllipsis = "..."
 )
 
 func (r *family) getIpSet(set firewall.Set, prefixes []netip.Prefix, isSource bool) ([]expr.Any, error) {
@@ -41,7 +54,7 @@ func (r *family) createIpSet(setName string, input setInput) (*nftables.Set, err
 
 	nfset := &nftables.Set{
 		Name:    setName,
-		Comment: input.set.Comment(),
+		Comment: setComment(input.set),
 		Table:   r.workTable,
 		// required for prefixes
 		Interval: true,
@@ -67,6 +80,20 @@ func (r *family) createIpSet(setName string, input setInput) (*nftables.Set, err
 	log.Debugf("Queued new ipset: %s with %d initial prefixes (total prefixes %d)", setName, len(initialElements)/2, len(prefixes))
 	log.Infof("Created new ipset: %s with %d prefixes", setName, len(prefixes))
 	return nfset, nil
+}
+
+// setComment returns the set's comment shortened to what the kernel accepts as
+// set user data. The comment only labels the set, so a long domain list must
+// not stop the set, and the rules that reference it, from being installed.
+func setComment(set firewall.Set) string {
+	comment := set.Comment()
+	if len(comment) <= maxSetCommentLen {
+		return comment
+	}
+
+	// Don't leave a partial multibyte character at the cut.
+	comment = strings.ToValidUTF8(comment[:maxSetCommentLen-len(setCommentEllipsis)], "")
+	return comment + setCommentEllipsis
 }
 
 // commitPendingSets writes overflow chunks for the named sets, retrying

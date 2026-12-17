@@ -154,6 +154,9 @@ type Server struct {
 	// handler. Nil for bundle captures (they own their own context).
 	activeCaptureCancel func()
 	networksDisabled    bool
+	// updateNotificationsDisabled is the install-time default for hiding
+	// new-version announcements; an MDM policy value overrides it. Guarded by s.mutex.
+	updateNotificationsDisabled bool
 
 	sleepHandler *sleephandler.SleepHandler
 
@@ -281,6 +284,7 @@ func (s *Server) Start() error {
 		stateMgr := statemanager.New(s.profileManager.GetStatePath())
 		s.updateManager = updater.NewManager(s.rootCtx, s.statusRecorder, stateMgr)
 		s.updateManager.CheckUpdateSuccess(s.rootCtx)
+		s.updateManager.SetNotificationsDisabled(s.checkUpdateNotificationsDisabled)
 	}
 
 	// MDM policy reload ticker: every minute the desktop daemon re-reads
@@ -354,6 +358,7 @@ func (s *Server) Start() error {
 
 	s.statusRecorder.UpdateManagementAddress(config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(config.RosenpassEnabled, config.RosenpassPermissive)
+	s.statusRecorder.UpdateMLKEM(config.MLKEMInEffect())
 	s.localMetrics.Reconcile(config.LocalMetricsEnabled, config.LocalMetricsAddress)
 
 	if s.sessionWatcher == nil {
@@ -660,6 +665,8 @@ func (s *Server) setConfigInputFromRequest(msg *proto.SetConfigRequest, resolved
 
 	config.RosenpassEnabled = msg.RosenpassEnabled
 	config.RosenpassPermissive = msg.RosenpassPermissive
+	config.MLKEMEnabled = msg.PqMlkemEnabled
+	config.MLKEMStrict = msg.PqMlkemStrict
 	config.LocalMetricsEnabled = msg.EnableLocalMetrics
 	config.LocalMetricsAddress = msg.LocalMetricsAddress
 	config.DisableAutoConnect = msg.DisableAutoConnect
@@ -1264,6 +1271,7 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 
 	s.statusRecorder.UpdateManagementAddress(s.config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(s.config.RosenpassEnabled, s.config.RosenpassPermissive)
+	s.statusRecorder.UpdateMLKEM(s.config.MLKEMInEffect())
 	s.localMetrics.Reconcile(s.config.LocalMetricsEnabled, s.config.LocalMetricsAddress)
 
 	s.clientRunning = true
@@ -1955,6 +1963,8 @@ func (s *Server) buildStatusResponse(ctx context.Context, msg *proto.StatusReque
 
 	s.statusRecorder.UpdateManagementAddress(s.config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(s.config.RosenpassEnabled, s.config.RosenpassPermissive)
+	// The ML-KEM mode is not refreshed here: the running engine sets it with the
+	// Management floor applied, which the local setting alone would hide.
 
 	if msg.GetFullPeerStatus {
 		s.runProbes(ctx, msg.ShouldRunProbes)
@@ -2648,6 +2658,8 @@ func configResponseFromProfile(cfg *profilemanager.Config) *proto.GetConfigRespo
 		DisableSSHAuth:                disableSSHAuth,
 		SshJWTCacheTTL:                sshJWTCacheTTL,
 		ForceRelay:                    cfg.ForceRelay,
+		PqMlkemEnabled:                cfg.MLKEMEnabled,
+		PqMlkemStrict:                 cfg.MLKEMStrict,
 		MDMManagedFields:              cfg.Policy().ManagedKeys(),
 	}
 }
@@ -3047,6 +3059,36 @@ func (s *Server) checkUpdateSettingsDisabled() bool {
 	return s.updateSettingsDisabled
 }
 
+// SetUpdateNotificationsDisabled sets the install-time default for hiding
+// new-version announcements. A value in the MDM policy overrides it, in either
+// direction.
+func (s *Server) SetUpdateNotificationsDisabled(disabled bool) {
+	s.mutex.Lock()
+	s.updateNotificationsDisabled = disabled
+	s.mutex.Unlock()
+}
+
+// checkUpdateNotificationsDisabled reports whether new-version announcements
+// are suppressed. The MDM policy wins when it carries the key, otherwise the
+// install-time default applies. It reads the live policy on every call so a
+// policy reload takes effect without restarting the update manager. It is
+// called from the update manager's goroutine, so it takes s.mutex itself and
+// must not be called with s.mutex held.
+func (s *Server) checkUpdateNotificationsDisabled() bool {
+	s.mutex.Lock()
+	cfg := s.config
+	def := s.updateNotificationsDisabled
+	s.mutex.Unlock()
+
+	if cfg == nil {
+		return def
+	}
+	if disabled, ok := cfg.Policy().GetBool(mdm.KeyDisableUpdateNotifications); ok {
+		return disabled
+	}
+	return def
+}
+
 func (s *Server) startUpdateManagerForGUI() {
 	if s.updateManager == nil {
 		return
@@ -3109,28 +3151,13 @@ func parseEnvDuration(envVar string, defaultDuration time.Duration) time.Duratio
 // to inform the user that the NetBird connection session has expired.
 func sendTerminalNotification() error {
 	message := "NetBird connection session expired\n\nPlease re-authenticate to connect to the network."
-	echoCmd := exec.Command("echo", message)
-	wallCmd := exec.Command("sudo", "wall")
+	wallCmd := exec.Command("wall")
+	wallCmd.Stdin = bytes.NewReader([]byte(message + "\n"))
 
-	echoCmdStdout, err := echoCmd.StdoutPipe()
-	if err != nil {
-		return err
+	if out, err := wallCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("run wall: %w: %s", err, bytes.TrimSpace(out))
 	}
-	wallCmd.Stdin = echoCmdStdout
-
-	if err := echoCmd.Start(); err != nil {
-		return err
-	}
-
-	if err := wallCmd.Start(); err != nil {
-		return err
-	}
-
-	if err := echoCmd.Wait(); err != nil {
-		return err
-	}
-
-	return wallCmd.Wait()
+	return nil
 }
 
 // afterLoginPreCheck is a seam for tests to run a concurrent config change

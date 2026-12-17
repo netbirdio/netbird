@@ -3,6 +3,8 @@ package inactivity
 import (
 	"context"
 	"fmt"
+	"maps"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -14,6 +16,11 @@ import (
 const (
 	checkInterval = 1 * time.Minute
 
+	// connectTimeout is how long a watched peer may go without a connection and without
+	// receiving data before it is reported inactive, so a wake that cannot connect stops
+	// retrying instead of waiting out the inactivity threshold.
+	connectTimeout = 1 * time.Minute
+
 	DefaultInactivityThreshold = 15 * time.Minute
 	MinimumInactivityThreshold = 1 * time.Minute
 )
@@ -22,15 +29,31 @@ type WgInterface interface {
 	LastActivities() map[string]monotime.Time
 }
 
+// ConnStateFunc reports whether the connection to the peer with the given public key is
+// up. It is called from the manager's check goroutine without any manager lock held.
+type ConnStateFunc func(peerKey string) bool
+
+type interestedPeer struct {
+	cfg *lazyconn.PeerConfig
+	// addedAt is when the peer started being watched. Activity older than this does not
+	// count against the peer, so it gets a full threshold from the moment it is added.
+	addedAt monotime.Time
+}
+
 type Manager struct {
 	inactivePeersChan chan map[string]struct{}
 
-	iface               WgInterface
-	interestedPeers     map[string]*lazyconn.PeerConfig
+	iface       WgInterface
+	isConnected ConnStateFunc
+	// interestedPeers is guarded by interestedPeersMu: AddPeer and RemovePeer may run on any
+	// goroutine, and checkStats reads it on the ticker goroutine.
+	interestedPeers     map[string]interestedPeer
+	interestedPeersMu   sync.Mutex
 	inactivityThreshold time.Duration
 }
 
-func NewManager(iface WgInterface, configuredThreshold *time.Duration) *Manager {
+// NewManager creates an inactivity manager. isConnected must not be nil.
+func NewManager(iface WgInterface, configuredThreshold *time.Duration, isConnected ConnStateFunc) *Manager {
 	inactivityThreshold, err := validateInactivityThreshold(configuredThreshold)
 	if err != nil {
 		inactivityThreshold = DefaultInactivityThreshold
@@ -41,7 +64,8 @@ func NewManager(iface WgInterface, configuredThreshold *time.Duration) *Manager 
 	return &Manager{
 		inactivePeersChan:   make(chan map[string]struct{}, 1),
 		iface:               iface,
-		interestedPeers:     make(map[string]*lazyconn.PeerConfig),
+		isConnected:         isConnected,
+		interestedPeers:     make(map[string]interestedPeer),
 		inactivityThreshold: inactivityThreshold,
 	}
 }
@@ -60,12 +84,15 @@ func (m *Manager) AddPeer(peerCfg *lazyconn.PeerConfig) {
 		return
 	}
 
+	m.interestedPeersMu.Lock()
+	defer m.interestedPeersMu.Unlock()
+
 	if _, exists := m.interestedPeers[peerCfg.PublicKey]; exists {
 		return
 	}
 
 	peerCfg.Log.Infof("adding peer to inactivity manager")
-	m.interestedPeers[peerCfg.PublicKey] = peerCfg
+	m.interestedPeers[peerCfg.PublicKey] = interestedPeer{cfg: peerCfg, addedAt: monotime.Now()}
 }
 
 func (m *Manager) RemovePeer(peer string) {
@@ -73,12 +100,15 @@ func (m *Manager) RemovePeer(peer string) {
 		return
 	}
 
+	m.interestedPeersMu.Lock()
+	defer m.interestedPeersMu.Unlock()
+
 	pi, ok := m.interestedPeers[peer]
 	if !ok {
 		return
 	}
 
-	pi.Log.Debugf("remove peer from inactivity manager")
+	pi.cfg.Log.Debugf("remove peer from inactivity manager")
 	delete(m.interestedPeers, peer)
 }
 
@@ -123,25 +153,51 @@ func (m *Manager) notifyInactivePeers(ctx context.Context, inactivePeers map[str
 func (m *Manager) checkStats() (map[string]struct{}, error) {
 	lastActivities := m.iface.LastActivities()
 
+	m.interestedPeersMu.Lock()
+	peers := maps.Clone(m.interestedPeers)
+	m.interestedPeersMu.Unlock()
+
 	idlePeers := make(map[string]struct{})
 
 	checkTime := time.Now()
-	for peerID, peerCfg := range m.interestedPeers {
+	for peerID, peer := range peers {
 		lastActive, ok := lastActivities[peerID]
+		if (!ok || lastActive < peer.addedAt) && m.connectTimedOut(peerID, peer) {
+			idlePeers[peerID] = struct{}{}
+			continue
+		}
+
 		if !ok {
 			// when peer is in connecting state
-			peerCfg.Log.Warnf("peer not found in wg stats")
+			peer.cfg.Log.Warnf("peer not found in wg stats")
 			continue
+		}
+
+		if lastActive < peer.addedAt {
+			peer.cfg.Log.Tracef("last activity predates watch start, measuring inactivity from watch start")
+			lastActive = peer.addedAt
 		}
 
 		since := monotime.Since(lastActive)
 		if since > m.inactivityThreshold {
-			peerCfg.Log.Infof("peer is inactive since time: %s", checkTime.Add(-since).String())
+			peer.cfg.Log.Infof("peer is inactive since time: %s", checkTime.Add(-since).String())
 			idlePeers[peerID] = struct{}{}
 		}
 	}
 
 	return idlePeers, nil
+}
+
+// connectTimedOut reports whether a peer that has received no data since it started being
+// watched has also gone without a connection for longer than connectTimeout.
+func (m *Manager) connectTimedOut(peerID string, peer interestedPeer) bool {
+	waited := monotime.Since(peer.addedAt)
+	if waited <= connectTimeout || m.isConnected(peerID) {
+		return false
+	}
+
+	peer.cfg.Log.Infof("peer not connected and no traffic received %s after watch start, marking inactive", waited.Round(time.Second))
+	return true
 }
 
 func validateInactivityThreshold(configuredThreshold *time.Duration) (time.Duration, error) {
