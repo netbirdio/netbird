@@ -164,6 +164,12 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 		}
 	}
 
+	return s.deliver(ctx, msg)
+}
+
+// deliver routes an authorized msg to its destination: the local stream when the
+// peer is registered here, the dispatcher otherwise.
+func (s *Server) deliver(ctx context.Context, msg *proto.EncryptedMessage) (*proto.EncryptedMessage, error) {
 	if _, found := s.registry.Get(msg.RemoteKey); found {
 		s.recordReceived(ctx, msg, labelRouteLocal)
 		s.recordSendResult(ctx, labelRouteLocal, s.forwardMessageToPeer(ctx, msg))
@@ -228,7 +234,7 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 	// The reader runs apart: Recv does not return on a re-registration takeover,
 	// which only cancels ctx. It ends with the stream once this handler returns.
 	if version > 0 {
-		go s.echoStreamProbes(p)
+		go s.readStream(p)
 	}
 
 	select {
@@ -260,12 +266,11 @@ func clientStreamVersion(ctx context.Context) int {
 	return version
 }
 
-// echoStreamProbes echoes every probe the client writes on its stream, so the
-// client's receive watchdog tests the stream both ways up to this Signal instance,
-// not what lies beyond it. Messages that are not from and to the stream's peer are
-// dropped. It returns when the stream
-// ends, on any read error including EOF.
-func (s *Server) echoStreamProbes(p *peer.Peer) {
+// readStream echoes every probe the client writes on its stream, so the client's
+// receive watchdog tests the stream both ways up to this Signal instance, not what
+// lies beyond it. Messages that are not from and to the stream's peer are dropped.
+// It returns when the stream ends, on any read error including EOF.
+func (s *Server) readStream(p *peer.Peer) {
 	for {
 		msg, err := p.Stream.Recv()
 		if err != nil {

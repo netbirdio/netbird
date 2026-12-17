@@ -84,7 +84,7 @@ func TestStreamProbeEchoDropsOtherMessagesAndKeepsReading(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		srv.echoStreamProbes(peer.NewPeer(peerA, sender, func() {}))
+		srv.readStream(peer.NewPeer(peerA, sender, func() {}))
 		close(done)
 	}()
 	select {
