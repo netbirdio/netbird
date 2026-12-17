@@ -25,7 +25,7 @@ type Metrics struct {
 	peerReconnections    metric.Int64Counter
 	peerProtocolVersions metric.Int64Counter
 	peers                metric.Int64UpDownCounter
-	peerActivities       map[string]*PeerActivity
+	peerActivities       map[*PeerActivity]struct{}
 	mutexActivity        sync.Mutex
 	ctx                  context.Context
 }
@@ -107,7 +107,7 @@ func NewMetrics(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 		peerProtocolVersions: peerProtocolVersions,
 
 		ctx:            ctx,
-		peerActivities: make(map[string]*PeerActivity),
+		peerActivities: make(map[*PeerActivity]struct{}),
 	}
 
 	_, err = meter.RegisterCallback(
@@ -127,12 +127,12 @@ func NewMetrics(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 }
 
 // PeerConnected increments the number of connected peers and increments number of idle connections
-func (m *Metrics) PeerConnected(id, transport string, activity *PeerActivity) {
+func (m *Metrics) PeerConnected(transport string, activity *PeerActivity) {
 	m.peers.Add(m.ctx, 1, metric.WithAttributes(attribute.String("transport", transport)))
 	m.mutexActivity.Lock()
 	defer m.mutexActivity.Unlock()
 
-	m.peerActivities[id] = activity
+	m.peerActivities[activity] = struct{}{}
 }
 
 // RecordAuthenticationTime measures the time taken for peer authentication
@@ -146,14 +146,12 @@ func (m *Metrics) RecordPeerStoreTime(duration time.Duration) {
 }
 
 // PeerDisconnected decrements the number of connected peers and decrements number of idle or active connections
-func (m *Metrics) PeerDisconnected(id, transport string, activity *PeerActivity) {
+func (m *Metrics) PeerDisconnected(transport string, activity *PeerActivity) {
 	m.peers.Add(m.ctx, -1, metric.WithAttributes(attribute.String("transport", transport)))
 	m.mutexActivity.Lock()
 	defer m.mutexActivity.Unlock()
 
-	if m.peerActivities[id] == activity {
-		delete(m.peerActivities, id)
-	}
+	delete(m.peerActivities, activity)
 }
 
 func (m *Metrics) RecordPeerReconnection() {
@@ -175,7 +173,7 @@ func (m *Metrics) calculateActiveIdleConnections() (int64, int64) {
 	defer m.mutexActivity.Unlock()
 
 	now := time.Now()
-	for _, activity := range m.peerActivities {
+	for activity := range m.peerActivities {
 		if activity.Idle(now) {
 			idle++
 		} else {

@@ -225,7 +225,7 @@ func (r *Relay) Accept(conn listener.Conn) {
 
 	transport := conn.Protocol()
 	r.metrics.RecordPeerStoreTime(time.Since(storeTime))
-	r.metrics.PeerConnected(peer.String(), transport, activity)
+	r.metrics.PeerConnected(transport, activity)
 	r.metrics.RecordProtocolVersion(h.advertisedVersion, h.selectedVersion)
 	go func() {
 		peer.Work()
@@ -233,7 +233,7 @@ func (r *Relay) Accept(conn listener.Conn) {
 			r.notifier.PeerWentOffline(peer.ID())
 		}
 		peer.log.Debugf("relay connection closed")
-		r.metrics.PeerDisconnected(peer.String(), transport, activity)
+		r.metrics.PeerDisconnected(transport, activity)
 	}()
 }
 
