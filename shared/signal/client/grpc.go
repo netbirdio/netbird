@@ -752,7 +752,8 @@ func (c *GrpcClient) sendReceiveProbe(ctx context.Context) error {
 
 // streamReceiveProbe returns a probe that writes a self-addressed heartbeat on
 // stream, which Signal echoes back on it. The write runs apart: flow control can
-// hold it until the stream is cancelled, and only the watchdog cancels it.
+// hold it until the stream is cancelled, which every teardown does before it
+// waits on watchdogWg.
 func (c *GrpcClient) streamReceiveProbe(stream *registeredStream) receiveProbe {
 	return func(ctx context.Context) error {
 		msg, err := c.selfProbe()
