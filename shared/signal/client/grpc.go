@@ -337,7 +337,7 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 		// It probes on the stream itself when Signal echoes there, otherwise through
 		// Send, which an older Signal routes back onto the stream.
 		probe := c.sendReceiveProbe
-		if stream.echoesProbes {
+		if stream.version >= 1 {
 			probe = c.streamReceiveProbe(stream)
 		}
 		c.markReceived()
@@ -411,8 +411,8 @@ type registeredStream struct {
 	// writeMu serializes the writes on the stream: gRPC allows one SendMsg at a
 	// time per stream.
 	writeMu sync.Mutex
-	// echoesProbes is set when Signal echoes every probe written on the stream.
-	echoesProbes bool
+	// version is the stream version Signal confirmed, 0 when it confirmed none.
+	version int
 }
 
 func (c *GrpcClient) setStream(stream *registeredStream) {
@@ -427,8 +427,8 @@ func (c *GrpcClient) currentStream() *registeredStream {
 	return c.stream
 }
 
-// sendProbe writes msg on the stream, after any write still in progress.
-func (s *registeredStream) sendProbe(msg *proto.EncryptedMessage) error {
+// write writes msg on the stream, after any write still in progress.
+func (s *registeredStream) write(msg *proto.EncryptedMessage) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.Send(msg)
@@ -462,7 +462,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if err != nil {
 		return nil, err
 	}
-	stream.echoesProbes = signalStreamVersion(header) >= 1
+	stream.version = signalStreamVersion(header)
 
 	return stream, nil
 }
@@ -491,7 +491,7 @@ func (c *GrpcClient) selfProbe() (*proto.EncryptedMessage, error) {
 func (c *GrpcClient) sendRegistrationProbe(ctx context.Context, stream *registeredStream) {
 	msg, err := c.selfProbe()
 	if err == nil {
-		err = stream.sendProbe(msg)
+		err = stream.write(msg)
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Debugf("failed to send signal registration probe: %v", err)
@@ -597,7 +597,7 @@ func (c *GrpcClient) SendToStream(msg *proto.EncryptedMessage) error {
 	}
 
 	// Through the stream's write lock: a watchdog probe may be writing at the same time.
-	err := stream.sendProbe(msg)
+	err := stream.write(msg)
 	if err != nil {
 		log.Errorf("error while sending message to peer [%s] [error: %v]", msg.RemoteKey, err)
 		return err
@@ -792,7 +792,7 @@ func (c *GrpcClient) streamReceiveProbe(stream *registeredStream) receiveProbe {
 		c.watchdogWg.Add(1)
 		go func() {
 			defer c.watchdogWg.Done()
-			if err := stream.sendProbe(msg); err != nil && ctx.Err() == nil {
+			if err := stream.write(msg); err != nil && ctx.Err() == nil {
 				log.Debugf("failed to write signal receive probe on the stream: %v", err)
 			}
 		}()
