@@ -158,6 +158,9 @@ type pkcs8 struct {
 }
 
 func (k *PrivateKey) marshalPKCS8() ([]byte, error) {
+	if k == nil {
+		return nil, errors.New("no signing key")
+	}
 	return asn1.Marshal(pkcs8{
 		Algo:       pkix.AlgorithmIdentifier{Algorithm: oidMLDSA44Ed25519},
 		PrivateKey: k.seed,
@@ -172,6 +175,9 @@ func parsePKCS8(der []byte) (*PrivateKey, error) {
 	}
 	if len(rest) != 0 {
 		return nil, errors.New("trailing data after PKCS#8")
+	}
+	if p.Version != 0 {
+		return nil, fmt.Errorf("PKCS#8 version %d, want 0", p.Version)
 	}
 	if !p.Algo.Algorithm.Equal(oidMLDSA44Ed25519) || len(p.Algo.Parameters.FullBytes) != 0 {
 		return nil, fmt.Errorf("key algorithm %v, want %v", p.Algo.Algorithm, oidMLDSA44Ed25519)

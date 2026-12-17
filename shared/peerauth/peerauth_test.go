@@ -267,6 +267,8 @@ func TestUnmarshalRelayExtension_Malformed(t *testing.T) {
 		"short header":    {extTypeProof, 0x00},
 		"length overflow": {extTypeProof, 0x00, 0x50, 0x01},
 		"proof too short": {extTypeProof, 0x00, 0x01, 0x01},
+		// The layout before the hybrid signature: timestamp, 64-byte Ed25519 signature, hostname.
+		"Ed25519 proof": append([]byte{extTypeProof, 0x00, sizeTimestamp + 64 + 4}, make([]byte, sizeTimestamp+64+4)...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := UnmarshalRelayExtension(ext)

@@ -53,12 +53,12 @@ func TestKeygenCommand(t *testing.T) {
 	assert.Equal(t, before, after, "an existing key must never be replaced")
 
 	for name, args := range map[string][]string{
-		"no file":   nil,
+		"no file":   {},
 		"two files": {filepath.Join(t.TempDir(), "a.pem"), filepath.Join(t.TempDir(), "b.pem")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := runKeygen(args...)
-			assert.Error(t, err, "exactly one file must be given")
+			assert.ErrorContains(t, err, "accepts 1 arg(s)", "exactly one file must be given")
 		})
 	}
 }

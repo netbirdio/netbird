@@ -143,6 +143,14 @@ func TestHybrid_RefusesOtherKeys(t *testing.T) {
 		PrivateKey: make([]byte, SeedSize-1),
 	})
 	require.NoError(t, err)
+	key, err := GenerateKey()
+	require.NoError(t, err)
+	v1DER, err := asn1.Marshal(pkcs8{
+		Version:    1,
+		Algo:       pkix.AlgorithmIdentifier{Algorithm: oidMLDSA44Ed25519},
+		PrivateKey: key.seed,
+	})
+	require.NoError(t, err)
 	v := loadRFCVector(t)
 
 	for name, der := range map[string][]byte{
@@ -150,6 +158,7 @@ func TestHybrid_RefusesOtherKeys(t *testing.T) {
 		"ML-DSA-44 PKCS#8": mlDER,
 		"short seed":       shortDER,
 		"trailing data":    append(bytes.Clone(v.SKPKCS8), 0),
+		"version 1":        v1DER,
 	} {
 		_, err := parsePKCS8(der)
 		assert.Error(t, err, name)

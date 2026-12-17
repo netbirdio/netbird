@@ -45,6 +45,11 @@ func TestParseSigningKeyPEM(t *testing.T) {
 		assert.Equal(t, priv.Seed(), key.Seed(), "the parsed key must be the encoded key")
 	})
 
+	t.Run("no key", func(t *testing.T) {
+		_, err := MarshalSigningKeyPEM(nil)
+		assert.Error(t, err, "a nil key must be an error, not a panic")
+	})
+
 	t.Run("openssl Ed25519 key", func(t *testing.T) {
 		_, err := ParseSigningKeyPEM([]byte(opensslKeyPEM))
 		assert.ErrorIs(t, err, ErrEd25519Key, "an Ed25519 key must be refused with the reason")
