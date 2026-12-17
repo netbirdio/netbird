@@ -16,6 +16,7 @@ type Conn interface {
 	CloseGracefully(ctx context.Context) error
 	// Protocol returns the transport name.
 	Protocol() string
-	// MaxMessageSize returns the largest message a single Write carries.
+	// MaxMessageSize returns the largest message to send after the handshake.
+	// The auth message is bounded by messages.MaxHandshakeSize.
 	MaxMessageSize() int
 }
