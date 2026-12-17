@@ -782,15 +782,19 @@ func (m *DefaultManager) updateRouteSelectorFromManagement(clientRoutes route.HA
 
 	preferred := pickPreferredExitNode(info)
 	m.enforceSingleExitNode(preferred, info.allIDs)
+	// enforceSingleExitNode never touches "-v6" entries, so a v4 pick that just
+	// changed would leave its ::/0 pair on the old state until the next map.
+	m.mirrorV6ExitPairSelections(clientRoutes)
 	m.logExitNodeUpdate(info, preferred)
 }
 
 // mirrorV6ExitPairSelections keeps every synthesized "-v6" exit route's selection
 // consistent with its v4 base. The v4/v6 exit pair is a single toggle, so the v6
 // entry always follows the base: deselecting the v4 exit node also drops its ::/0
-// pair, and any stale (orphaned) explicit selection on the v6 entry is reset. This
-// runs before selection is read so both collectExitNodeInfo and FilterSelectedExitNodes
-// see consistent state, including pairs loaded from persisted selector state.
+// pair, and any stale (orphaned) explicit selection on the v6 entry is reset. It runs
+// before selection is read, so collectExitNodeInfo sees consistent state including
+// pairs loaded from persisted selector state, and again after the exit node is picked,
+// so the pair of a changed pick follows it on the same network map.
 func (m *DefaultManager) mirrorV6ExitPairSelections(clientRoutes route.HAMap) {
 	routesByNetID := make(map[route.NetID][]*route.Route, len(clientRoutes))
 	for haID, routes := range clientRoutes {
@@ -828,7 +832,9 @@ func (m *DefaultManager) collectExitNodeInfo(clientRoutes route.HAMap) exitNodeI
 		}
 		info.allIDs = append(info.allIDs, netID)
 
-		if m.routeSelector.HasUserSelectionForRoute(netID) {
+		// Under a lock every entry in the selector is the client's own earlier pick,
+		// so honouring it would freeze the exit node against Auto Apply changes.
+		if !m.selectionLocked && m.routeSelector.HasUserSelectionForRoute(netID) {
 			m.categorizeUserSelection(netID, &info)
 		} else {
 			m.checkManagementSelection(routes, netID, &info)
