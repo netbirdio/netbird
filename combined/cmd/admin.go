@@ -101,6 +101,9 @@ func withAdminIDPOnly(cmd *cobra.Command, fn func(ctx context.Context, idpStorag
 }
 
 func withAdminConfig(cmd *cobra.Command, fn func(ctx context.Context, cfg *CombinedConfig) error) error {
+	if configPath == "" {
+		return errConfigRequired
+	}
 	if err := util.InitLog("error", "console"); err != nil {
 		return fmt.Errorf("init log: %w", err)
 	}

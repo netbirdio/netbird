@@ -381,7 +381,7 @@ func TestEnsurePeerAuthSigningKey(t *testing.T) {
 
 func TestPeerAuthKeygenCommand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peer_auth.pem")
-	rootCmd.SetArgs([]string{"--config", "unused.yaml", "peer-auth-keygen", path})
+	rootCmd.SetArgs([]string{"peer-auth-keygen", path})
 	rootCmd.SetOut(io.Discard)
 	t.Cleanup(func() {
 		rootCmd.SetArgs(nil)
@@ -390,11 +390,14 @@ func TestPeerAuthKeygenCommand(t *testing.T) {
 		rootCmd.PersistentFlags().Lookup("config").Changed = false
 	})
 
-	require.NoError(t, rootCmd.Execute())
+	require.NoError(t, rootCmd.Execute(), "peer-auth-keygen must not need --config")
 	cfg := &CombinedConfig{}
 	cfg.Server.PeerAuth.SigningKeyFile = path
 	_, err := localPeerAuthKeys(cfg)
 	assert.NoError(t, err, "netbird-server peer-auth-keygen must write a key the combined server loads")
+
+	assert.ErrorIs(t, initializeConfig(), errConfigRequired, "the server must still require --config")
+	assert.ErrorIs(t, withAdminConfig(rootCmd, nil), errConfigRequired, "the admin commands must still require --config")
 }
 
 func TestPeerAuthHostnamesConfig(t *testing.T) {

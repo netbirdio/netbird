@@ -47,6 +47,9 @@ import (
 	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
 )
 
+// errConfigRequired stands in for a required --config flag, which every subcommand would inherit.
+var errConfigRequired = errors.New(`required flag(s) "config" not set`)
+
 var (
 	configPath string
 	config     *CombinedConfig
@@ -69,7 +72,6 @@ overridden with NB_-prefixed environment variables, such as NB_SERVER_LOGLEVEL.`
 
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&configPath, "config", "c", "", "path to configuration file (required)")
-	_ = rootCmd.MarkPersistentFlagRequired("config")
 
 	rootCmd.AddCommand(newAdminCommands())
 	rootCmd.AddCommand(newLegacyTokenCommand())
@@ -172,6 +174,9 @@ func applyAccessLogStoreEnv(storeConfig StoreConfig) {
 }
 
 func initializeConfig() error {
+	if configPath == "" {
+		return errConfigRequired
+	}
 	var err error
 	config, err = LoadConfig(configPath)
 	if err != nil {
