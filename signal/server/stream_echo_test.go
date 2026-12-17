@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func TestConnectStreamEchoesEveryStreamProbe(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
 	stream, header := connectStreamWith(t, client, peerA,
-		proto.HeaderRegistrationProbe, "1", proto.HeaderStreamEcho, "1")
+		proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion), proto.HeaderStreamEcho, "1")
 	assert.Equal(t, []string{"1"}, header.Get(proto.HeaderStreamEcho), "Signal must confirm stream echoes")
 
 	for i := 0; i < 3; i++ {
@@ -54,7 +55,7 @@ func TestConnectStreamEchoesEveryStreamProbe(t *testing.T) {
 func TestConnectStreamWithoutStreamEchoDoesNotConfirmIt(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	_, header := connectStreamWith(t, client, peerA, proto.HeaderRegistrationProbe, "1")
+	_, header := connectStreamWith(t, client, peerA, proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion))
 	assert.Empty(t, header.Get(proto.HeaderStreamEcho), "Signal must not confirm echoes nobody asked for")
 }
 

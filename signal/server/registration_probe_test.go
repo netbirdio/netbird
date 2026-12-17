@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -45,7 +46,7 @@ func connectPeer(t *testing.T, client proto.SignalExchangeClient, id string, pro
 
 	md := metadata.Pairs(proto.HeaderId, id)
 	if probe {
-		md.Append(proto.HeaderRegistrationProbe, "1")
+		md.Append(proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion))
 	}
 	ctx, cancel := context.WithCancel(metadata.NewOutgoingContext(context.Background(), md))
 	t.Cleanup(cancel)
@@ -190,4 +191,30 @@ func TestConnectStreamSurvivesClientCloseSend(t *testing.T) {
 	require.NoError(t, stream.CloseSend())
 	sendMarker(t, client, peerA)
 	assert.Equal(t, []byte("marker"), recvWithin(t, stream).Body, "the stream must still deliver after the client closed its side")
+}
+
+// TestClientStreamVersion pins that a missing or malformed version reads as 0, so
+// Signal starts no reader for it.
+func TestClientStreamVersion(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string
+		want   int
+	}{
+		{name: "absent", want: 0},
+		{name: "current", values: []string{strconv.Itoa(proto.StreamVersion)}, want: proto.StreamVersion},
+		{name: "newer client", values: []string{"7"}, want: 7},
+		{name: "not a number", values: []string{"yes"}, want: 0},
+		{name: "negative", values: []string{"-1"}, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			md := metadata.MD{}
+			for _, v := range tt.values {
+				md.Append(proto.HeaderStreamVersion, v)
+			}
+			ctx := metadata.NewIncomingContext(context.Background(), md)
+			assert.Equal(t, tt.want, clientStreamVersion(ctx), "announced stream version")
+		})
+	}
 }
