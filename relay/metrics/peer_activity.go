@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+var activityEpoch = time.Now()
+
 type PeerActivity struct {
 	lastActive atomic.Int64
 }
@@ -14,7 +16,7 @@ func NewPeerActivity() *PeerActivity {
 }
 
 func (a *PeerActivity) Mark() {
-	a.lastActive.Store(time.Now().UnixNano())
+	a.lastActive.Store(int64(time.Since(activityEpoch)))
 }
 
 func (a *PeerActivity) Idle(now time.Time) bool {
@@ -22,5 +24,5 @@ func (a *PeerActivity) Idle(now time.Time) bool {
 	if lastActive == 0 {
 		return true
 	}
-	return now.Sub(time.Unix(0, lastActive)) > idleTimeout
+	return now.Sub(activityEpoch)-time.Duration(lastActive) > idleTimeout
 }
