@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"fmt"
 	"net"
 	"net/netip"
@@ -11,14 +13,21 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
-	"gopkg.in/yaml.v3"
-
-	"github.com/netbirdio/netbird/management/server/idp"
-	"github.com/netbirdio/netbird/management/server/types"
-	"github.com/netbirdio/netbird/util"
-	"github.com/netbirdio/netbird/util/crypt"
 
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
+	"github.com/netbirdio/netbird/management/server/idp"
+	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/shared/peerauth"
+	"github.com/netbirdio/netbird/util"
+	configloader "github.com/netbirdio/netbird/util/config"
+	"github.com/netbirdio/netbird/util/crypt"
+)
+
+const (
+	// envRelayAuthSecret is the standalone relay --auth-secret env name so split
+	// and combined deployments share it.
+	envRelayAuthSecret    = "NB_AUTH_SECRET" //nolint:gosec // env var name, not a credential
+	envStoreEncryptionKey = "NB_STORE_ENCRYPTION_KEY"
 )
 
 // CombinedConfig is the root configuration for the combined server.
@@ -71,6 +80,7 @@ type ServerConfig struct {
 	Auth                    AuthConfig         `yaml:"auth"`
 	Store                   StoreConfig        `yaml:"store"`
 	ActivityStore           StoreConfig        `yaml:"activityStore"`
+	AccessLogStore          StoreConfig        `yaml:"accessLogStore"`
 	AuthStore               StoreConfig        `yaml:"authStore"`
 	ReverseProxy            ReverseProxyConfig `yaml:"reverseProxy"`
 
@@ -78,6 +88,23 @@ type ServerConfig struct {
 	PerAccountSupportedSyncMessageVersions map[string]int `yaml:"perAccountSupportedSyncMessageVersions,omitempty"`
 
 	AgentNetwork AgentNetworkConfig `yaml:"agentNetwork"`
+
+	PeerAuth PeerAuthConfig `yaml:"peerAuth"`
+}
+
+// PeerAuthConfig controls the Signal and Relay tokens bound to the peer keys.
+type PeerAuthConfig struct {
+	// SigningKeyFile is Management's PEM PKCS#8 Ed25519 signing key. Set, peers that send an auth
+	// key get the bound token, and the local Relay and Signal verify it with the derived public key.
+	SigningKeyFile string `yaml:"signingKeyFile"`
+	// Hostnames, if set, are the only hostnames the local Relay and Signal accept in proofs. They
+	// share the exposed address host, so one list serves both.
+	Hostnames []string `yaml:"hostnames"`
+	// Required makes the local Relay and Signal refuse peers that present no bound token.
+	Required bool `yaml:"required"`
+	// CheckTime makes the local Relay and Signal refuse proofs signed more than
+	// peerauth.DefaultSkew away from their clock. Enable only when every peer clock is in sync.
+	CheckTime bool `yaml:"checkTime"`
 }
 
 // AgentNetworkConfig contains agent-network (LLM gateway) configuration.
@@ -188,7 +215,7 @@ type RelaysConfig struct {
 type StoreConfig struct {
 	Engine        string `yaml:"engine"`
 	EncryptionKey string `yaml:"encryptionKey"`
-	DSN           string `yaml:"dsn"`  // Connection string for postgres or mysql engines
+	DSN           string `yaml:"dsn"`  // Connection string for the postgres engine
 	File          string `yaml:"file"` // SQLite database file path (optional, defaults to dataDir)
 }
 
@@ -440,27 +467,34 @@ func (c *CombinedConfig) autoConfigureClientSettings(exposedProto, exposedHost, 
 	}
 }
 
-// LoadConfig loads configuration from a YAML file
+// LoadConfig loads the combined server configuration.
 func LoadConfig(configPath string) (*CombinedConfig, error) {
-	cfg := DefaultConfig()
-
-	if configPath == "" {
-		return cfg, nil
-	}
-
-	data, err := os.ReadFile(configPath)
+	cfg, err := configloader.Load(configPath, DefaultConfig(), configloader.Options{
+		TagName:           "yaml",
+		AllowMissing:      configPath == "",
+		DecodeErrorPrefix: "failed to parse config file",
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to read config file: %w", err)
+		return nil, err
 	}
 
-	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse config file: %w", err)
-	}
+	applyServerSecretEnv(cfg)
 
-	// Populate internal configs from server settings
 	cfg.ApplySimplifiedDefaults()
-
 	return cfg, nil
+}
+
+// applyServerSecretEnv copies non-empty environment overrides onto the parsed
+// YAML values before defaults and validation run.
+func applyServerSecretEnv(cfg *CombinedConfig) {
+	if secret := os.Getenv(envRelayAuthSecret); secret != "" {
+		cfg.Server.AuthSecret = secret
+		log.Infof("server.authSecret taken from %s", envRelayAuthSecret)
+	}
+	if key := os.Getenv(envStoreEncryptionKey); key != "" {
+		cfg.Server.Store.EncryptionKey = key
+		log.Infof("server.store.encryptionKey taken from %s", envStoreEncryptionKey)
+	}
 }
 
 // Validate validates the configuration
@@ -484,10 +518,17 @@ func (c *CombinedConfig) Validate() error {
 		seen[port] = true
 	}
 
-	// authSecret is required only if running local relay (no external relay configured)
+	// The local relay verifies legacy tokens with authSecret until the flag day, when
+	// peerAuth.required replaces it.
 	hasExternalRelay := len(c.Server.Relays.Addresses) > 0
-	if !hasExternalRelay && c.Server.AuthSecret == "" {
-		return fmt.Errorf("server.authSecret is required when running local relay")
+	if !hasExternalRelay && c.Server.AuthSecret == "" && !c.Server.PeerAuth.Required {
+		return fmt.Errorf("server.authSecret is required when running local relay, unless server.peerAuth.required is set")
+	}
+	if !hasExternalRelay && c.Server.AuthSecret != "" && c.Server.PeerAuth.Required {
+		return fmt.Errorf("server.authSecret and server.peerAuth.required are mutually exclusive for the local relay: drop the secret on the flag day")
+	}
+	if c.Server.PeerAuth.Required && c.Server.PeerAuth.SigningKeyFile == "" {
+		return fmt.Errorf("server.peerAuth.required needs server.peerAuth.signingKeyFile")
 	}
 
 	return nil
@@ -733,6 +774,9 @@ func (c *CombinedConfig) ToManagementConfig() (*nbconfig.Config, error) {
 		AgentNetwork: nbconfig.AgentNetwork{
 			PricingDefaultsFile: c.Server.AgentNetwork.PricingDefaultsFile,
 		},
+		PeerAuth: nbconfig.PeerAuth{
+			SigningKeyFile: c.Server.PeerAuth.SigningKeyFile,
+		},
 	}, nil
 }
 
@@ -794,6 +838,34 @@ func EnsureEncryptionKey(ctx context.Context, cfg *nbconfig.Config) error {
 	keyPreview := key[:8] + "..."
 	log.WithContext(ctx).Warnf("DataStoreEncryptionKey generated (%s); add it to your config file under 'server.store.encryptionKey' to persist across restarts", keyPreview)
 
+	return nil
+}
+
+// EnsurePeerAuthSigningKey creates the configured peer auth signing key when the file does not
+// exist yet. Unlike a standalone Management, which may run several instances that must share
+// one key, a combined server is the only signer and its local Relay and Signal derive the public
+// key from the same file. No configured file leaves peer auth off.
+func EnsurePeerAuthSigningKey(ctx context.Context, cfg *CombinedConfig) error {
+	path := cfg.Server.PeerAuth.SigningKeyFile
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); err == nil || !os.IsNotExist(err) {
+		return err
+	}
+
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return fmt.Errorf("generate peer auth signing key: %w", err)
+	}
+	data, err := peerauth.MarshalSigningKeyPEM(key)
+	if err != nil {
+		return err
+	}
+	if err := util.WriteBytesWithRestrictedPermission(ctx, path, data); err != nil {
+		return fmt.Errorf("write peer auth signing key: %w", err)
+	}
+	log.Infof("generated peer auth signing key %s", path)
 	return nil
 }
 

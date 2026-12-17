@@ -23,12 +23,12 @@ func Test_Geolocations_GetAllCountries(t *testing.T) {
 		userId         string
 		expectResponse bool
 	}{
-		{"Regular user", testing_tools.TestUserId, false},
+		{"Regular user", testing_tools.TestUserId, true},
 		{"Admin user", testing_tools.TestAdminId, true},
 		{"Owner user", testing_tools.TestOwnerId, true},
-		{"Regular service user", testing_tools.TestServiceUserId, false},
+		{"Regular service user", testing_tools.TestServiceUserId, true},
 		{"Admin service user", testing_tools.TestServiceAdminId, true},
-		{"Blocked user", testing_tools.BlockedUserId, false},
+		{"Blocked user", testing_tools.BlockedUserId, true},
 		{"Other user", testing_tools.OtherUserId, false},
 		{"Invalid token", testing_tools.InvalidToken, false},
 	}
@@ -68,12 +68,12 @@ func Test_Geolocations_GetCitiesByCountry(t *testing.T) {
 		userId         string
 		expectResponse bool
 	}{
-		{"Regular user", testing_tools.TestUserId, false},
+		{"Regular user", testing_tools.TestUserId, true},
 		{"Admin user", testing_tools.TestAdminId, true},
 		{"Owner user", testing_tools.TestOwnerId, true},
-		{"Regular service user", testing_tools.TestServiceUserId, false},
+		{"Regular service user", testing_tools.TestServiceUserId, true},
 		{"Admin service user", testing_tools.TestServiceAdminId, true},
-		{"Blocked user", testing_tools.BlockedUserId, false},
+		{"Blocked user", testing_tools.BlockedUserId, true},
 		{"Other user", testing_tools.OtherUserId, false},
 		{"Invalid token", testing_tools.InvalidToken, false},
 	}

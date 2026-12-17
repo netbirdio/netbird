@@ -17,6 +17,7 @@
       "ProxyCluster": "eu.proxy.netbird.io",
       "Targets": [
         {
+          "ID": 1,
           "Enabled": true,
           "Port": 8080,
           "Protocol": "http",

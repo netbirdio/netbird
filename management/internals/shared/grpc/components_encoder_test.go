@@ -3,6 +3,8 @@ package grpc
 import (
 	"bytes"
 	"cmp"
+	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -15,7 +17,12 @@ import (
 	goproto "google.golang.org/protobuf/proto"
 
 	nbdns "github.com/netbirdio/netbird/dns"
+	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
+	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
+	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
+	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
@@ -468,6 +475,7 @@ func TestEncodeNetworkMapEnvelope_PeerLoginExpirationFields(t *testing.T) {
 	c.Peers["peer-a"].UserID = "user-1"
 	c.Peers["peer-a"].LoginExpirationEnabled = true
 	c.Peers["peer-a"].LastLogin = &now
+	c.Peers["peer-a"].StatusLoginExpired = true
 
 	full := EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{Components: c}).GetFull()
 
@@ -481,6 +489,7 @@ func TestEncodeNetworkMapEnvelope_PeerLoginExpirationFields(t *testing.T) {
 	assert.True(t, pa.AddedWithSsoLogin)
 	assert.True(t, pa.LoginExpirationEnabled)
 	assert.Equal(t, now.UnixNano(), pa.LastLoginUnixNano)
+	assert.True(t, pa.LoginExpired)
 
 	// peer-b has no UserID and no LastLogin → all fields zero-value.
 	var pb *proto.PeerCompact
@@ -493,6 +502,7 @@ func TestEncodeNetworkMapEnvelope_PeerLoginExpirationFields(t *testing.T) {
 	assert.False(t, pb.AddedWithSsoLogin)
 	assert.False(t, pb.LoginExpirationEnabled)
 	assert.Zero(t, pb.LastLoginUnixNano)
+	assert.False(t, pb.LoginExpired)
 }
 
 func TestEncodeNetworkMapEnvelope_RoutesRoundTrip(t *testing.T) {
@@ -713,70 +723,11 @@ func TestEncodeNetworkMapEnvelope_GroupIDToUserIDs(t *testing.T) {
 	assert.ElementsMatch(t, []string{"user-4"}, full.GroupIdToUserIds["group-users"].UserIds)
 }
 
-func TestToProxyPatch_EmptyInputReturnsNil(t *testing.T) {
-	assert.Nil(t, toProxyPatch(nil, "netbird.cloud", false, false, false))
-	assert.Nil(t, toProxyPatch(&types.NetworkMap{}, "netbird.cloud", false, false, false),
-		"empty NetworkMap (no peers, rules, routes etc) → nil patch so proto3 omits the field")
-}
-
-func TestToProxyPatch_PopulatesAllFields(t *testing.T) {
-	nm := &types.NetworkMap{
-		Peers: []*nmdata.Peer{{
-			ID: "ext-peer", Key: testWgKeyA, IP: netip.AddrFrom4([4]byte{100, 64, 0, 9}),
-			DNSLabel: "extpeer", Meta: nmdata.PeerSystemMeta{WtVersion: "0.40.0"},
-		}},
-		FirewallRules: []*types.FirewallRule{{
-			PeerIP: "100.64.0.9", Action: "accept", Direction: 0, Protocol: "tcp",
-		}},
-	}
-
-	patch := toProxyPatch(nm, "netbird.cloud", false, false, false)
-
-	require.NotNil(t, patch)
-	assert.Len(t, patch.Peers, 1)
-	assert.Len(t, patch.FirewallRules, 1)
-}
-
-// TestEncodeNetworkMapEnvelope_ProxyPatchPropagated covers the ProxyPatch
-// pass-through in both encoder branches (normal path + nil-Components
-// graceful-degrade). Guards against a regression that drops `ProxyPatch:`
-// from one of the envelope struct literals.
-func TestEncodeNetworkMapEnvelope_ProxyPatchPropagated(t *testing.T) {
-	patch := &proto.ProxyPatch{
-		ForwardingRules: []*proto.ForwardingRule{{
-			Protocol:          proto.RuleProtocol_TCP,
-			DestinationPort:   &proto.PortInfo{PortSelection: &proto.PortInfo_Port{Port: 80}},
-			TranslatedAddress: net.IPv4(10, 0, 0, 1).To4(),
-			TranslatedPort:    &proto.PortInfo{PortSelection: &proto.PortInfo_Port{Port: 8080}},
-		}},
-	}
-
-	t.Run("normal_path", func(t *testing.T) {
-		c := newTestComponents()
-		full := EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{
-			Components: c,
-			ProxyPatch: patch,
-		}).GetFull()
-
-		require.NotNil(t, full.ProxyPatch, "ProxyPatch must propagate through the normal encode path")
-		assert.Len(t, full.ProxyPatch.ForwardingRules, 1)
-	})
-
-	t.Run("empty_components_graceful_degrade", func(t *testing.T) {
-		full := EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{
-			Components: emptyNetworkMapComponents(),
-			ProxyPatch: patch,
-		}).GetFull()
-
-		require.NotNil(t, full.ProxyPatch, "ProxyPatch must propagate through the nil-Components branch too")
-		assert.Len(t, full.ProxyPatch.ForwardingRules, 1)
-	})
-}
-
 func TestEncodeNetworkMapEnvelope_NilComponentsGracefulDegrade(t *testing.T) {
 	// nil Components → minimal envelope, no crash. Matches the legacy
 	// behaviour for missing/unvalidated peers.
 	env := EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{
+		Peer:       &nmdata.Peer{ID: "missing-peer", SSHKey: "missing-peer-key"},
 		Components: emptyNetworkMapComponents(),
 		DNSDomain:  "netbird.cloud",
 	})
@@ -791,6 +742,8 @@ func TestEncodeNetworkMapEnvelope_NilComponentsGracefulDegrade(t *testing.T) {
 	require.NotNil(t, full.Network, "client runs Calculate() over the envelope and dereferences Network unconditionally; a nil here would crash the receiver")
 	assert.Equal(t, "net-empty", full.Network.Identifier)
 	assert.Equal(t, uint64(9), full.Serial)
+	assert.Len(t, env.GetFull().Peers, 1)
+	assert.Equal(t, string(env.GetFull().Peers[0].SshPubKey), "missing-peer-key")
 }
 
 func TestEncodeNetworkMapEnvelope_AccountSettingsAlwaysEmitted(t *testing.T) {
@@ -817,4 +770,150 @@ func emptyNetworkMapComponents() *types.NetworkMapComponents {
 			},
 		},
 	)
+}
+
+// TestEncodeNetworkMapEnvelope_ProxyServiceTargetsOnSamePath covers a
+// reverse-proxy service with several targets on the same path and different
+// ports. Each target gets its own synthesised proxy-access policy, and the
+// routing peer must allow the proxy peer to reach every target on its own port
+// after the envelope round trip.
+func TestEncodeNetworkMapEnvelope_ProxyServiceTargetsOnSamePath(t *testing.T) {
+	ctx := context.Background()
+
+	proxy := &nmdata.Peer{ID: "peer-proxy", Key: testWgKeyA, IP: netip.MustParseAddr("100.64.0.1"), DNSLabel: "proxy",
+		ProxyMeta: nmdata.ProxyMeta{Embedded: true, Cluster: "cluster-1"}}
+	router := &nmdata.Peer{ID: "peer-router", Key: testWgKeyB, IP: netip.MustParseAddr("100.64.0.2"), DNSLabel: "router"}
+
+	resources := make([]*nmdata.NetworkResource, 0, 3)
+	targets := make([]*nmdata.ServiceTarget, 0, 3)
+	for i, prefix := range []string{"10.10.0.0/24", "10.20.0.0/24", "10.30.0.0/24"} {
+		id := fmt.Sprintf("res-%d", i)
+		resources = append(resources, &nmdata.NetworkResource{ID: id, PublicID: fmt.Sprintf("2%d", i), NetworkID: "net-1",
+			Name: id, Type: string(types.ResourceTypeSubnet), Prefix: netip.MustParsePrefix(prefix), Enabled: true})
+		targets = append(targets, &nmdata.ServiceTarget{ID: uint(i + 1), Enabled: true, Path: "/", Port: uint16(8080 + i), Protocol: "http",
+			TargetID: id, TargetType: string(types.ResourceTypeSubnet)})
+	}
+
+	nmd := &networkmap.NetworkMapData{
+		Peers:            map[string]*nmdata.Peer{proxy.ID: proxy, router.ID: router},
+		Groups:           map[string]*nmdata.Group{},
+		ValidatedPeers:   map[string]struct{}{proxy.ID: {}, router.ID: {}},
+		Network:          &nmdata.Network{Identifier: "network-1", Serial: 1},
+		AccountSettings:  &nmdata.AccountSettingsInfo{},
+		DNSSettings:      &nmdata.DNSSettings{},
+		NetworkResources: resources,
+		Routers: map[string]map[string]*nmdata.NetworkRouter{
+			"net-1": {router.ID: {PublicID: "30", Metric: 100, Enabled: true}},
+		},
+		NetworkXIDToPublicID: map[string]string{"net-1": "5"},
+		Services:             []*nmdata.Service{{ID: "svc-1", Enabled: true, Mode: "http", ProxyCluster: "cluster-1", Targets: targets}},
+	}
+
+	components := nmd.GetPeerNetworkMapComponents(router.ID, nmdata.CustomZone{})
+	require.NotNil(t, components)
+
+	wire, err := goproto.Marshal(EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{Components: components}))
+	require.NoError(t, err)
+	env := &proto.NetworkMapEnvelope{}
+	require.NoError(t, goproto.Unmarshal(wire, env))
+	res, err := networkmap.EnvelopeToNetworkMap(ctx, env, testWgKeyB, "netbird.test", false)
+	require.NoError(t, err)
+
+	allowed := make(map[string]uint32, len(res.NetworkMap.GetRoutesFirewallRules()))
+	for _, r := range res.NetworkMap.GetRoutesFirewallRules() {
+		assert.Equal(t, []string{"100.64.0.1/32"}, r.GetSourceRanges(), "only the proxy peer may reach %s", r.GetDestination())
+		allowed[r.GetDestination()] = r.GetPortInfo().GetRange().GetStart()
+	}
+	assert.Equal(t, map[string]uint32{"10.10.0.0/24": 8080, "10.20.0.0/24": 8081, "10.30.0.0/24": 8082}, allowed,
+		"the routing peer must allow each target on its own port")
+}
+
+// TestEncodeNetworkMapEnvelope_AccountPathKeepsGroupResources runs the account
+// based components path through the envelope and the client decoder. The
+// client rebuilds each resource's policies from the decoded groups, so a group
+// that reaches it without its resources loses every policy granted through
+// that group as soon as another policy targets the resource directly.
+func TestEncodeNetworkMapEnvelope_AccountPathKeepsGroupResources(t *testing.T) {
+	ctx := context.Background()
+	const accountID = "account-1"
+
+	account := &types.Account{
+		Id: accountID,
+		Network: &types.Network{
+			Identifier: "net",
+			Net:        net.IPNet{IP: net.IP{100, 64, 0, 0}, Mask: net.CIDRMask(10, 32)},
+			Serial:     1,
+		},
+		Settings:    &types.Settings{},
+		DNSSettings: types.DNSSettings{},
+		Peers: map[string]*nbpeer.Peer{
+			"peer-client": {ID: "peer-client", AccountID: accountID, Key: testWgKeyA, IP: netip.MustParseAddr("100.64.0.1"), DNSLabel: "client"},
+			"peer-admin":  {ID: "peer-admin", AccountID: accountID, Key: testWgKeyB, IP: netip.MustParseAddr("100.64.0.2"), DNSLabel: "admin"},
+			"peer-router": {ID: "peer-router", AccountID: accountID, Key: testWgKeyC, IP: netip.MustParseAddr("100.64.0.3"), DNSLabel: "router"},
+		},
+		Groups: map[string]*types.Group{
+			"grp-users":  {ID: "grp-users", AccountID: accountID, PublicID: "1", Name: "users", Peers: []string{"peer-client"}},
+			"grp-admins": {ID: "grp-admins", AccountID: accountID, PublicID: "2", Name: "admins", Peers: []string{"peer-admin"}},
+			"grp-res": {ID: "grp-res", AccountID: accountID, PublicID: "3", Name: "resources", Resources: []types.Resource{
+				{ID: "res-subnet", Type: types.ResourceTypeSubnet},
+				{ID: "res-host", Type: types.ResourceTypeHost},
+			}},
+		},
+		Policies: []*types.Policy{
+			{
+				ID: "pol-group", AccountID: accountID, PublicID: "10", Enabled: true,
+				Rules: []*types.PolicyRule{{
+					ID: "pol-group", PolicyID: "pol-group", Enabled: true,
+					Action: types.PolicyTrafficActionAccept, Protocol: types.PolicyRuleProtocolALL,
+					Sources: []string{"grp-users"}, Destinations: []string{"grp-res"},
+				}},
+			},
+			{
+				ID: "pol-admin-subnet", AccountID: accountID, PublicID: "11", Enabled: true,
+				Rules: []*types.PolicyRule{{
+					ID: "pol-admin-subnet", PolicyID: "pol-admin-subnet", Enabled: true,
+					Action: types.PolicyTrafficActionAccept, Protocol: types.PolicyRuleProtocolALL,
+					Sources:             []string{"grp-admins"},
+					DestinationResource: types.Resource{ID: "res-subnet", Type: types.ResourceTypeSubnet},
+				}},
+			},
+		},
+		Networks: []*networkTypes.Network{{ID: "net-1", AccountID: accountID, PublicID: "20", Name: "office"}},
+		NetworkResources: []*resourceTypes.NetworkResource{
+			{ID: "res-subnet", NetworkID: "net-1", AccountID: accountID, PublicID: "30", Name: "subnet",
+				Type: resourceTypes.Subnet, Prefix: netip.MustParsePrefix("10.20.0.0/24"), Enabled: true},
+			{ID: "res-host", NetworkID: "net-1", AccountID: accountID, PublicID: "31", Name: "host",
+				Type: resourceTypes.Host, Prefix: netip.MustParsePrefix("10.30.0.5/32"), Enabled: true},
+		},
+		NetworkRouters: []*routerTypes.NetworkRouter{
+			{ID: "router-1", NetworkID: "net-1", AccountID: accountID, PublicID: "40", Peer: "peer-router", Metric: 100, Enabled: true},
+		},
+	}
+
+	validated := map[string]struct{}{"peer-client": {}, "peer-admin": {}, "peer-router": {}}
+	components := account.GetPeerNetworkMapComponents(ctx, "peer-client", nbdns.CustomZone{}, nil, validated,
+		account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil)
+	require.NotNil(t, components)
+
+	routeNetIDs := func(routes []*proto.Route) []string {
+		ids := make([]string, 0, len(routes))
+		for _, r := range routes {
+			ids = append(ids, r.GetNetID())
+		}
+		slices.Sort(ids)
+		return ids
+	}
+
+	serverRoutes := routeNetIDs(networkmap.ToProtocolRoutes(types.CalculateNetworkMapFromComponents(ctx, components).Routes))
+	require.Equal(t, []string{"host", "subnet"}, serverRoutes, "management must grant both group resources to the client")
+
+	wire, err := goproto.Marshal(EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{Components: components}))
+	require.NoError(t, err)
+	env := &proto.NetworkMapEnvelope{}
+	require.NoError(t, goproto.Unmarshal(wire, env))
+	res, err := networkmap.EnvelopeToNetworkMap(ctx, env, testWgKeyA, "netbird.test", false)
+	require.NoError(t, err)
+
+	assert.Equal(t, serverRoutes, routeNetIDs(res.NetworkMap.GetRoutes()),
+		"the client must compute the same routes from the envelope as management computes from the components")
 }

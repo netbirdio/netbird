@@ -89,6 +89,9 @@ type Config struct {
 	// WireguardPort is the UDP port for the embedded NetBird tunnel.
 	// Zero asks the OS for a random port.
 	WireguardPort uint16
+	// NATExternalIPs are external IPs advertised as ICE candidates by the
+	// embedded tunnel. Requires a fixed WireguardPort forwarded on the NAT.
+	NATExternalIPs []string
 	// ProxyProtocol enables PROXY protocol (v1/v2) on TCP listeners.
 	ProxyProtocol bool
 	// PreSharedKey is the WireGuard pre-shared key used between the
@@ -126,6 +129,12 @@ type Config struct {
 	// CrowdSecAPIKey is the CrowdSec bouncer API key. Empty disables
 	// CrowdSec.
 	CrowdSecAPIKey string
+	// CredentialRateLimits bounds PIN, password and header credential
+	// guessing per service. Zero fields keep the built-in defaults.
+	CredentialRateLimits CredentialRateLimits
+	// SourceRateLimits bounds what one client source may do across every
+	// service on the instance. The zero value is off.
+	SourceRateLimits SourceRateLimits
 }
 
 // New builds a Server from cfg without performing any I/O. No goroutines
@@ -160,6 +169,7 @@ func New(ctx context.Context, cfg Config) *Server {
 		ForwardedProto:           cfg.ForwardedProto,
 		TrustedProxies:           cfg.TrustedProxies,
 		WireguardPort:            cfg.WireguardPort,
+		NATExternalIPs:           cfg.NATExternalIPs,
 		ProxyProtocol:            cfg.ProxyProtocol,
 		PreSharedKey:             cfg.PreSharedKey,
 		Performance:              cfg.Performance,
@@ -172,5 +182,7 @@ func New(ctx context.Context, cfg Config) *Server {
 		GeoDataDir:               cfg.GeoDataDir,
 		CrowdSecAPIURL:           cfg.CrowdSecAPIURL,
 		CrowdSecAPIKey:           cfg.CrowdSecAPIKey,
+		CredentialRateLimits:     cfg.CredentialRateLimits,
+		SourceRateLimits:         cfg.SourceRateLimits,
 	}
 }

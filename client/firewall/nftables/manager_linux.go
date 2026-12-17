@@ -2,9 +2,12 @@ package nftables
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/netip"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/google/nftables"
@@ -12,7 +15,6 @@ import (
 	"github.com/google/nftables/expr"
 	"github.com/hashicorp/go-multierror"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/sys/unix"
 
 	nberrors "github.com/netbirdio/netbird/client/errors"
 	firewall "github.com/netbirdio/netbird/client/firewall/manager"
@@ -37,6 +39,12 @@ func getTableName() string {
 	return tableNameNetbird
 }
 
+// probeTablePrefix starts the name of the throwaway table probeIPv6Filtering creates.
+const probeTablePrefix = "netbird-ipv6-probe-"
+
+// hostHasIPv6 is a variable so tests can change what the host looks like.
+var hostHasIPv6 = firewall.HostHasIPv6
+
 // iFaceMapper defines subset methods of interface required for manager
 type iFaceMapper interface {
 	Name() string
@@ -52,11 +60,14 @@ type Manager struct {
 	wgIface iFaceMapper
 
 	family4 *family
-	// IPv6 counterpart, nil when no v6 overlay.
+	// IPv6 counterpart. It exists when the interface has an IPv6 overlay address, and also
+	// when it has none but the host has IPv6, so IPv6 arriving on the interface is dropped
+	// instead of being left to the host's rules. nil when the host has no IPv6, or when
+	// NB_ALLOW_UNFILTERED_IPV6 leaves it to the host's rules.
 	family6 *family
-
-	notrackOutputChain     *nftables.Chain
-	notrackPreroutingChain *nftables.Chain
+	// v6Overlay is true when the interface has an IPv6 overlay address, and
+	// IPv6 rules, NAT and forwarding are handled.
+	v6Overlay bool
 
 	extMonitor *externalChainMonitor
 }
@@ -73,7 +84,21 @@ func Create(wgIface iFaceMapper, mtu uint16) (*Manager, error) {
 
 	m.family4 = newFamily(workTable, wgIface, mtu)
 
-	if wgIface.Address().HasIPv6() {
+	m.v6Overlay = wgIface.Address().HasIPv6()
+	switch {
+	case m.v6Overlay:
+		m.createIPv6Components(tableName, wgIface, mtu)
+	case !hostHasIPv6(wgIface.Name()):
+		log.Debugf("host has no IPv6, no IPv6 firewall for interface %s", wgIface.Name())
+	case firewall.AllowUnfilteredIPv6():
+		log.Warnf("%s is set: IPv6 arriving on interface %s is left to the host's rules", firewall.EnvAllowUnfilteredIPv6, wgIface.Name())
+	default:
+		if err := probeIPv6Filtering(); err != nil {
+			// Nothing can filter IPv6 here, and failing would only drop the native firewall.
+			log.Warnf("IPv6 arriving on interface %s is not filtered: %v", wgIface.Name(), err)
+			break
+		}
+		log.Infof("interface %s has no IPv6 overlay address, dropping IPv6 arriving on it", wgIface.Name())
 		m.createIPv6Components(tableName, wgIface, mtu)
 	}
 
@@ -82,18 +107,62 @@ func Create(wgIface iFaceMapper, mtu uint16) (*Manager, error) {
 	return m, nil
 }
 
+// probeIPv6Filtering checks that this kernel can hold an IPv6 table with a filter chain on the
+// input hook, by creating and removing a throwaway one. The deny-only family it guards uses
+// nothing else, so a kernel without IPv6 NAT is still filtered. The table has a name of its own,
+// so concurrent probes and leftovers of an interrupted one do not interfere.
+func probeIPv6Filtering() error {
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return fmt.Errorf("generate probe table name: %w", err)
+	}
+
+	conn := &nftables.Conn{}
+	table := conn.AddTable(&nftables.Table{
+		Name:   probeTablePrefix + hex.EncodeToString(suffix),
+		Family: nftables.TableFamilyIPv6,
+	})
+	conn.AddChain(&nftables.Chain{
+		Name:     chainNameInput,
+		Table:    table,
+		Type:     nftables.ChainTypeFilter,
+		Hooknum:  nftables.ChainHookInput,
+		Priority: nftables.ChainPriorityFilter,
+	})
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("create IPv6 probe table: %w", err)
+	}
+
+	// Creating the table showed the kernel supports it. A failed removal, for example
+	// because a crash cleanup already swept the table, must not turn into an unfiltered
+	// IPv6 path, and a leftover is removed by the next cleanup.
+	conn.DelTable(table)
+	if err := conn.Flush(); err != nil {
+		log.Debugf("delete IPv6 probe table: %v", err)
+	}
+	return nil
+}
+
 func (m *Manager) createIPv6Components(tableName string, wgIface iFaceMapper, mtu uint16) {
 	workTable6 := &nftables.Table{Name: tableName, Family: nftables.TableFamilyIPv6}
 
 	m.family6 = newFamily(workTable6, wgIface, mtu)
+	m.family6.denyOnly = !m.v6Overlay
 
 	// Share the per-family forwarding refcounter with the v4 family so a v4
 	// rule and a v6 rule against the same state machine cooperate cleanly.
 	m.family6.ipFwdState = m.family4.ipFwdState
 }
 
-// hasIPv6 reports whether the manager has IPv6 components initialized.
+// hasIPv6 reports whether the interface has an IPv6 overlay address, that is whether IPv6
+// rules, NAT and forwarding apply. Setup and teardown of the IPv6 family use hasV6Family.
 func (m *Manager) hasIPv6() bool {
+	return m.v6Overlay && m.family6 != nil
+}
+
+// hasV6Family reports whether the IPv6 family exists and has to be set up, flushed and
+// removed, whether it carries IPv6 rules or only the default deny.
+func (m *Manager) hasV6Family() bool {
 	return m.family6 != nil
 }
 
@@ -139,7 +208,7 @@ func (m *Manager) reconcileExternalChains() error {
 			merr = multierror.Append(merr, fmt.Errorf("v4: %w", err))
 		}
 	}
-	if m.hasIPv6() {
+	if m.hasV6Family() {
 		if err := m.family6.acceptExternalChainsRules(true); err != nil {
 			merr = multierror.Append(merr, fmt.Errorf("v6: %w", err))
 		}
@@ -163,15 +232,11 @@ func (m *Manager) initFirewall() (err error) {
 		return fmt.Errorf("family init: %w", err)
 	}
 
-	if m.hasIPv6() {
+	if m.hasV6Family() {
 		if err := m.initIPv6(); err != nil {
-			// Peer has a v6 address: v6 firewall MUST work or we risk fail-open.
-			return fmt.Errorf("init IPv6 firewall (required because peer has IPv6 address): %w", err)
+			// IPv6 is reachable on the interface: the v6 firewall MUST work or we risk fail-open.
+			return fmt.Errorf("init IPv6 firewall (required because the host has IPv6): %w", err)
 		}
-	}
-
-	if err := m.initNoTrackChains(workTable); err != nil {
-		log.Warnf("raw priority chains not available, notrack rules will be disabled: %v", err)
 	}
 
 	return nil
@@ -206,7 +271,7 @@ func (m *Manager) rollbackInit() {
 	if err := m.family4.Reset(); err != nil {
 		log.Warnf("rollback family: %v", err)
 	}
-	if m.hasIPv6() {
+	if m.hasV6Family() {
 		if err := m.family6.Reset(); err != nil {
 			log.Warnf("rollback v6 family: %v", err)
 		}
@@ -260,7 +325,7 @@ func (m *Manager) DeleteFilterRule(rule firewall.Rule) error {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
-	fam, err := m.familyForRuleID(rule.ID(), (*family).hasRule, false)
+	fam, err := m.familyForRuleID(rule.ID(), (*family).hasRule)
 	if err != nil {
 		return err
 	}
@@ -268,11 +333,8 @@ func (m *Manager) DeleteFilterRule(rule firewall.Rule) error {
 }
 
 // familyForRuleID picks the family holding the rule with the given id, using
-// the supplied lookup. With refresh set, a miss in both cached maps reloads
-// the NAT/DNAT rule maps from the kernel once and re-checks before falling
-// back to the v4 family. Filter rules are tracked only in memory and have no
-// kernel-backed reload, so their callers pass refresh as false.
-func (m *Manager) familyForRuleID(id firewall.RuleID, has func(*family, firewall.RuleID) bool, refresh bool) (*family, error) {
+// the supplied lookup, and falls back to the v4 family on a miss.
+func (m *Manager) familyForRuleID(id firewall.RuleID, has func(*family, firewall.RuleID) bool) (*family, error) {
 	if has(m.family4, id) {
 		return m.family4, nil
 	}
@@ -280,18 +342,6 @@ func (m *Manager) familyForRuleID(id firewall.RuleID, has func(*family, firewall
 		return m.family4, nil
 	}
 	if has(m.family6, id) {
-		return m.family6, nil
-	}
-	if !refresh {
-		return m.family4, nil
-	}
-	if err := m.family4.refreshRulesMap(); err != nil {
-		return nil, fmt.Errorf("refresh v4 rules: %w", err)
-	}
-	if err := m.family6.refreshRulesMap(); err != nil {
-		return nil, fmt.Errorf("refresh v6 rules: %w", err)
-	}
-	if has(m.family6, id) && !has(m.family4, id) {
 		return m.family6, nil
 	}
 	return m.family4, nil
@@ -387,7 +437,7 @@ func (m *Manager) Close(stateManager *statemanager.Manager) error {
 		merr = multierror.Append(merr, fmt.Errorf("reset family: %w", err))
 	}
 
-	if m.hasIPv6() {
+	if m.hasV6Family() {
 		if err := m.family6.Reset(); err != nil {
 			merr = multierror.Append(merr, fmt.Errorf("reset v6 family: %w", err))
 		}
@@ -416,7 +466,9 @@ func (m *Manager) cleanupNetbirdTables() error {
 
 	tableName := getTableName()
 	for _, t := range tables {
-		if t.Name == tableName {
+		// Probe tables only outlive their probe when the process died in between.
+		isProbe := t.Family == nftables.TableFamilyIPv6 && strings.HasPrefix(t.Name, probeTablePrefix)
+		if t.Name == tableName || isProbe {
 			m.rConn.DelTable(t)
 		}
 	}
@@ -449,43 +501,13 @@ func (m *Manager) Flush() error {
 		return err
 	}
 
-	if m.hasIPv6() {
+	if m.hasV6Family() {
 		if err := m.family6.Flush(); err != nil {
 			return fmt.Errorf("flush v6 family: %w", err)
 		}
 	}
 
-	if err := m.refreshNoTrackChains(); err != nil {
-		log.Errorf("failed to refresh notrack chains: %v", err)
-	}
-
 	return nil
-}
-
-// AddDNATRule adds a DNAT rule
-func (m *Manager) AddDNATRule(rule firewall.ForwardRule) (firewall.Rule, error) {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	if rule.TranslatedAddress.Is6() {
-		if !m.hasIPv6() {
-			return nil, fmt.Errorf("add DNAT rule: %w", firewall.ErrIPv6NotInitialized)
-		}
-		return m.family6.AddDNATRule(rule)
-	}
-	return m.family4.AddDNATRule(rule)
-}
-
-// DeleteDNATRule deletes a DNAT rule
-func (m *Manager) DeleteDNATRule(rule firewall.Rule) error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	r, err := m.familyForRuleID(rule.ID(), (*family).hasDNATRule, true)
-	if err != nil {
-		return err
-	}
-	return r.DeleteDNATRule(rule)
 }
 
 // UpdateSet updates the set with the given prefixes
@@ -571,176 +593,6 @@ func (m *Manager) RemoveOutputDNAT(localAddr netip.Addr, protocol firewall.Proto
 	return m.family4.RemoveOutputDNAT(localAddr, protocol, originalPort, translatedPort)
 }
 
-const (
-	chainNameRawOutput     = "netbird-raw-out"
-	chainNameRawPrerouting = "netbird-raw-pre"
-)
-
-// SetupEBPFProxyNoTrack creates notrack rules for eBPF proxy loopback traffic.
-// This prevents conntrack from tracking WireGuard proxy traffic on loopback, which
-// can interfere with MASQUERADE rules (e.g., from container runtimes like Podman/netavark).
-//
-// Traffic flows that need NOTRACK:
-//
-//  1. Egress: WireGuard -> fake endpoint (before eBPF rewrite)
-//     src=127.0.0.1:wgPort -> dst=127.0.0.1:fakePort
-//     Matched by: sport=wgPort
-//
-//  2. Egress: Proxy -> WireGuard (via raw socket)
-//     src=127.0.0.1:fakePort -> dst=127.0.0.1:wgPort
-//     Matched by: dport=wgPort
-//
-//  3. Ingress: Packets to WireGuard
-//     dst=127.0.0.1:wgPort
-//     Matched by: dport=wgPort
-//
-//  4. Ingress: Packets to proxy (after eBPF rewrite)
-//     dst=127.0.0.1:proxyPort
-//     Matched by: dport=proxyPort
-//
-// Rules are cleaned up when the firewall manager is closed.
-func (m *Manager) SetupEBPFProxyNoTrack(proxyPort, wgPort uint16) error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
-	if m.notrackOutputChain == nil || m.notrackPreroutingChain == nil {
-		return fmt.Errorf("notrack chains not initialized")
-	}
-
-	proxyPortBytes := binaryutil.BigEndian.PutUint16(proxyPort)
-	wgPortBytes := binaryutil.BigEndian.PutUint16(wgPort)
-	loopback := []byte{127, 0, 0, 1}
-
-	// Egress rules: match outgoing loopback UDP packets
-	m.rConn.AddRule(&nftables.Rule{
-		Table: m.notrackOutputChain.Table,
-		Chain: m.notrackOutputChain,
-		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname("lo")},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4}, // saddr
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: loopback},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4}, // daddr
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: loopback},
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 0, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: wgPortBytes}, // sport=wgPort
-			&expr.Counter{},
-			&expr.Notrack{},
-		},
-	})
-	m.rConn.AddRule(&nftables.Rule{
-		Table: m.notrackOutputChain.Table,
-		Chain: m.notrackOutputChain,
-		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname("lo")},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4}, // saddr
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: loopback},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4}, // daddr
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: loopback},
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: wgPortBytes}, // dport=wgPort
-			&expr.Counter{},
-			&expr.Notrack{},
-		},
-	})
-
-	// Ingress rules: match incoming loopback UDP packets
-	m.rConn.AddRule(&nftables.Rule{
-		Table: m.notrackPreroutingChain.Table,
-		Chain: m.notrackPreroutingChain,
-		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname("lo")},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4}, // saddr
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: loopback},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4}, // daddr
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: loopback},
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: wgPortBytes}, // dport=wgPort
-			&expr.Counter{},
-			&expr.Notrack{},
-		},
-	})
-	m.rConn.AddRule(&nftables.Rule{
-		Table: m.notrackPreroutingChain.Table,
-		Chain: m.notrackPreroutingChain,
-		Exprs: []expr.Any{
-			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname("lo")},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4}, // saddr
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: loopback},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4}, // daddr
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: loopback},
-			&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_UDP}},
-			&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: proxyPortBytes}, // dport=proxyPort
-			&expr.Counter{},
-			&expr.Notrack{},
-		},
-	})
-
-	if err := m.rConn.Flush(); err != nil {
-		return fmt.Errorf("flush notrack rules: %w", err)
-	}
-
-	log.Debugf("set up ebpf proxy notrack rules for ports %d,%d", proxyPort, wgPort)
-	return nil
-}
-
-func (m *Manager) initNoTrackChains(table *nftables.Table) error {
-	m.notrackOutputChain = m.rConn.AddChain(&nftables.Chain{
-		Name:     chainNameRawOutput,
-		Table:    table,
-		Type:     nftables.ChainTypeFilter,
-		Hooknum:  nftables.ChainHookOutput,
-		Priority: nftables.ChainPriorityRaw,
-	})
-
-	m.notrackPreroutingChain = m.rConn.AddChain(&nftables.Chain{
-		Name:     chainNameRawPrerouting,
-		Table:    table,
-		Type:     nftables.ChainTypeFilter,
-		Hooknum:  nftables.ChainHookPrerouting,
-		Priority: nftables.ChainPriorityRaw,
-	})
-
-	if err := m.rConn.Flush(); err != nil {
-		return fmt.Errorf("flush chain creation: %w", err)
-	}
-
-	return nil
-}
-
-func (m *Manager) refreshNoTrackChains() error {
-	chains, err := m.rConn.ListChainsOfTableFamily(nftables.TableFamilyIPv4)
-	if err != nil {
-		return fmt.Errorf("list chains: %w", err)
-	}
-
-	tableName := getTableName()
-	for _, c := range chains {
-		if c.Table.Name != tableName {
-			continue
-		}
-		switch c.Name {
-		case chainNameRawOutput:
-			m.notrackOutputChain = c
-		case chainNameRawPrerouting:
-			m.notrackPreroutingChain = c
-		}
-	}
-
-	return nil
-}
-
 func (m *Manager) createWorkTable() (*nftables.Table, error) {
 	return m.createWorkTableFamily(nftables.TableFamilyIPv4)
 }
@@ -794,6 +646,29 @@ func getEstablishedExprs(register uint32) []expr.Any {
 		&expr.Counter{},
 		&expr.Verdict{
 			Kind: expr.VerdictAccept,
+		},
+	}
+}
+
+// getNotEstablishedExprs matches packets whose conntrack state is neither
+// established nor related.
+func getNotEstablishedExprs() []expr.Any {
+	return []expr.Any{
+		&expr.Ct{
+			Key:      expr.CtKeySTATE,
+			Register: 1,
+		},
+		&expr.Bitwise{
+			SourceRegister: 1,
+			DestRegister:   1,
+			Len:            4,
+			Mask:           binaryutil.NativeEndian.PutUint32(expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED),
+			Xor:            binaryutil.NativeEndian.PutUint32(0),
+		},
+		&expr.Cmp{
+			Op:       expr.CmpOpEq,
+			Register: 1,
+			Data:     []byte{0, 0, 0, 0},
 		},
 	}
 }

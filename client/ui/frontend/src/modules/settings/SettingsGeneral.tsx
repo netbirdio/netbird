@@ -38,12 +38,14 @@ export function SettingsGeneral() {
             <SectionGroup title={t("settings.general.section.general")}>
                 <LanguagePicker />
                 <ThemePicker />
-                <FancyToggleSwitch
-                    value={!config.disableNotifications}
-                    onChange={(v) => setField("disableNotifications", !v)}
-                    label={t("settings.general.notifications.label")}
-                    helpText={t("settings.general.notifications.help")}
-                />
+                {!mdm.disableNotifications && (
+                    <FancyToggleSwitch
+                        value={!config.disableNotifications}
+                        onChange={(v) => setField("disableNotifications", !v)}
+                        label={t("settings.general.notifications.label")}
+                        helpText={t("settings.general.notifications.help")}
+                    />
+                )}
                 {!mdm.disableAutoConnect && !features.disableUpdateSettings && (
                     <FancyToggleSwitch
                         value={!config.disableAutoConnect}
@@ -61,15 +63,17 @@ export function SettingsGeneral() {
                         helpText={t("settings.general.autostart.help")}
                     />
                 )}
-                <FancyToggleSwitch
-                    value={keepConnected ?? false}
-                    onChange={(v) => {
-                        void setKeepConnectedOnQuit(v);
-                    }}
-                    loading={keepConnected === null}
-                    label={t("settings.general.keepConnectedOnQuit.label")}
-                    helpText={t("settings.general.keepConnectedOnQuit.help")}
-                />
+                {!mdm.keepConnectedOnQuit && (
+                    <FancyToggleSwitch
+                        value={keepConnected ?? false}
+                        onChange={(v) => {
+                            void setKeepConnectedOnQuit(v);
+                        }}
+                        loading={keepConnected === null}
+                        label={t("settings.general.keepConnectedOnQuit.label")}
+                        helpText={t("settings.general.keepConnectedOnQuit.help")}
+                    />
+                )}
             </SectionGroup>
 
             {!mdm.managementURL && !features.disableUpdateSettings && (
@@ -88,6 +92,7 @@ export function SettingsGeneral() {
                             <div className={"mt-2 flex items-start gap-3"}>
                                 <Input
                                     id={managementUrlId}
+                                    dir={"ltr"}
                                     ref={inputRef}
                                     value={displayUrl}
                                     onChange={(e) => setUrl(e.target.value)}

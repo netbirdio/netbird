@@ -11,6 +11,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/zones"
 	"github.com/netbirdio/netbird/management/internals/modules/zones/records"
 	"github.com/netbirdio/netbird/management/server/activity"
+	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/mock_server"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -30,6 +31,7 @@ func setupTest(t *testing.T) (*managerImpl, store.Store, *zones.Zone, *mock_serv
 	testStore, cleanup, err := store.NewTestStoreFromSQL(ctx, "", t.TempDir())
 	require.NoError(t, err)
 
+	//nolint:staticcheck
 	err = testStore.SaveAccount(ctx, &types.Account{
 		Id: testAccountID,
 		Groups: map[string]*types.Group{
@@ -122,8 +124,14 @@ func TestManagerImpl_CreateRecord(t *testing.T) {
 			assert.Equal(t, activity.DNSRecordCreated, activityID)
 		}
 
+		var reason types.UpdateReason
+		mockAccountManager.ExpandAndUpdateAffectedFunc = func(_ context.Context, _ string, _ *affectedpeers.Snapshot, _ affectedpeers.Change, r types.UpdateReason) {
+			reason = r
+		}
+
 		result, err := manager.CreateRecord(ctx, testAccountID, testUserID, zone.ID, inputRecord)
 		require.NoError(t, err)
+		assert.Equal(t, types.UpdateReason{Resource: types.UpdateResourceZoneRecord, Operation: types.UpdateOperationCreate}, reason)
 		assert.NotNil(t, result)
 		assert.NotEmpty(t, result.ID)
 		assert.Equal(t, testAccountID, result.AccountID)
@@ -276,8 +284,14 @@ func TestManagerImpl_UpdateRecord(t *testing.T) {
 			assert.Equal(t, activity.DNSRecordUpdated, activityID)
 		}
 
+		var reason types.UpdateReason
+		mockAccountManager.ExpandAndUpdateAffectedFunc = func(_ context.Context, _ string, _ *affectedpeers.Snapshot, _ affectedpeers.Change, r types.UpdateReason) {
+			reason = r
+		}
+
 		result, err := manager.UpdateRecord(ctx, testAccountID, testUserID, zone.ID, updatedRecord)
 		require.NoError(t, err)
+		assert.Equal(t, types.UpdateReason{Resource: types.UpdateResourceZoneRecord, Operation: types.UpdateOperationUpdate}, reason)
 		assert.NotNil(t, result)
 		assert.Equal(t, updatedRecord.Content, result.Content)
 		assert.Equal(t, updatedRecord.TTL, result.TTL)
@@ -309,6 +323,35 @@ func TestManagerImpl_UpdateRecord(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotNil(t, result)
 		assert.Equal(t, 600, result.TTL)
+	})
+
+	t.Run("unchanged record - no write", func(t *testing.T) {
+		manager, testStore, zone, mockAccountManager, ctrl, cleanup := setupTest(t)
+		defer cleanup()
+		defer ctrl.Finish()
+
+		existingRecord := records.NewRecord(testAccountID, zone.ID, "api.example.com", records.RecordTypeA, "192.168.1.1", 300)
+		require.NoError(t, testStore.CreateDNSRecord(ctx, existingRecord))
+
+		var events, fanOuts int
+		mockAccountManager.StoreEventFunc = func(context.Context, string, string, string, activity.ActivityDescriber, map[string]any) {
+			events++
+		}
+		mockAccountManager.ExpandAndUpdateAffectedFunc = func(context.Context, string, *affectedpeers.Snapshot, affectedpeers.Change, types.UpdateReason) {
+			fanOuts++
+		}
+
+		result, err := manager.UpdateRecord(ctx, testAccountID, testUserID, zone.ID, &records.Record{
+			ID:      existingRecord.ID,
+			Name:    existingRecord.Name,
+			Type:    existingRecord.Type,
+			Content: existingRecord.Content,
+			TTL:     existingRecord.TTL,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, existingRecord.Content, result.Content, "unchanged update must return the stored record")
+		assert.Equal(t, 1, events, "unchanged update must still log an event")
+		assert.Zero(t, fanOuts, "unchanged update must not update affected peers")
 	})
 
 	t.Run("record not found", func(t *testing.T) {
@@ -378,8 +421,14 @@ func TestManagerImpl_DeleteRecord(t *testing.T) {
 			assert.Equal(t, activity.DNSRecordDeleted, activityID)
 		}
 
+		var reason types.UpdateReason
+		mockAccountManager.ExpandAndUpdateAffectedFunc = func(_ context.Context, _ string, _ *affectedpeers.Snapshot, _ affectedpeers.Change, r types.UpdateReason) {
+			reason = r
+		}
+
 		err = manager.DeleteRecord(ctx, testAccountID, testUserID, zone.ID, record.ID)
 		require.NoError(t, err)
+		assert.Equal(t, types.UpdateReason{Resource: types.UpdateResourceZoneRecord, Operation: types.UpdateOperationDelete}, reason)
 		assert.True(t, storeEventCalled, "StoreEvent should have been called")
 
 		_, err = testStore.GetDNSRecordByID(ctx, store.LockingStrengthNone, testAccountID, zone.ID, record.ID)
