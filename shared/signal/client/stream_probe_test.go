@@ -20,7 +20,7 @@ import (
 
 // probeTestSignal is a real Signal that counts streams, can hide the stream echo
 // request from Signal (as a Signal released before it would ignore it), and can
-// drop every unary Send (as a Send path broken by NATS or Envoy would).
+// drop every unary Send (as a Send path broken past Signal or by a proxy would).
 type probeTestSignal struct {
 	*server.Server
 	hideStreamEcho bool
@@ -162,4 +162,82 @@ func TestRegisteredStreamSerializesProbeWrites(t *testing.T) {
 
 	require.Equal(t, int32(writers*perWriter), raw.writes.Load(), "every probe must reach the stream")
 	assert.Zero(t, raw.overlaps.Load(), "probe writes must never overlap on one stream")
+}
+
+// heldStream holds every write until released, as a stream whose flow-control
+// window is full would.
+type heldStream struct {
+	sigProto.SignalExchange_ConnectStreamClient
+	release chan struct{}
+}
+
+func (s *heldStream) Send(*sigProto.EncryptedMessage) error {
+	<-s.release
+	return nil
+}
+
+// newProbeTestClient returns a client of a test Signal, for probes driven by hand.
+func newProbeTestClient(t *testing.T) *GrpcClient {
+	t.Helper()
+	realServer, err := server.NewServer(context.Background(), otel.Meter(""))
+	require.NoError(t, err)
+	addr := serveTestSignalExchange(t, &probeTestSignal{Server: realServer})
+	key, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	client, err := NewClient(ctx, addr, key, false)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// TestStreamReceiveProbeDoesNotWaitForAHeldWrite keeps the watchdog running when the
+// stream stops taking writes: the probe must return at once, so the watchdog can
+// count it as lost and reconnect, instead of blocking inside the write.
+func TestStreamReceiveProbeDoesNotWaitForAHeldWrite(t *testing.T) {
+	client := newProbeTestClient(t)
+	held := &heldStream{release: make(chan struct{})}
+	t.Cleanup(func() {
+		close(held.release)
+		client.watchdogWg.Wait()
+	})
+	probe := client.streamReceiveProbe(&registeredStream{SignalExchange_ConnectStreamClient: held, echoesProbes: true})
+
+	done := make(chan error, 1)
+	go func() { done <- probe(context.Background()) }()
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the probe must not wait for a write the stream holds")
+	}
+}
+
+// TestRegistrationProbeWriteIsSerialized pins that the registration probe takes the
+// same write lock as the watchdog probes it can overlap with.
+func TestRegistrationProbeWriteIsSerialized(t *testing.T) {
+	client := newProbeTestClient(t)
+	raw := &overlapDetectingStream{}
+	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw}
+
+	const writers, perWriter = 16, 50
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range perWriter {
+				if i%2 == 0 {
+					client.sendRegistrationProbe(context.Background(), stream)
+					continue
+				}
+				assert.NoError(t, stream.sendProbe(&sigProto.EncryptedMessage{}))
+			}
+		}()
+	}
+	wg.Wait()
+
+	require.Equal(t, int32(writers*perWriter), raw.writes.Load(), "every probe must reach the stream")
+	assert.Zero(t, raw.overlaps.Load(), "the registration probe must not overlap another write")
 }
