@@ -134,6 +134,8 @@ read_secret() {
       echo "Value cannot be empty." > /dev/stderr
     fi
   done
+  # Drop a stray line ending left by a paste so it cannot answer the next prompt.
+  while read -rs -t 1 < /dev/tty; do :; done
   echo "$value"
 }
 
@@ -901,6 +903,31 @@ configure_unsupported_store() {
   fi
 }
 
+confirm_plan() {
+  local storage="$STORE_ENGINE (unchanged)"
+  if [[ "$MIGRATE_POSTGRES" == "yes" ]]; then
+    storage="Postgres (data migrated from SQLite)"
+  elif [[ "$EXISTING_POSTGRES" == "yes" ]]; then
+    storage="Postgres (pre-existing, configuration unchanged)"
+  fi
+  local flow="disabled"
+  if [[ "$ENABLE_FLOW" == "yes" ]]; then
+    flow="enabled"
+  fi
+
+  echo ""
+  echo "Planned changes:"
+  echo "  Images:        swap to enterprise"
+  echo "  Storage:       $storage"
+  echo "  Traffic flow:  $flow"
+  local apply
+  apply=$(read_yes_no "Apply these changes?" "y")
+  if [[ "$apply" != "yes" ]]; then
+    echo "Aborted."
+    exit 0
+  fi
+}
+
 init_migration() {
   DOCKER_COMPOSE_COMMAND=$(check_docker_compose)
   check_yq
@@ -1050,6 +1077,7 @@ init_migration() {
     ENTERPRISE_CONFIG="yes"
   fi
 
+  confirm_plan
   check_data_directory
   check_stale_postgres_volume
 }
