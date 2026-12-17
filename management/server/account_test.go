@@ -4198,7 +4198,7 @@ func BenchmarkSyncAndMarkPeer(b *testing.B) {
 			b.ResetTimer()
 			start := time.Now()
 			for i := 0; i < b.N; i++ {
-				_, _, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{WireGuardPubKey: account.Peers["peer-1"].Key, Meta: nbpeer.PeerSystemMeta{Hostname: strconv.Itoa(i)}, RealIP: net.IP{1, 1, 1, 1}}, account.Id)
+				_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{WireGuardPubKey: account.Peers["peer-1"].Key, Meta: nbpeer.PeerSystemMeta{Hostname: strconv.Itoa(i)}, RealIP: net.IP{1, 1, 1, 1}}, account.Id)
 				assert.NoError(b, err)
 				err = manager.MarkPeerConnected(context.Background(), account.Peers["peer-1"].Key, account.Id, time.Now().UTC().UnixNano(), nil)
 				assert.NoError(b, err)

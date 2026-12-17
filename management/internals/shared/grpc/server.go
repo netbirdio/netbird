@@ -323,7 +323,7 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		return status.Errorf(codes.Internal, "error handling request")
 	}
 
-	syncedPeer, peerNotValid, isStatusChanged, capabilityChanged, metaDiff, err := s.accountManager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerKey.String(), Meta: peerMeta, RealIP: realIP, Settings: settings}, accountID)
+	syncedPeer, peerNotValid, requiresPeerUpdate, metaDiff, err := s.accountManager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerKey.String(), Meta: peerMeta, RealIP: realIP, Settings: settings}, accountID)
 	if err != nil {
 		log.WithContext(ctx).Debugf("error while syncing peer %s: %v", peerKey.String(), err)
 		s.syncSem.Add(-1)
@@ -353,7 +353,7 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 	}
 
 	var affectedPeerIDs []string
-	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate(ctx, isStatusChanged, false, capabilityChanged, metaDiff) {
+	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate {
 		affectedPeerIDs = s.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
 	}
 	if peer.ProxyMeta.Embedded {
@@ -1353,7 +1353,7 @@ func (s *Server) SyncMeta(ctx context.Context, req *proto.EncryptedMessage) (*pr
 		return nil, mapError(ctx, err)
 	}
 
-	peer, peerNotValid, isStatusChanged, capabilityChanged, metaDiff, err := s.accountManager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerKey.String(), Meta: peerMeta, RealIP: realIP, UpdateAccountPeers: true}, accountID)
+	peer, peerNotValid, requiresPeerUpdate, metaDiff, err := s.accountManager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerKey.String(), Meta: peerMeta, RealIP: realIP, UpdateAccountPeers: true}, accountID)
 	if err != nil {
 		return nil, mapError(ctx, err)
 	}
@@ -1364,7 +1364,7 @@ func (s *Server) SyncMeta(ctx context.Context, req *proto.EncryptedMessage) (*pr
 	}
 
 	var affectedPeerIDs []string
-	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate(ctx, isStatusChanged, false, capabilityChanged, metaDiff) {
+	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate {
 		affectedPeerIDs = s.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
 	}
 	if len(affectedPeerIDs) > 0 {
@@ -1373,11 +1373,6 @@ func (s *Server) SyncMeta(ctx context.Context, req *proto.EncryptedMessage) (*pr
 			return nil, mapError(ctx, err)
 		}
 	}
-
-	// err = s.accountManager.SyncPeerMeta(ctx, peerKey.String(), peerMeta, realIP)
-	// if err != nil {
-	// 	return nil, mapError(ctx, err)
-	// }
 
 	return &proto.Empty{}, nil
 }

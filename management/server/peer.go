@@ -1054,20 +1054,19 @@ func getPeerIPDNSLabel(ip netip.Addr, peerHostName string) (string, error) {
 }
 
 // SyncPeer checks whether peer is eligible for receiving NetworkMap (authenticated) and returns its NetworkMap if eligible
-func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSync, accountID string) (*nbpeer.Peer, bool, bool, bool, nbpeer.MetaDiff, error) {
+func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSync, accountID string) (*nbpeer.Peer, bool, bool, nbpeer.MetaDiff, error) {
 	var peer *nbpeer.Peer
-	var capabilityChanged bool
 	var metaDiff nbpeer.MetaDiff
 	var err error
 
 	settings, err := am.accountSettings(ctx, accountID, sync.Settings)
 	if err != nil {
-		return nil, false, false, false, nbpeer.MetaDiff{}, err
+		return nil, false, false, nbpeer.MetaDiff{}, err
 	}
 
-	peer, metaDiff, capabilityChanged, err = am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
+	peer, metaDiff, capabilityChanged, err := am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
 	if err != nil {
-		return nil, false, false, false, nbpeer.MetaDiff{}, err
+		return nil, false, false, nbpeer.MetaDiff{}, err
 	}
 
 	if metaDiff.Updated() {
@@ -1087,21 +1086,42 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 			return nil
 		})
 		if err != nil {
-			return nil, false, false, false, nbpeer.MetaDiff{}, err
+			return nil, false, false, nbpeer.MetaDiff{}, err
 		}
 	}
 
 	peerGroupIDs, err := getPeerGroupIDs(ctx, am.Store, accountID, peer.ID)
 	if err != nil {
-		return nil, false, false, false, nbpeer.MetaDiff{}, err
+		return nil, false, false, nbpeer.MetaDiff{}, err
 	}
 
 	peerNotValid, isStatusChanged, err := am.integratedPeerValidator.IsNotValidPeer(ctx, accountID, peer, peerGroupIDs, settings.Extra)
 	if err != nil {
-		return nil, false, false, false, nbpeer.MetaDiff{}, err
+		return nil, false, false, nbpeer.MetaDiff{}, err
 	}
 
-	return peer, peerNotValid, isStatusChanged, capabilityChanged, metaDiff, nil //  nmap, resPostureChecks, dnsFwdPort, nil
+	return peer, peerNotValid, requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, capabilityChanged, metaDiff), metaDiff, nil
+}
+
+func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, capabilityChanged bool, metaDiff nbpeer.MetaDiff) bool {
+	var reason string
+	switch {
+	case isStatusChanged:
+		reason = "status changed"
+	case updateAccountPeers:
+		reason = "update account peers"
+	case capabilityChanged:
+		reason = "ipv6 or ML-KEM capability changed"
+	case metaDiff.VersionChanged():
+		reason = "version changed"
+	case metaDiff.HostnameChanged():
+		reason = "hostname changed"
+	default:
+		return false
+	}
+
+	log.WithContext(ctx).Tracef("peer update required: %s", reason)
+	return true
 }
 
 // prepareSyncPeer loads the syncing peer with lockStrength, checks that it may sync and
