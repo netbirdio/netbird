@@ -203,6 +203,10 @@ type NetBird struct {
 	// clientRunErr reports why a started client stopped on its own. Nil uses
 	// embed.Client.RunErr; tests override it to simulate a dead client.
 	clientRunErr func(client *embed.Client) error
+
+	// clientDial dials through an embedded client. Nil uses embed.Client.DialContext;
+	// tests override it to see which client a dial went through.
+	clientDial func(ctx context.Context, client *embed.Client, network, addr string) (net.Conn, error)
 }
 
 // spareToken is an unused single-use CreateProxyPeer token and the service it is
@@ -794,6 +798,24 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 	n.logger.Debugf("roundtrip: method=%s host=%s url=%s account=%s status=%d duration=%s",
 		req.Method, req.Host, req.URL.String(), accountID, resp.StatusCode, duration.Truncate(time.Millisecond))
 	return resp, nil
+}
+
+// DialContext dials addr through the account's embedded client. The client is looked up
+// on every call because an exited client is replaced while its services stay.
+func (n *NetBird) DialContext(ctx context.Context, accountID types.AccountID, network, addr string) (net.Conn, error) {
+	n.clientsMux.RLock()
+	entry, exists := n.clients[accountID]
+	if !exists {
+		n.clientsMux.RUnlock()
+		return nil, fmt.Errorf("%w for account: %s", ErrNoPeerConnection, accountID)
+	}
+	client := entry.client
+	n.clientsMux.RUnlock()
+
+	if n.clientDial != nil {
+		return n.clientDial(ctx, client, network, addr)
+	}
+	return client.DialContext(ctx, network, addr)
 }
 
 // StopAll stops all clients.

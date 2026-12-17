@@ -1064,13 +1064,15 @@ func (s *Server) shutdownCrowdSec() {
 }
 
 // resolveDialFunc returns a DialContextFunc that dials through the
-// NetBird tunnel for the given account.
+// NetBird tunnel for the given account. The UDP relay keeps the returned
+// function for its lifetime, so it must not bind to one client instance.
 func (s *Server) resolveDialFunc(accountID types.AccountID) (types.DialContextFunc, error) {
-	client, ok := s.netbird.GetClient(accountID)
-	if !ok {
+	if !s.netbird.HasClient(accountID) {
 		return nil, fmt.Errorf("no client for account %s", accountID)
 	}
-	return client.DialContext, nil
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return s.netbird.DialContext(ctx, accountID, network, addr)
+	}, nil
 }
 
 // initPrivateInbound wires per-account inbound listeners when --private

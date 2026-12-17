@@ -3,6 +3,7 @@ package roundtrip
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -741,4 +742,59 @@ func TestNetBird_ReplaceExitedClient_IgnoresStaleEntry(t *testing.T) {
 	assert.NotSame(t, stale, current, "the stale entry must not come back")
 	require.NotNil(t, spare, "the current client's spare must not be spent")
 	assert.Equal(t, "token-3", spare.token, "the current client's spare must be untouched")
+}
+
+// TestNetBird_DialContext_UsesCurrentClient covers an L4 service whose client is replaced
+// while the service stays. The UDP relay keeps one dial function for its lifetime, so a
+// dial after the replacement must go through the new client, not the stopped one.
+func TestNetBird_DialContext_UsesCurrentClient(t *testing.T) {
+	mgmt := &countingMgmtClient{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, nil, mgmt)
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var mu sync.Mutex
+	var dead, dialed *embed.Client
+	nb.clientRunErr = func(c *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if c == dead {
+			return errors.New("peer is not registered")
+		}
+		return nil
+	}
+	errDialed := errors.New("dial recorded")
+	nb.clientDial = func(_ context.Context, c *embed.Client, _, _ string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dialed = c
+		return nil, errDialed
+	}
+
+	accountID := types.AccountID("account-1")
+	svcKey := L4ServiceKey("svc-udp")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, svcKey, "token-1", types.ServiceID("svc-udp")))
+	old, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must have a client")
+	mu.Lock()
+	dead = old
+	mu.Unlock()
+
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, svcKey, "token-2", types.ServiceID("svc-udp")))
+	current, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must still have a client")
+	require.NotSame(t, old, current, "the dead client must have been replaced")
+
+	_, err := nb.DialContext(context.Background(), accountID, "udp", "10.0.0.1:53")
+	require.ErrorIs(t, err, errDialed)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Same(t, current, dialed, "the dial must go through the replacement client")
+}
+
+func TestNetBird_DialContext_RequiresExistingClient(t *testing.T) {
+	nb := mockNetBird()
+	_, err := nb.DialContext(context.Background(), "unknown", "tcp", "10.0.0.1:80")
+	assert.ErrorIs(t, err, ErrNoPeerConnection)
 }
