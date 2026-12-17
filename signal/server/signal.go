@@ -81,7 +81,6 @@ type Server struct {
 	metrics    *metrics.AppMetrics
 
 	successHeader metadata.MD
-	echoHeader    metadata.MD
 
 	sendTimeout time.Duration
 
@@ -122,7 +121,6 @@ func NewServerWithPeerAuth(ctx context.Context, meter metric.Meter, peerAuthCfg 
 		registry:      peer.NewRegistry(appMetrics),
 		metrics:       appMetrics,
 		successHeader: metadata.Pairs(proto.HeaderRegistered, "1"),
-		echoHeader:    metadata.Pairs(proto.HeaderRegistered, "1", proto.HeaderStreamEcho, "1"),
 		sendTimeout:   sTimeout,
 		peerAuth:      pa,
 	}
@@ -213,10 +211,10 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 
 	defer s.DeregisterPeer(p)
 
-	echo := wantsStreamEcho(stream.Context())
+	version := streamVersion(stream.Context())
 	header := s.successHeader
-	if echo {
-		header = s.echoHeader
+	if version > 0 {
+		header = metadata.Join(header, metadata.Pairs(proto.HeaderStreamVersion, strconv.Itoa(version)))
 	}
 	// needed to confirm that the peer has been registered so that the client can proceed
 	err = stream.SendHeader(header)
@@ -227,13 +225,10 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 
 	log.Debugf("peer connected [%s] [streamID %d] [authenticated: %t]", p.Id, p.StreamID, p.Authenticated)
 
-	// The readers run apart: Recv does not return on a re-registration takeover,
-	// which only cancels ctx. They end with the stream once this handler returns.
-	switch {
-	case echo:
+	// The reader runs apart: Recv does not return on a re-registration takeover,
+	// which only cancels ctx. It ends with the stream once this handler returns.
+	if version > 0 {
 		go s.echoStreamProbes(p)
-	case wantsRegistrationProbeEcho(stream.Context()):
-		go s.echoRegistrationProbe(p)
 	}
 
 	select {
@@ -245,10 +240,10 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 	}
 }
 
-// wantsRegistrationProbeEcho reports whether the client writes a registration
-// probe on its stream and expects it back.
-func wantsRegistrationProbeEcho(ctx context.Context) bool {
-	return clientStreamVersion(ctx) >= 1
+// streamVersion returns the stream version both the client and this Signal speak,
+// 0 when the client announced none.
+func streamVersion(ctx context.Context) int {
+	return min(clientStreamVersion(ctx), proto.StreamVersion)
 }
 
 // clientStreamVersion returns the stream version the client announced, or 0 when
@@ -265,13 +260,6 @@ func clientStreamVersion(ctx context.Context) int {
 	return version
 }
 
-// wantsStreamEcho reports whether the client asked for every probe it writes on
-// its stream to be echoed.
-func wantsStreamEcho(ctx context.Context) bool {
-	values := metadata.ValueFromIncomingContext(ctx, proto.HeaderStreamEcho)
-	return len(values) > 0 && values[0] == "1"
-}
-
 // echoStreamProbes echoes every probe the client writes on its stream, so the
 // client's receive watchdog tests the exact path it receives on. Messages that
 // are not from and to the stream's peer are dropped. It returns when the stream
@@ -286,18 +274,6 @@ func (s *Server) echoStreamProbes(p *peer.Peer) {
 			return
 		}
 	}
-}
-
-// echoRegistrationProbe reads the first message the client writes on its stream and
-// echoes it if it is from and to the stream's peer. Anything else is dropped:
-// forwarding it would skip the per-message authentication of Send. It reads one
-// message only, so no reader outlives the registration.
-func (s *Server) echoRegistrationProbe(p *peer.Peer) {
-	msg, err := p.Stream.Recv()
-	if err != nil {
-		return
-	}
-	_ = s.echoProbe(p, msg)
 }
 
 // echoProbe writes msg back to p if it is from and to p, and drops it otherwise.

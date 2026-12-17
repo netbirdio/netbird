@@ -425,7 +425,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	c.stream = nil
 
 	// add key fingerprint to the request header to be identified on the server side
-	md := metadata.New(map[string]string{proto.HeaderId: key, proto.HeaderStreamVersion: strconv.Itoa(proto.StreamVersion), proto.HeaderStreamEcho: "1"})
+	md := metadata.New(map[string]string{proto.HeaderId: key, proto.HeaderStreamVersion: strconv.Itoa(proto.StreamVersion)})
 	authPairs, err := c.auth.metadataPairs(time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("auth credentials: %w", err)
@@ -449,10 +449,23 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if err != nil {
 		return nil, err
 	}
-	echo := header.Get(proto.HeaderStreamEcho)
-	stream.echoesProbes = len(echo) > 0 && echo[0] == "1"
+	stream.echoesProbes = signalStreamVersion(header) >= 1
 
 	return stream, nil
+}
+
+// signalStreamVersion returns the stream version Signal confirmed in its
+// registration header, 0 when it confirmed none.
+func signalStreamVersion(header metadata.MD) int {
+	values := header.Get(proto.HeaderStreamVersion)
+	if len(values) == 0 {
+		return 0
+	}
+	version, err := strconv.Atoi(values[0])
+	if err != nil || version < 0 {
+		return 0
+	}
+	return version
 }
 
 // selfProbe builds the self-addressed heartbeat Signal echoes back on the stream.

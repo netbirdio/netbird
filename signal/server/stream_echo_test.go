@@ -33,15 +33,14 @@ func connectStreamWith(t *testing.T, client proto.SignalExchangeClient, id strin
 	return stream, header
 }
 
-// TestConnectStreamEchoesEveryStreamProbe covers a client that asked for stream
-// echoes: Signal confirms it in the registration header and echoes each probe,
+// TestConnectStreamEchoesEveryStreamProbe covers a client that announced the stream
+// version: Signal confirms it in the registration header and echoes each probe,
 // not only the first, which is what the receive watchdog relies on.
 func TestConnectStreamEchoesEveryStreamProbe(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream, header := connectStreamWith(t, client, peerA,
-		proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion), proto.HeaderStreamEcho, "1")
-	assert.Equal(t, []string{"1"}, header.Get(proto.HeaderStreamEcho), "Signal must confirm stream echoes")
+	stream, header := connectStreamWith(t, client, peerA, proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion))
+	assert.Equal(t, []string{strconv.Itoa(proto.StreamVersion)}, header.Get(proto.HeaderStreamVersion), "Signal must confirm the stream version")
 
 	for i := 0; i < 3; i++ {
 		body := []byte(fmt.Sprintf("probe %d", i))
@@ -50,13 +49,22 @@ func TestConnectStreamEchoesEveryStreamProbe(t *testing.T) {
 	}
 }
 
-// TestConnectStreamWithoutStreamEchoDoesNotConfirmIt keeps a client that did not
-// ask for stream echoes on the unary probe path: the header must not promise them.
-func TestConnectStreamWithoutStreamEchoDoesNotConfirmIt(t *testing.T) {
+// TestConnectStreamWithoutStreamVersionDoesNotConfirmIt keeps a client that did not
+// announce a stream version on the unary probe path: the header must not promise it.
+func TestConnectStreamWithoutStreamVersionDoesNotConfirmIt(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	_, header := connectStreamWith(t, client, peerA, proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion))
-	assert.Empty(t, header.Get(proto.HeaderStreamEcho), "Signal must not confirm echoes nobody asked for")
+	_, header := connectStreamWith(t, client, peerA)
+	assert.Empty(t, header.Get(proto.HeaderStreamVersion), "Signal must not confirm a version nobody announced")
+}
+
+// TestConnectStreamConfirmsItsOwnVersionToANewerClient lets a client newer than
+// Signal fall back to what Signal speaks.
+func TestConnectStreamConfirmsItsOwnVersionToANewerClient(t *testing.T) {
+	peerA := testPeerKey(t)
+	client := startProbeTestSignal(t)
+	_, header := connectStreamWith(t, client, peerA, proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion+1))
+	assert.Equal(t, []string{strconv.Itoa(proto.StreamVersion)}, header.Get(proto.HeaderStreamVersion), "Signal must confirm the version it speaks")
 }
 
 // TestStreamProbeEchoDropsOtherMessagesAndKeepsReading checks that a message that

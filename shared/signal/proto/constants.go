@@ -8,14 +8,10 @@ const HeaderRegistered = "x-wiretrustee-peer-registered"
 // StreamVersion it speaks. Signal ignores it when absent or unparseable.
 const HeaderStreamVersion = "x-netbird-stream-version"
 
-// StreamVersion is the version of what a client writes on ConnectStream. Version 1:
-// the client writes a self-addressed probe on the stream at registration and Signal
-// echoes it, because proxies such as AWS ALB hold the registration header until
-// that first message.
+// StreamVersion is the version of what a client writes on ConnectStream. Signal
+// answers in its registration header with the version both sides speak, and an
+// older Signal leaves it out. Version 1: Signal echoes every self-addressed probe
+// the client writes on the stream, the one written at registration (proxies such as
+// AWS ALB hold the registration header until the first message) and the receive
+// watchdog probes.
 const StreamVersion = 1
-
-// HeaderStreamEcho, sent by a client on ConnectStream, asks Signal to echo every
-// self-addressed probe the client writes on that stream, not only the first. Signal
-// confirms with the same header in its registration response; an older Signal
-// leaves it out.
-const HeaderStreamEcho = "x-netbird-stream-echo"
