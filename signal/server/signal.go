@@ -160,7 +160,7 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 	defer s.metrics.SendInflight.Add(ctx, -1)
 
 	md, _ := metadata.FromIncomingContext(ctx)
-	authenticated, err := s.peerAuth.authenticate(md, msg.Key)
+	authenticated, _, err := s.peerAuth.authenticate(md, msg.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +357,7 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 	}
 
 	md, _ := metadata.FromIncomingContext(stream.Context())
-	authenticated, err := s.peerAuth.authenticate(md, id[0])
+	authenticated, _, err := s.peerAuth.authenticate(md, id[0])
 	if err != nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))
 		return nil, err
