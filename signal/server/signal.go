@@ -56,6 +56,7 @@ const (
 	labelDropInvalidKey    = "invalid_key"
 	labelDropReplaced      = "replaced"
 	labelDropQueueFull     = "queue_full"
+	labelDropExpired       = "token_expired"
 
 	labelRoute       = "route"
 	labelRouteLocal  = "local"
@@ -66,6 +67,8 @@ const (
 
 	applicationName = "signal"
 )
+
+var errStreamTokenExpired = status.Error(codes.Unauthenticated, "peer auth token expired")
 
 var (
 	ErrPeerRegisteredAgain = errors.New("peer registered again")
@@ -242,6 +245,8 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 	if version > 0 {
 		go s.readStream(p)
 	}
+	tokenExpired, stopExpiry := streamExpiry(p, version)
+	defer stopExpiry()
 
 	select {
 	case <-stream.Context().Done():
@@ -249,7 +254,21 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 		return nil
 	case <-ctx.Done():
 		return ErrPeerRegisteredAgain
+	case <-tokenExpired:
+		log.Debugf("peer auth token of [%s] expired, closing its stream [streamID %d]", p.Id, p.StreamID)
+		return errStreamTokenExpired
 	}
+}
+
+// streamExpiry fires when the token a message-carrying stream was authenticated with
+// expires: Send checks the token on every call, the stream only at registration. A
+// stream that carries no messages, or a legacy one, never fires.
+func streamExpiry(p *peer.Peer, version int) (<-chan time.Time, func()) {
+	if version < 1 || p.TokenExpiry.IsZero() {
+		return nil, func() {}
+	}
+	timer := time.NewTimer(time.Until(p.TokenExpiry))
+	return timer.C, func() { timer.Stop() }
 }
 
 // streamVersion returns the stream version both the client and this Signal speak,
@@ -324,6 +343,9 @@ func (s *Server) streamDropReason(p *peer.Peer, msg *proto.EncryptedMessage) str
 	if current, found := s.registry.Get(p.Id); !found || current != p {
 		return labelDropReplaced
 	}
+	if !p.TokenExpiry.IsZero() && !time.Now().Before(p.TokenExpiry) {
+		return labelDropExpired
+	}
 	return ""
 }
 
@@ -357,7 +379,7 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 	}
 
 	md, _ := metadata.FromIncomingContext(stream.Context())
-	authenticated, _, err := s.peerAuth.authenticate(md, id[0])
+	authenticated, tokenExpiry, err := s.peerAuth.authenticate(md, id[0])
 	if err != nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))
 		return nil, err
@@ -365,6 +387,7 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 
 	p := peer.NewPeer(id[0], stream, cancel)
 	p.Authenticated = authenticated
+	p.TokenExpiry = tokenExpiry
 	if err := s.registry.Register(p); err != nil {
 		if errors.Is(err, peer.ErrAuthenticatedPeerExists) {
 			s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))
