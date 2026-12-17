@@ -200,7 +200,7 @@ func (am *DefaultAccountManager) MarkPeerDisconnected(ctx context.Context, peerP
 	// it so they pull the stale entries instead of waiting out TTL.
 	if peer.ProxyMeta.Embedded {
 		changedPeerIDs := []string{peer.ID}
-		affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 		if err := am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 			log.WithContext(ctx).Warnf("notify network map controller of embedded proxy %s disconnect: %v", peer.ID, err)
 		}
@@ -402,7 +402,7 @@ func (am *DefaultAccountManager) UpdatePeer(ctx context.Context, accountID, user
 	}
 
 	changedPeerIDs := []string{peer.ID}
-	affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+	affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 	affectedPeerIDs = append(affectedPeerIDs, peer.ID)
 	err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs)
 	if err != nil {
@@ -1013,7 +1013,7 @@ func (am *DefaultAccountManager) AddPeer(ctx context.Context, accountID, setupKe
 	}
 
 	changedPeerIDs := []string{newPeer.ID}
-	affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+	affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 	if err := am.networkMapController.OnPeersAdded(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 		log.WithContext(ctx).Errorf("failed to update network map cache for peer %s: %v", newPeer.ID, err)
 	}
@@ -1289,7 +1289,7 @@ func (am *DefaultAccountManager) LoginPeer(ctx context.Context, login types.Peer
 
 	if shouldUpdatePeers {
 		changedPeerIDs := []string{peer.ID}
-		affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 		if err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 			return nil, nil, nil, false, fmt.Errorf("notify network map controller of peer update: %w", err)
 		}

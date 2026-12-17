@@ -2224,7 +2224,7 @@ func (am *DefaultAccountManager) onPeerValidationChanged(ctx context.Context, ac
 	if len(peerIDs) == 0 {
 		return
 	}
-	affected := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, peerIDs)
+	affected := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(peerIDs)
 	if len(affected) == 0 {
 		// Resolution failed or found nothing; the changed peers' own maps still differ.
 		affected = peerIDs
@@ -2881,7 +2881,7 @@ func (am *DefaultAccountManager) UpdatePeerIP(ctx context.Context, accountID, us
 			return err
 		}
 		changedPeerIDs := []string{peerID}
-		affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 		err = am.networkMapController.OnPeersUpdated(ctx, peer.AccountID, changedPeerIDs, affectedPeerIDs)
 		if err != nil {
 			return fmt.Errorf("notify network map controller of peer update: %w", err)
@@ -2991,7 +2991,7 @@ func (am *DefaultAccountManager) UpdatePeerIPv6(ctx context.Context, accountID, 
 
 	if updateNetworkMap {
 		changedPeerIDs := []string{peerID}
-		affectedPeerIDs := affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 		if err := am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 			return fmt.Errorf("notify network map controller: %w", err)
 		}

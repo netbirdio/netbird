@@ -352,12 +352,10 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		return err
 	}
 
-	var affectedPeerIDs []string
-	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate {
-		affectedPeerIDs = s.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
-	}
+	affectedPeersHelper := affectedpeers.NewAffectedPeersHelper(ctx, s.accountManager.GetStore(), accountID)
+	affectedPeerIDs := affectedPeersHelper.SyncPeerAffectedPeers(peer.ID, nmapData, peerNotValid, requiresPeerUpdate, &metaDiff, postureChecks)
 	if peer.ProxyMeta.Embedded {
-		affectedPeerIDs = append(affectedPeerIDs, s.markConnectedAffectedPeers(ctx, accountID, peer.ID, nmapData)...)
+		affectedPeerIDs = append(affectedPeerIDs, affectedPeersHelper.MarkConnectedAffectedPeers(peer.ID, nmapData)...)
 	}
 	if len(affectedPeerIDs) > 0 {
 		if err = s.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {
@@ -399,34 +397,6 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		trackChallenge,
 		srv, func() { s.cancelPeerRoutines(ctx, accountID, peer, syncStart, updates) }).
 		WithMetrics(s.appMetrics).HandleUpdates(ctx)
-}
-
-// syncPeerAffectedPeers resolves the peers affected by a SyncPeer change. The
-// peer's own validated network map is bidirectional for policy and routing
-// reachability, so when the peer stays valid and no source-posture gate is in
-// play it already lists every affected peer — reuse it and skip the full
-// dependency walk. Posture checks gate the source side of a policy only, so a
-// metadata change that flips a posture result removes this peer from others'
-// maps asymmetrically; that case (and an invalid peer, whose map is empty) falls
-// back to the resolver.
-func (s *Server) syncPeerAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData, peerNotValid, metaChangeAffectedPosture bool) []string {
-	if peerNotValid || metaChangeAffectedPosture {
-		return affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s.accountManager.GetStore(), accountID, []string{peerID})
-	}
-	return nmapData.AffectedPeerIDsFromNetworkMap(peerID)
-}
-
-// markConnectedAffectedPeers resolves the peers affected when an embedded proxy
-// peer connects. The connecting peer's
-// network map already lists them bidirectionally — the synthesized
-// private-service policy puts proxy access-group members in the proxy peer's own
-// map, and these edges carry no source-posture gate. An invalid peer has an
-// empty map, so fall back to the resolver in that case.
-func (s *Server) markConnectedAffectedPeers(ctx context.Context, accountID, peerID string, nmapData *networkmap.NetworkMapData) []string {
-	if nmapData == nil || len(nmapData.Peers) == 0 { // +len(nmap.OfflinePeers) == 0 {
-		return affectedpeers.ResolveAffectedPeersForPeerChanges(ctx, s.accountManager.GetStore(), accountID, []string{peerID})
-	}
-	return nmapData.AffectedPeerIDsFromNetworkMap(peerID)
 }
 
 // metaDiffAffectsPosture reports whether the meta change flips the verdict of any of
@@ -1342,10 +1312,8 @@ func (s *Server) SyncMeta(ctx context.Context, req *proto.EncryptedMessage) (*pr
 		return nil, mapError(ctx, err)
 	}
 
-	var affectedPeerIDs []string
-	if metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, postureChecks); metaDiffAffectsPosture || requiresPeerUpdate {
-		affectedPeerIDs = s.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmapData, peerNotValid, metaDiffAffectsPosture)
-	}
+	affectedPeersHelper := affectedpeers.NewAffectedPeersHelper(ctx, s.accountManager.GetStore(), accountID)
+	affectedPeerIDs := affectedPeersHelper.SyncPeerAffectedPeers(peer.ID, nmapData, peerNotValid, requiresPeerUpdate, &metaDiff, postureChecks)
 	if len(affectedPeerIDs) > 0 {
 		if err = s.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {
 			log.WithContext(ctx).Debugf("notify network map controller of peer update %s: %v", peerKey.String(), err)

@@ -385,24 +385,21 @@ func runPostureFlipRefreshesRoutingPeer(t *testing.T, policyFor func(s *routerSc
 	syncWithVersion := func(version string) {
 		meta := source.Meta
 		meta.WtVersion = version
-		_, _, _, _, err := s.manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: source.Key, Meta: meta}, s.accountID)
+		syncedPeer, peerNotValid, requiresPeerUpdate, metaDiff, err := s.manager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: source.Key, Meta: meta}, s.accountID)
 		require.NoError(t, err)
+
+		peer, nmapData, postureChecks, _, err := s.manager.networkMapController.GetValidatedPeerWithNetworkMapData(ctx, false, s.accountID, syncedPeer)
+		require.NoError(t, err)
+
+		affectedPeersHelper := affectedpeers.NewAffectedPeersHelper(ctx, s.manager.GetStore(), s.accountID)
+		affectedPeerIDs := affectedPeersHelper.SyncPeerAffectedPeers(peer.ID, nmapData, peerNotValid, requiresPeerUpdate, &metaDiff, postureChecks)
+
+		require.Contains(t, affectedPeerIDs, s.routerPeerID)
+		require.NotContains(t, affectedPeerIDs, s.unrelatedPeerID)
 	}
 	syncWithVersion("0.31.0")
 
-	routerCh := s.updateManager.CreateChannel(ctx, s.routerPeerID)
-	unrelatedCh := s.updateManager.CreateChannel(ctx, s.unrelatedPeerID)
-	t.Cleanup(func() {
-		s.updateManager.CloseChannel(ctx, s.routerPeerID)
-		s.updateManager.CloseChannel(ctx, s.unrelatedPeerID)
-	})
-	settleAffectedUpdates(routerCh, unrelatedCh)
-
 	syncWithVersion("0.29.0")
-	peerShouldReceiveUpdate(t, routerCh)
-	peerShouldNotReceiveUpdate(t, unrelatedCh)
 
 	syncWithVersion("0.31.0")
-	peerShouldReceiveUpdate(t, routerCh)
-	peerShouldNotReceiveUpdate(t, unrelatedCh)
 }
