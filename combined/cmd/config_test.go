@@ -1318,3 +1318,217 @@ func TestLoadConfigParsesAdditionalRelays(t *testing.T) {
 	}
 	assert.Equal(t, wantAddresses, cfg.Management.Relays.Addresses)
 }
+
+func TestValidateAdditionalRelaysInvalidAddresses(t *testing.T) {
+	tests := []struct {
+		name      string
+		relays    []string
+		wantField string
+		wantErr   string
+	}{
+		{"https scheme", []string{"https://relay.example.com:443"}, "server.additionalRelays[0]", "rel:// or rels://"},
+		{"wss scheme", []string{"wss://relay.example.com:443"}, "server.additionalRelays[0]", "rel:// or rels://"},
+		{"uppercase scheme for QUIC", []string{"RELS://relay.example.com:443"}, "server.additionalRelays[0]", "rel:// or rels://"},
+		{"missing scheme", []string{"relay.example.com:443"}, "server.additionalRelays[0]", "rel:// or rels://"},
+		{"opaque scheme", []string{"rels:relay.example.com:443"}, "server.additionalRelays[0]", "rel:// or rels://"},
+		{"missing host", []string{"rels://"}, "server.additionalRelays[0]", "missing host"},
+		{"port without host", []string{"rels://:443"}, "server.additionalRelays[0]", "missing host"},
+		{"empty bracketed host", []string{"rels://[]:443"}, "server.additionalRelays[0]", ""},
+		{"empty port", []string{"rels://relay.example.com:"}, "server.additionalRelays[0]", "empty port"},
+		{"empty port on IPv6", []string{"rels://[2001:db8::1]:"}, "server.additionalRelays[0]", "empty port"},
+		{"port zero", []string{"rels://relay.example.com:0"}, "server.additionalRelays[0]", "invalid port"},
+		{"port above 65535", []string{"rels://relay.example.com:65536"}, "server.additionalRelays[0]", "invalid port"},
+		{"non-numeric port", []string{"rels://relay.example.com:abc"}, "server.additionalRelays[0]", "invalid URL"},
+		{"path", []string{"rels://relay.example.com:443/relay"}, "server.additionalRelays[0]", "path, query, or fragment"},
+		{"trailing slash", []string{"rels://relay.example.com:443/"}, "server.additionalRelays[0]", "path, query, or fragment"},
+		{"query", []string{"rels://relay.example.com:443?foo=bar"}, "server.additionalRelays[0]", "path, query, or fragment"},
+		{"fragment", []string{"rels://relay.example.com:443#frag"}, "server.additionalRelays[0]", "path, query, or fragment"},
+		{"userinfo", []string{"rels://user:pass@relay.example.com:443"}, "server.additionalRelays[0]", "userinfo"},
+		{"unbracketed IPv6", []string{"rels://2001:db8::1:443"}, "server.additionalRelays[0]", "invalid host"},
+		{"non-IPv6 in brackets", []string{"rels://[127.0.0.1]:443"}, "server.additionalRelays[0]", "invalid URL"},
+		{"malformed IPv6 in brackets", []string{"rels://[2001:db8:::1]:443"}, "server.additionalRelays[0]", "invalid URL"},
+		{"host with whitespace", []string{"rels://relay eu.example.com:443"}, "server.additionalRelays[0]", "invalid URL"},
+		{"comma-separated hosts", []string{"rels://relay-eu.example.com,relay-us.example.com"}, "server.additionalRelays[0]", "invalid host"},
+		{"failing index after valid entry", []string{"rels://relay-eu.example.com:443", "http://bad.example.com:80"}, "server.additionalRelays[1]", "rel:// or rels://"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.ExposedAddress = "https://netbird.example.com:443"
+			cfg.Server.AuthSecret = "shared-relay-secret"
+			cfg.Server.AdditionalRelays = tc.relays
+
+			cfg.ApplySimplifiedDefaults()
+			err := cfg.Validate()
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tc.wantField)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateAdditionalRelaysOmitsSecretsFromErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		raw    string
+		secret string
+	}{
+		{"userinfo password", "rels://user:s3cr3t-pass@relay.example.com:443", "s3cr3t-pass"},
+		{"query token", "rels://relay.example.com:443?token=s3cr3t-query", "s3cr3t-query"},
+		{"path secret", "rels://relay.example.com:443/s3cr3t-path", "s3cr3t-path"},
+		{"fragment secret", "rels://relay.example.com:443#s3cr3t-frag", "s3cr3t-frag"},
+		{"malformed url.Parse input", "rels://user:s3cr3t%zz@relay.example.com:443", "s3cr3t%zz"},
+		{"invalid port secret", "rels://relay.example.com:s3cr3t-port", "s3cr3t-port"},
+		{"wrong scheme with token", "https://user:s3cr3t-scheme@relay.example.com/tok", "s3cr3t-scheme"},
+		{"invalid bracketed host", "rels://[s3cr3t-host]:443", "s3cr3t-host"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.ExposedAddress = "https://netbird.example.com:443"
+			cfg.Server.AuthSecret = "shared-relay-secret"
+			cfg.Server.AdditionalRelays = []string{tc.raw}
+
+			err := cfg.Validate()
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "server.additionalRelays[0]")
+			assert.NotContains(t, err.Error(), tc.secret)
+			assert.NotContains(t, err.Error(), tc.raw)
+		})
+	}
+}
+
+func TestAdditionalRelaysNormalizationDeduplicationAndCallOrder(t *testing.T) {
+	clearCombinedConfigEnvironment(t)
+	t.Setenv(envRelayAuthSecret, "")
+
+	relays := []string{
+		"",
+		"   ",
+		"rels://netbird.example.com:443",
+		"  rels://netbird.example.com  ",
+		"  rels://relay-us.example.com:443  ",
+		"rels://relay-eu.example.com:443",
+		"rels://RELAY-US.example.com:443",
+		"rels://relay-eu.example.com",
+		"rel://relay-ap.example.com:80",
+		"rel://relay-ap.example.com",
+		"rels://relay-default-port.example.com",
+		"rel://192.0.2.1:45678",
+		"rels://[2001:0db8::1]:443",
+		"rels://[2001:db8::1]",
+		"rels://[2001:db8::2]",
+		"rels://relay-eu.example.com:8443",
+	}
+	wantAddresses := []string{
+		"rels://netbird.example.com:443",
+		"rels://relay-us.example.com:443",
+		"rels://relay-eu.example.com:443",
+		"rel://relay-ap.example.com:80",
+		"rels://relay-default-port.example.com",
+		"rel://192.0.2.1:45678",
+		"rels://[2001:0db8::1]:443",
+		"rels://[2001:db8::2]",
+		"rels://relay-eu.example.com:8443",
+	}
+
+	t.Run("LoadConfig applies defaults before Validate", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("server:\n  exposedAddress: \"https://netbird.example.com:443\"\n  authSecret: \"shared-relay-secret\"\n  additionalRelays:\n")
+		for _, r := range relays {
+			b.WriteString("    - \"" + r + "\"\n")
+		}
+		cfg, err := LoadConfig(writeCombinedConfig(t, "config.yaml", b.String()))
+		require.NoError(t, err)
+		require.NoError(t, cfg.Validate())
+		assert.Equal(t, wantAddresses, cfg.Management.Relays.Addresses)
+	})
+
+	t.Run("Validate before ApplySimplifiedDefaults", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Server.ExposedAddress = "https://netbird.example.com:443"
+		cfg.Server.AuthSecret = "shared-relay-secret"
+		cfg.Server.AdditionalRelays = relays
+
+		require.NoError(t, cfg.Validate())
+		cfg.ApplySimplifiedDefaults()
+		assert.Equal(t, wantAddresses, cfg.Management.Relays.Addresses)
+	})
+}
+
+func TestRelayOverridePreservesAndSkipsValidatingIgnoredAdditionalRelays(t *testing.T) {
+	clearCombinedConfigEnvironment(t)
+	t.Setenv(envRelayAuthSecret, "")
+
+	const configYAML = `server:
+  exposedAddress: "https://netbird.example.com:443"
+  relays:
+    addresses:
+      - "rels://external-1.example.com:443"
+      - "rels://external-2.example.com:443"
+    secret: "external-relay-secret"
+  additionalRelays:
+    - "not-a-valid-relay"
+    - "https://ignored.example.com:443/path"
+`
+
+	cfg, err := LoadConfig(writeCombinedConfig(t, "config.yaml", configYAML))
+	require.NoError(t, err)
+	require.NoError(t, cfg.Validate())
+	assert.False(t, cfg.Relay.Enabled)
+	assert.Equal(t, []string{"rels://external-1.example.com:443", "rels://external-2.example.com:443"}, cfg.Management.Relays.Addresses)
+	assert.Equal(t, []string{"not-a-valid-relay", "https://ignored.example.com:443/path"}, cfg.Server.AdditionalRelays)
+}
+
+func TestAdditionalRelaysWithPeerAuthRequiredMode(t *testing.T) {
+	tests := []struct {
+		name       string
+		authSecret string
+		relays     []string
+		wantErr    string
+		wantAddrs  []string
+	}{
+		{
+			name:      "valid without authSecret",
+			relays:    []string{"  rels://relay-eu.example.com:443  ", "rels://relay-us.example.com:443"},
+			wantAddrs: []string{"rels://netbird.example.com:443", "rels://relay-eu.example.com:443", "rels://relay-us.example.com:443"},
+		},
+		{
+			name:    "still validates additionalRelays",
+			relays:  []string{"https://relay-eu.example.com:443"},
+			wantErr: "server.additionalRelays[0]",
+		},
+		{
+			name:       "forbids authSecret alongside peerAuth.required",
+			authSecret: "shared-relay-secret",
+			relays:     []string{"rels://relay-eu.example.com:443"},
+			wantErr:    "mutually exclusive",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.ExposedAddress = "https://netbird.example.com:443"
+			cfg.Server.AuthSecret = tc.authSecret
+			cfg.Server.PeerAuth.Required = true
+			cfg.Server.PeerAuth.SigningKeyFile = "/var/lib/netbird/peer_auth_signing.pem"
+			cfg.Server.AdditionalRelays = tc.relays
+
+			cfg.ApplySimplifiedDefaults()
+			err := cfg.Validate()
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, cfg.Management.Relays.Secret)
+			assert.Equal(t, tc.wantAddrs, cfg.Management.Relays.Addresses)
+		})
+	}
+}
