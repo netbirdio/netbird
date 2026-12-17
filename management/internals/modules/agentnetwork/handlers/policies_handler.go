@@ -8,7 +8,9 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -22,20 +24,14 @@ const minWindowSeconds int64 = 60
 // addPolicyEndpoints registers all Agent Network policy routes on the
 // shared handler.
 func (h *handler) addPolicyEndpoints(router *mux.Router) {
-	router.HandleFunc("/agent-network/policies", h.getAllPolicies).Methods("GET", "OPTIONS")
-	router.HandleFunc("/agent-network/policies", h.createPolicy).Methods("POST", "OPTIONS")
-	router.HandleFunc("/agent-network/policies/{policyId}", h.getPolicy).Methods("GET", "OPTIONS")
-	router.HandleFunc("/agent-network/policies/{policyId}", h.updatePolicy).Methods("PUT", "OPTIONS")
-	router.HandleFunc("/agent-network/policies/{policyId}", h.deletePolicy).Methods("DELETE", "OPTIONS")
+	router.HandleFunc("/agent-network/policies", h.permissionsManager.WithPermission(modules.AgentNetworkPolicies, operations.Read, h.getAllPolicies)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/agent-network/policies", h.permissionsManager.WithPermission(modules.AgentNetworkPolicies, operations.Create, h.createPolicy)).Methods("POST", "OPTIONS")
+	router.HandleFunc("/agent-network/policies/{policyId}", h.permissionsManager.WithPermission(modules.AgentNetworkPolicies, operations.Read, h.getPolicy)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/agent-network/policies/{policyId}", h.permissionsManager.WithPermission(modules.AgentNetworkPolicies, operations.Update, h.updatePolicy)).Methods("PUT", "OPTIONS")
+	router.HandleFunc("/agent-network/policies/{policyId}", h.permissionsManager.WithPermission(modules.AgentNetworkPolicies, operations.Delete, h.deletePolicy)).Methods("DELETE", "OPTIONS")
 }
 
-func (h *handler) getAllPolicies(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getAllPolicies(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	policies, err := h.manager.GetAllPolicies(r.Context(), userAuth.AccountId, userAuth.UserId)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
@@ -49,13 +45,7 @@ func (h *handler) getAllPolicies(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, out)
 }
 
-func (h *handler) getPolicy(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getPolicy(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	policyID := mux.Vars(r)["policyId"]
 	if policyID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "policy ID is required"), w)
@@ -70,13 +60,7 @@ func (h *handler) getPolicy(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, policy.ToAPIResponse())
 }
 
-func (h *handler) createPolicy(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) createPolicy(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	var req api.AgentNetworkPolicyRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
@@ -100,13 +84,7 @@ func (h *handler) createPolicy(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, created.ToAPIResponse())
 }
 
-func (h *handler) updatePolicy(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) updatePolicy(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	policyID := mux.Vars(r)["policyId"]
 	if policyID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "policy ID is required"), w)
@@ -139,13 +117,7 @@ func (h *handler) updatePolicy(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, updated.ToAPIResponse())
 }
 
-func (h *handler) deletePolicy(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) deletePolicy(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	policyID := mux.Vars(r)["policyId"]
 	if policyID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "policy ID is required"), w)

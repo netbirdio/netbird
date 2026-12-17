@@ -11,17 +11,19 @@ import (
 	"testing"
 	"time"
 
-	"go.uber.org/mock/gomock"
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork"
 	agentNetworkTypes "github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	rpproxy "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy"
 	"github.com/netbirdio/netbird/management/server/account"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
-	"github.com/netbirdio/netbird/management/internals/modules/permissions"
 	"github.com/netbirdio/netbird/management/server/store"
 	nbtypes "github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
@@ -37,17 +39,53 @@ const (
 )
 
 // agentNetworkHandlerFixture builds a real agentnetwork.Manager with
-// a sqlite store and an always-allow permissions mock, then exposes
-// the HTTP handlers via a gorilla router. Tests issue requests
-// through httptest and assert on the wire shape — the same path the
-// dashboard exercises.
+// a sqlite store and a permissions mock, then exposes the HTTP handlers via
+// a gorilla router. Tests issue requests through httptest and assert on the
+// wire shape — the same path the dashboard exercises.
 type agentNetworkHandlerFixture struct {
 	store   store.Store
 	manager agentnetwork.Manager
 	router  *mux.Router
 }
 
+// grants answers whether the test caller's role allows operation on module.
+type grants func(module modules.Module, operation operations.Operation) bool
+
+func allowAll(modules.Module, operations.Operation) bool { return true }
+
+func denyAll(modules.Module, operations.Operation) bool { return false }
+
+// denyOnly allows everything except operation on module.
+func denyOnly(module modules.Module, operation operations.Operation) grants {
+	return func(m modules.Module, o operations.Operation) bool {
+		return m != module || o != operation
+	}
+}
+
+// newPermissionsManager returns a permissions manager that answers every check
+// with allowed and wraps the endpoints with the real permission check.
+func newPermissionsManager(t *testing.T, allowed grants) permissions.Manager {
+	t.Helper()
+	perms := permissions.NewMockManager(gomock.NewController(t))
+	perms.EXPECT().
+		ValidateUserPermissions(gomock.Any(), testAccountID, testUserID, gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _, _ string, module modules.Module, operation operations.Operation) (bool, context.Context, error) {
+			return allowed(module, operation), ctx, nil
+		}).AnyTimes()
+	perms.EXPECT().
+		WithPermission(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(module modules.Module, operation operations.Operation, h func(http.ResponseWriter, *http.Request, *auth.UserAuth), onDenied ...permissions.PermissionDeniedHandler) http.HandlerFunc {
+			return permissions.WithPermission(perms, module, operation, h, onDenied...)
+		}).AnyTimes()
+	return perms
+}
+
 func newAgentNetworkHandlerFixture(t *testing.T) *agentNetworkHandlerFixture {
+	t.Helper()
+	return newAgentNetworkHandlerFixtureWithGrants(t, allowAll)
+}
+
+func newAgentNetworkHandlerFixtureWithGrants(t *testing.T, allowed grants) *agentNetworkHandlerFixture {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("sqlite store not properly supported on Windows yet")
@@ -59,13 +97,6 @@ func newAgentNetworkHandlerFixture(t *testing.T) *agentNetworkHandlerFixture {
 	t.Cleanup(cleanUp)
 
 	ctrl := gomock.NewController(t)
-	perms := permissions.NewMockManager(ctrl)
-	// Always-allow: the handler tests are about wire shape, not
-	// authz. Authz is covered by the manager's own tests.
-	perms.EXPECT().
-		ValidateUserPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-		Return(true, context.Background(), nil).
-		AnyTimes()
 
 	// Swallow activity events so the mutation paths (create/update/delete)
 	// are exercisable through the HTTP layer.
@@ -77,8 +108,7 @@ func newAgentNetworkHandlerFixture(t *testing.T) *agentNetworkHandlerFixture {
 		UpdateAccountPeers(gomock.Any(), gomock.Any(), gomock.Any()).
 		AnyTimes()
 
-	manager := agentnetwork.NewManager(st, perms, accounts, nil)
-	h := &handler{manager: manager}
+	manager := agentnetwork.NewManager(st, accounts, nil)
 
 	// The labeled bootstrap validates its proxy_address against the live
 	// clusters, so seed the shared cluster these tests pin to as a real,
@@ -87,13 +117,7 @@ func newAgentNetworkHandlerFixture(t *testing.T) *agentNetworkHandlerFixture {
 	seedSharedPrivateCluster(t, st, testClusterAddress)
 
 	router := mux.NewRouter()
-	router.HandleFunc("/agent-network/providers", h.createProvider).Methods("POST")
-	router.HandleFunc("/agent-network/providers/{providerId}", h.getProvider).Methods("GET")
-	router.HandleFunc("/agent-network/providers/{providerId}", h.updateProvider).Methods("PUT")
-	h.addPolicyEndpoints(router)
-	h.addConsumptionEndpoints(router)
-	h.addBudgetRuleEndpoints(router)
-	h.addSettingsEndpoints(router)
+	RegisterEndpoints(manager, newPermissionsManager(t, allowed), router)
 
 	return &agentNetworkHandlerFixture{
 		store:   st,
@@ -296,4 +320,159 @@ func seedSharedPrivateCluster(t *testing.T, st store.Store, clusterAddr string) 
 		Status:         rpproxy.StatusConnected,
 		Capabilities:   rpproxy.Capabilities{Private: &private},
 	}), "seeding the shared proxy cluster must succeed")
+}
+
+// seedCaller persists the test account and the calling user with the given
+// auto groups, for routes that resolve the caller's own scope.
+func (f *agentNetworkHandlerFixture) seedCaller(t *testing.T, autoGroups ...string) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, f.store.SaveAccount(ctx, &nbtypes.Account{Id: testAccountID}))
+	require.NoError(t, f.store.SaveUser(ctx, &nbtypes.User{
+		Id: testUserID, AccountID: testAccountID, Role: nbtypes.UserRoleUser, AutoGroups: autoGroups,
+	}))
+}
+
+// TestRoutes_DeniedRoleGets403 pins every gated route to the module and
+// operation of its role check: denying exactly that grant answers 403.
+func TestRoutes_DeniedRoleGets403(t *testing.T) {
+	cases := []struct {
+		method    string
+		path      string
+		module    modules.Module
+		operation operations.Operation
+	}{
+		{http.MethodPost, "/agent-network/catalog/providers/models", modules.AgentNetworkProviders, operations.Create},
+		{http.MethodPost, "/agent-network/providers", modules.AgentNetworkProviders, operations.Create},
+		{http.MethodPut, "/agent-network/providers/prov-1", modules.AgentNetworkProviders, operations.Update},
+		{http.MethodDelete, "/agent-network/providers/prov-1", modules.AgentNetworkProviders, operations.Delete},
+		{http.MethodGet, "/agent-network/policies", modules.AgentNetworkPolicies, operations.Read},
+		{http.MethodPost, "/agent-network/policies", modules.AgentNetworkPolicies, operations.Create},
+		{http.MethodGet, "/agent-network/policies/pol-1", modules.AgentNetworkPolicies, operations.Read},
+		{http.MethodPut, "/agent-network/policies/pol-1", modules.AgentNetworkPolicies, operations.Update},
+		{http.MethodDelete, "/agent-network/policies/pol-1", modules.AgentNetworkPolicies, operations.Delete},
+		{http.MethodGet, "/agent-network/guardrails", modules.AgentNetworkGuardrails, operations.Read},
+		{http.MethodPost, "/agent-network/guardrails", modules.AgentNetworkGuardrails, operations.Create},
+		{http.MethodGet, "/agent-network/guardrails/gr-1", modules.AgentNetworkGuardrails, operations.Read},
+		{http.MethodPut, "/agent-network/guardrails/gr-1", modules.AgentNetworkGuardrails, operations.Update},
+		{http.MethodDelete, "/agent-network/guardrails/gr-1", modules.AgentNetworkGuardrails, operations.Delete},
+		{http.MethodGet, "/agent-network/budget-rules", modules.AgentNetworkBudgets, operations.Read},
+		{http.MethodPost, "/agent-network/budget-rules", modules.AgentNetworkBudgets, operations.Create},
+		{http.MethodGet, "/agent-network/budget-rules/rule-1", modules.AgentNetworkBudgets, operations.Read},
+		{http.MethodPut, "/agent-network/budget-rules/rule-1", modules.AgentNetworkBudgets, operations.Update},
+		{http.MethodDelete, "/agent-network/budget-rules/rule-1", modules.AgentNetworkBudgets, operations.Delete},
+		{http.MethodGet, "/agent-network/settings", modules.AgentNetworkSettings, operations.Read},
+		{http.MethodPost, "/agent-network/settings", modules.AgentNetworkSettings, operations.Create},
+		{http.MethodPut, "/agent-network/settings", modules.AgentNetworkSettings, operations.Update},
+		{http.MethodDelete, "/agent-network/settings", modules.AgentNetworkSettings, operations.Delete},
+		{http.MethodGet, "/agent-network/consumption", modules.AgentNetworkUsage, operations.Read},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			f := newAgentNetworkHandlerFixtureWithGrants(t, denyOnly(tc.module, tc.operation))
+			rec := f.do(t, tc.method, tc.path, "")
+			assert.Equal(t, http.StatusForbidden, rec.Code, "denying %s %s must forbid the route: %s", tc.module, tc.operation, rec.Body.String())
+		})
+	}
+}
+
+// TestRoutes_AuthenticatedOnlyServeAnyRole pins the routes that carry no role
+// gate: the static catalog and the caller-scoped agent config.
+func TestRoutes_AuthenticatedOnlyServeAnyRole(t *testing.T) {
+	f := newAgentNetworkHandlerFixtureWithGrants(t, denyAll)
+	f.seedCaller(t)
+
+	rec := f.do(t, http.MethodGet, "/agent-network/catalog/providers", "")
+	assert.Equal(t, http.StatusOK, rec.Code, "the catalog must serve any authenticated caller: %s", rec.Body.String())
+
+	rec = f.do(t, http.MethodGet, "/agent-network/agent-config", "")
+	assert.Equal(t, http.StatusOK, rec.Code, "the agent config must serve any authenticated caller: %s", rec.Body.String())
+}
+
+// seedAccessLogs persists one access log and one usage row for the caller,
+// carrying an admin-only error detail, and one of each for another user.
+func (f *agentNetworkHandlerFixture) seedAccessLogs(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	for i, userID := range []string{testUserID, "user-other"} {
+		require.NoError(t, f.store.CreateAgentNetworkAccessLog(ctx, &agentNetworkTypes.AgentNetworkAccessLog{
+			ID:          "log-" + userID,
+			AccountID:   testAccountID,
+			Timestamp:   now,
+			UserID:      userID,
+			SessionID:   "sess-" + userID,
+			StatusCode:  403,
+			ErrorSource: "policy",
+			ErrorDetail: "group token cap exhausted",
+		}, nil))
+		require.NoError(t, f.store.CreateAgentNetworkUsage(ctx, &agentNetworkTypes.AgentNetworkUsage{
+			ID:          "usage-" + userID,
+			AccountID:   testAccountID,
+			Timestamp:   now,
+			UserID:      userID,
+			InputTokens: int64(100 * (i + 1)),
+		}, nil))
+	}
+}
+
+// TestAccessLogs_DeniedRoleGetsOwnRows pins the logs fallback: a caller
+// without the account-wide logs grant gets only their own rows, without the
+// admin-only error detail, even when filtering for another user; the grant
+// keeps the account-wide view with the detail.
+func TestAccessLogs_DeniedRoleGetsOwnRows(t *testing.T) {
+	f := newAgentNetworkHandlerFixtureWithGrants(t, denyOnly(modules.AgentNetworkLogs, operations.Read))
+	f.seedAccessLogs(t)
+
+	rec := f.do(t, http.MethodGet, "/agent-network/access-logs?user_id=user-other", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var logs api.AgentNetworkAccessLogsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &logs))
+	require.Len(t, logs.Data, 1, "only the caller's own row")
+	require.NotNil(t, logs.Data[0].UserId)
+	assert.Equal(t, testUserID, *logs.Data[0].UserId)
+	assert.Nil(t, logs.Data[0].ErrorDetail, "the own-scoped view must not carry the admin-only detail")
+
+	rec = f.do(t, http.MethodGet, "/agent-network/access-log-sessions?user_id=user-other", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var sessions api.AgentNetworkAccessLogSessionsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sessions))
+	require.Len(t, sessions.Data, 1, "only the caller's own session")
+	require.Len(t, sessions.Data[0].Entries, 1)
+	require.NotNil(t, sessions.Data[0].Entries[0].UserId)
+	assert.Equal(t, testUserID, *sessions.Data[0].Entries[0].UserId)
+	assert.Nil(t, sessions.Data[0].Entries[0].ErrorDetail, "the own-scoped session view must not carry the admin-only detail")
+
+	granted := newAgentNetworkHandlerFixture(t)
+	granted.seedAccessLogs(t)
+	rec = granted.do(t, http.MethodGet, "/agent-network/access-logs", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &logs))
+	require.Len(t, logs.Data, 2, "the grant keeps every user's rows")
+	for _, row := range logs.Data {
+		assert.NotNil(t, row.ErrorDetail, "the grant keeps the detail")
+	}
+}
+
+// TestUsageOverview_DeniedRoleGetsOwnUsage pins the usage fallback: a caller
+// without the account-wide usage grant gets their own usage aggregated, even
+// when filtering for another user; the grant keeps the account-wide total.
+func TestUsageOverview_DeniedRoleGetsOwnUsage(t *testing.T) {
+	f := newAgentNetworkHandlerFixtureWithGrants(t, denyOnly(modules.AgentNetworkUsage, operations.Read))
+	f.seedAccessLogs(t)
+
+	rec := f.do(t, http.MethodGet, "/agent-network/usage/overview?user_id=user-other", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var buckets []api.AgentNetworkUsageBucket
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &buckets))
+	require.Len(t, buckets, 1)
+	assert.Equal(t, int64(100), buckets[0].InputTokens, "only the caller's own usage counts")
+
+	granted := newAgentNetworkHandlerFixture(t)
+	granted.seedAccessLogs(t)
+	rec = granted.do(t, http.MethodGet, "/agent-network/usage/overview", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &buckets))
+	require.Len(t, buckets, 1)
+	assert.Equal(t, int64(300), buckets[0].InputTokens, "the grant keeps the account-wide usage")
 }

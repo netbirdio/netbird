@@ -109,7 +109,7 @@ func NewAPIHandler(ctx context.Context, router *mux.Router, accountManager accou
 	}
 	idp.AddEndpoints(accountManager, router, permissionsManager)
 	if agentNetworkManager != nil {
-		agentnetworkhandlers.RegisterEndpoints(agentNetworkManager, router)
+		agentnetworkhandlers.RegisterEndpoints(agentNetworkManager, permissionsManager, router)
 	}
 	instance.AddEndpoints(instanceManager, accountManager, router)
 	instance.AddVersionEndpoint(instanceManager, router)

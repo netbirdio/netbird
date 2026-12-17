@@ -14,9 +14,6 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/labelgen"
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/modeldiscovery"
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
-	"github.com/netbirdio/netbird/management/internals/modules/permissions"
-	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
-	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/sessionkey"
 	"github.com/netbirdio/netbird/management/server/account"
@@ -47,6 +44,12 @@ func ensureSessionKeys(p *types.Provider) error {
 type Manager interface {
 	GetAllProviders(ctx context.Context, accountID, userID string) ([]*types.Provider, error)
 	GetProvider(ctx context.Context, accountID, userID, providerID string) (*types.Provider, error)
+	// GetCallerProviders returns the providers the caller's own policies
+	// authorize, reduced to the display surface.
+	GetCallerProviders(ctx context.Context, accountID, userID string) ([]*types.Provider, error)
+	// GetCallerProvider returns one provider of GetCallerProviders, or NotFound
+	// when the caller's policies do not authorize it.
+	GetCallerProvider(ctx context.Context, accountID, userID, providerID string) (*types.Provider, error)
 	CreateProvider(ctx context.Context, userID string, provider *types.Provider) (*types.Provider, error)
 	UpdateProvider(ctx context.Context, userID string, provider *types.Provider) (*types.Provider, error)
 	DeleteProvider(ctx context.Context, accountID, userID, providerID string) error
@@ -77,8 +80,17 @@ type Manager interface {
 
 	ListConsumption(ctx context.Context, accountID, userID string) ([]*types.Consumption, error)
 	ListAccessLogs(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLog, int64, error)
+	// ListCallerAccessLogs is ListAccessLogs restricted to the caller's own
+	// requests, with the account-wide detail redacted.
+	ListCallerAccessLogs(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLog, int64, error)
 	ListAccessLogSessions(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLogSession, int64, error)
+	// ListCallerAccessLogSessions is ListAccessLogSessions restricted to the
+	// caller's own requests, with the account-wide detail redacted.
+	ListCallerAccessLogSessions(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLogSession, int64, error)
 	GetUsageOverview(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter, granularity types.UsageGranularity) ([]*types.AgentNetworkUsageBucket, error)
+	// GetCallerUsageOverview is GetUsageOverview restricted to the caller's
+	// own usage.
+	GetCallerUsageOverview(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter, granularity types.UsageGranularity) ([]*types.AgentNetworkUsageBucket, error)
 	StartAccessLogCleanup(ctx context.Context, cleanupIntervalHours int)
 	// RemoveAccountGateway drops the account's gateway mappings from the
 	// proxies. It runs as an account deletion hook.
@@ -88,11 +100,8 @@ type Manager interface {
 	RecordUsage(ctx context.Context, in RecordUsageInput) error
 	SelectPolicyForRequest(ctx context.Context, in PolicySelectionInput) (*PolicySelectionResult, error)
 
-	// GetAgentConfigForUser backs the self-service agent-config endpoint.
-	// Caller-scoped, so it skips the role permission gate; see
-	// the implementation. The caller's own usage and requests come
-	// through GetUsageOverview / ListAccessLogs, which self-scope when
-	// the account-wide grant is missing.
+	// GetAgentConfigForUser backs the self-service agent-config endpoint,
+	// scoped to the caller's own groups.
 	GetAgentConfigForUser(ctx context.Context, accountID, userID string) (*types.AgentConfig, error)
 }
 
@@ -131,10 +140,9 @@ type PolicySelectionResult struct {
 }
 
 type managerImpl struct {
-	store              store.Store
-	accountManager     account.Manager
-	permissionsManager permissions.Manager
-	proxyController    proxy.Controller
+	store           store.Store
+	accountManager  account.Manager
+	proxyController proxy.Controller
 
 	// modelDiscovery queries vendors for the models a credential can reach.
 	// An interface rather than the concrete client because it is now on a
@@ -174,18 +182,16 @@ func WithModelLister(lister ModelLister) ManagerOption {
 // proxyController to disable the reconcile push (useful in tests).
 func NewManager(
 	store store.Store,
-	permissionsManager permissions.Manager,
 	accountManager account.Manager,
 	proxyController proxy.Controller,
 	opts ...ManagerOption,
 ) Manager {
 	m := &managerImpl{
-		store:              store,
-		accountManager:     accountManager,
-		permissionsManager: permissionsManager,
-		proxyController:    proxyController,
-		modelDiscovery:     &modeldiscovery.Client{},
-		reconcileCache:     make(map[string]map[string]syntheticMapping),
+		store:           store,
+		accountManager:  accountManager,
+		proxyController: proxyController,
+		modelDiscovery:  &modeldiscovery.Client{},
+		reconcileCache:  make(map[string]map[string]syntheticMapping),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -193,66 +199,38 @@ func NewManager(
 	return m
 }
 
-// GetAllProviders returns the account's providers for callers holding the
-// providers read grant (connection config redacted unless they can also
-// update). A caller without the grant self-scopes instead of being denied
-// — mirroring the usage and log endpoints: they get the providers their
-// own policies authorize, redacted to the display surface, which is what
-// feeds the dashboard's provider filter for plain users.
+// GetAllProviders returns every provider of the account.
 func (m *managerImpl) GetAllProviders(ctx context.Context, accountID, userID string) ([]*types.Provider, error) {
-	ok, _, err := m.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.AgentNetworkProviders, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !ok {
-		return m.callerScopedProviders(ctx, accountID, userID)
-	}
-	providers, err := m.store.GetAccountAgentNetworkProviders(ctx, store.LockingStrengthNone, accountID)
-	if err != nil {
-		return nil, err
-	}
-	return m.redactProvidersForViewer(ctx, accountID, userID, providers)
+	return m.store.GetAccountAgentNetworkProviders(ctx, store.LockingStrengthNone, accountID)
 }
 
-// GetProvider self-scopes like GetAllProviders: a caller without the read
-// grant may fetch a provider their own policies authorize (redacted), and
-// gets the same not-found answer for any other id — an out-of-scope
-// provider must be indistinguishable from a nonexistent one.
+// GetProvider returns one provider of the account.
 func (m *managerImpl) GetProvider(ctx context.Context, accountID, userID, providerID string) (*types.Provider, error) {
-	ok, _, err := m.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.AgentNetworkProviders, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !ok {
-		scoped, err := m.callerScopedProviders(ctx, accountID, userID)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range scoped {
-			if p.ID == providerID {
-				return p, nil
-			}
-		}
-		return nil, status.NewAgentNetworkProviderNotFoundError(providerID)
-	}
-	provider, err := m.store.GetAgentNetworkProviderByID(ctx, store.LockingStrengthNone, accountID, providerID)
-	if err != nil {
-		return nil, err
-	}
-	redacted, err := m.redactProvidersForViewer(ctx, accountID, userID, []*types.Provider{provider})
-	if err != nil {
-		return nil, err
-	}
-	return redacted[0], nil
+	return m.store.GetAgentNetworkProviderByID(ctx, store.LockingStrengthNone, accountID, providerID)
 }
 
-// callerScopedProviders returns the providers the caller's own policies
+// GetCallerProvider returns a provider the caller's own policies authorize
+// and the same not-found answer for any other id: an out-of-scope provider
+// must be indistinguishable from a nonexistent one.
+func (m *managerImpl) GetCallerProvider(ctx context.Context, accountID, userID, providerID string) (*types.Provider, error) {
+	scoped, err := m.GetCallerProviders(ctx, accountID, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range scoped {
+		if p.ID == providerID {
+			return p, nil
+		}
+	}
+	return nil, status.NewAgentNetworkProviderNotFoundError(providerID)
+}
+
+// GetCallerProviders returns the providers the caller's own policies
 // authorize — the same selection the self-service setup answer and the
-// proxy's routing derive from — each reduced to the display surface. No
-// role permission is needed: the answer is scoped strictly to the caller,
-// and a caller outside every policy gets an empty list, indistinguishable
-// from an account with nothing configured.
-func (m *managerImpl) callerScopedProviders(ctx context.Context, accountID, userID string) ([]*types.Provider, error) {
+// proxy's routing derive from — each reduced to the display surface. A
+// caller outside every policy gets an empty list, indistinguishable from an
+// account with nothing configured.
+func (m *managerImpl) GetCallerProviders(ctx context.Context, accountID, userID string) ([]*types.Provider, error) {
 	user, err := m.store.GetUserByUserID(ctx, store.LockingStrengthNone, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
@@ -287,32 +265,6 @@ func (m *managerImpl) callerScopedProviders(ctx context.Context, accountID, user
 	return out, nil
 }
 
-// redactProvidersForViewer strips the connection configuration from
-// providers handed to a caller who holds only the read grant on
-// agent_network.providers. Update is the managing signal: a role that can
-// edit a provider sees its config in the edit form anyway, while a
-// read-only role (usage_viewer) only needs the display surface the usage
-// filters resolve against — upstream URLs and operator-supplied header
-// values are not part of that. Validation errors fail closed.
-func (m *managerImpl) redactProvidersForViewer(ctx context.Context, accountID, userID string, providers []*types.Provider) ([]*types.Provider, error) {
-	canManage, _, err := m.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.AgentNetworkProviders, operations.Update)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if canManage {
-		return providers, nil
-	}
-	out := make([]*types.Provider, 0, len(providers))
-	for _, p := range providers {
-		if p == nil {
-			out = append(out, nil)
-			continue
-		}
-		out = append(out, p.RedactedForViewer())
-	}
-	return out, nil
-}
-
 // DiscoverProviderModels asks the vendor which models a credential can reach.
 //
 // recordID, when set, names an existing provider whose stored credential is
@@ -321,16 +273,9 @@ func (m *managerImpl) redactProvidersForViewer(ctx context.Context, accountID, u
 // which is what lets a form list against a URL the operator has typed but not
 // saved yet, using the credential they cannot retype.
 //
-// Gated on Create rather than Read: this spends the operator's credential
-// against a third party, which is not something a read-only role should be
-// able to make the server do. That one check also covers reading the stored
-// record — Create is strictly stronger than Read here, and the lookup is
-// scoped to accountID, so another account's record is never reachable.
+// The stored record is looked up scoped to accountID, so another account's
+// record is never reachable.
 func (m *managerImpl) DiscoverProviderModels(ctx context.Context, accountID, userID string, req modeldiscovery.Request, recordID string) ([]modeldiscovery.Model, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkProviders, operations.Create); err != nil {
-		return nil, err
-	}
-
 	if recordID != "" {
 		record, err := m.store.GetAgentNetworkProviderByID(ctx, store.LockingStrengthNone, accountID, recordID)
 		if err != nil {
@@ -345,9 +290,9 @@ func (m *managerImpl) DiscoverProviderModels(ctx context.Context, accountID, use
 		// typed into the form can be listed against before it is saved.
 		//
 		// It sends the stored credential to a host the caller named, which is
-		// a capability they already have: the same permission set updates the
-		// record's upstream, and that write runs this same check against
-		// whatever it is pointed at. What it would not otherwise be is silent,
+		// a capability they already have: the route gate that allows this call
+		// also allows updating the record's upstream to any host. What it would
+		// not otherwise be is silent,
 		// since the write leaves an activity event behind — so the override is
 		// recorded here.
 		if strings.TrimSpace(req.UpstreamURL) == "" {
@@ -370,10 +315,6 @@ func (m *managerImpl) DiscoverProviderModels(ctx context.Context, accountID, use
 // explicitly via CreateSettings, and every provider in the account routes
 // through it.
 func (m *managerImpl) CreateProvider(ctx context.Context, userID string, provider *types.Provider) (*types.Provider, error) {
-	if err := m.requirePermission(ctx, provider.AccountID, userID, modules.AgentNetworkProviders, operations.Create); err != nil {
-		return nil, err
-	}
-
 	// An empty api_key would silently produce a synthesised service
 	// that 401s on every upstream request. Surface the misconfiguration
 	// at create time instead.
@@ -415,10 +356,6 @@ func (m *managerImpl) CreateProvider(ctx context.Context, userID string, provide
 }
 
 func (m *managerImpl) UpdateProvider(ctx context.Context, userID string, provider *types.Provider) (*types.Provider, error) {
-	if err := m.requirePermission(ctx, provider.AccountID, userID, modules.AgentNetworkProviders, operations.Update); err != nil {
-		return nil, err
-	}
-
 	existing, err := m.store.GetAgentNetworkProviderByID(ctx, store.LockingStrengthUpdate, provider.AccountID, provider.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get agent network provider: %w", err)
@@ -490,10 +427,6 @@ func (m *managerImpl) UpdateProvider(ctx context.Context, userID string, provide
 }
 
 func (m *managerImpl) DeleteProvider(ctx context.Context, accountID, userID, providerID string) error {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkProviders, operations.Delete); err != nil {
-		return err
-	}
-
 	provider, err := m.store.GetAgentNetworkProviderByID(ctx, store.LockingStrengthUpdate, accountID, providerID)
 	if err != nil {
 		return fmt.Errorf("failed to get agent network provider: %w", err)
@@ -539,24 +472,14 @@ func pluralize(n int, singular, plural string) string {
 }
 
 func (m *managerImpl) GetAllPolicies(ctx context.Context, accountID, userID string) ([]*types.Policy, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkPolicies, operations.Read); err != nil {
-		return nil, err
-	}
 	return m.store.GetAccountAgentNetworkPolicies(ctx, store.LockingStrengthNone, accountID)
 }
 
 func (m *managerImpl) GetPolicy(ctx context.Context, accountID, userID, policyID string) (*types.Policy, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkPolicies, operations.Read); err != nil {
-		return nil, err
-	}
 	return m.store.GetAgentNetworkPolicyByID(ctx, store.LockingStrengthNone, accountID, policyID)
 }
 
 func (m *managerImpl) CreatePolicy(ctx context.Context, userID string, policy *types.Policy) (*types.Policy, error) {
-	if err := m.requirePermission(ctx, policy.AccountID, userID, modules.AgentNetworkPolicies, operations.Create); err != nil {
-		return nil, err
-	}
-
 	if policy.ID == "" {
 		fresh := types.NewPolicy(policy.AccountID)
 		policy.ID = fresh.ID
@@ -579,10 +502,6 @@ func (m *managerImpl) CreatePolicy(ctx context.Context, userID string, policy *t
 }
 
 func (m *managerImpl) UpdatePolicy(ctx context.Context, userID string, policy *types.Policy) (*types.Policy, error) {
-	if err := m.requirePermission(ctx, policy.AccountID, userID, modules.AgentNetworkPolicies, operations.Update); err != nil {
-		return nil, err
-	}
-
 	existing, err := m.store.GetAgentNetworkPolicyByID(ctx, store.LockingStrengthUpdate, policy.AccountID, policy.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get agent network policy: %w", err)
@@ -606,10 +525,6 @@ func (m *managerImpl) UpdatePolicy(ctx context.Context, userID string, policy *t
 }
 
 func (m *managerImpl) DeletePolicy(ctx context.Context, accountID, userID, policyID string) error {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkPolicies, operations.Delete); err != nil {
-		return err
-	}
-
 	policy, err := m.store.GetAgentNetworkPolicyByID(ctx, store.LockingStrengthUpdate, accountID, policyID)
 	if err != nil {
 		return fmt.Errorf("failed to get agent network policy: %w", err)
@@ -626,24 +541,14 @@ func (m *managerImpl) DeletePolicy(ctx context.Context, accountID, userID, polic
 }
 
 func (m *managerImpl) GetAllGuardrails(ctx context.Context, accountID, userID string) ([]*types.Guardrail, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkGuardrails, operations.Read); err != nil {
-		return nil, err
-	}
 	return m.store.GetAccountAgentNetworkGuardrails(ctx, store.LockingStrengthNone, accountID)
 }
 
 func (m *managerImpl) GetGuardrail(ctx context.Context, accountID, userID, guardrailID string) (*types.Guardrail, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkGuardrails, operations.Read); err != nil {
-		return nil, err
-	}
 	return m.store.GetAgentNetworkGuardrailByID(ctx, store.LockingStrengthNone, accountID, guardrailID)
 }
 
 func (m *managerImpl) CreateGuardrail(ctx context.Context, userID string, guardrail *types.Guardrail) (*types.Guardrail, error) {
-	if err := m.requirePermission(ctx, guardrail.AccountID, userID, modules.AgentNetworkGuardrails, operations.Create); err != nil {
-		return nil, err
-	}
-
 	if guardrail.ID == "" {
 		fresh := types.NewGuardrail(guardrail.AccountID)
 		guardrail.ID = fresh.ID
@@ -662,10 +567,6 @@ func (m *managerImpl) CreateGuardrail(ctx context.Context, userID string, guardr
 }
 
 func (m *managerImpl) UpdateGuardrail(ctx context.Context, userID string, guardrail *types.Guardrail) (*types.Guardrail, error) {
-	if err := m.requirePermission(ctx, guardrail.AccountID, userID, modules.AgentNetworkGuardrails, operations.Update); err != nil {
-		return nil, err
-	}
-
 	existing, err := m.store.GetAgentNetworkGuardrailByID(ctx, store.LockingStrengthUpdate, guardrail.AccountID, guardrail.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get agent network guardrail: %w", err)
@@ -685,10 +586,6 @@ func (m *managerImpl) UpdateGuardrail(ctx context.Context, userID string, guardr
 }
 
 func (m *managerImpl) DeleteGuardrail(ctx context.Context, accountID, userID, guardrailID string) error {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkGuardrails, operations.Delete); err != nil {
-		return err
-	}
-
 	guardrail, err := m.store.GetAgentNetworkGuardrailByID(ctx, store.LockingStrengthUpdate, accountID, guardrailID)
 	if err != nil {
 		return fmt.Errorf("failed to get agent network guardrail: %w", err)
@@ -706,17 +603,11 @@ func (m *managerImpl) DeleteGuardrail(ctx context.Context, accountID, userID, gu
 
 // GetAllBudgetRules returns every account-level budget rule for the account.
 func (m *managerImpl) GetAllBudgetRules(ctx context.Context, accountID, userID string) ([]*types.AccountBudgetRule, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkBudgets, operations.Read); err != nil {
-		return nil, err
-	}
 	return m.store.GetAccountAgentNetworkBudgetRules(ctx, store.LockingStrengthNone, accountID)
 }
 
 // GetBudgetRule returns a single account-level budget rule.
 func (m *managerImpl) GetBudgetRule(ctx context.Context, accountID, userID, ruleID string) (*types.AccountBudgetRule, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkBudgets, operations.Read); err != nil {
-		return nil, err
-	}
 	return m.store.GetAgentNetworkBudgetRuleByID(ctx, store.LockingStrengthNone, accountID, ruleID)
 }
 
@@ -724,10 +615,6 @@ func (m *managerImpl) GetBudgetRule(ctx context.Context, accountID, userID, rule
 // enforced at request time (CheckLLMPolicyLimits), not baked into the synth
 // proxy config, so no reconcile is needed.
 func (m *managerImpl) CreateBudgetRule(ctx context.Context, userID string, rule *types.AccountBudgetRule) (*types.AccountBudgetRule, error) {
-	if err := m.requirePermission(ctx, rule.AccountID, userID, modules.AgentNetworkBudgets, operations.Create); err != nil {
-		return nil, err
-	}
-
 	if rule.ID == "" {
 		fresh := types.NewAccountBudgetRule(rule.AccountID)
 		rule.ID = fresh.ID
@@ -746,10 +633,6 @@ func (m *managerImpl) CreateBudgetRule(ctx context.Context, userID string, rule 
 
 // UpdateBudgetRule updates an existing account-level budget rule.
 func (m *managerImpl) UpdateBudgetRule(ctx context.Context, userID string, rule *types.AccountBudgetRule) (*types.AccountBudgetRule, error) {
-	if err := m.requirePermission(ctx, rule.AccountID, userID, modules.AgentNetworkBudgets, operations.Update); err != nil {
-		return nil, err
-	}
-
 	existing, err := m.store.GetAgentNetworkBudgetRuleByID(ctx, store.LockingStrengthUpdate, rule.AccountID, rule.ID)
 	if err != nil {
 		return nil, fmt.Errorf("get agent network budget rule: %w", err)
@@ -769,10 +652,6 @@ func (m *managerImpl) UpdateBudgetRule(ctx context.Context, userID string, rule 
 
 // DeleteBudgetRule removes an account-level budget rule.
 func (m *managerImpl) DeleteBudgetRule(ctx context.Context, accountID, userID, ruleID string) error {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkBudgets, operations.Delete); err != nil {
-		return err
-	}
-
 	rule, err := m.store.GetAgentNetworkBudgetRuleByID(ctx, store.LockingStrengthUpdate, accountID, ruleID)
 	if err != nil {
 		return fmt.Errorf("get agent network budget rule: %w", err)
@@ -798,10 +677,6 @@ func (m *managerImpl) DeleteBudgetRule(ctx context.Context, accountID, userID, r
 // (prompt-capture gating, access-log emission), a reconcile is triggered so
 // the proxy and peer network maps converge on the new state.
 func (m *managerImpl) UpdateSettings(ctx context.Context, userID string, settings *types.Settings) (*types.Settings, error) {
-	if err := m.requirePermission(ctx, settings.AccountID, userID, modules.AgentNetworkSettings, operations.Update); err != nil {
-		return nil, err
-	}
-
 	// The row lock from LockingStrengthUpdate only holds for the duration of
 	// the surrounding transaction, so the read and the save must share one —
 	// otherwise concurrent PUTs could interleave between them.
@@ -879,10 +754,6 @@ func hostnamesEquivalent(supplied, stored string) bool {
 // immutability as replace-on-change (e.g. Terraform's RequiresReplace) a real
 // path: tear down providers, delete, re-create.
 func (m *managerImpl) DeleteSettings(ctx context.Context, accountID, userID string) error {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkSettings, operations.Delete); err != nil {
-		return err
-	}
-
 	var deleted *types.Settings
 	err := m.store.ExecuteInTransaction(ctx, func(tx store.Store) error {
 		existing, err := tx.GetAgentNetworkSettings(ctx, store.LockingStrengthUpdate, accountID)
@@ -961,9 +832,6 @@ func (m *managerImpl) validateProviderRefs(ctx context.Context, accountID string
 // persisting) with cluster and subdomain empty — settings always read as an
 // object, like the account and DNS settings endpoints.
 func (m *managerImpl) GetSettings(ctx context.Context, accountID, userID string) (*types.Settings, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkSettings, operations.Read); err != nil {
-		return nil, err
-	}
 	settings, err := m.store.GetAgentNetworkSettings(ctx, store.LockingStrengthNone, accountID)
 	switch {
 	case err == nil:
@@ -991,10 +859,6 @@ func (m *managerImpl) CreateSettings(ctx context.Context, userID string, setting
 	if settings == nil || settings.AccountID == "" {
 		return nil, status.Errorf(status.InvalidArgument, "account id is required")
 	}
-	if err := m.requirePermission(ctx, settings.AccountID, userID, modules.AgentNetworkSettings, operations.Create); err != nil {
-		return nil, err
-	}
-
 	hasProxyAddress := strings.TrimSpace(proxyAddress) != ""
 	hasEndpoint := strings.TrimSpace(endpoint) != ""
 	if hasProxyAddress == hasEndpoint {
@@ -1284,64 +1148,52 @@ func isUniqueConstraintError(err error) bool {
 
 // ListConsumption returns every consumption row recorded for the
 // account, ordered window-newest-first. Backs the dashboard's basic
-// counter view; permission gate is the same Read role that gates
-// every other agent-network surface.
+// counter view.
 func (m *managerImpl) ListConsumption(ctx context.Context, accountID, userID string) ([]*types.Consumption, error) {
-	if err := m.requirePermission(ctx, accountID, userID, modules.AgentNetworkUsage, operations.Read); err != nil {
-		return nil, err
-	}
 	return m.store.ListAgentNetworkConsumption(ctx, store.LockingStrengthNone, accountID)
 }
 
 // ListAccessLogs returns a paginated, server-side-filtered page of
 // agent-network access logs plus the total count matching the filter.
-// Callers without the account-wide logs grant get a self-scoped page —
-// only their own requests — instead of a denial.
 func (m *managerImpl) ListAccessLogs(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLog, int64, error) {
-	filter, accountWide, err := m.scopeFilterToCaller(ctx, accountID, userID, modules.AgentNetworkLogs, filter)
+	return m.store.GetAgentNetworkAccessLogs(ctx, store.LockingStrengthNone, accountID, filter)
+}
+
+// ListCallerAccessLogs returns a page of the caller's own access logs: the
+// filter is pinned to the caller and the account-wide detail is redacted.
+func (m *managerImpl) ListCallerAccessLogs(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLog, int64, error) {
+	rows, total, err := m.store.GetAgentNetworkAccessLogs(ctx, store.LockingStrengthNone, accountID, scopeFilterToCaller(userID, filter))
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, total, err := m.store.GetAgentNetworkAccessLogs(ctx, store.LockingStrengthNone, accountID, filter)
-	if err != nil {
-		return nil, 0, err
-	}
-	if !accountWide {
-		redactAdminDetail(rows)
-	}
+	redactAdminDetail(rows)
 	return rows, total, nil
 }
 
 // ListAccessLogSessions returns a paginated, server-side-filtered page of
 // agent-network access logs grouped by session, plus the total number of
-// sessions matching the filter. Self-scoped like ListAccessLogs for
-// callers without the account-wide logs grant.
+// sessions matching the filter.
 func (m *managerImpl) ListAccessLogSessions(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLogSession, int64, error) {
-	filter, accountWide, err := m.scopeFilterToCaller(ctx, accountID, userID, modules.AgentNetworkLogs, filter)
+	return m.store.GetAgentNetworkAccessLogSessions(ctx, store.LockingStrengthNone, accountID, filter)
+}
+
+// ListCallerAccessLogSessions returns a page of the caller's own access-log
+// sessions: the filter is pinned to the caller and the account-wide detail is
+// redacted from every entry.
+func (m *managerImpl) ListCallerAccessLogSessions(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLogSession, int64, error) {
+	sessions, total, err := m.store.GetAgentNetworkAccessLogSessions(ctx, store.LockingStrengthNone, accountID, scopeFilterToCaller(userID, filter))
 	if err != nil {
 		return nil, 0, err
 	}
-	sessions, total, err := m.store.GetAgentNetworkAccessLogSessions(ctx, store.LockingStrengthNone, accountID, filter)
-	if err != nil {
-		return nil, 0, err
-	}
-	if !accountWide {
-		for _, sess := range sessions {
-			redactAdminDetail(sess.Entries)
-		}
+	for _, sess := range sessions {
+		redactAdminDetail(sess.Entries)
 	}
 	return sessions, total, nil
 }
 
 // GetUsageOverview returns the filtered usage rows aggregated into time buckets
-// at the requested granularity, oldest-first. Callers without the
-// account-wide usage grant get their own rows aggregated instead of a
-// denial, so the dashboard serves "my usage" from the same endpoint.
+// at the requested granularity, oldest-first.
 func (m *managerImpl) GetUsageOverview(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter, granularity types.UsageGranularity) ([]*types.AgentNetworkUsageBucket, error) {
-	filter, _, err := m.scopeFilterToCaller(ctx, accountID, userID, modules.AgentNetworkUsage, filter)
-	if err != nil {
-		return nil, err
-	}
 	rows, err := m.store.GetAgentNetworkUsageRows(ctx, store.LockingStrengthNone, accountID, filter)
 	if err != nil {
 		return nil, err
@@ -1349,24 +1201,18 @@ func (m *managerImpl) GetUsageOverview(ctx context.Context, accountID, userID st
 	return types.AggregateUsageByGranularity(rows, granularity), nil
 }
 
-// scopeFilterToCaller applies the account-wide read gate for module and,
-// when the caller lacks the grant, pins the filter to the caller instead
-// of denying: their own user id replaces any requested one and group
-// filters are dropped. A caller may always see their own rows — strictly
-// tighter than any role gate — which is what lets every authenticated
-// user read their usage and requests through the regular endpoints.
-// accountWide reports whether the caller holds the grant. Validation errors
-// (not denials) still fail closed.
-func (m *managerImpl) scopeFilterToCaller(ctx context.Context, accountID, userID string, module modules.Module, filter types.AgentNetworkAccessLogFilter) (scoped types.AgentNetworkAccessLogFilter, accountWide bool, err error) {
-	ok, _, err := m.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, module, operations.Read)
-	if err != nil {
-		return filter, false, status.NewPermissionValidationError(err)
-	}
-	if !ok {
-		filter.UserID = &userID
-		filter.GroupIDs = nil
-	}
-	return filter, ok, nil
+// GetCallerUsageOverview returns the caller's own usage aggregated like
+// GetUsageOverview, with the filter pinned to the caller.
+func (m *managerImpl) GetCallerUsageOverview(ctx context.Context, accountID, userID string, filter types.AgentNetworkAccessLogFilter, granularity types.UsageGranularity) ([]*types.AgentNetworkUsageBucket, error) {
+	return m.GetUsageOverview(ctx, accountID, userID, scopeFilterToCaller(userID, filter), granularity)
+}
+
+// scopeFilterToCaller pins the filter to the caller: their own user id
+// replaces any requested one and group filters are dropped.
+func scopeFilterToCaller(userID string, filter types.AgentNetworkAccessLogFilter) types.AgentNetworkAccessLogFilter {
+	filter.UserID = &userID
+	filter.GroupIDs = nil
+	return filter
 }
 
 // redactAdminDetail clears the fields only callers with the account-wide logs
@@ -1475,17 +1321,6 @@ func (m *managerImpl) RecordConsumption(ctx context.Context, accountID string, k
 	return m.store.IncrementAgentNetworkConsumption(ctx, accountID, kind, dimID, windowSeconds, windowStart, tokensIn, tokensOut, costUSD)
 }
 
-func (m *managerImpl) requirePermission(ctx context.Context, accountID, userID string, module modules.Module, op operations.Operation) error {
-	ok, _, err := m.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, module, op)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !ok {
-		return status.NewPermissionDeniedError()
-	}
-	return nil
-}
-
 type mockManager struct{}
 
 // NewManagerMock returns a no-op manager useful for tests.
@@ -1495,6 +1330,14 @@ func NewManagerMock() Manager {
 
 func (*mockManager) GetAllProviders(_ context.Context, _, _ string) ([]*types.Provider, error) {
 	return []*types.Provider{}, nil
+}
+
+func (*mockManager) GetCallerProviders(_ context.Context, _, _ string) ([]*types.Provider, error) {
+	return []*types.Provider{}, nil
+}
+
+func (*mockManager) GetCallerProvider(_ context.Context, _, _, _ string) (*types.Provider, error) {
+	return &types.Provider{}, nil
 }
 
 func (*mockManager) DiscoverProviderModels(_ context.Context, _, _ string, _ modeldiscovery.Request, _ string) ([]modeldiscovery.Model, error) {
@@ -1598,11 +1441,23 @@ func (*mockManager) ListAccessLogs(_ context.Context, _, _ string, _ types.Agent
 	return nil, 0, nil
 }
 
+func (*mockManager) ListCallerAccessLogs(_ context.Context, _, _ string, _ types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLog, int64, error) {
+	return nil, 0, nil
+}
+
 func (*mockManager) ListAccessLogSessions(_ context.Context, _, _ string, _ types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLogSession, int64, error) {
 	return nil, 0, nil
 }
 
+func (*mockManager) ListCallerAccessLogSessions(_ context.Context, _, _ string, _ types.AgentNetworkAccessLogFilter) ([]*types.AgentNetworkAccessLogSession, int64, error) {
+	return nil, 0, nil
+}
+
 func (*mockManager) GetUsageOverview(_ context.Context, _, _ string, _ types.AgentNetworkAccessLogFilter, _ types.UsageGranularity) ([]*types.AgentNetworkUsageBucket, error) {
+	return nil, nil
+}
+
+func (*mockManager) GetCallerUsageOverview(_ context.Context, _, _ string, _ types.AgentNetworkAccessLogFilter, _ types.UsageGranularity) ([]*types.AgentNetworkUsageBucket, error) {
 	return nil, nil
 }
 

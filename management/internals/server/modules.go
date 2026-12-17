@@ -202,7 +202,6 @@ func (s *BaseServer) AgentNetworkManager() agentnetwork.Manager {
 	return Create(s, func() agentnetwork.Manager {
 		mgr := agentnetwork.NewManager(
 			s.Store(),
-			s.PermissionsManager(),
 			s.AccountManager(),
 			s.ServiceProxyController(),
 		)

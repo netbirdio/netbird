@@ -14,20 +14,15 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy"
 	"github.com/netbirdio/netbird/management/server/account"
-	"github.com/netbirdio/netbird/management/internals/modules/permissions"
-	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
-	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
 	nbtypes "github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
 
-// bootstrapFixture wires a real sqlite store to a gomock permissions manager
-// so tests can grant or deny the settings permission per case.
+// bootstrapFixture wires a real sqlite store to the manager.
 type bootstrapFixture struct {
 	manager Manager
 	store   store.Store
-	perms   *permissions.MockManager
 	// vendor stands in for the provider credential check's vendor call, which
 	// runs on every provider write. Without it these tests would reach a real
 	// vendor to save a record.
@@ -46,7 +41,6 @@ func newBootstrapFixture(t *testing.T) *bootstrapFixture {
 	t.Cleanup(cleanUp)
 
 	ctrl := gomock.NewController(t)
-	perms := permissions.NewMockManager(ctrl)
 
 	accounts := account.NewMockManager(ctrl)
 	accounts.EXPECT().StoreEvent(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
@@ -55,17 +49,10 @@ func newBootstrapFixture(t *testing.T) *bootstrapFixture {
 
 	vendor := &stubLister{}
 	return &bootstrapFixture{
-		manager: NewManager(st, perms, accounts, nil, WithModelLister(vendor)),
+		manager: NewManager(st, accounts, nil, WithModelLister(vendor)),
 		store:   st,
-		perms:   perms,
 		vendor:  vendor,
 	}
-}
-
-func (f *bootstrapFixture) expectPermission(accountID, userID string, module modules.Module, op operations.Operation, allowed bool) {
-	f.perms.EXPECT().
-		ValidateUserPermissions(gomock.Any(), accountID, userID, module, op).
-		Return(allowed, context.Background(), nil)
 }
 
 func (f *bootstrapFixture) createSettings(ctx context.Context, accountID, userID, proxyAddress, endpoint string) (*types.Settings, error) {
@@ -123,24 +110,6 @@ func (f *bootstrapFixture) requireForeignClusterRefusal(t *testing.T, err error,
 	assert.Error(t, err, "no row may be left behind by a rejected bootstrap")
 }
 
-// TestCreateSettingsRequiresPermission pins the gate: bootstrap assigns the
-// account's immutable endpoint, a settings write requiring the settings
-// Create permission — and a denial leaves no row behind.
-func TestCreateSettingsRequiresPermission(t *testing.T) {
-	ctx := context.Background()
-	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, false)
-
-	_, err := f.createSettings(ctx, "account1", "user1", "cluster1.example.com", "")
-	require.Error(t, err, "bootstrap without the settings permission must fail")
-	var sErr *status.Error
-	require.ErrorAs(t, err, &sErr)
-	assert.Equal(t, status.PermissionDenied, sErr.Type(), "denial should surface as permission denied")
-
-	_, err = f.store.GetAgentNetworkSettings(ctx, store.LockingStrengthNone, "account1")
-	assert.Error(t, err, "settings row must not be created when bootstrap is denied")
-}
-
 // TestCreateSettingsLabeled pins the labeled shape: the server allocates an
 // adjective-noun label beneath the proxy address, the pin is not dedicated,
 // and the domain records the full endpoint hostname.
@@ -148,7 +117,6 @@ func TestCreateSettingsLabeled(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
 	f.seedPrivateCluster(t, "cluster1.example.com")
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 	created, err := f.createSettings(ctx, "account1", "user1", "Cluster1.Example.com", "")
 	require.NoError(t, err, "labeled bootstrap must succeed")
@@ -172,7 +140,6 @@ func TestCreateSettingsLabeled(t *testing.T) {
 func TestCreateSettingsSelfAddressed(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 	created, err := f.createSettings(ctx, "account1", "user1", "", "Brave-Otter.GW.Example.com")
 	require.NoError(t, err, "self-addressed bootstrap must succeed")
@@ -201,7 +168,6 @@ func TestCreateSettingsIdentityFieldValidation(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newBootstrapFixture(t)
-			f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 			_, err := f.createSettings(ctx, "account1", "user1", tc.proxyAddress, tc.endpoint)
 			require.Error(t, err, "invalid identity input must be rejected")
@@ -222,12 +188,10 @@ func TestCreateSettingsConflictsOnSecondBootstrap(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
 	f.seedPrivateCluster(t, "cluster1.example.com")
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 	first, err := f.createSettings(ctx, "account1", "user1", "cluster1.example.com", "")
 	require.NoError(t, err)
 
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 	_, err = f.createSettings(ctx, "account1", "user1", "", "other.example.com")
 	require.Error(t, err, "second bootstrap must fail")
 	var sErr *status.Error
@@ -247,29 +211,24 @@ func TestCreateSettingsEndpointTaken(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
 
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 	first, err := f.createSettings(ctx, "account1", "user1", "", "gw.example.com")
 	require.NoError(t, err)
 
-	f.expectPermission("account2", "user2", modules.AgentNetworkSettings, operations.Create, true)
 	_, err = f.createSettings(ctx, "account2", "user2", "", "gw.example.com")
 	require.Error(t, err, "a taken hostname must be refused")
 	var sErr *status.Error
 	require.ErrorAs(t, err, &sErr)
 	assert.Equal(t, status.AlreadyExists, sErr.Type(), "the refusal must surface as a conflict")
 
-	f.expectPermission("account3", "user3", modules.AgentNetworkSettings, operations.Create, true)
 	_, err = f.createSettings(ctx, "account3", "user3", "", first.Domain)
 	require.Error(t, err, "claiming another account's endpoint must be refused")
 }
 
 // TestCreateProviderHasNoSettingsSideEffects pins the decoupling: provider
-// create needs only the providers permission (gomock fails the test on any
-// settings-permission call) and never creates a settings row.
+// create never creates a settings row.
 func TestCreateProviderHasNoSettingsSideEffects(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	provider := types.NewProvider("account1")
 	provider.ProviderID = "openai_api"
@@ -279,7 +238,7 @@ func TestCreateProviderHasNoSettingsSideEffects(t *testing.T) {
 	provider.Enabled = true
 
 	created, err := f.manager.CreateProvider(ctx, "user1", provider)
-	require.NoError(t, err, "provider create must succeed on the providers permission alone")
+	require.NoError(t, err, "provider create must succeed")
 	require.NotNil(t, created)
 
 	_, err = f.store.GetAgentNetworkSettings(ctx, store.LockingStrengthNone, "account1")
@@ -308,7 +267,6 @@ func TestCreateSettingsRejectsOfflineCluster(t *testing.T) {
 			f := newBootstrapFixture(t)
 			f.seedProxyAt(t, "proxy1", "", "offline.example.com", private,
 				time.Now().UTC().Add(-time.Hour))
-			f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 			_, err := f.createSettings(ctx, "account1", "user1", "offline.example.com", "")
 			require.Error(t, err, "a known cluster with nothing live in it must be rejected")
@@ -333,7 +291,6 @@ func TestCreateSettingsRequiresPrivateCluster(t *testing.T) {
 	f := newBootstrapFixture(t)
 	notPrivate := false
 	f.seedProxy(t, "proxy1", "", "central.example.com", &notPrivate)
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 	_, err := f.createSettings(ctx, "account1", "user1", "central.example.com", "")
 	require.Error(t, err, "a cluster without private capabilities must be rejected")
@@ -352,7 +309,6 @@ func TestCreateSettingsAcceptsOwnPrivateCluster(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
 	f.seedProxy(t, "proxy1", "account1", "byop.account1.example.com", ptrTo(true))
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 	created, err := f.createSettings(ctx, "account1", "user1", "byop.account1.example.com", "")
 	require.NoError(t, err, "the account's own private cluster must be accepted")
@@ -371,7 +327,6 @@ func TestCreateSettingsMatchesClusterCasing(t *testing.T) {
 	t.Run("own private cluster is found", func(t *testing.T) {
 		f := newBootstrapFixture(t)
 		f.seedProxy(t, "proxy1", "", "EU.Proxy.Example.com", ptrTo(true))
-		f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 		created, err := f.createSettings(ctx, "account1", "user1", "eu.proxy.example.com", "")
 		require.NoError(t, err, "a private cluster declared with capitals must still be accepted")
@@ -381,7 +336,6 @@ func TestCreateSettingsMatchesClusterCasing(t *testing.T) {
 	t.Run("non-private cluster is still refused", func(t *testing.T) {
 		f := newBootstrapFixture(t)
 		f.seedProxy(t, "proxy1", "", "Central.Example.com", ptrTo(false))
-		f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 		_, err := f.createSettings(ctx, "account1", "user1", "central.example.com", "")
 		require.Error(t, err, "casing must not become a way past the capability check")
@@ -412,7 +366,6 @@ func TestCreateSettingsRejectsForeignCluster(t *testing.T) {
 		t.Run("labeled "+name, func(t *testing.T) {
 			f := newBootstrapFixture(t)
 			f.seedProxyAt(t, "proxy1", "account2", tc.spelling, ptrTo(true), tc.lastSeen)
-			f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 			_, err := f.createSettings(ctx, "account1", "user1", "byop.account2.example.com", "")
 			f.requireForeignClusterRefusal(t, err, "account1")
@@ -420,7 +373,6 @@ func TestCreateSettingsRejectsForeignCluster(t *testing.T) {
 		t.Run("self-addressed "+name, func(t *testing.T) {
 			f := newBootstrapFixture(t)
 			f.seedProxyAt(t, "proxy1", "account2", tc.spelling, ptrTo(true), tc.lastSeen)
-			f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 			_, err := f.createSettings(ctx, "account1", "user1", "", "byop.account2.example.com")
 			f.requireForeignClusterRefusal(t, err, "account1")
@@ -439,7 +391,6 @@ func TestCreateSettingsSharedClusterStaysPinnable(t *testing.T) {
 	f.seedProxy(t, "own", "account1", "byop.account1.example.com", ptrTo(true))
 
 	for _, account := range []string{"account1", "account2"} {
-		f.expectPermission(account, "user", modules.AgentNetworkSettings, operations.Create, true)
 		created, err := f.createSettings(ctx, account, "user", "eu.proxy.netbird.io", "")
 		require.NoError(t, err, "a shared cluster must stay pinnable by %s", account)
 		assert.Equal(t, "eu.proxy.netbird.io", created.ProxyAddress)
@@ -455,7 +406,6 @@ func TestCreateSettingsOwnClusterIsPinnable(t *testing.T) {
 	t.Run("labeled", func(t *testing.T) {
 		f := newBootstrapFixture(t)
 		f.seedProxy(t, "own", "account1", "byop.account1.example.com", ptrTo(true))
-		f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 		created, err := f.createSettings(ctx, "account1", "user1", "byop.account1.example.com", "")
 		require.NoError(t, err, "the account's own cluster must be pinnable")
@@ -464,7 +414,6 @@ func TestCreateSettingsOwnClusterIsPinnable(t *testing.T) {
 	t.Run("self-addressed", func(t *testing.T) {
 		f := newBootstrapFixture(t)
 		f.seedProxy(t, "own", "account1", "gw.account1.example.com", ptrTo(true))
-		f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 		created, err := f.createSettings(ctx, "account1", "user1", "", "gw.account1.example.com")
 		require.NoError(t, err, "the host the account's own proxy declares must be pinnable")
@@ -478,7 +427,6 @@ func TestCreateSettingsOwnClusterIsPinnable(t *testing.T) {
 func TestCreateSettingsUnknownHostIsPinnable(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 	created, err := f.createSettings(ctx, "account1", "user1", "future.example.com", "")
 	require.NoError(t, err, "a host no proxy has declared must stay pinnable")
@@ -497,22 +445,18 @@ func TestCreateSettingsRejectsHostAnotherAccountPinned(t *testing.T) {
 
 	t.Run("self-addressed onto another account's cluster", func(t *testing.T) {
 		f := newBootstrapFixture(t)
-		f.expectPermission("account2", "user2", modules.AgentNetworkSettings, operations.Create, true)
 		_, err := f.createSettings(ctx, "account2", "user2", "gw.example.com", "")
 		require.NoError(t, err, "account2's labeled pin beneath the host must go through first")
 
-		f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 		_, err = f.createSettings(ctx, "account1", "user1", "", "gw.example.com")
 		f.requireForeignClusterRefusal(t, err, "account1")
 	})
 
 	t.Run("labeled beneath another account's endpoint", func(t *testing.T) {
 		f := newBootstrapFixture(t)
-		f.expectPermission("account2", "user2", modules.AgentNetworkSettings, operations.Create, true)
 		_, err := f.createSettings(ctx, "account2", "user2", "", "gw.example.com")
 		require.NoError(t, err, "account2's self-addressed endpoint must go through first")
 
-		f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 		_, err = f.createSettings(ctx, "account1", "user1", "gw.example.com", "")
 		f.requireForeignClusterRefusal(t, err, "account1")
 	})
@@ -520,7 +464,6 @@ func TestCreateSettingsRejectsHostAnotherAccountPinned(t *testing.T) {
 	t.Run("labeled beside another account's labeled pin stays allowed", func(t *testing.T) {
 		f := newBootstrapFixture(t)
 		for _, account := range []string{"account1", "account2"} {
-			f.expectPermission(account, "user", modules.AgentNetworkSettings, operations.Create, true)
 			_, err := f.createSettings(ctx, account, "user", "eu.proxy.netbird.io", "")
 			require.NoError(t, err, "labeled pins under one cluster are the shared-cluster shape and must not refuse each other")
 		}
@@ -538,7 +481,6 @@ func TestCreateSettingsSelfAddressedRequiresPrivateCluster(t *testing.T) {
 	t.Run("centralised proxy at the hostname is refused", func(t *testing.T) {
 		f := newBootstrapFixture(t)
 		f.seedProxy(t, "central", "", "gw.example.com", ptrTo(false))
-		f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 		_, err := f.createSettings(ctx, "account1", "user1", "", "gw.example.com")
 		require.Error(t, err, "a self-addressed endpoint on a centralised proxy can never be served")
@@ -554,7 +496,6 @@ func TestCreateSettingsSelfAddressedRequiresPrivateCluster(t *testing.T) {
 	t.Run("private proxy at the hostname is accepted", func(t *testing.T) {
 		f := newBootstrapFixture(t)
 		f.seedProxy(t, "private", "", "gw.example.com", ptrTo(true))
-		f.expectPermission("account1", "user1", modules.AgentNetworkSettings, operations.Create, true)
 
 		created, err := f.createSettings(ctx, "account1", "user1", "", "gw.example.com")
 		require.NoError(t, err)
