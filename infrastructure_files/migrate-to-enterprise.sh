@@ -158,8 +158,8 @@ read_yes_no() {
     case "${ans:-$default}" in
       [Yy] | [Yy][Ee][Ss]) echo "yes"; return ;;
       [Nn] | [Nn][Oo]) echo "no"; return ;;
+      *) echo "Please answer y or n." > /dev/stderr ;;
     esac
-    echo "Please answer y or n." > /dev/stderr
   done
 }
 
