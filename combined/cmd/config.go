@@ -609,13 +609,10 @@ func parseRelayAddress(addr string) (string, error) {
 	if err != nil {
 		return "", errors.New("invalid URL")
 	}
-	if (parsed.Scheme != "rel" && parsed.Scheme != "rels") || parsed.Opaque != "" {
-		return "", errors.New("must use rel:// or rels:// scheme")
-	}
 	if parsed.User != nil {
 		return "", errors.New("must not include userinfo")
 	}
-	if parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.RawFragment != "" || strings.Contains(addr, "#") {
+	if parsed.Path != "" || strings.ContainsAny(addr, "?#") {
 		return "", errors.New("must not include path, query, or fragment")
 	}
 	if parsed.Host == "" {
@@ -644,11 +641,7 @@ func parseRelayAddress(addr string) (string, error) {
 		if strings.ContainsAny(hostname, ":,[]@/?#% \t\r\n") {
 			return "", errors.New("invalid host")
 		}
-		if ip, err := netip.ParseAddr(hostname); err == nil {
-			canonicalHost = ip.String()
-		} else {
-			canonicalHost = strings.ToLower(hostname)
-		}
+		canonicalHost = strings.ToLower(hostname)
 	}
 
 	canonicalPort := "80"
