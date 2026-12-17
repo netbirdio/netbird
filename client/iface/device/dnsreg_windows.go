@@ -12,14 +12,23 @@ import (
 
 const tcpipInterfacesPath = `SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces`
 
-// disableDNSRegistration stops the DNS client and Netlogon from registering the
-// addresses of the interface with the given GUID. It must run before the first
-// address is assigned: Netlogon registers within about half a second of an
-// address appearing, and a record registered in that window outlives the
-// registry values written after it.
-func disableDNSRegistration(guid string) error {
-	// CreateKey opens the key when it exists, and the interface key is removed on
-	// teardown, so it is usually absent here.
+// dnsRegistrationValues are the per-interface settings that make the DNS client
+// and Netlogon skip an interface when they register addresses.
+var dnsRegistrationValues = []struct {
+	name  string
+	value uint32
+}{
+	{"DisableDynamicUpdate", 1},
+	{"RegistrationEnabled", 0},
+	{"MaxNumberOfAddressesToRegister", 0},
+}
+
+// DisableDNSRegistration stops the DNS client and Netlogon from registering the
+// addresses of the interface with the given GUID, creating the interface key when
+// it does not exist. It has to run before the first address is assigned:
+// Netlogon registers within about half a second of an address appearing, and a
+// record registered in that window outlives the values written after it.
+func DisableDNSRegistration(guid string) error {
 	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, tcpipInterfacesPath+`\`+guid, registry.SET_VALUE)
 	if err != nil {
 		return fmt.Errorf("open interface key: %w", err)
@@ -30,15 +39,7 @@ func disableDNSRegistration(guid string) error {
 		}
 	}()
 
-	values := []struct {
-		name  string
-		value uint32
-	}{
-		{"DisableDynamicUpdate", 1},
-		{"RegistrationEnabled", 0},
-		{"MaxNumberOfAddressesToRegister", 0},
-	}
-	for _, v := range values {
+	for _, v := range dnsRegistrationValues {
 		if err := k.SetDWordValue(v.name, v.value); err != nil {
 			return fmt.Errorf("set %s: %w", v.name, err)
 		}
@@ -46,9 +47,9 @@ func disableDNSRegistration(guid string) error {
 	return nil
 }
 
-// removeDNSRegistrationKey deletes the interface key written by
-// disableDNSRegistration. Windows removes the key of an adapter it created on
-// its own, but not one that already holds values written by the caller.
+// removeDNSRegistrationKey deletes the interface key of the adapter with the given
+// GUID. Windows removes the key itself when it removes an adapter it configured,
+// but not one that this package created before the adapter had a key of its own.
 func removeDNSRegistrationKey(guid string) error {
 	err := registry.DeleteKey(registry.LOCAL_MACHINE, tcpipInterfacesPath+`\`+guid)
 	if err != nil && !errors.Is(err, registry.ErrNotExist) {

@@ -32,7 +32,7 @@ func TestDisableDNSRegistration(t *testing.T) {
 
 	// The interface key does not exist yet, as is the case before the first
 	// address is assigned to a freshly created adapter.
-	err := disableDNSRegistration(guid)
+	err := DisableDNSRegistration(guid)
 	skipIfAccessDenied(t, err)
 	require.NoError(t, err, "key must be created and written")
 
@@ -68,7 +68,7 @@ func TestDisableDNSRegistrationOverwritesExistingValues(t *testing.T) {
 	require.NoError(t, pre.SetDWordValue("RegistrationEnabled", 1))
 	require.NoError(t, pre.Close())
 
-	require.NoError(t, disableDNSRegistration(guid))
+	require.NoError(t, DisableDNSRegistration(guid))
 
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, keyPath, registry.QUERY_VALUE)
 	require.NoError(t, err)
@@ -86,7 +86,7 @@ func TestRemoveDNSRegistrationKey(t *testing.T) {
 	const guid = "{5d1f6a52-7e0b-4c64-9a53-0e2a1c7b9d13}"
 	keyPath := tcpipInterfacesPath + `\` + guid
 
-	err := disableDNSRegistration(guid)
+	err := DisableDNSRegistration(guid)
 	skipIfAccessDenied(t, err)
 	require.NoError(t, err)
 

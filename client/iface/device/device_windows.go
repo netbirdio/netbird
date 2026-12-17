@@ -106,7 +106,7 @@ func (t *TunDevice) Create() (WGConfigurer, error) {
 		}
 	}
 	t.dnsRegGUID = guid.String()
-	if err := disableDNSRegistration(t.dnsRegGUID); err != nil {
+	if err := DisableDNSRegistration(t.dnsRegGUID); err != nil {
 		log.Warnf("failed to disable DNS registration before assigning the address: %v", err)
 	} else {
 		log.Infof("disabled DNS registration for interface %s before assigning the address", t.dnsRegGUID)
@@ -115,7 +115,7 @@ func (t *TunDevice) Create() (WGConfigurer, error) {
 	err = t.assignAddr()
 	if err != nil {
 		t.device.Close()
-		t.removeDNSRegistrationKey()
+		t.releaseDNSRegistration()
 		return nil, fmt.Errorf("error assigning ip: %s", err)
 	}
 
@@ -124,7 +124,7 @@ func (t *TunDevice) Create() (WGConfigurer, error) {
 	if err != nil {
 		t.device.Close()
 		t.configurer.Close()
-		t.removeDNSRegistrationKey()
+		t.releaseDNSRegistration()
 		return nil, fmt.Errorf("error configuring interface: %s", err)
 	}
 	return t.configurer, nil
@@ -160,7 +160,7 @@ func (t *TunDevice) Close() error {
 		t.device = nil
 	}
 
-	t.removeDNSRegistrationKey()
+	t.releaseDNSRegistration()
 
 	if t.udpMux != nil {
 		return t.udpMux.Close()
@@ -168,7 +168,7 @@ func (t *TunDevice) Close() error {
 	}
 	return nil
 }
-func (t *TunDevice) removeDNSRegistrationKey() {
+func (t *TunDevice) releaseDNSRegistration() {
 	if t.dnsRegGUID == "" {
 		return
 	}
