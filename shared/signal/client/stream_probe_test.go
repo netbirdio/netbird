@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,4 +116,50 @@ func TestWatchdogProbesThroughSendWithoutStreamEcho(t *testing.T) {
 
 	streams := runWatchdogProbes(t, &probeTestSignal{Server: realServer, hideStreamEcho: true})
 	assert.Equal(t, int32(1), streams, "the stream must not be torn down when Signal only answers through Send")
+}
+
+// overlapDetectingStream fails the probe writes it sees overlap: gRPC allows one
+// SendMsg at a time per stream, so a second write while one is in flight would
+// corrupt the stream. Each write yields a few times to widen the window in which
+// an unserialized writer would enter.
+type overlapDetectingStream struct {
+	sigProto.SignalExchange_ConnectStreamClient
+	inFlight atomic.Int32
+	overlaps atomic.Int32
+	writes   atomic.Int32
+}
+
+func (s *overlapDetectingStream) Send(*sigProto.EncryptedMessage) error {
+	if s.inFlight.Add(1) > 1 {
+		s.overlaps.Add(1)
+	}
+	for range 10 {
+		runtime.Gosched()
+	}
+	s.inFlight.Add(-1)
+	s.writes.Add(1)
+	return nil
+}
+
+func TestRegisteredStreamSerializesProbeWrites(t *testing.T) {
+	// The watchdog writes each probe from its own goroutine and the registration
+	// probe may still be in flight, so writers race on one stream.
+	raw := &overlapDetectingStream{}
+	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw}
+
+	const writers, perWriter = 16, 50
+	var wg sync.WaitGroup
+	for range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range perWriter {
+				assert.NoError(t, stream.sendProbe(&sigProto.EncryptedMessage{}))
+			}
+		}()
+	}
+	wg.Wait()
+
+	require.Equal(t, int32(writers*perWriter), raw.writes.Load(), "every probe must reach the stream")
+	assert.Zero(t, raw.overlaps.Load(), "probe writes must never overlap on one stream")
 }
