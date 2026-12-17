@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -11,6 +10,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/shared/peerauth"
 	relayAuth "github.com/netbirdio/netbird/shared/relay/auth/hmac"
 )
 
@@ -67,7 +67,7 @@ func WithMaxBackoffInterval(d time.Duration) ManagerOption {
 }
 
 // WithAuthKey sets the key that signs the proof presented with the auth token.
-func WithAuthKey(key ed25519.PrivateKey) ManagerOption {
+func WithAuthKey(key *peerauth.PrivateKey) ManagerOption {
 	return func(m *Manager) { m.authKey = key }
 }
 
@@ -103,7 +103,7 @@ type Manager struct {
 	mtu                uint16
 	maxBackoffInterval time.Duration
 	netEvents          NetEvents
-	authKey            ed25519.PrivateKey
+	authKey            *peerauth.PrivateKey
 
 	cleanupInterval      time.Duration
 	keepUnusedServerTime time.Duration

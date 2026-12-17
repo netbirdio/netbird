@@ -53,8 +53,8 @@ type Peer struct {
 	UserID string
 	// SSHKey is a public SSH key of the peer
 	SSHKey string
-	// AuthPubKey is the base64 Ed25519 key the Signal and Relay tokens of the peer are bound to.
-	// Replaced on every login; empty means the peer gets legacy tokens.
+	// AuthPubKey is the base64 ML-DSA-44 + Ed25519 key the Signal and Relay tokens of the peer
+	// are bound to. Replaced on every login; empty means the peer gets legacy tokens.
 	AuthPubKey string
 	// SSHEnabled indicates whether SSH server is enabled on the peer
 	SSHEnabled bool

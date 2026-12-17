@@ -2,7 +2,6 @@ package internal
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
@@ -48,6 +47,7 @@ import (
 	"github.com/netbirdio/netbird/client/system"
 	mgm "github.com/netbirdio/netbird/shared/management/client"
 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/relay/auth/hmac"
 	relayClient "github.com/netbirdio/netbird/shared/relay/client"
 	signal "github.com/netbirdio/netbird/shared/signal/client"
@@ -590,7 +590,7 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 
 // authKey returns the key signing the Signal and Relay proofs, or nil when the profile has no
 // usable one, in which case Management sends no auth token either.
-func (c *ConnectClient) authKey() ed25519.PrivateKey {
+func (c *ConnectClient) authKey() *peerauth.PrivateKey {
 	key, err := c.config.AuthSigningKey()
 	if err != nil {
 		log.Debugf("no usable peer auth key: %v", err)
@@ -810,7 +810,7 @@ func selectMTU(localMTU uint16, peerMTU int32) uint16 {
 }
 
 // connectToSignal creates Signal Service client and established a connection
-func connectToSignal(ctx context.Context, wtConfig *mgmProto.NetbirdConfig, ourPrivateKey wgtypes.Key, authKey ed25519.PrivateKey, netMgr *netevents.Manager) (*signal.GrpcClient, error) {
+func connectToSignal(ctx context.Context, wtConfig *mgmProto.NetbirdConfig, ourPrivateKey wgtypes.Key, authKey *peerauth.PrivateKey, netMgr *netevents.Manager) (*signal.GrpcClient, error) {
 	var sigTLSEnabled bool
 	if wtConfig.Signal.Protocol == mgmProto.HostConfig_HTTPS {
 		sigTLSEnabled = true

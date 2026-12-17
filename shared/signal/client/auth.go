@@ -2,7 +2,6 @@ package client
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"errors"
 	"net"
 	"net/url"
@@ -20,7 +19,7 @@ const proofRefreshInterval = 5 * time.Minute
 // authCredentials holds the auth token and the proof presented with it on every Signal call.
 type authCredentials struct {
 	mu       sync.Mutex
-	key      ed25519.PrivateKey
+	key      *peerauth.PrivateKey
 	hostname string
 	token    []byte
 	proof    peerauth.Proof

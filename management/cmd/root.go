@@ -5,6 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	peerauthcmd "github.com/netbirdio/netbird/management/cmd/peerauth"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/version"
 )
@@ -98,4 +99,5 @@ func init() {
 	ac.PersistentFlags().StringVar(&nbconfig.MgmtConfigPath, "config", defaultMgmtConfig, "Netbird config file location")
 	rootCmd.AddCommand(ac)
 	rootCmd.AddCommand(newLegacyTokenCommand())
+	rootCmd.AddCommand(peerauthcmd.NewKeygenCommand())
 }

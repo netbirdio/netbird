@@ -2,8 +2,8 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"encoding/base64"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,7 +51,7 @@ func (s *recordingSignalServer) Send(ctx context.Context, msg *sigProto.Encrypte
 }
 
 func TestAuthCredentials_NoTokenSendsNothing(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	a := authCredentials{key: priv, hostname: "signal.netbird.io"}
 
@@ -61,7 +61,7 @@ func TestAuthCredentials_NoTokenSendsNothing(t *testing.T) {
 }
 
 func TestAuthCredentials_ProofIsReusedWithinTheWindow(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	a := authCredentials{key: priv, hostname: "signal.netbird.io"}
 	a.update([]byte("token-1"))
@@ -94,7 +94,7 @@ func TestAuthCredentials_ProofIsReusedWithinTheWindow(t *testing.T) {
 }
 
 func TestAuthCredentials_EmptyTokenStopsPresenting(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	a := authCredentials{key: priv, hostname: "signal.netbird.io"}
 	a.update([]byte("token"))
@@ -133,8 +133,9 @@ func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
 	recorder := &recordingSignalServer{Server: realServer, sendCount: make(chan struct{}, 8)}
 	addr := serveTestSignalExchange(t, recorder)
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
+	pub := priv.Public()
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
 
@@ -185,9 +186,9 @@ func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
 // A real Signal verifier must accept the credentials the client presents on the stream and on
 // every Send, even when it refuses legacy peers.
 func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
 		Keys:      keys,
@@ -200,12 +201,12 @@ func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   key.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 
@@ -248,13 +249,84 @@ func TestClient_AuthenticatesToSignalVerifier(t *testing.T) {
 	}
 }
 
+// Bound credentials put about 9 KB of headers on every Signal call. They must pass a gRPC server
+// with default limits, which grpc-go plans to lower to 8 KB.
+func TestClient_CredentialsFitDefaultHeaderLimit(t *testing.T) {
+	mgmtKey, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
+	require.NoError(t, err)
+	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
+		Keys:      keys,
+		Hostnames: []string{"127.0.0.1"},
+		Required:  true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(signal.Stop)
+	addr := serveTestSignalExchange(t, signal)
+
+	key, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
+	authKey, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
+		Expiry:  time.Now().Add(time.Hour),
+		WGPub:   key.PublicKey(),
+		AuthPub: authKey.Public(),
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	client, err := NewClient(ctx, addr, key, false, WithAuthKey(authKey))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.UpdateAuthToken(token)
+	pairs, err := client.auth.metadataPairs(time.Now())
+	require.NoError(t, err)
+	size := headerListSize(pairs)
+
+	receiveDone := make(chan struct{})
+	go func() {
+		defer close(receiveDone)
+		_ = client.Receive(ctx, func(*sigProto.Message) error { return nil })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-receiveDone
+	})
+
+	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer waitCancel()
+	client.WaitStreamConnected(waitCtx)
+	assert.True(t, client.StreamConnected(), "Signal must register a stream with %d bytes of credential headers", size)
+
+	self := key.PublicKey().String()
+	err = client.Send(&sigProto.Message{Key: self, RemoteKey: self, Body: &sigProto.Body{Type: sigProto.Body_OFFER}})
+	assert.NoError(t, err, "Signal must accept a Send with %d bytes of credential headers", size)
+}
+
+// headerListSize is the HTTP/2 header list size (RFC 9113 section 6.5.2) of gRPC metadata, with
+// binary values base64 encoded as gRPC sends them.
+func headerListSize(pairs []string) int {
+	size := 0
+	for i := 0; i+1 < len(pairs); i += 2 {
+		value := len(pairs[i+1])
+		if strings.HasSuffix(pairs[i], "-bin") {
+			value = base64.RawStdEncoding.EncodedLen(value)
+		}
+		size += len(pairs[i]) + value + 32
+	}
+	return size
+}
+
 // Signal refuses legacy calls from a peer whose stream registered authenticated, so when Management
 // stops issuing the token (a rolling change of its signing key) the client must re-register its
 // stream as legacy, or every Send is refused until the stream happens to reconnect.
 func TestClient_WithdrawnTokenReRegistersStream(t *testing.T) {
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
 		Keys:      keys,
@@ -266,12 +338,12 @@ func TestClient_WithdrawnTokenReRegistersStream(t *testing.T) {
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   key.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 
@@ -309,9 +381,9 @@ func TestClient_WithdrawnTokenReRegistersStream(t *testing.T) {
 // the token (a signing key set at runtime) the stream must re-register, or the peer ID stays open
 // to a legacy caller claiming it.
 func TestClient_IssuedTokenReRegistersStream(t *testing.T) {
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
 		Keys:      keys,
@@ -323,12 +395,12 @@ func TestClient_IssuedTokenReRegistersStream(t *testing.T) {
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   key.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 

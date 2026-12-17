@@ -10,10 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/peerauth"
 )
 
 func TestLoginAuthPubKey(t *testing.T) {
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	pub := priv.Public().Bytes()
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -25,6 +29,7 @@ func TestLoginAuthPubKey(t *testing.T) {
 		{"legacy peer without key", &proto.LoginRequest{PeerKeys: &proto.PeerKeys{}}, ""},
 		{"no peer keys", &proto.LoginRequest{}, ""},
 		{"malformed key", &proto.LoginRequest{PeerKeys: &proto.PeerKeys{AuthPubKey: pub[:16]}}, ""},
+		{"Ed25519 key of an older peer", &proto.LoginRequest{PeerKeys: &proto.PeerKeys{AuthPubKey: edPub}}, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

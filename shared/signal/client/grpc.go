@@ -3,7 +3,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +24,7 @@ import (
 	"github.com/netbirdio/netbird/client/netevents"
 	"github.com/netbirdio/netbird/encryption"
 	"github.com/netbirdio/netbird/shared/management/client"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/signal/proto"
 	"github.com/netbirdio/netbird/util/wsproxy"
 )
@@ -123,7 +123,7 @@ func WithNetEvents(events *netevents.Manager) Option {
 }
 
 // WithAuthKey sets the key that signs the proof presented with the auth token.
-func WithAuthKey(key ed25519.PrivateKey) Option {
+func WithAuthKey(key *peerauth.PrivateKey) Option {
 	return func(c *GrpcClient) { c.auth.key = key }
 }
 

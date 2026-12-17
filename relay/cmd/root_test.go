@@ -41,16 +41,24 @@ func TestPeerAuthTokenKeys(t *testing.T) {
 	t.Run("no public keys", func(t *testing.T) {
 		keys, err := peerAuthTokenKeys(&Config{AuthSecret: "relay-secret"})
 		require.NoError(t, err)
-		assert.Empty(t, keys.Ed25519, "without public keys no bound token may verify, whatever the auth secret")
+		assert.Empty(t, keys.ByID, "without public keys no bound token may verify, whatever the auth secret")
 	})
 
 	t.Run("public keys", func(t *testing.T) {
-		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		priv, err := peerauth.GenerateKey()
 		require.NoError(t, err)
-		keys, err := peerAuthTokenKeys(&Config{PeerAuthPublicKeys: []string{base64.StdEncoding.EncodeToString(pub)}})
+		pub := priv.Public()
+		keys, err := peerAuthTokenKeys(&Config{PeerAuthPublicKeys: []string{base64.StdEncoding.EncodeToString(pub.Bytes())}})
 		require.NoError(t, err)
 		require.NoError(t, keys.Validate())
-		assert.Equal(t, pub, keys.Ed25519[peerauth.Ed25519KeyID(pub)], "the configured key must verify bound tokens")
+		assert.Equal(t, []peerauth.KeyID{pub.ID()}, keys.KeyIDs(), "the configured key must verify bound tokens")
+	})
+
+	t.Run("Ed25519 public key", func(t *testing.T) {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		_, err = peerAuthTokenKeys(&Config{PeerAuthPublicKeys: []string{base64.StdEncoding.EncodeToString(pub)}})
+		assert.ErrorIs(t, err, peerauth.ErrEd25519Key, "an Ed25519 public key must fail startup with the reason")
 	})
 
 	t.Run("malformed public key", func(t *testing.T) {

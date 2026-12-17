@@ -57,7 +57,7 @@ var (
 	signalCertFile           string
 	signalCertKey            string
 
-	// Peer auth: tokens bound to the peer keys, signed with Management's Ed25519 key
+	// Peer auth: tokens bound to the peer keys, signed with Management's ML-DSA-44 + Ed25519 key
 	peerAuthPublicKeys []string
 	peerAuthHostnames  []string
 	peerAuthRequired   bool
@@ -242,7 +242,7 @@ func peerAuthConfig() (server.PeerAuthConfig, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("--peer-auth-public-keys: %w", err)
 	}
-	log.Infof("peer auth tokens verified with Management Ed25519 key ids %v", keys.KeyIDs())
+	log.Infof("peer auth tokens verified with Management ML-DSA-44 + Ed25519 key ids %v", keys.KeyIDs())
 	cfg.Keys = keys
 	return cfg, nil
 }
@@ -395,7 +395,7 @@ func init() {
 	runCmd.PersistentFlags().StringVar(&signalLetsencryptListen, "letsencrypt-listen-address", defaultLetsencryptListenAddress, "address of the separate Let's Encrypt challenge listener, used when --port is not 443. Set it empty when public port 443 is forwarded to --port, which answers the challenges itself")
 	runCmd.PersistentFlags().StringVar(&signalLetsencryptEmail, "letsencrypt-email", "", "email address to use for Let's Encrypt certificate registration")
 	runCmd.PersistentFlags().StringVar(&signalCertFile, "cert-file", "", "Location of your SSL certificate. Can be used when you have an existing certificate and don't want a new certificate be generated automatically. If letsencrypt-domain is specified this property has no effect")
-	runCmd.PersistentFlags().StringSliceVar(&peerAuthPublicKeys, "peer-auth-public-keys", nil, "base64 Ed25519 public keys of Management, as it logs them, that peer auth tokens are verified with; unset, peer auth credentials are ignored. List two keys during a rotation")
+	runCmd.PersistentFlags().StringSliceVar(&peerAuthPublicKeys, "peer-auth-public-keys", nil, "base64 ML-DSA-44 + Ed25519 public keys of Management, as it logs them, that peer auth tokens are verified with; unset, peer auth credentials are ignored. List two keys during a rotation")
 	runCmd.PersistentFlags().StringSliceVar(&peerAuthHostnames, "peer-auth-hostnames", nil, "if set, the only hostnames accepted in peer auth proofs: list every name peers dial this Signal with")
 	runCmd.PersistentFlags().BoolVar(&peerAuthRequired, "peer-auth-required", false, "refuse peers that present no token bound to their keys")
 	runCmd.PersistentFlags().BoolVar(&peerAuthCheckTime, "peer-auth-check-time", false, "refuse peer auth proofs signed more than 10 minutes away from this Signal's clock; enable only when every peer clock is in sync. Off, a proof is valid as long as its token")

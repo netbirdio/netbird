@@ -62,21 +62,19 @@ func FromSqlTypesToSharedTypes(src reflect.Value, dst reflect.Value) error {
 		}
 
 		srcField := src.Elem().Field(i)
-		srcFieldType := srcField.Type().String()
-		switch srcFieldType {
-		case "string":
-			s := srcField.Interface().(string)
+		// Switch on the type, not its name: since Go 1.27, json.RawMessage
+		// is an alias whose name is "jsontext.Value".
+		switch s := srcField.Interface().(type) {
+		case string:
 			dstField.SetString(s)
-		case "sql.NullString":
-			s := srcField.Interface().(sql.NullString)
+		case sql.NullString:
 			if s.Valid {
 				dstField.SetString(s.String)
 			}
 			if (dstFieldName == "PublicId" || dstFieldName == "PublicID") && s.String == "" {
 				dstField.SetString(xid.New().String()) // TODO (dmitri) this needs to be removed to support delta updates
 			}
-		case "sql.NullTime":
-			s := srcField.Interface().(sql.NullTime)
+		case sql.NullTime:
 			if s.Valid {
 				if dstField.Kind() == reflect.Ptr {
 					t := reflect.ValueOf(&s.Time).Elem()
@@ -85,34 +83,30 @@ func FromSqlTypesToSharedTypes(src reflect.Value, dst reflect.Value) error {
 					dstField.Set(reflect.ValueOf(s.Time))
 				}
 			}
-		case "sql.NullBool":
-			s := srcField.Interface().(sql.NullBool)
+		case sql.NullBool:
 			if s.Valid {
 				dstField.SetBool(s.Bool)
 			}
-		case "sql.NullInt64":
-			s := srcField.Interface().(sql.NullInt64)
+		case sql.NullInt64:
 			if s.Valid {
 				dstField.SetInt(s.Int64)
 			}
-		case "json.RawMessage":
-			s := srcField.Interface().(json.RawMessage)
+		case json.RawMessage:
 			if len(s) == 0 {
 				continue
 			}
 			if err := json.Unmarshal(s, dstField.Addr().Interface()); err != nil {
 				return err
 			}
-		case "[]byte", "[]uint8":
-			s := srcField.Interface().([]byte)
+		case []byte:
 			if _, ok := fieldTags[NMAP_JSON]; !ok || len(s) == 0 {
 				continue
 			}
 			if err := json.Unmarshal(s, dstField.Addr().Interface()); err != nil {
 				return err
 			}
-		case "[]string":
-			if srcField.IsNil() {
+		case []string:
+			if s == nil {
 				continue
 			}
 			dstv := reflect.MakeSlice(dstField.Type(), srcField.Len(), srcField.Cap())

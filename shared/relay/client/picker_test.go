@@ -15,7 +15,7 @@ import (
 func TestServerPicker_UnavailableServers(t *testing.T) {
 	timeout := 5 * time.Second
 	sp := ServerPicker{
-		TokenStore:        nil,
+		TokenStore:        &relayAuth.TokenStore{},
 		PeerID:            "test",
 		ConnectionTimeout: timeout,
 	}

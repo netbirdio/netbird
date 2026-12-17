@@ -4,6 +4,7 @@ package client
 
 import (
 	"github.com/netbirdio/netbird/client/iface"
+	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer/quic"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer/ws"
@@ -11,9 +12,13 @@ import (
 
 // getDialers returns the ordered dialers for connecting to the relay server. It
 // applies the datagram fallback generically: if this server recently rejected a
-// datagram-sized transport, those dialers are dropped, leaving the rest.
-func (c *Client) getDialers(mode TransportMode) []dialer.DialeFn {
+// datagram-sized transport, those dialers are dropped, leaving the rest. An auth
+// message larger than a datagram limits QUIC to the control stream.
+func (c *Client) getDialers(mode TransportMode, authMsgSize int) []dialer.DialeFn {
 	dialers := c.baseDialers(mode)
+	if authMsgSize > nbRelay.QUICMaxDatagramSize {
+		dialers = withCtrlStreamOnly(dialers)
+	}
 
 	if c.transportFallback != nil && c.transportFallback.avoidDatagramSized(c.connectionURL) {
 		if filtered := nonDatagramSized(dialers); len(filtered) > 0 {
@@ -47,4 +52,15 @@ func (c *Client) baseDialers(mode TransportMode) []dialer.DialeFn {
 		return nonDatagramSized(all)
 	}
 	return all
+}
+
+func withCtrlStreamOnly(dialers []dialer.DialeFn) []dialer.DialeFn {
+	out := make([]dialer.DialeFn, len(dialers))
+	for i, d := range dialers {
+		if _, ok := d.(quic.Dialer); ok {
+			d = quic.Dialer{CtrlStreamOnly: true}
+		}
+		out[i] = d
+	}
+	return out
 }

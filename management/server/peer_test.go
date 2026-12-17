@@ -55,6 +55,7 @@ import (
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/status"
+	"github.com/netbirdio/netbird/shared/peerauth"
 
 	"github.com/netbirdio/netbird/management/server/util"
 
@@ -3369,27 +3370,31 @@ func TestAddPeer_StoresAuthKey(t *testing.T) {
 
 	wgKey, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
+	authPriv, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	authKey := b64.StdEncoding.EncodeToString(authPriv.Public().Bytes())
+	require.Len(t, authKey, 1792, "auth key column value")
 	added, _, _, _, err := manager.AddPeer(ctx, "", "", "owner", &nbpeer.Peer{
 		Key:        wgKey.PublicKey().String(),
-		AuthPubKey: "auth-key",
+		AuthPubKey: authKey,
 		Meta:       nbpeer.PeerSystemMeta{Hostname: "host", OS: "linux"},
 	}, false)
 	require.NoError(t, err)
 
 	saved, err := manager.Store.GetPeerByID(ctx, nbstore.LockingStrengthNone, account.Id, added.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "auth-key", saved.AuthPubKey, "registration must store the auth key the peer sent")
+	assert.Equal(t, authKey, saved.AuthPubKey, "registration must store the auth key the peer sent")
 
 	peers, err := manager.Store.GetAccountPeers(ctx, nbstore.LockingStrengthNone, account.Id, "", "", "")
 	require.NoError(t, err)
 	require.Len(t, peers, 1)
-	assert.Equal(t, "auth-key", peers[0].AuthPubKey, "the account peer list must load the auth key")
+	assert.Equal(t, authKey, peers[0].AuthPubKey, "the account peer list must load the auth key")
 
 	// On Postgres the full account goes through the pgx loader, which lists its columns by hand.
 	loaded, err := manager.Store.GetAccount(ctx, account.Id)
 	require.NoError(t, err)
 	require.Contains(t, loaded.Peers, added.ID)
-	assert.Equal(t, "auth-key", loaded.Peers[added.ID].AuthPubKey, "the account loader must load the auth key")
+	assert.Equal(t, authKey, loaded.Peers[added.ID].AuthPubKey, "the account loader must load the auth key")
 }
 
 func TestAddPeer_ExhaustedIPAllocationFails(t *testing.T) {

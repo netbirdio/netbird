@@ -2,9 +2,8 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"strings"
 	"testing"
 	"time"
@@ -24,14 +23,17 @@ import (
 )
 
 // signalTestMgmtKey returns a deterministic Management signing key named by label.
-func signalTestMgmtKey(label string) ed25519.PrivateKey {
-	seed := sha256.Sum256([]byte(label))
-	return ed25519.NewKeyFromSeed(seed[:])
+func signalTestMgmtKey(t *testing.T, label string) *peerauth.PrivateKey {
+	t.Helper()
+	seed := sha512.Sum512([]byte(label))
+	key, err := peerauth.NewPrivateKey(seed[:])
+	require.NoError(t, err)
+	return key
 }
 
 func signalTestKeys(t *testing.T, label string) peerauth.TokenKeys {
 	t.Helper()
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{signalTestMgmtKey(label).Public().(ed25519.PublicKey)})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{signalTestMgmtKey(t, label).Public()})
 	require.NoError(t, err)
 	return keys
 }
@@ -53,19 +55,19 @@ func newPeerAuthTestSignal(t *testing.T, cfg PeerAuthConfig) *Server {
 type signalPeer struct {
 	key     string
 	token   []byte
-	authKey ed25519.PrivateKey
+	authKey *peerauth.PrivateKey
 }
 
-func newSignalPeer(t *testing.T, mgmtKey ed25519.PrivateKey) signalPeer {
+func newSignalPeer(t *testing.T, mgmtKey *peerauth.PrivateKey) signalPeer {
 	t.Helper()
 	wgKey, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   wgKey.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 	return signalPeer{key: wgKey.PublicKey().String(), token: token, authKey: authKey}
@@ -128,7 +130,7 @@ func TestSignal_AcceptsBoundCredentials(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t), Hostnames: tc.hostnames, Required: true})
-			p := newSignalPeer(t, signalTestMgmtKey("management"))
+			p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 			md := p.metadata(t, tc.hostname, tc.signedAt)
 
 			require.NoError(t, registerWith(t, s, p.key, md), "stream with valid credentials must register")
@@ -141,7 +143,7 @@ func TestSignal_AcceptsBoundCredentials(t *testing.T) {
 }
 
 func TestSignal_RefusesBadCredentials(t *testing.T) {
-	other := signalTestMgmtKey("other management")
+	other := signalTestMgmtKey(t, "other management")
 	cases := []struct {
 		name string
 		md   func(t *testing.T, p signalPeer) (metadata.MD, string)
@@ -156,14 +158,14 @@ func TestSignal_RefusesBadCredentials(t *testing.T) {
 			return p.metadata(t, "evil.example.com", time.Now()), p.key
 		}},
 		{"token bound to another peer", func(t *testing.T, p signalPeer) (metadata.MD, string) {
-			return p.metadata(t, "signal.example.com", time.Now()), newSignalPeer(t, signalTestMgmtKey("management")).key
+			return p.metadata(t, "signal.example.com", time.Now()), newSignalPeer(t, signalTestMgmtKey(t, "management")).key
 		}},
 		{"token signed with another Management key", func(t *testing.T, _ signalPeer) (metadata.MD, string) {
 			forged := newSignalPeer(t, other)
 			return forged.metadata(t, "signal.example.com", time.Now()), forged.key
 		}},
 		{"proof signed by another auth key", func(t *testing.T, p signalPeer) (metadata.MD, string) {
-			_, wrongKey, err := ed25519.GenerateKey(rand.Reader)
+			wrongKey, err := peerauth.GenerateKey()
 			require.NoError(t, err)
 			p.authKey = wrongKey
 			return p.metadata(t, "signal.example.com", time.Now()), p.key
@@ -173,7 +175,7 @@ func TestSignal_RefusesBadCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Not required: presented credentials are still verified and never downgraded to legacy.
 			s := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t), Hostnames: []string{"signal.example.com"}, CheckTime: true})
-			md, key := tc.md(t, newSignalPeer(t, signalTestMgmtKey("management")))
+			md, key := tc.md(t, newSignalPeer(t, signalTestMgmtKey(t, "management")))
 
 			err := registerWith(t, s, key, md)
 			assert.Equal(t, codes.Unauthenticated, status.Code(err), "stream must be refused, got %v", err)
@@ -186,7 +188,7 @@ func TestSignal_RefusesBadCredentials(t *testing.T) {
 }
 
 func TestSignal_LegacyPeers(t *testing.T) {
-	legacy := newSignalPeer(t, signalTestMgmtKey("management"))
+	legacy := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 
 	t.Run("accepted when not required", func(t *testing.T) {
 		s := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t)})
@@ -203,7 +205,7 @@ func TestSignal_LegacyPeers(t *testing.T) {
 	t.Run("credentials ignored without keys", func(t *testing.T) {
 		// A Signal without keys behaves as today, whatever a new client presents.
 		s := newPeerAuthTestSignal(t, PeerAuthConfig{})
-		p := newSignalPeer(t, signalTestMgmtKey("management"))
+		p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 		md := p.metadata(t, "signal.example.com", time.Now().Add(-time.Hour))
 		require.NoError(t, registerWith(t, s, p.key, md))
 		registered, _ := s.registry.Get(p.key)
@@ -219,7 +221,7 @@ func TestSignal_LegacyPeers(t *testing.T) {
 
 func TestSignal_LegacyCannotTakeOverAuthenticatedPeer(t *testing.T) {
 	s := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t)})
-	p := newSignalPeer(t, signalTestMgmtKey("management"))
+	p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 	md := p.metadata(t, "signal.example.com", time.Now())
 	require.NoError(t, registerWith(t, s, p.key, md))
 
@@ -234,7 +236,7 @@ func TestSignal_LegacyCannotTakeOverAuthenticatedPeer(t *testing.T) {
 
 func TestSignal_AuthenticatedReplacesLegacyPeer(t *testing.T) {
 	s := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t)})
-	p := newSignalPeer(t, signalTestMgmtKey("management"))
+	p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 	require.NoError(t, registerWith(t, s, p.key, nil))
 
 	require.NoError(t, registerWith(t, s, p.key, p.metadata(t, "signal.example.com", time.Now())),
@@ -245,7 +247,7 @@ func TestSignal_AuthenticatedReplacesLegacyPeer(t *testing.T) {
 
 func TestSignal_ProofCache(t *testing.T) {
 	s := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t)})
-	p := newSignalPeer(t, signalTestMgmtKey("management"))
+	p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 	md := p.metadata(t, "signal.example.com", time.Now())
 	require.NoError(t, sendWith(s, md, p.message()))
 
@@ -261,17 +263,17 @@ func TestSignal_ProofCache(t *testing.T) {
 	// token bytes differ, so the cache must be keyed on them.
 	wgPub, err := wgtypes.ParseKey(p.key)
 	require.NoError(t, err)
-	reissued, err := peerauth.IssueEd25519Token(signalTestMgmtKey("management"), peerauth.Token{
+	reissued, err := peerauth.IssueToken(signalTestMgmtKey(t, "management"), peerauth.Token{
 		Expiry:  time.Now().Add(2 * time.Hour),
 		WGPub:   wgPub,
-		AuthPub: p.authKey.Public().(ed25519.PublicKey),
+		AuthPub: p.authKey.Public(),
 	})
 	require.NoError(t, err)
 	swapped := md.Copy()
 	swapped.Set(peerauth.MetadataToken, string(reissued))
 	assert.Error(t, sendWith(s, swapped, p.message()), "a cached proof must not vouch for another token")
 
-	other := newSignalPeer(t, signalTestMgmtKey("management"))
+	other := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 	assert.Error(t, sendWith(s, md, other.message()), "cached credentials must not vouch for another peer key")
 }
 
@@ -288,7 +290,7 @@ func TestSignal_ProofCacheExpiry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t), CheckTime: tc.checkTime})
-			p := newSignalPeer(t, signalTestMgmtKey("management"))
+			p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 			require.NoError(t, sendWith(s, p.metadata(t, "signal.example.com", signedAt), p.message()))
 
 			tok, err := peerauth.VerifyToken(p.token, signalAuthTestKeys(t), time.Now())
@@ -329,7 +331,7 @@ func TestProofCache_ExpiresAndSweeps(t *testing.T) {
 func TestSignal_RefusalLogLevels(t *testing.T) {
 	// Refusals a peer repeats on every retry stay at debug; credentials that do not verify, or a
 	// legacy call claiming an authenticated peer, are rare and logged at info.
-	other := signalTestMgmtKey("other management")
+	other := signalTestMgmtKey(t, "other management")
 	cases := []struct {
 		name     string
 		required bool
@@ -337,18 +339,18 @@ func TestSignal_RefusalLogLevels(t *testing.T) {
 		level    log.Level
 	}{
 		{"legacy peer when required", true, func(t *testing.T, s *Server) error {
-			return registerWith(t, s, newSignalPeer(t, signalTestMgmtKey("management")).key, nil)
+			return registerWith(t, s, newSignalPeer(t, signalTestMgmtKey(t, "management")).key, nil)
 		}, log.DebugLevel},
 		{"forged token", false, func(t *testing.T, s *Server) error {
 			forged := newSignalPeer(t, other)
 			return registerWith(t, s, forged.key, forged.metadata(t, "signal.example.com", time.Now()))
 		}, log.InfoLevel},
 		{"stale proof", false, func(t *testing.T, s *Server) error {
-			p := newSignalPeer(t, signalTestMgmtKey("management"))
+			p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 			return registerWith(t, s, p.key, p.metadata(t, "signal.example.com", time.Now().Add(-time.Hour)))
 		}, log.InfoLevel},
 		{"legacy takeover", false, func(t *testing.T, s *Server) error {
-			p := newSignalPeer(t, signalTestMgmtKey("management"))
+			p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 			require.NoError(t, registerWith(t, s, p.key, p.metadata(t, "signal.example.com", time.Now())))
 			return registerWith(t, s, p.key, nil)
 		}, log.InfoLevel},
@@ -403,7 +405,7 @@ func TestSignal_RepeatedRefusalLoggedOncePerInterval(t *testing.T) {
 			})
 			hook.Reset()
 			for range 3 {
-				p := newSignalPeer(t, signalTestMgmtKey("management"))
+				p := newSignalPeer(t, signalTestMgmtKey(t, "management"))
 				require.Error(t, registerWith(t, s, p.key, p.metadata(t, tc.hostname, tc.signedAt)))
 			}
 

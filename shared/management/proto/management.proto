@@ -193,7 +193,7 @@ message PeerKeys {
   bytes sshPubKey = 1;
   // wgPubKey represents a public WireGuard key of the peer. Can be absent.
   bytes wgPubKey = 2;
-  // authPubKey is the Ed25519 key the peer signs its Signal and Relay authentication with. Can be absent.
+  // authPubKey is the ML-DSA-44 + Ed25519 key the peer signs its Signal and Relay authentication with. Can be absent.
   bytes authPubKey = 3;
 }
 

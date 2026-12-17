@@ -18,6 +18,8 @@ import (
 )
 
 type Dialer struct {
+	// CtrlStreamOnly offers only NBalpnCtrl.
+	CtrlStreamOnly bool
 }
 
 func (d Dialer) Protocol() string {
@@ -38,6 +40,9 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (dialer.Co
 
 	// Get the base TLS config
 	tlsClientConfig := quictls.ClientQUICTLSConfig()
+	if d.CtrlStreamOnly {
+		tlsClientConfig.NextProtos = []string{quictls.NBalpnCtrl}
+	}
 
 	switch {
 	case serverName != "" && net.ParseIP(serverName) == nil:
