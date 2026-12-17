@@ -16,11 +16,13 @@ package affectedpeers
 
 import (
 	"context"
+	"slices"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/exp/maps"
 
 	nbdns "github.com/netbirdio/netbird/dns"
+	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	"github.com/netbirdio/netbird/management/internals/modules/zones"
 	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
@@ -59,6 +61,7 @@ type Snapshot struct {
 	proxyByCluster map[string][]string
 	groups         map[string]*types.Group
 	groupPeers     map[string]map[string]struct{} // groupID -> member peer IDs
+	exitNodePeers  map[string][]string            // exit node ID -> routing peer IDs
 }
 
 // Load reads the collections a Change requires, inside the caller's tx. It mirrors
@@ -86,10 +89,13 @@ func (snap *Snapshot) loadCollections(ctx context.Context, s store.Store, accoun
 	hasGroupOrPeerChange := len(c.ChangedGroupIDs) > 0 || len(c.ChangedPeerIDs) > 0 || len(c.LinkGroups) > 0 || len(c.Resources) > 0
 	hasNetworkObject := len(c.Routers) > 0 || len(c.Resources) > 0 || len(c.Networks) > 0
 	// the resource<->router bridge can fire for any of these
-	needsRoutersResources := hasGroupOrPeerChange || len(c.PostureCheckIDs) > 0 || len(c.Policies) > 0 || hasNetworkObject || len(c.UserGroupIDs) > 0 || c.AllowedUsersChanged || len(c.ChangedUserIDs) > 0
+	needsRoutersResources := hasGroupOrPeerChange || len(c.PostureCheckIDs) > 0 || len(c.Policies) > 0 || hasNetworkObject || len(c.UserGroupIDs) > 0 || c.AllowedUsersChanged || len(c.ChangedUserIDs) > 0 || len(c.ExitNodeIDs) > 0
 
 	if needsRoutersResources {
 		if err := snap.loadPolicyRoutersResources(ctx, s, accountID); err != nil {
+			return err
+		}
+		if err := snap.loadExitNodePeers(ctx, s, accountID, c.Policies); err != nil {
 			return err
 		}
 	}
@@ -124,6 +130,35 @@ func (snap *Snapshot) loadPolicyRoutersResources(ctx context.Context, s store.St
 	}
 	snap.resources, err = s.GetNetworkResourcesByAccountID(ctx, store.LockingStrengthNone, accountID)
 	return err
+}
+
+// loadExitNodePeers loads the exit node routing peers, only when a policy of the account
+// or of the change targets an exit node, so other changes do not pay for the read. Exit
+// nodes are not network resources in the store, so without them a policy whose
+// destination is one would fold no routers.
+func (snap *Snapshot) loadExitNodePeers(ctx context.Context, s store.Store, accountID string, changed []*types.Policy) error {
+	if !targetsExitNode(snap.policies, changed) {
+		return nil
+	}
+	var err error
+	snap.exitNodePeers, err = s.GetExitNodeRoutingPeers(ctx, store.LockingStrengthNone, accountID)
+	return err
+}
+
+func targetsExitNode(policyLists ...[]*types.Policy) bool {
+	for _, policies := range policyLists {
+		for _, policy := range policies {
+			if policy == nil {
+				continue
+			}
+			for _, rule := range policy.Rules {
+				if rule != nil && rule.DestinationResource.Type == exitnodes.PolicyResourceType {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // loadDNS loads the nameserver groups, custom DNS zones and account DNS settings.
@@ -249,6 +284,11 @@ type Change struct {
 	// gain/lose the changed peer. Unlike ChangedGroupIDs, a LinkGroup is not added to
 	// the output, so a one-sided membership change never wakes the whole group.
 	LinkGroups []string
+
+	// ExitNodeIDs are exit nodes that were created, updated or deleted. The sources of
+	// the policies whose destination is one of them refresh. Their routing peers are
+	// passed in OutputPeerIDs, old and new: the snapshot no longer lists a removed peer.
+	ExitNodeIDs []string
 }
 
 // IsEmpty reports whether the change carries nothing that could affect peers.
@@ -267,7 +307,8 @@ func (c Change) IsEmpty() bool {
 		len(c.DistributionGroupIDs) == 0 &&
 		len(c.RemovedPeersByGroup) == 0 &&
 		len(c.LinkGroups) == 0 &&
-		len(c.OutputPeerIDs) == 0
+		len(c.OutputPeerIDs) == 0 &&
+		len(c.ExitNodeIDs) == 0
 }
 
 // Expand returns the deduplicated affected peer IDs from the preloaded Snapshot,
@@ -381,6 +422,7 @@ func (r *resolver) walk() {
 		r.collectFromZones()
 		r.collectFromDNSSettings()
 		r.collectFromNetworkRouters()
+		r.collectFromExitNodePeers()
 		r.collectFromProxyServices()
 	}
 
@@ -392,6 +434,7 @@ func (r *resolver) walk() {
 	r.collectFromChangedRouters(r.change.Routers)
 	r.collectFromChangedResources(r.change.Resources)
 	r.collectFromChangedNetworks(r.change.Networks)
+	r.foldPolicySourcesForResources(toSet(r.change.ExitNodeIDs))
 
 	// The explicitly changed peers always refresh their own maps. OnPeersUpdated only
 	// refreshes the resolver's output (it ignores the separately-passed changed peers),
@@ -1021,6 +1064,22 @@ func (r *resolver) collectFromNetworkRouters() {
 	}
 }
 
+// collectFromExitNodePeers handles a changed peer that routes for an exit node: the
+// sources of the policies reaching that exit node must learn the peer's new key or
+// address. Exit node peers are listed by ID, not by group, so only changed peers match.
+func (r *resolver) collectFromExitNodePeers() {
+	if len(r.changedPeers) == 0 {
+		return
+	}
+	for exitNodeID, peerIDs := range r.snap.exitNodePeers {
+		if !slices.ContainsFunc(peerIDs, func(id string) bool { return isInSet(id, r.changedPeers) }) {
+			continue
+		}
+		log.WithContext(r.ctx).Tracef("collectFromExitNodePeers: a routing peer of exit node %s changed -> folding sources reaching it", exitNodeID)
+		r.foldPolicySourcesForResources(map[string]struct{}{exitNodeID: {}})
+	}
+}
+
 func (r *resolver) collectFromProxyServices() {
 	if len(r.snap.proxyByCluster) == 0 || len(r.snap.services) == 0 {
 		return
@@ -1088,6 +1147,9 @@ func (r *resolver) foldRoutersForResources(resourceIDs map[string]struct{}) {
 		return
 	}
 	r.foldRoutersOnNetworks(r.resourceNetworkIDs(resourceIDs))
+	for id := range resourceIDs {
+		addAll(r.affectedPeers, r.snap.exitNodePeers[id])
+	}
 }
 
 // ruleDestinationResourceIDs returns the destination resource IDs of a single rule:

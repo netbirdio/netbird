@@ -21,7 +21,6 @@ import (
 	"github.com/netbirdio/netbird/shared/peerauth"
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/auth/hmac"
-	"github.com/netbirdio/netbird/shared/relay/ctrlstream"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
@@ -72,7 +71,7 @@ func TestClient_QUICWithAndWithoutControlStream(t *testing.T) {
 
 			start := time.Now()
 			require.NoError(t, bob.Close())
-			assert.Less(t, time.Since(start), ctrlstream.GracefulCloseTimeout, "the relay must answer a graceful close at once")
+			assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "the relay must answer a graceful close at once")
 		})
 	}
 }
@@ -275,7 +274,7 @@ func TestClient_CloseDeliversCloseMessageOnControlStream(t *testing.T) {
 
 	start := time.Now()
 	require.NoError(t, client.Close())
-	assert.Less(t, time.Since(start), ctrlstream.GracefulCloseTimeout, "the close must end when the relay has closed the connection")
+	assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "the close must end when the relay has closed the connection")
 
 	select {
 	case view := <-seen:

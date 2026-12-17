@@ -128,8 +128,8 @@ func (am *DefaultAccountManager) markPeerConnected(ctx context.Context, peerPubK
 		return err
 	}
 
-	// An embedded proxy peer flipping to connected (which triggers
-	// SynthesizePrivateServiceZones) must refresh the peers reachable from it.
+	// An embedded proxy peer flipping to connected (which changes the
+	// private-service DNS records) must refresh the peers reachable from it.
 	// The fan-out tolerates a dispatch error.
 	if peer.ProxyMeta.Embedded {
 		affectedPeerIDs := am.markConnectedAffectedPeers(ctx, accountID, peer.ID, nmap)
@@ -2060,7 +2060,23 @@ func (am *DefaultAccountManager) validatePeerDelete(ctx context.Context, transac
 		return status.Errorf(status.PreconditionFailed, "peer is linked to a network router: %s", router.ID)
 	}
 
+	linked, exitNodeID := isPeerLinkedToExitNode(ctx, transaction, accountId, peerId)
+	if linked {
+		return status.Errorf(status.PreconditionFailed, "peer is linked to an exit node: %s", exitNodeID)
+	}
+
 	return nil
+}
+
+// isPeerLinkedToExitNode checks if a peer routes for an exit node in the account.
+func isPeerLinkedToExitNode(ctx context.Context, transaction store.Store, accountID string, peerID string) (bool, string) {
+	exitNodeID, err := transaction.GetPeerExitNodeID(ctx, store.LockingStrengthNone, accountID, peerID)
+	if err != nil {
+		log.WithContext(ctx).Errorf("error retrieving the exit node while checking peer linkage: %v", err)
+		return false, ""
+	}
+
+	return exitNodeID != "", exitNodeID
 }
 
 // isPeerLinkedToNetworkRouter checks if a peer is linked to any network router in the account.

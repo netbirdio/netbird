@@ -37,21 +37,25 @@ func TestWriteTimesOutWhenNetworkGoesDead(t *testing.T) {
 	control[1] = byte(messages.MsgTypeSubscribePeerState)
 
 	cases := []struct {
-		name    string
-		payload []byte
+		name     string
+		payload  []byte
+		onStream bool
 	}{
-		{"transport message on datagrams", transport},
-		{"control message on the stream", control},
+		{"transport message on datagrams", transport, false},
+		{"control message on the stream", control, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			testWriteTimesOutWhenNetworkGoesDead(t, tc.payload)
+			testWriteTimesOutWhenNetworkGoesDead(t, tc.payload, tc.onStream)
 		})
 	}
 }
 
-func testWriteTimesOutWhenNetworkGoesDead(t *testing.T, payload []byte) {
+func testWriteTimesOutWhenNetworkGoesDead(t *testing.T, payload []byte, onStream bool) {
 	t.Helper()
+	if onStream {
+		t.Setenv(quictls.EnvDisableQUICCtrlStream, "false")
+	}
 	proxy := startUDPBlackhole(t, startHoldingQUICServer(t))
 
 	dialCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -64,6 +68,9 @@ func testWriteTimesOutWhenNetworkGoesDead(t *testing.T, payload []byte) {
 
 	quicConn, ok := conn.(*Conn)
 	require.True(t, ok, "the dialer must return a quic connection")
+	if onStream {
+		require.NotNil(t, quicConn.ctrl, "the control message must go on the stream")
+	}
 	quicConn.writeTimeout = 200 * time.Millisecond
 
 	_, err = conn.Write(payload)

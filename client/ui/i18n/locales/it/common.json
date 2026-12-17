@@ -675,7 +675,7 @@
         "message": "Impedisce ai peer di raggiungere la sua rete locale o i suoi dispositivi quando questo dispositivo instrada il loro traffico."
     },
     "settings.security.rosenpass.label": {
-        "message": "Abilita resistenza quantistica"
+        "message": "Abilita Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "Aggiunge uno scambio di chiavi post-quantistico tramite Rosenpass sopra WireGuard®."

@@ -143,12 +143,13 @@ func TestUnreadableSecurityBooleanFailsClosed(t *testing.T) {
 // value: there is no safe side to pick, so the user keeps control.
 func TestUnreadableBooleanLeavesSettingToUser(t *testing.T) {
 	policy := NewPolicy(map[string]any{
-		KeyDisableDNS:  "perhaps",
-		KeyForceRelay:  "maybe",
-		KeyDisableIPv6: true,
+		KeyDisableDNS:                 "perhaps",
+		KeyForceRelay:                 "maybe",
+		KeyDisableUpdateNotifications: "banana",
+		KeyDisableIPv6:                true,
 	})
 
-	for _, key := range []string{KeyDisableDNS, KeyForceRelay} {
+	for _, key := range []string{KeyDisableDNS, KeyForceRelay, KeyDisableUpdateNotifications} {
 		assert.False(t, policy.HasKey(key), "an unreadable %s must not stay managed", key)
 	}
 	assert.True(t, policy.HasKey(KeyDisableIPv6), "a readable boolean must stay managed")

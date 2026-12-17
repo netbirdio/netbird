@@ -675,7 +675,7 @@
         "message": "当本设备为对等节点路由流量时，阻止它们访问您的本地网络或其设备。"
     },
     "settings.security.rosenpass.label": {
-        "message": "启用抗量子加密"
+        "message": "启用 Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "在 WireGuard® 之上通过 Rosenpass 添加后量子密钥交换。"

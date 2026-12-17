@@ -152,6 +152,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			continue
 		}
 
+		shipResource := false
 		addSourcePeers := false
 
 		networkRoutingPeers, routerExists := nmd.Routers[resource.NetworkID]
@@ -195,7 +196,8 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 					components.PostureFailedPeers[pname][peer.ID] = struct{}{}
 					continue
 				}
-				addSourcePeers = true
+
+				shipResource = true
 			}
 
 			for _, rule := range policy.Rules {
@@ -220,7 +222,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			components.ResourcePoliciesMap[resource.ID] = policies
 		}
 
-		if addSourcePeers {
+		if addSourcePeers || shipResource {
 			components.RoutersMap[resource.NetworkID] = networkRoutingPeers
 			for peerIDKey := range networkRoutingPeers {
 				p := nmd.Peers[peerIDKey]
