@@ -50,7 +50,11 @@ func TestGuard_VersionFollowsTheLatestNetworkMap(t *testing.T) {
 	require.False(t, g.Accept(message(upgradedPeer, nil)))
 
 	// The peer is reported at version 0 again, e.g. after a downgrade.
-	g.SetPeerVersions([]*mgmProto.RemotePeerConfig{{WgPubKey: upgradedPeer}}, true)
+	g.SetPeerVersions([]*mgmProto.RemotePeerConfig{{
+		WgPubKey:             upgradedPeer,
+		SignalMessageVersion: int32(sProto.MessageVersionLegacy),
+		PqMlkemMode:          mgmProto.PQMLKEMMode_PQMLKEMModePermissive,
+	}}, true)
 	assert.True(t, g.Accept(message(upgradedPeer, nil)), "a peer back at version 0 is legacy again")
 }
 
