@@ -46,7 +46,7 @@ func TestConn_LegacyServerUsesDatagramsOnly(t *testing.T) {
 
 	start := time.Now()
 	require.NoError(t, conn.CloseGracefully(context.Background()))
-	assert.Less(t, time.Since(start), ctrlstream.GracefulCloseTimeout, "without a stream there is nothing to wait for")
+	assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "without a stream there is nothing to wait for")
 }
 
 func TestConn_RoutesMessagesBetweenStreamAndDatagrams(t *testing.T) {
@@ -319,7 +319,7 @@ func TestConn_CloseGracefullyWaitsForServer(t *testing.T) {
 	select {
 	case err := <-closed:
 		assert.NoError(t, err)
-		assert.Less(t, time.Since(start), ctrlstream.GracefulCloseTimeout, "the close must not wait for the timeout")
+		assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "the close must not wait for the timeout")
 	case <-time.After(testWait):
 		t.Fatal("CloseGracefully did not return")
 	}
@@ -331,7 +331,7 @@ func TestConn_CloseIsImmediateAndStopsTheStreamReader(t *testing.T) {
 
 	start := time.Now()
 	require.NoError(t, conn.Close())
-	assert.Less(t, time.Since(start), ctrlstream.GracefulCloseTimeout, "a plain close must not wait for the server")
+	assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "a plain close must not wait for the server")
 	select {
 	case <-conn.ctrl.Done():
 	default:
@@ -486,25 +486,20 @@ func readConn(t *testing.T, conn *Conn) []byte {
 	return msg
 }
 
-// tryReadConn reads one message. Read takes no context, so a read that does not
-// return in time is left behind and ends when the test closes the connection.
+// tryReadConn reads one message and gives up after testWait.
 func tryReadConn(conn *Conn) ([]byte, error) {
-	read := make(chan readResult, 1)
-	go func() {
-		buf := make([]byte, messages.MaxMessageSize)
-		n, err := conn.Read(buf)
-		read <- readResult{buf[:n], err}
-	}()
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
+	defer cancel()
 
-	select {
-	case res := <-read:
-		if res.err != nil {
-			return nil, res.err
-		}
-		return res.msg, nil
-	case <-time.After(testWait):
+	buf := make([]byte, messages.MaxMessageSize)
+	n, err := conn.Read(ctx, buf)
+	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, errReadTimedOut
 	}
+	if err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
 }
 
 func requireSessionClosed(t *testing.T, session *quic.Conn) {

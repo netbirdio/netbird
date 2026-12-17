@@ -20,9 +20,6 @@ import (
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
-// GracefulCloseTimeout bounds the wait for the peer to close its side of the stream.
-const GracefulCloseTimeout = time.Second
-
 var (
 	ErrNotOpen             = errors.New("control stream is not open")
 	ErrDatagramMsgOnStream = errors.New("message type must be sent as a datagram")
@@ -308,7 +305,8 @@ func (s *Stream) Write(b []byte, timeout time.Duration) (int, error) {
 }
 
 // Finish closes the write side of the stream and waits for the peer to close
-// its side. Writes fail from then on, also on a stream the peer opens later.
+// its side until ctx ends. Writes fail from then on, also on a stream the peer
+// opens later.
 func (s *Stream) Finish(ctx context.Context) {
 	s.writeMu.Lock()
 	s.finished = true
@@ -324,12 +322,8 @@ func (s *Stream) Finish(ctx context.Context) {
 		return
 	}
 
-	timer := time.NewTimer(GracefulCloseTimeout)
-	defer timer.Stop()
-
 	select {
 	case <-s.done:
-	case <-timer.C:
 	case <-ctx.Done():
 	}
 }

@@ -40,7 +40,6 @@ func (a Addr) String() string {
 
 type Conn struct {
 	session *quic.Conn
-	ctx     context.Context
 
 	writeMu      sync.Mutex
 	writeTimeout time.Duration
@@ -50,10 +49,9 @@ type Conn struct {
 	ctrl *ctrlstream.Stream
 }
 
-func NewConn(session *quic.Conn) net.Conn {
+func NewConn(session *quic.Conn) *Conn {
 	c := &Conn{
 		session:      session,
-		ctx:          context.Background(),
 		writeTimeout: writeTimeout,
 	}
 	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
@@ -82,12 +80,12 @@ func (c *Conn) openCtrlStream() {
 	go c.ctrl.Run()
 }
 
-func (c *Conn) Read(b []byte) (int, error) {
+func (c *Conn) Read(ctx context.Context, b []byte) (int, error) {
 	if c.ctrl == nil {
-		return c.readDatagram(b)
+		return c.readDatagram(ctx, b)
 	}
 
-	n, err := c.ctrl.Read(c.ctx, b)
+	n, err := c.ctrl.Read(ctx, b)
 	if err != nil {
 		return 0, c.remoteCloseErrHandling(err)
 	}
@@ -108,8 +106,8 @@ func (c *Conn) Write(b []byte) (int, error) {
 	return n, nil
 }
 
-func (c *Conn) readDatagram(b []byte) (n int, err error) {
-	dgram, err := c.session.ReceiveDatagram(c.ctx)
+func (c *Conn) readDatagram(ctx context.Context, b []byte) (n int, err error) {
+	dgram, err := c.session.ReceiveDatagram(ctx)
 	if err != nil {
 		return 0, c.remoteCloseErrHandling(err)
 	}
@@ -154,18 +152,6 @@ func (c *Conn) LocalAddr() net.Addr {
 		return c.session.LocalAddr()
 	}
 	return Addr{addr: "unknown"}
-}
-
-func (c *Conn) SetReadDeadline(t time.Time) error {
-	return fmt.Errorf("SetReadDeadline is not implemented")
-}
-
-func (c *Conn) SetWriteDeadline(t time.Time) error {
-	return fmt.Errorf("SetWriteDeadline is not implemented")
-}
-
-func (c *Conn) SetDeadline(t time.Time) error {
-	return nil
 }
 
 func (c *Conn) Close() error {

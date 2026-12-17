@@ -77,7 +77,7 @@ func TestStream_OpenAndAcceptExchangeMessages(t *testing.T) {
 
 	select {
 	case <-finished:
-		assert.Less(t, time.Since(start), GracefulCloseTimeout, "Finish must return when the relay has closed the connection")
+		assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "Finish must return when the relay has closed the connection")
 	case <-time.After(testWait):
 		t.Fatal("Finish did not return")
 	}
@@ -206,7 +206,7 @@ func TestStream_PeerOpensNoStream(t *testing.T) {
 
 	start := time.Now()
 	s.Finish(context.Background())
-	assert.Less(t, time.Since(start), GracefulCloseTimeout, "without a stream there is nothing to wait for")
+	assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "without a stream there is nothing to wait for")
 
 	require.NoError(t, peer.CloseWithError(0, "bye"))
 	select {
@@ -470,7 +470,7 @@ func TestStream_FinishWaitsForPeer(t *testing.T) {
 	require.NoError(t, peerStream.Close())
 	select {
 	case <-finished:
-		assert.Less(t, time.Since(start), GracefulCloseTimeout, "Finish must not wait for the timeout")
+		assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "Finish must not wait for the timeout")
 	case <-time.After(testWait):
 		t.Fatal("Finish did not return after the peer closed its side")
 	}
@@ -483,10 +483,13 @@ func TestStream_FinishGivesUpOnSilentPeer(t *testing.T) {
 	_, err := s.Write(closeMsg, testWait)
 	require.NoError(t, err)
 
+	ctx, cancel := context.WithTimeout(context.Background(), nbRelay.GracefulCloseTimeout)
+	defer cancel()
+
 	finished := make(chan struct{})
 	start := time.Now()
 	go func() {
-		s.Finish(context.Background())
+		s.Finish(ctx)
 		close(finished)
 	}()
 
@@ -495,7 +498,7 @@ func TestStream_FinishGivesUpOnSilentPeer(t *testing.T) {
 
 	select {
 	case <-finished:
-		assert.GreaterOrEqual(t, time.Since(start), GracefulCloseTimeout, "Finish must wait for the peer up to the timeout")
+		assert.GreaterOrEqual(t, time.Since(start), nbRelay.GracefulCloseTimeout, "Finish must wait for the peer until its context ends")
 	case <-time.After(testWait):
 		t.Fatal("Finish did not give up on a silent peer")
 	}
@@ -509,7 +512,7 @@ func TestStream_FinishStopsWaitingWithItsContext(t *testing.T) {
 
 	start := time.Now()
 	s.Finish(ctx)
-	assert.Less(t, time.Since(start), GracefulCloseTimeout, "a cancelled context must end the wait")
+	assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "a cancelled context must end the wait")
 }
 
 // A write that arrives while Finish waits for the peer is refused. The wait goes
