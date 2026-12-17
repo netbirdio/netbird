@@ -51,6 +51,12 @@ const (
 	labelRegistrationFound    = "found"
 	labelRegistrationNotFound = "not_found"
 
+	labelReason            = "reason"
+	labelDropForeignSender = "foreign_sender"
+	labelDropInvalidKey    = "invalid_key"
+	labelDropReplaced      = "replaced"
+	labelDropQueueFull     = "queue_full"
+
 	labelRoute       = "route"
 	labelRouteLocal  = "local"
 	labelRouteRemote = "remote"
@@ -186,7 +192,7 @@ func (s *Server) deliver(ctx context.Context, msg *proto.EncryptedMessage) (*pro
 	return resp, nil
 }
 
-// recordReceived counts msg as received through Send and records its size. A
+// recordReceived counts msg as received through Send or the stream and records its size. A
 // self-addressed message is also counted as a probe: the body is encrypted, so
 // the addressing is the only thing that identifies a client heartbeat.
 func (s *Server) recordReceived(ctx context.Context, msg *proto.EncryptedMessage, route string) {
@@ -266,29 +272,69 @@ func clientStreamVersion(ctx context.Context) int {
 	return version
 }
 
-// readStream echoes every probe the client writes on its stream, so the client's
-// receive watchdog tests the stream both ways up to this Signal instance, not what
-// lies beyond it. Messages that are not from and to the stream's peer are dropped.
-// It returns when the stream ends, on any read error including EOF.
+// readStream handles what the client writes on its stream. Its own probes are
+// echoed at once, so the receive watchdog tests the stream both ways up to this
+// Signal instance and never waits behind a delivery. Every other message is queued
+// for delivery, in order per destination. It returns when the stream ends, on any
+// read error including EOF, once the queued messages were delivered.
 func (s *Server) readStream(p *peer.Peer) {
+	deliveries := newStreamDeliveries(p.Stream.Context(), s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
+		if _, err := s.deliver(ctx, msg); err != nil {
+			log.Tracef("failed to deliver a stream message from peer [%s] to peer [%s]: %v", p.Id, msg.RemoteKey, err)
+		}
+	})
+	defer deliveries.wait()
 	for {
 		msg, err := p.Stream.Recv()
 		if err != nil {
 			return
 		}
-		if err := s.echoProbe(p, msg); err != nil {
-			return
+		if isProbeFrom(p, msg) {
+			if err := s.echoProbe(p, msg); err != nil {
+				return
+			}
+			continue
+		}
+		if reason := s.streamDropReason(p, msg); reason != "" {
+			s.recordStreamDrop(p, msg, reason)
+			continue
+		}
+		if !deliveries.enqueue(msg) {
+			s.recordStreamDrop(p, msg, labelDropQueueFull)
 		}
 	}
 }
 
-// echoProbe writes msg back to p if it is from and to p, and drops it otherwise.
-// It returns an error only when the echo could not be written.
-func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
-	if msg.GetKey() != p.Id || msg.GetRemoteKey() != p.Id {
-		log.Tracef("dropping a stream message from peer [%s] that is not a probe", p.Id)
-		return nil
+// isProbeFrom reports whether msg is a self-addressed probe from p.
+func isProbeFrom(p *peer.Peer, msg *proto.EncryptedMessage) bool {
+	return msg.GetKey() == p.Id && msg.GetRemoteKey() == p.Id
+}
+
+// streamDropReason returns why a message written on p's stream must not be
+// delivered, or "" when it may be. The stream was authenticated at registration, so
+// the message must come from p and p must still own its registration; Send
+// authenticates every call instead.
+func (s *Server) streamDropReason(p *peer.Peer, msg *proto.EncryptedMessage) string {
+	if msg.GetKey() != p.Id {
+		return labelDropForeignSender
 	}
+	if err := validatePeerKey(msg.GetRemoteKey()); err != nil {
+		return labelDropInvalidKey
+	}
+	if current, found := s.registry.Get(p.Id); !found || current != p {
+		return labelDropReplaced
+	}
+	return ""
+}
+
+func (s *Server) recordStreamDrop(p *peer.Peer, msg *proto.EncryptedMessage, reason string) {
+	log.Tracef("dropping a stream message from peer [%s] to peer [%s]: %s", p.Id, msg.GetRemoteKey(), reason)
+	s.metrics.StreamMessagesDropped.Add(p.Stream.Context(), 1, metric.WithAttributes(attribute.String(labelReason, reason)))
+}
+
+// echoProbe writes a probe back to the peer that wrote it on its stream. It returns
+// an error only when the echo could not be written.
+func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
 	s.metrics.ProbeMessages.Add(p.Stream.Context(), 1, metric.WithAttributes(attribute.String(labelRoute, labelRouteStream)))
 	if err := p.Send(msg); err != nil {
 		log.Tracef("failed to echo a probe to peer [%s]: %v", p.Id, err)

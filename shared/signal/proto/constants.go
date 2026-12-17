@@ -10,8 +10,8 @@ const HeaderStreamVersion = "x-netbird-stream-version"
 
 // StreamVersion is the version of what a client writes on ConnectStream. Signal
 // answers in its registration header with the version both sides speak, and an
-// older Signal leaves it out. Version 1: Signal echoes every self-addressed probe
-// the client writes on the stream, the one written at registration (proxies such as
-// AWS ALB hold the registration header until the first message) and the receive
-// watchdog probes.
+// older Signal leaves it out. Version 1: the client writes every message on the
+// stream instead of Send. Signal echoes the self-addressed probes, the one written
+// at registration (proxies such as AWS ALB hold the registration header until the
+// first message) and the receive watchdog probes, and delivers the rest.
 const StreamVersion = 1

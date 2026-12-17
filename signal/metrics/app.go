@@ -27,6 +27,8 @@ type AppMetrics struct {
 	SendSuccess      metric.Int64Counter
 	SendFailures     metric.Int64Counter
 	SendInflight     metric.Int64UpDownCounter
+
+	StreamMessagesDropped metric.Int64Counter
 }
 
 func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
@@ -109,7 +111,7 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 	}
 
 	messagesReceived, err := meter.Int64Counter(p+"messages_received_total",
-		metric.WithDescription("Total number of messages received through Send, counted before routing"),
+		metric.WithDescription("Total number of messages received through Send or a peer stream, counted before routing"),
 	)
 	if err != nil {
 		return nil, err
@@ -119,7 +121,7 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 		p+"message.size.bytes",
 		metric.WithUnit("bytes"),
 		metric.WithExplicitBucketBoundaries(getMessageSizeBucketBoundaries()...),
-		metric.WithDescription("Records the size of each message received through Send"),
+		metric.WithDescription("Records the size of each message received through Send or a peer stream"),
 	)
 	if err != nil {
 		return nil, err
@@ -153,6 +155,13 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 		return nil, err
 	}
 
+	streamMessagesDropped, err := meter.Int64Counter(p+"stream_messages_dropped_total",
+		metric.WithDescription("Total number of messages written on a peer stream that were not delivered, by reason"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	return &AppMetrics{
 		Meter: meter,
 
@@ -175,6 +184,8 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 		SendSuccess:      sendSuccess,
 		SendFailures:     sendFailures,
 		SendInflight:     sendInflight,
+
+		StreamMessagesDropped: streamMessagesDropped,
 	}, nil
 }
 
