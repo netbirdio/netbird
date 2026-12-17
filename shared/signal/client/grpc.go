@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -376,7 +377,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	c.stream = nil
 
 	// add key fingerprint to the request header to be identified on the server side
-	md := metadata.New(map[string]string{proto.HeaderId: key, proto.HeaderRegistrationProbe: "1"})
+	md := metadata.New(map[string]string{proto.HeaderId: key, proto.HeaderStreamVersion: strconv.Itoa(proto.StreamVersion)})
 	authPairs, err := c.auth.metadataPairs(time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("auth credentials: %w", err)

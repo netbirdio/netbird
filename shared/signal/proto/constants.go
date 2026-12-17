@@ -4,7 +4,12 @@ package proto
 const HeaderId = "x-wiretrustee-peer-id"
 const HeaderRegistered = "x-wiretrustee-peer-registered"
 
-// HeaderRegistrationProbe, sent by a client on ConnectStream, tells Signal that the
-// client writes one self-addressed probe on the stream and asks Signal to echo it.
-// Proxies such as AWS ALB hold the registration header until that first message.
-const HeaderRegistrationProbe = "x-netbird-registration-probe"
+// HeaderStreamVersion, sent by a client on ConnectStream, carries the highest
+// StreamVersion it speaks. Signal ignores it when absent or unparseable.
+const HeaderStreamVersion = "x-netbird-stream-version"
+
+// StreamVersion is the version of what a client writes on ConnectStream. Version 1:
+// the client writes a self-addressed probe on the stream at registration and Signal
+// echoes it, because proxies such as AWS ALB hold the registration header until
+// that first message.
+const StreamVersion = 1

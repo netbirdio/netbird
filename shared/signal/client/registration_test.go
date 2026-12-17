@@ -209,7 +209,7 @@ type legacySignalServer struct {
 func (s *legacySignalServer) ConnectStream(stream sigProto.SignalExchange_ConnectStreamServer) error {
 	md, _ := metadata.FromIncomingContext(stream.Context())
 	md = md.Copy()
-	md.Delete(sigProto.HeaderRegistrationProbe)
+	md.Delete(sigProto.HeaderStreamVersion)
 	ctx := metadata.NewIncomingContext(stream.Context(), md)
 	return s.Server.ConnectStream(&legacyStream{SignalExchange_ConnectStreamServer: stream, ctx: ctx})
 }

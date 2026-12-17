@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -235,8 +236,21 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 // wantsRegistrationProbeEcho reports whether the client writes a registration
 // probe on its stream and expects it back.
 func wantsRegistrationProbeEcho(ctx context.Context) bool {
-	values := metadata.ValueFromIncomingContext(ctx, proto.HeaderRegistrationProbe)
-	return len(values) > 0 && values[0] == "1"
+	return clientStreamVersion(ctx) >= 1
+}
+
+// clientStreamVersion returns the stream version the client announced, or 0 when
+// it announced none or an unparseable one.
+func clientStreamVersion(ctx context.Context) int {
+	values := metadata.ValueFromIncomingContext(ctx, proto.HeaderStreamVersion)
+	if len(values) == 0 {
+		return 0
+	}
+	version, err := strconv.Atoi(values[0])
+	if err != nil || version < 0 {
+		return 0
+	}
+	return version
 }
 
 // echoRegistrationProbe reads the first message the client writes on its stream and
