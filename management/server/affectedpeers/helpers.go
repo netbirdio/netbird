@@ -49,6 +49,7 @@ func (aph *AffectedPeersHelper) ResolveAffectedPeersForPeerChanges(changedPeerID
 // back to the resolver.
 func (aph *AffectedPeersHelper) SyncPeerAffectedPeers(peerID string, nmapData *networkmap.NetworkMapData, peerNotValid, requiresPeerUpdate bool, diff *nbpeer.MetaDiff, checks []*nmdata.PostureChecks) []string {
 	if peerNotValid || metaDiffAffectsPosture(diff, checks) {
+		// peerNotValid == true means our nmap is empty
 		return aph.ResolveAffectedPeersForPeerChanges([]string{peerID})
 	}
 
@@ -72,7 +73,7 @@ func (aph *AffectedPeersHelper) MarkConnectedAffectedPeers(peerID string, nmapDa
 	}
 
 	nmap := nmapData.GetPeerNetworkMap(context.Background(), peerID, nmdata.CustomZone{}, nil)
-	if len(nmap.Peers)+len(nmap.OfflinePeers) == 0 {
+	if len(nmap.Peers)+len(nmap.OfflinePeers) == 0 { // an empty nmap contains no peers or offlinepeers, only network is set
 		return aph.ResolveAffectedPeersForPeerChanges([]string{peerID})
 	}
 

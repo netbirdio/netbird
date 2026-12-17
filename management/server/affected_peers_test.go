@@ -13,6 +13,7 @@ import (
 
 	nbdns "github.com/netbirdio/netbird/dns"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
+	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
@@ -21,6 +22,8 @@ import (
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/route"
+	"github.com/netbirdio/netbird/shared/management/networkmap"
+	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
 // resolveAffected is a test helper for the resolver's Load+Expand, used where a
@@ -49,10 +52,10 @@ func collectPostureCheckAffectedGroupsAndPeers(ctx context.Context, s store.Stor
 
 // setupAffectedPeersTest creates a manager with a clean account (default policy deleted)
 // and 5 peers, each in its own group: peer0->group0, peer1->group1, ..., peer4->group4.
-func setupAffectedPeersTest(t *testing.T) (*DefaultAccountManager, store.Store, string, []string, []string) {
+func setupAffectedPeersTest(t *testing.T) (*DefaultAccountManager, store.Store, *networkmapdb.NetworkMapDBStoreImpl, string, []string, []string) {
 	t.Helper()
 
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, nmapDbStore := createManagerWithNetworkMapStore(t)
 
 	account, err := createAccount(manager, "affected_test", userID, "")
 	require.NoError(t, err)
@@ -88,14 +91,14 @@ func setupAffectedPeersTest(t *testing.T) (*DefaultAccountManager, store.Store, 
 		groupIDs[i] = g.ID
 	}
 
-	return manager, manager.Store, accountID, peerIDs, groupIDs
+	return manager, manager.Store, nmapDbStore, accountID, peerIDs, groupIDs
 }
 
 func affectedGroupID(i int) string   { return fmt.Sprintf("affected-grp-%d", i) }
 func affectedGroupName(i int) string { return fmt.Sprintf("AffectedGroup%d", i) }
 
 func TestCollectGroupChange_PolicyLinked(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -146,7 +149,7 @@ func TestCollectGroupChange_PolicyLinked(t *testing.T) {
 }
 
 func TestCollectGroupChange_PolicyWithDirectPeerResource(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -194,7 +197,7 @@ func TestCollectGroupChange_PolicyWithDirectPeerResource(t *testing.T) {
 }
 
 func TestCollectGroupChange_PolicyWithNonPeerResource_NoDirectPeers(t *testing.T) {
-	manager, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -217,7 +220,7 @@ func TestCollectGroupChange_PolicyWithNonPeerResource_NoDirectPeers(t *testing.T
 }
 
 func TestCollectGroupChange_RouteLinked(t *testing.T) {
-	manager, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.CreateRoute(ctx, accountID,
@@ -254,7 +257,7 @@ func TestCollectGroupChange_RouteLinked(t *testing.T) {
 }
 
 func TestCollectGroupChange_RouteWithDirectPeer(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.CreateRoute(ctx, accountID,
@@ -282,7 +285,7 @@ func TestCollectGroupChange_RouteWithDirectPeer(t *testing.T) {
 }
 
 func TestCollectGroupChange_NameServerGroupLinked(t *testing.T) {
-	manager, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.CreateNameServerGroup(ctx, accountID, "ns1", "NS Group 1",
@@ -304,7 +307,7 @@ func TestCollectGroupChange_NameServerGroupLinked(t *testing.T) {
 }
 
 func TestCollectGroupChange_DNSSettingsLinked(t *testing.T) {
-	manager, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	err := manager.SaveDNSSettings(ctx, accountID, userID, &types.DNSSettings{
@@ -320,7 +323,7 @@ func TestCollectGroupChange_DNSSettingsLinked(t *testing.T) {
 }
 
 func TestCollectGroupChange_NetworkRouterLinked(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	net1 := &networkTypes.Network{
@@ -351,7 +354,7 @@ func TestCollectGroupChange_NetworkRouterLinked(t *testing.T) {
 }
 
 func TestCollectGroupChange_NetworkRouterPeerOnlyNoGroups(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	net1 := &networkTypes.Network{
@@ -381,7 +384,7 @@ func TestCollectGroupChange_NetworkRouterPeerOnlyNoGroups(t *testing.T) {
 }
 
 func TestCollectGroupChange_MultipleEntities(t *testing.T) {
-	manager, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -427,7 +430,7 @@ func TestCollectGroupChange_MultipleEntities(t *testing.T) {
 }
 
 func TestCollectGroupChange_MultipleNameServerGroups_OnlyLinkedAffected(t *testing.T) {
-	manager, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	// Create two nameserver groups using different groups
@@ -468,7 +471,7 @@ func TestCollectGroupChange_MultipleNameServerGroups_OnlyLinkedAffected(t *testi
 }
 
 func TestResolveAffectedPeers_PolicyBetweenTwoGroups(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -498,7 +501,7 @@ func TestResolveAffectedPeers_PolicyBetweenTwoGroups(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_PolicyThreeGroups(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -519,7 +522,7 @@ func TestResolveAffectedPeers_PolicyThreeGroups(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_RoutePeerGroups(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.CreateRoute(ctx, accountID,
@@ -554,7 +557,7 @@ func TestResolveAffectedPeers_RoutePeerGroups(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_RouteWithDirectPeer(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.CreateRoute(ctx, accountID,
@@ -581,7 +584,7 @@ func TestResolveAffectedPeers_RouteWithDirectPeer(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_RouteWithAccessControlGroups(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.CreateRoute(ctx, accountID,
@@ -613,7 +616,7 @@ func TestResolveAffectedPeers_RouteWithAccessControlGroups(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_NetworkRouter(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	net1 := &networkTypes.Network{
@@ -639,7 +642,7 @@ func TestResolveAffectedPeers_NetworkRouter(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_NameServerGroup(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.CreateNameServerGroup(ctx, accountID, "ns-test", "NS Test",
@@ -658,7 +661,7 @@ func TestResolveAffectedPeers_NameServerGroup(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_DNSSettings(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	err := manager.SaveDNSSettings(ctx, accountID, userID, &types.DNSSettings{
@@ -671,7 +674,7 @@ func TestResolveAffectedPeers_DNSSettings(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_PeerInMultipleGroups(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	err := manager.GroupAddPeer(ctx, accountID, groupIDs[1], peerIDs[0])
@@ -713,7 +716,7 @@ func TestResolveAffectedPeers_PeerInMultipleGroups(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_MultipleChangedPeers(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -749,7 +752,7 @@ func TestResolveAffectedPeers_MultipleChangedPeers(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_SharedGroupAcrossPolicyAndRoute(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -791,7 +794,7 @@ func TestResolveAffectedPeers_SharedGroupAcrossPolicyAndRoute(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_NoDuplicates(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	err := manager.GroupAddPeer(ctx, accountID, groupIDs[1], peerIDs[0])
@@ -823,7 +826,7 @@ func TestResolveAffectedPeers_NoDuplicates(t *testing.T) {
 }
 
 func TestCollectPostureCheckAffected_LinkedToPolicy(t *testing.T) {
-	manager, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	// Create the posture check in the store so the policy validation keeps the reference.
@@ -861,7 +864,7 @@ func TestCollectPostureCheckAffected_LinkedToPolicy(t *testing.T) {
 }
 
 func TestAffectedPeers_IsolatedPolicies(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -908,7 +911,7 @@ func TestAffectedPeers_IsolatedPolicies(t *testing.T) {
 }
 
 func TestAffectedPeers_IsolatedRouteAndPolicy(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -1032,11 +1035,111 @@ func TestAffectedPeers_GroupUpdateOnlyAffectsLinkedPeers(t *testing.T) {
 
 // A peer in no policy/route refreshes only itself — no other peer is affected.
 func TestAffectedPeers_UnlinkedPeerChange_RefreshesSelfOnly(t *testing.T) {
-	_, s, accountID, peerIDs, _ := setupAffectedPeersTest(t)
+	_, s, _, accountID, peerIDs, _ := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	result := affectedpeers.NewAffectedPeersHelper(ctx, s, accountID).ResolveAffectedPeersForPeerChanges([]string{peerIDs[0]})
 	assert.ElementsMatch(t, []string{peerIDs[0]}, result)
+}
+
+func TestAffectedSyncPeerHelpers(t *testing.T) {
+	manager, s, nmapStore, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	ctx := context.Background()
+
+	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
+		Enabled: true,
+		Rules: []*types.PolicyRule{
+			{
+				Enabled:       true,
+				Sources:       []string{groupIDs[0]},
+				Destinations:  []string{groupIDs[1]},
+				Bidirectional: true,
+				Action:        types.PolicyTrafficActionAccept,
+			},
+		},
+	}, true)
+	require.NoError(t, err)
+
+	nmapData, err := nmapStore.GetNetworkMapData(ctx, accountID)
+	require.NoError(t, err)
+
+	tests := []struct {
+		description       string
+		affectedPeersFunc func() []string
+		expectedResult    []string
+	}{
+		{
+			description: "target peer wasn't updated",
+			affectedPeersFunc: func() []string {
+				return affectedpeers.NewAffectedPeersHelper(ctx, s, accountID).
+					SyncPeerAffectedPeers(peerIDs[0],
+						&networkmap.NetworkMapData{Network: &nmdata.Network{Identifier: "empty-net"}},
+						false, false, &nbpeer.MetaDiff{}, nil)
+			},
+			expectedResult: []string{},
+		},
+		{
+			description: "target peer was updated",
+			affectedPeersFunc: func() []string {
+				return affectedpeers.NewAffectedPeersHelper(ctx, s, accountID).
+					SyncPeerAffectedPeers(peerIDs[0],
+						nmapData, false, true, &nbpeer.MetaDiff{}, nil)
+			},
+			expectedResult: []string{peerIDs[1]},
+		},
+		{
+			description: "target peer is not valid",
+			affectedPeersFunc: func() []string {
+				return affectedpeers.NewAffectedPeersHelper(ctx, s, accountID).
+					SyncPeerAffectedPeers(peerIDs[0],
+						&networkmap.NetworkMapData{Network: &nmdata.Network{Identifier: "empty-net"}},
+						true, true, &nbpeer.MetaDiff{}, nil)
+			},
+			expectedResult: []string{peerIDs[0], peerIDs[1]},
+		},
+		{
+			description: "target peer fails posture check",
+			affectedPeersFunc: func() []string {
+				return affectedpeers.NewAffectedPeersHelper(ctx, s, accountID).
+					SyncPeerAffectedPeers(peerIDs[0],
+						&networkmap.NetworkMapData{Network: &nmdata.Network{Identifier: "empty-net"}}, false, true,
+						&nbpeer.MetaDiff{OldMeta: nbpeer.PeerSystemMeta{WtVersion: "1.0"}, NewMeta: nbpeer.PeerSystemMeta{WtVersion: "0.1"}},
+						[]*nmdata.PostureChecks{{Checks: nmdata.ChecksDefinition{NBVersionCheck: &nmdata.NBVersionCheck{MinVersion: "1.0"}}}})
+			},
+			expectedResult: []string{peerIDs[0], peerIDs[1]},
+		},
+		{
+			description: "target proxy peer is not valid",
+			affectedPeersFunc: func() []string {
+				return affectedpeers.NewAffectedPeersHelper(ctx, s, accountID).
+					MarkConnectedAffectedPeers(peerIDs[0], &networkmap.NetworkMapData{Network: &nmdata.Network{Identifier: "empty-net"}})
+			},
+			expectedResult: []string{peerIDs[0], peerIDs[1]},
+		},
+		{
+			description: "target proxy peer nil nmap",
+			affectedPeersFunc: func() []string {
+				return affectedpeers.NewAffectedPeersHelper(ctx, s, accountID).
+					MarkConnectedAffectedPeers(peerIDs[0], nil)
+			},
+			expectedResult: []string{peerIDs[0], peerIDs[1]},
+		},
+		{
+			description: "target proxy peer is updated]",
+			affectedPeersFunc: func() []string {
+				return affectedpeers.NewAffectedPeersHelper(ctx, s, accountID).
+					MarkConnectedAffectedPeers(peerIDs[0], nmapData)
+			},
+			expectedResult: []string{peerIDs[1]},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.description, func(t *testing.T) {
+			result := tt.affectedPeersFunc()
+			assert.ElementsMatch(t, tt.expectedResult, result)
+		})
+	}
 }
 
 // TestAffectedPeers_PolicyChange_UnrelatedPeerNoUpdate verifies that creating/deleting a
@@ -1363,7 +1466,7 @@ func TestAffectedPeers_NetworkRouterUnlinkedPeerNoUpdate(t *testing.T) {
 	runPeerUpdateTest(t, func(t *testing.T) {
 		// Delete the default policy before adding peers so AddPeer schedules no async
 		// update that races with the test.
-		manager, updateManager := createManagerWithNetworkMapStore(t)
+		manager, updateManager, _ := createManagerWithNetworkMapStore(t)
 
 		ctx := context.Background()
 
@@ -1798,7 +1901,7 @@ func createServiceWithTargets(t *testing.T, s store.Store, accountID, cluster st
 }
 
 func TestCollectAffectedFromProxyServices_TargetPeerChanged(t *testing.T) {
-	manager, s, accountID, peerIDs, _ := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, _ := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	cluster := "cluster-a"
@@ -1814,7 +1917,7 @@ func TestCollectAffectedFromProxyServices_TargetPeerChanged(t *testing.T) {
 }
 
 func TestCollectAffectedFromProxyServices_ProxyPeerChanged(t *testing.T) {
-	manager, s, accountID, peerIDs, _ := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, _ := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	cluster := "cluster-a"
@@ -1832,7 +1935,7 @@ func TestCollectAffectedFromProxyServices_ProxyPeerChanged(t *testing.T) {
 }
 
 func TestCollectAffectedFromProxyServices_GroupContainingTargetPeerChanged(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	cluster := "cluster-a"
@@ -1850,7 +1953,7 @@ func TestCollectAffectedFromProxyServices_GroupContainingTargetPeerChanged(t *te
 // A disabled service in the snapshot proxies nothing, so it is skipped: a changed
 // target peer does not pull in the service's proxy peer.
 func TestCollectAffectedFromProxyServices_DisabledServiceSkipped(t *testing.T) {
-	manager, s, accountID, peerIDs, _ := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, _ := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	cluster := "cluster-a"
@@ -1879,7 +1982,7 @@ func TestCollectAffectedFromProxyServices_DisabledServiceSkipped(t *testing.T) {
 }
 
 func TestCollectAffectedFromProxyServices_NonPeerTargetType(t *testing.T) {
-	manager, s, accountID, peerIDs, _ := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, _ := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	cluster := "cluster-a"
@@ -1938,7 +2041,7 @@ func setupRouteAccessControlPolicy(t *testing.T, manager *DefaultAccountManager,
 }
 
 func TestResolveAffectedPeers_DeletePolicyTargetingRouteAccessControlGroup_RefreshesRoutingPeer(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	policy := setupRouteAccessControlPolicy(t, manager, accountID, groupIDs)
 
 	result := resolveAffected(t, s, accountID, affectedpeers.Change{Policies: []*types.Policy{policy}})
@@ -1947,7 +2050,7 @@ func TestResolveAffectedPeers_DeletePolicyTargetingRouteAccessControlGroup_Refre
 }
 
 func TestResolveAffectedPeers_SourcePeerLeavesRouteAccessControlPolicy_RefreshesRoutingPeer(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	setupRouteAccessControlPolicy(t, manager, accountID, groupIDs)
 	ctx := context.Background()
 

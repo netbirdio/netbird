@@ -373,7 +373,7 @@ func TestAffectedPeers_E2E_PostureFlip_DirectSourcePeer_RefreshesRoutingPeer(t *
 func runPostureFlipRefreshesRoutingPeer(t *testing.T, policyFor func(s *routerScenario) *types.Policy) {
 	t.Helper()
 
-	manager, updateManager := createManagerWithNetworkMapStore(t)
+	manager, updateManager, _ := createManagerWithNetworkMapStore(t)
 	s := buildRouterScenario(t, manager, updateManager, true)
 	ctx := context.Background()
 
