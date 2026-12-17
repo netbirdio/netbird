@@ -798,3 +798,51 @@ func TestNetBird_DialContext_RequiresExistingClient(t *testing.T) {
 	_, err := nb.DialContext(context.Background(), "unknown", "tcp", "10.0.0.1:80")
 	assert.ErrorIs(t, err, ErrNoPeerConnection)
 }
+
+// TestNetBird_DialContext_ReplacesExitedClient covers an account with only L4 services.
+// No HTTP request ever reaches RoundTrip, so a TCP or UDP dial must notice the dead
+// client itself and spend the spare token to replace it.
+func TestNetBird_DialContext_ReplacesExitedClient(t *testing.T) {
+	mgmt := &countingMgmtClient{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, nil, mgmt)
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var mu sync.Mutex
+	var dead *embed.Client
+	nb.clientRunErr = func(c *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if c == dead {
+			return errors.New("peer is not registered")
+		}
+		return nil
+	}
+	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
+		return nil, errors.New("engine not started")
+	}
+
+	accountID := types.AccountID("account-1")
+	svcKey := L4ServiceKey("svc-tcp")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, svcKey, "token-1", types.ServiceID("svc-tcp")))
+	// A snapshot arrives while the client still runs: it is reused and token-2 is kept.
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, svcKey, "token-2", types.ServiceID("svc-tcp")))
+	require.Equal(t, 1, mgmt.count(), "a running client is reused")
+
+	old, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must have a client")
+	mu.Lock()
+	dead = old
+	mu.Unlock()
+
+	_, err := nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+	assert.ErrorIs(t, err, embed.ErrClientRunExited, "a dial through a dead client must report it")
+
+	require.Eventually(t, func() bool {
+		c, ok := nb.GetClient(accountID)
+		return ok && c != old
+	}, 10*time.Second, 10*time.Millisecond, "an L4 dial must replace the dead client using the spare token")
+	assert.Equal(t, "token-2", mgmt.token(), "the kept token must create the new peer")
+	assert.Equal(t, 1, nb.ServiceCount(accountID), "the L4 service must move to the new client")
+}
