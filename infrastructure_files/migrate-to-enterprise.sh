@@ -665,9 +665,21 @@ backup_sqlite() {
   echo "  done"
 }
 
+# The schema bootstrap runs before any identity provider is copied, so it
+# cannot start with local auth disabled. Re-enable it for the run only.
 run_migrate_store() {
+  local local_auth_disabled
+  local_auth_disabled=$(yq eval '.server.auth.localAuthDisabled' "$ENTERPRISE_CONFIG_FILE")
+  if [[ "$local_auth_disabled" != "null" ]]; then
+    yq eval -i '.server.auth.localAuthDisabled = false' "$ENTERPRISE_CONFIG_FILE"
+  fi
+
   echo "Running migrate-store (SQLite → Postgres) ..."
   $DOCKER_COMPOSE_COMMAND run --rm "$COMBINED_SERVICE" migrate-store --config /etc/netbird/config.yaml.enterprise --verify
+
+  if [[ "$local_auth_disabled" != "null" ]]; then
+    LOCAL_AUTH_DISABLED="$local_auth_disabled" yq eval -i '.server.auth.localAuthDisabled = env(LOCAL_AUTH_DISABLED)' "$ENTERPRISE_CONFIG_FILE"
+  fi
   echo "  done"
 }
 
