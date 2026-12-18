@@ -211,6 +211,19 @@ func (m *managerImpl) SetAccountManager(accountManager account.Manager) {
 	// no-op
 }
 
+// Require checks that the user is granted the operation on the module, for handlers whose route
+// gate covers only one of the permissions they need. It returns the context enriched by the check.
+func Require(ctx context.Context, m Manager, accountID, userID string, module modules.Module, operation operations.Operation) (context.Context, error) {
+	allowed, ctx, err := m.ValidateUserPermissions(ctx, accountID, userID, module, operation)
+	if err != nil {
+		return ctx, status.NewPermissionValidationError(err)
+	}
+	if !allowed {
+		return ctx, status.NewPermissionDeniedError()
+	}
+	return ctx, nil
+}
+
 // WrapHandler wraps a handler that expects UserAuth with context extraction.
 // Unlike WithPermission, it does not perform any permission checks.
 func WrapHandler(h func(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth)) http.HandlerFunc {

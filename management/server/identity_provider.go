@@ -74,20 +74,23 @@ func validateOIDCIssuer(ctx context.Context, issuer string) error {
 	return nil
 }
 
-// validateIdentityProviderConfig validates the identity provider configuration including
-// basic validation and OIDC issuer verification.
-func validateIdentityProviderConfig(ctx context.Context, idpConfig *types.IdentityProvider) error {
+// validateIdentityProviderConfig validates the identity provider configuration fields without
+// contacting the issuer.
+func validateIdentityProviderConfig(idpConfig *types.IdentityProvider) error {
 	if err := idpConfig.Validate(); err != nil {
 		return status.Errorf(status.InvalidArgument, "%s", err.Error())
 	}
+	return nil
+}
 
-	// Validate the issuer by calling the OIDC discovery endpoint
-	if idpConfig.Issuer != "" {
-		if err := validateOIDCIssuer(ctx, idpConfig.Issuer); err != nil {
-			return status.Errorf(status.InvalidArgument, "%s", err.Error())
-		}
+// verifyIdentityProviderIssuer verifies the issuer by calling its OIDC discovery endpoint.
+func verifyIdentityProviderIssuer(ctx context.Context, idpConfig *types.IdentityProvider) error {
+	if idpConfig.Issuer == "" {
+		return nil
 	}
-
+	if err := validateOIDCIssuer(ctx, idpConfig.Issuer); err != nil {
+		return status.Errorf(status.InvalidArgument, "%s", err.Error())
+	}
 	return nil
 }
 
@@ -132,13 +135,17 @@ func (am *DefaultAccountManager) GetIdentityProvider(ctx context.Context, accoun
 
 // CreateIdentityProvider creates a new identity provider
 func (am *DefaultAccountManager) CreateIdentityProvider(ctx context.Context, accountID, userID string, idpConfig *types.IdentityProvider) (*types.IdentityProvider, error) {
-	if err := validateIdentityProviderConfig(ctx, idpConfig); err != nil {
+	if err := validateIdentityProviderConfig(idpConfig); err != nil {
 		return nil, err
 	}
 
 	embeddedManager, ok := am.idpManager.(*idp.EmbeddedIdPManager)
 	if !ok {
 		return nil, status.Errorf(status.Internal, "identity provider management requires embedded IdP")
+	}
+
+	if err := verifyIdentityProviderIssuer(ctx, idpConfig); err != nil {
+		return nil, err
 	}
 
 	// Generate ID if not provided
@@ -161,13 +168,17 @@ func (am *DefaultAccountManager) CreateIdentityProvider(ctx context.Context, acc
 
 // UpdateIdentityProvider updates an existing identity provider
 func (am *DefaultAccountManager) UpdateIdentityProvider(ctx context.Context, accountID, idpID, userID string, idpConfig *types.IdentityProvider) (*types.IdentityProvider, error) {
-	if err := validateIdentityProviderConfig(ctx, idpConfig); err != nil {
+	if err := validateIdentityProviderConfig(idpConfig); err != nil {
 		return nil, err
 	}
 
 	embeddedManager, ok := am.idpManager.(*idp.EmbeddedIdPManager)
 	if !ok {
 		return nil, status.Errorf(status.Internal, "identity provider management requires embedded IdP")
+	}
+
+	if err := verifyIdentityProviderIssuer(ctx, idpConfig); err != nil {
+		return nil, err
 	}
 
 	idpConfig.ID = idpID

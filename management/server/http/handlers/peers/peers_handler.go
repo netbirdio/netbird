@@ -440,7 +440,7 @@ func (h *Handler) CreateTemporaryAccess(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	ctx, err := h.validateTemporaryAccessPermissions(r.Context(), userAuth.AccountId, userAuth.UserId)
+	ctx, err := permissions.Require(r.Context(), h.permissionsManager, userAuth.AccountId, userAuth.UserId, modules.Policies, operations.Create)
 	if err != nil {
 		util.WriteError(ctx, err, w)
 		return
@@ -503,19 +503,6 @@ type temporaryAccessRule struct {
 	raw       string
 	protocol  types.PolicyRuleProtocolType
 	portRange types.RulePortRange
-}
-
-// validateTemporaryAccessPermissions enforces the Policies.Create permission
-// required for the temporary access policies; the route itself is gated on
-// Peers.Create. It returns the context updated by the permission check.
-func (h *Handler) validateTemporaryAccessPermissions(ctx context.Context, accountID, userID string) (context.Context, error) {
-	allowed, ctx, err := h.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Policies, operations.Create)
-	if err != nil {
-		return ctx, status.NewPermissionValidationError(err)
-	} else if !allowed {
-		return ctx, status.NewPermissionDeniedError()
-	}
-	return ctx, nil
 }
 
 // parseTemporaryAccessRules parses the rule strings from the request and

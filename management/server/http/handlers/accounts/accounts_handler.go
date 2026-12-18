@@ -44,22 +44,24 @@ const (
 
 // handler is a handler that handles the server.Account HTTP endpoints
 type handler struct {
-	accountManager  account.Manager
-	settingsManager settings.Manager
+	accountManager     account.Manager
+	settingsManager    settings.Manager
+	permissionsManager permissions.Manager
 }
 
 func AddEndpoints(accountManager account.Manager, settingsManager settings.Manager, router *mux.Router, permissionsManager permissions.Manager) {
-	accountsHandler := newHandler(accountManager, settingsManager)
-	router.HandleFunc("/accounts/{accountId}", permissionsManager.WithPermission(modules.Accounts, operations.Update, accountsHandler.updateAccount)).Methods("PUT", "OPTIONS")
+	accountsHandler := newHandler(accountManager, settingsManager, permissionsManager)
+	router.HandleFunc("/accounts/{accountId}", permissionsManager.WithPermission(modules.Settings, operations.Update, accountsHandler.updateAccount)).Methods("PUT", "OPTIONS")
 	router.HandleFunc("/accounts/{accountId}", permissionsManager.WithPermission(modules.Accounts, operations.Delete, accountsHandler.deleteAccount)).Methods("DELETE", "OPTIONS")
 	router.HandleFunc("/accounts", permissionsManager.WithPermission(modules.Accounts, operations.Read, accountsHandler.getAllAccounts)).Methods("GET", "OPTIONS")
 }
 
 // newHandler creates a new handler HTTP handler
-func newHandler(accountManager account.Manager, settingsManager settings.Manager) *handler {
+func newHandler(accountManager account.Manager, settingsManager settings.Manager, permissionsManager permissions.Manager) *handler {
 	return &handler{
-		accountManager:  accountManager,
-		settingsManager: settingsManager,
+		accountManager:     accountManager,
+		settingsManager:    settingsManager,
+		permissionsManager: permissionsManager,
 	}
 }
 
@@ -171,6 +173,11 @@ func calculateRequiredAddresses(peerCount int) int64 {
 
 // getAllAccounts is HTTP GET handler that returns a list of accounts. Effectively returns just a single account.
 func (h *handler) getAllAccounts(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
+	if _, err := permissions.Require(r.Context(), h.permissionsManager, userAuth.AccountId, userAuth.UserId, modules.Settings, operations.Read); err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+
 	meta, err := h.accountManager.GetAccountMeta(r.Context(), userAuth.AccountId, userAuth.UserId)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
@@ -317,6 +324,11 @@ func (h *handler) updateAccount(w http.ResponseWriter, r *http.Request, userAuth
 	accountID := mux.Vars(r)["accountId"]
 	if accountID != userAuth.AccountId {
 		util.WriteError(r.Context(), status.Errorf(status.PermissionDenied, "account ID mismatch"), w)
+		return
+	}
+
+	if _, err := permissions.Require(r.Context(), h.permissionsManager, accountID, userAuth.UserId, modules.Accounts, operations.Read); err != nil {
+		util.WriteError(r.Context(), err, w)
 		return
 	}
 
