@@ -801,7 +801,10 @@ func writeWithin(ctx context.Context, stream *registeredStream, msg *proto.Encry
 		stream.abort()
 		select {
 		case err := <-done:
-			log.Tracef("signal stream write ended after the stream was cancelled: %v", err)
+			if err == nil {
+				// The write landed before the cancel: falling back would send it twice.
+				return nil
+			}
 		case <-ctx.Done():
 		}
 		return errStreamWriteTimeout
