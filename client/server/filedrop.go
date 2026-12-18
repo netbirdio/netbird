@@ -367,9 +367,9 @@ func transferLabel(t filedrop.Transfer) string {
 		return m.File.Name
 	}
 	if m.Files.EntryCount == 1 && len(m.Files.Entries) == 1 {
-		return m.Files.Entries[0]
+		return fmt.Sprintf("%s (%s)", m.Files.Entries[0], fileCountLabel(m.Files.FileCount))
 	}
-	return fmt.Sprintf("%d files", m.Files.FileCount)
+	return fileCountLabel(m.Files.FileCount)
 }
 
 func buildFileDropOutgoing(ctx context.Context, req *proto.FileDropSendRequest) (filedrop.Outgoing, error) {
@@ -450,4 +450,11 @@ func firstPendingFileDropOffer(transfers []filedrop.Transfer) bool {
 		}
 	}
 	return pending == 1
+}
+
+func fileCountLabel(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return fmt.Sprintf("%d files", n)
 }
