@@ -55,8 +55,11 @@ func (d *UpdateDebouncer) ProcessUpdate(update *network_map.UpdateMessage) bool 
 	if len(d.pendingUpdates) > 0 &&
 		update.MessageType == network_map.MessageTypeNetworkMap &&
 		d.pendingUpdates[len(d.pendingUpdates)-1].MessageType == network_map.MessageTypeNetworkMap {
-		// Replace the last network map with this one (coalesce consecutive network maps)
-		d.pendingUpdates[len(d.pendingUpdates)-1] = update
+		// Replace the last network map with this one (coalesce consecutive network maps),
+		// unless it is older: concurrent account updates can arrive out of serial order
+		if networkMapSerial(update) >= networkMapSerial(d.pendingUpdates[len(d.pendingUpdates)-1]) {
+			d.pendingUpdates[len(d.pendingUpdates)-1] = update
+		}
 	} else {
 		// Append to the queue (preserves order for control configs and non-consecutive network maps)
 		d.pendingUpdates = append(d.pendingUpdates, update)
@@ -105,6 +108,13 @@ func (d *UpdateDebouncer) Stop() {
 		d.timerC = nil
 	}
 	d.pendingUpdates = nil
+}
+
+func networkMapSerial(update *network_map.UpdateMessage) uint64 {
+	if envelope := update.Update.GetNetworkMapEnvelope(); envelope != nil {
+		return envelope.GetFull().GetSerial()
+	}
+	return update.Update.GetNetworkMap().GetSerial()
 }
 
 func (d *UpdateDebouncer) startTimer() {
