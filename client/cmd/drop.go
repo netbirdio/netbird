@@ -244,7 +244,7 @@ func dropDecide(cmd *cobra.Command, args []string, accept bool) error {
 	if accept {
 		verb = "Accepted"
 	}
-	return applyDrop(cmd, ids, verb, func(ctx context.Context, id string) error {
+	return applyDrop(cmd, transfers, ids, verb, func(ctx context.Context, id string) error {
 		_, err := client.FileDropDecide(ctx, &proto.FileDropDecideRequest{TransferId: id, Accept: accept})
 		return err
 	})
@@ -279,7 +279,7 @@ func dropEach(cmd *cobra.Command, args []string, verb string, call func(context.
 	if err != nil {
 		return err
 	}
-	return applyDrop(cmd, ids, verb, func(ctx context.Context, id string) error {
+	return applyDrop(cmd, transfers, ids, verb, func(ctx context.Context, id string) error {
 		return call(ctx, client, id)
 	})
 }
@@ -353,14 +353,14 @@ func dropRule(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func applyDrop(cmd *cobra.Command, ids []string, verb string, call func(context.Context, string) error) error {
+func applyDrop(cmd *cobra.Command, transfers []*proto.FileDropTransfer, ids []string, verb string, call func(context.Context, string) error) error {
 	var merr *multierror.Error
 	for _, id := range ids {
 		if err := call(cmd.Context(), id); err != nil {
 			merr = multierror.Append(merr, fmt.Errorf("%s: %s", shortDropID(id), status.Convert(err).Message()))
 			continue
 		}
-		cmd.Printf("%s %s\n", verb, shortDropID(id))
+		cmd.Printf("%s %s\n", verb, dropDescription(findDropTransfer(transfers, id), id))
 	}
 	return nberrors.FormatErrorOrNil(merr)
 }
@@ -657,6 +657,17 @@ func dropSummary(t *proto.FileDropTransfer) string {
 		files = "file"
 	}
 	return fmt.Sprintf("%s, %d %s, %s", dropLabel(t), t.GetFileCount(), files, formatDropBytes(t.GetTotalSize()))
+}
+
+func dropDescription(t *proto.FileDropTransfer, id string) string {
+	if t == nil {
+		return shortDropID(id)
+	}
+	peer := "from"
+	if t.GetOutgoing() {
+		peer = "to"
+	}
+	return fmt.Sprintf("%s: %s %s %s", shortDropID(id), dropSummary(t), peer, dropPeerName(t))
 }
 
 func dropPreview(t *proto.FileDropTransfer) string {
