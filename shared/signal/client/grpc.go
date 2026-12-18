@@ -101,7 +101,8 @@ type GrpcClient struct {
 	realClient proto.SignalExchangeClient
 	signalConn *grpc.ClientConn
 	ctx        context.Context
-	stream     proto.SignalExchange_ConnectStreamClient
+	// stream is the registered stream SendToStream writes on, guarded by mux.
+	stream *registeredStream
 	// connectedCh used to notify goroutines waiting for the connection to the Signal stream
 	connectedCh chan struct{}
 	mux         sync.Mutex
@@ -407,14 +408,26 @@ func (c *GrpcClient) notifyStreamConnected() {
 // registeredStream is a stream Signal registered, with what Signal confirmed for it.
 type registeredStream struct {
 	proto.SignalExchange_ConnectStreamClient
-	// writeMu serializes the probes written on the stream: gRPC allows one
-	// SendMsg at a time per stream.
+	// writeMu serializes the writes on the stream: gRPC allows one SendMsg at a
+	// time per stream.
 	writeMu sync.Mutex
 	// echoesProbes is set when Signal echoes every probe written on the stream.
 	echoesProbes bool
 }
 
-// sendProbe writes msg on the stream, after any probe still being written.
+func (c *GrpcClient) setStream(stream *registeredStream) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	c.stream = stream
+}
+
+func (c *GrpcClient) currentStream() *registeredStream {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	return c.stream
+}
+
+// sendProbe writes msg on the stream, after any write still in progress.
 func (s *registeredStream) sendProbe(msg *proto.EncryptedMessage) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -422,7 +435,7 @@ func (s *registeredStream) sendProbe(msg *proto.EncryptedMessage) error {
 }
 
 func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key string) (*registeredStream, error) {
-	c.stream = nil
+	c.setStream(nil)
 
 	// add key fingerprint to the request header to be identified on the server side
 	md := metadata.New(map[string]string{proto.HeaderId: key, proto.HeaderStreamVersion: strconv.Itoa(proto.StreamVersion)})
@@ -435,11 +448,11 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	}
 	metaCtx := metadata.NewOutgoingContext(ctx, md)
 	raw, err := c.realClient.ConnectStream(metaCtx, grpc.WaitForReady(true))
-	c.stream = raw
 	if err != nil {
 		return nil, err
 	}
 	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw}
+	c.setStream(stream)
 	// Proxies such as AWS ALB withhold gRPC response headers until the first
 	// message. A probe written on the stream waits there until Signal has
 	// registered the peer and echoes it, which releases the header. The write
@@ -578,11 +591,13 @@ func (c *GrpcClient) SendToStream(msg *proto.EncryptedMessage) error {
 	if !c.Ready() {
 		return fmt.Errorf("no connection to signal")
 	}
-	if c.stream == nil {
+	stream := c.currentStream()
+	if stream == nil {
 		return fmt.Errorf("connection to the Signal Exchange has not been established yet. Please call GrpcClient.Receive before sending messages")
 	}
 
-	err := c.stream.Send(msg)
+	// Through the stream's write lock: a watchdog probe may be writing at the same time.
+	err := stream.sendProbe(msg)
 	if err != nil {
 		log.Errorf("error while sending message to peer [%s] [error: %v]", msg.RemoteKey, err)
 		return err

@@ -214,30 +214,35 @@ func TestStreamReceiveProbeDoesNotWaitForAHeldWrite(t *testing.T) {
 	}
 }
 
-// TestRegistrationProbeWriteIsSerialized pins that the registration probe takes the
-// same write lock as the watchdog probes it can overlap with.
+// TestRegistrationProbeWriteIsSerialized pins that the registration probe and
+// SendToStream take the same write lock as the watchdog probes they can overlap with.
 func TestRegistrationProbeWriteIsSerialized(t *testing.T) {
 	client := newProbeTestClient(t)
 	raw := &overlapDetectingStream{}
 	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw}
+	client.setStream(stream)
+	require.Eventually(t, client.Ready, 5*time.Second, 10*time.Millisecond, "SendToStream needs a ready connection")
 
-	const writers, perWriter = 16, 50
+	const writers, perWriter = 18, 50
 	var wg sync.WaitGroup
 	for i := range writers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for range perWriter {
-				if i%2 == 0 {
+				switch i % 3 {
+				case 0:
 					client.sendRegistrationProbe(context.Background(), stream)
-					continue
+				case 1:
+					assert.NoError(t, stream.sendProbe(&sigProto.EncryptedMessage{}))
+				default:
+					assert.NoError(t, client.SendToStream(&sigProto.EncryptedMessage{}))
 				}
-				assert.NoError(t, stream.sendProbe(&sigProto.EncryptedMessage{}))
 			}
 		}()
 	}
 	wg.Wait()
 
 	require.Equal(t, int32(writers*perWriter), raw.writes.Load(), "every probe must reach the stream")
-	assert.Zero(t, raw.overlaps.Load(), "the registration probe must not overlap another write")
+	assert.Zero(t, raw.overlaps.Load(), "no write on the stream may overlap another")
 }
