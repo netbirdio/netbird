@@ -2805,8 +2805,8 @@ func TestProcessPeerAddAuth(t *testing.T) {
 		peer := &nbpeer.Peer{Ephemeral: false}
 
 		config, err := manager.processPeerAddAuth(context.Background(), account.Id, regularUser.Id, "", peer, true, true, false, opEvent)
-		require.Error(t, err) // Will fail permission check but that's expected
-		_ = config            // avoid unused warning
+		require.NoError(t, err)
+		assert.True(t, config.Ephemeral)
 	})
 
 	t.Run("proxy embedded peer (no auth)", func(t *testing.T) {

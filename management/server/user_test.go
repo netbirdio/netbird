@@ -875,10 +875,12 @@ func TestUser_DeleteUser_CrossAccountRejected(t *testing.T) {
 	otherUserID := "otherUserID"
 	account2 := newAccountWithId(context.Background(), otherAccountID, otherUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = s.SaveAccount(context.Background(), account1)
 	if err != nil {
 		t.Fatalf("Error when saving account1: %s", err)
 	}
+	//nolint:staticcheck
 	err = s.SaveAccount(context.Background(), account2)
 	if err != nil {
 		t.Fatalf("Error when saving account2: %s", err)
