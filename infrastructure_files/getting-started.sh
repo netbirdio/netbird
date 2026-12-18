@@ -508,13 +508,24 @@ initialize_default_values() {
   SESSION_COOKIE_ENCRYPTION_KEY=$(openssl rand -base64 32)
   NETBIRD_STUN_PORT=3478
 
-  # Docker images
-  DASHBOARD_IMAGE=${DASHBOARD_IMAGE:-"netbirdio/dashboard:latest"}
-  # Combined server replaces separate signal, relay, and management containers
-  NETBIRD_SERVER_IMAGE=${NETBIRD_SERVER_IMAGE:-"netbirdio/netbird-server:latest"}
-  NETBIRD_PROXY_IMAGE=${NETBIRD_PROXY_IMAGE:-"netbirdio/reverse-proxy:latest"}
-  TRAEFIK_IMAGE=${TRAEFIK_IMAGE:-"traefik:v3.7.18"}
-  CROWDSEC_IMAGE=${CROWDSEC_IMAGE:-"crowdsecurity/crowdsec:v1.8.1"}
+  # >>> versions.env
+  # Default container images for self-hosted NetBird deployments.
+  # Canonical copy: infrastructure_files/versions.env. Each installer script
+  # embeds this block verbatim so published scripts stay single-file; edit
+  # versions.env and run sync-versions.sh to refresh the embedded copies.
+  # Every value can be overridden from the environment.
+  DASHBOARD_IMAGE=${DASHBOARD_IMAGE:-netbirdio/dashboard:latest}
+  NETBIRD_SERVER_IMAGE=${NETBIRD_SERVER_IMAGE:-netbirdio/netbird-server:latest}
+  NETBIRD_PROXY_IMAGE=${NETBIRD_PROXY_IMAGE:-netbirdio/reverse-proxy:latest}
+  TRAEFIK_IMAGE=${TRAEFIK_IMAGE:-traefik:v3.7.18}
+  CROWDSEC_IMAGE=${CROWDSEC_IMAGE:-crowdsecurity/crowdsec:v1.8.1}
+
+  # Enterprise images
+  NETBIRD_SERVER_CLOUD_IMAGE=${NETBIRD_SERVER_CLOUD_IMAGE:-ghcr.io/netbirdio/netbird-server-cloud:latest}
+  NETBIRD_FLOW_ENRICHER_IMAGE=${NETBIRD_FLOW_ENRICHER_IMAGE:-ghcr.io/netbirdio/flow-enricher-cloud:latest}
+  NETBIRD_FLOW_RECEIVER_IMAGE=${NETBIRD_FLOW_RECEIVER_IMAGE:-ghcr.io/netbirdio/flow-receiver-cloud:latest}
+  # <<< versions.env
+
   # Reverse proxy configuration
   REVERSE_PROXY_TYPE="0"
   TRAEFIK_EXTERNAL_NETWORK=""
@@ -924,7 +935,7 @@ EOF
 render_crowdsec_appsec_service() {
   cat <<EOF
   crowdsec:
-    image: $CROWDSEC_IMAGE
+    image: \${CROWDSEC_IMAGE:-$CROWDSEC_IMAGE}
     container_name: netbird-crowdsec
     restart: unless-stopped
     networks: [netbird]
@@ -986,7 +997,7 @@ render_docker_compose_traefik_builtin() {
     proxy_service="
   # NetBird Proxy - exposes internal resources to the internet
   proxy:
-    image: $NETBIRD_PROXY_IMAGE
+    image: \${NETBIRD_PROXY_IMAGE:-$NETBIRD_PROXY_IMAGE}
     container_name: netbird-proxy
     ports:
     - 51820:51820/udp
@@ -1023,7 +1034,7 @@ render_docker_compose_traefik_builtin() {
       else
         crowdsec_service="
   crowdsec:
-    image: $CROWDSEC_IMAGE
+    image: \${CROWDSEC_IMAGE:-$CROWDSEC_IMAGE}
     container_name: netbird-crowdsec
     restart: unless-stopped
     networks: [netbird]
@@ -1105,7 +1116,7 @@ EOF
 services:
   # Traefik reverse proxy (automatic TLS via Let's Encrypt)
   traefik:
-    image: $TRAEFIK_IMAGE
+    image: \${TRAEFIK_IMAGE:-$TRAEFIK_IMAGE}
     container_name: netbird-traefik
     restart: unless-stopped
     networks:
@@ -1155,7 +1166,7 @@ $traefik_dynamic_volume
 ${traefik_appsec_labels}
   # UI dashboard
   dashboard:
-    image: $DASHBOARD_IMAGE
+    image: \${DASHBOARD_IMAGE:-$DASHBOARD_IMAGE}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: [netbird]
@@ -1178,7 +1189,7 @@ ${dashboard_appsec_middleware}      - traefik.http.routers.netbird-dashboard.pri
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: $NETBIRD_SERVER_IMAGE
+    image: \${NETBIRD_SERVER_IMAGE:-$NETBIRD_SERVER_IMAGE}
     container_name: netbird-server
     restart: unless-stopped
     networks: [netbird]
@@ -1377,7 +1388,7 @@ render_docker_compose_traefik() {
 services:
   # UI dashboard
   dashboard:
-    image: $DASHBOARD_IMAGE
+    image: \${DASHBOARD_IMAGE:-$DASHBOARD_IMAGE}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: [$network_name]
@@ -1399,7 +1410,7 @@ $(if [[ -n "$tls_labels" ]]; then echo "      - traefik.http.routers.netbird-das
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: $NETBIRD_SERVER_IMAGE
+    image: \${NETBIRD_SERVER_IMAGE:-$NETBIRD_SERVER_IMAGE}
     container_name: netbird-server
     restart: unless-stopped
     networks: [$network_name]
@@ -1462,7 +1473,7 @@ render_docker_compose_exposed_ports() {
 services:
   # UI dashboard
   dashboard:
-    image: $DASHBOARD_IMAGE
+    image: \${DASHBOARD_IMAGE:-$DASHBOARD_IMAGE}
     container_name: netbird-dashboard
     restart: unless-stopped
     networks: ${networks}
@@ -1478,7 +1489,7 @@ services:
 
   # Combined server (Management + Signal + Relay + STUN)
   netbird-server:
-    image: $NETBIRD_SERVER_IMAGE
+    image: \${NETBIRD_SERVER_IMAGE:-$NETBIRD_SERVER_IMAGE}
     container_name: netbird-server
     restart: unless-stopped
     networks: ${networks}

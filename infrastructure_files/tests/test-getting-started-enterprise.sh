@@ -82,6 +82,35 @@ for tag in latest custom-build v2 v3 sha256:abcdef v3.7.11-alpine \
   assert_tag 1 "Cannot verify NETBIRD_TRAEFIK_TAG=" "$tag"
 done
 
+# A TRAEFIK_IMAGE override selects the default tag, so it is held to the same
+# floor instead of silently bypassing it.
+assert_traefik_image() {
+  local expected_status="$1" expected_message="$2" image="$3" actual_status=0
+  (
+    unset NETBIRD_TRAEFIK_TAG
+    TRAEFIK_IMAGE="$image"
+    TRAEFIK_DEFAULT_TAG="${TRAEFIK_IMAGE##*:}"
+    check_traefik_tag
+  ) >"$test_dir/stdout" 2>"$test_dir/stderr" || actual_status=$?
+  if [[ "$actual_status" != "$expected_status" ]]; then
+    echo "Image '$image': expected exit $expected_status, got $actual_status" >&2
+    cat "$test_dir/stderr" >&2
+    exit 1
+  fi
+  if [[ -n "$expected_message" ]] && ! grep -Fq "$expected_message" "$test_dir/stderr"; then
+    echo "Image '$image': expected diagnostic '$expected_message'" >&2
+    cat "$test_dir/stderr" >&2
+    exit 1
+  fi
+  cases=$((cases + 1))
+}
+
+assert_traefik_image 0 "" "traefik:v3.7.18"
+assert_traefik_image 0 "" "registry.example:5000/traefik:v3.7.13"
+assert_traefik_image 1 "predates aliasHeadersStrategy" "traefik:v3.0.0"
+assert_traefik_image 1 "Cannot verify TRAEFIK_IMAGE=" "traefik:latest"
+assert_traefik_image 1 "Cannot verify TRAEFIK_IMAGE=" "traefik"
+
 # Re-rendering an install that has no header config must not add a blank line
 # to the Traefik command list.
 for header_config in "" "$TRAEFIK_HEADER_CONFIG"; do

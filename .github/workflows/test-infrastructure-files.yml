@@ -228,6 +228,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify embedded versions.env blocks are in sync
+        run: bash infrastructure_files/sync-versions.sh --check
+
+      - name: Verify updater helpers
+        run: bash infrastructure_files/tests/test-update.sh
+
       - name: Verify enterprise Traefik tag validation
         run: bash infrastructure_files/tests/test-getting-started-enterprise.sh
 
@@ -273,3 +279,66 @@ jobs:
           grep -Fq "https://docs.netbird.io/selfhosted/identity-providers/zitadel" stderr.txt
           grep -Fq "https://docs.netbird.io/selfhosted/selfhosted-guide" stderr.txt
           grep -Fq "removed in NetBird v0.80" stderr.txt
+
+  # Installs the latest published release, then drives the update path to a
+  # server image built from this branch. Exercises pin adoption on a
+  # deployment whose compose file predates image pinning.
+  test-update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build the combined server image from this branch
+        run: |
+          CGO_ENABLED=1 go build -o build-context/linux/amd64/netbird-server ./combined
+          docker build -t netbirdio/netbird-server:0.0.0-ci --build-arg TARGETPLATFORM=linux/amd64 -f combined/Dockerfile build-context
+
+      - name: Install the latest published release
+        env:
+          NETBIRD_NON_INTERACTIVE: "true"
+          NETBIRD_DOMAIN: netbird.test
+          NETBIRD_REVERSE_PROXY_TYPE: "5"
+        run: |
+          mkdir -p /tmp/netbird-install
+          cd /tmp/netbird-install
+          curl -fsSL --proto '=https' https://github.com/netbirdio/netbird/releases/latest/download/getting-started.sh -o getting-started.sh
+          bash getting-started.sh
+
+      - name: Update to the branch build
+        env:
+          NETBIRD_NON_INTERACTIVE: "true"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd /tmp/netbird-install
+          bash "$GITHUB_WORKSPACE/infrastructure_files/update.sh" --version 0.0.0-ci
+
+      - name: Verify the updated deployment
+        run: |
+          cd /tmp/netbird-install
+          grep -Fx 'NETBIRD_SERVER_IMAGE=netbirdio/netbird-server:0.0.0-ci' .env
+          grep -Fx 'NETBIRD_INSTALLED_VERSION=v0.0.0-ci' .env
+          grep -F 'image: ${NETBIRD_SERVER_IMAGE:-' docker-compose.yml
+          test -f docker-compose.yml.bak
+          docker inspect -f '{{.Config.Image}}' netbird-server | grep -F ':0.0.0-ci'
+
+      - name: Show state on failure
+        if: failure()
+        run: |
+          cd /tmp/netbird-install || exit 0
+          docker ps -a
+          docker compose logs --tail=50 || true
+
+      - name: Teardown
+        if: always()
+        run: |
+          cd /tmp/netbird-install 2>/dev/null || exit 0
+          docker compose down --volumes || true
