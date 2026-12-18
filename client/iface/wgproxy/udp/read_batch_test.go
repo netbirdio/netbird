@@ -31,14 +31,14 @@ func TestReadBatchReturnsQueuedDatagramsInOrder(t *testing.T) {
 
 	rb := newReadBatch(conn, 1500)
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
-	var got [][]byte
-	for len(got) < len(want) {
-		bufs, err := rb.read()
-		require.NoError(t, err)
-		require.NotEmpty(t, bufs, "a successful read must return at least one datagram")
-		for _, buf := range bufs {
-			got = append(got, slices.Clone(buf))
-		}
+	// Every datagram is already queued on the loopback socket, so one read has to return all
+	// of them.
+	bufs, err := rb.read()
+	require.NoError(t, err)
+	require.Len(t, bufs, len(want), "one batch read must return every queued datagram")
+	got := make([][]byte, 0, len(bufs))
+	for _, buf := range bufs {
+		got = append(got, slices.Clone(buf))
 	}
 	assert.Equal(t, want, got, "every datagram must come back unchanged and in order")
 }

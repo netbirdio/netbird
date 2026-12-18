@@ -17,10 +17,11 @@ import (
 )
 
 func TestWriteBatchDeliversSeparateMessagesInOrder(t *testing.T) {
-	// The second payload is larger than the default 4 KiB write buffer.
+	// The second payload is larger than the write buffer on every platform, so the batch
+	// cannot go out in a single flush.
 	payloads := [][]byte{
 		[]byte("first"),
-		bytes.Repeat([]byte{0xAB}, 6000),
+		bytes.Repeat([]byte{0xAB}, batchWriteBufferSize+4096),
 		[]byte("last"),
 	}
 	want := 0

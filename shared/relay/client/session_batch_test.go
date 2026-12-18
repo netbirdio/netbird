@@ -29,7 +29,7 @@ func TestWritePacketsReachesEveryPeerOnTheRelayConnection(t *testing.T) {
 	t.Cleanup(func() {
 		assert.NoError(t, srv.Shutdown(ctx))
 	})
-	require.NoError(t, waitForServerToStart(errChan))
+	waitForRelayListener(t, errChan, serverListenAddr)
 
 	alice := connectBatchTestClient(t, serverCfg.ExposedAddress, "alice")
 	bob := connectBatchTestClient(t, serverCfg.ExposedAddress, "bob")
@@ -78,4 +78,23 @@ func connectBatchTestClient(t *testing.T, address, id string) *Client {
 		assert.NoError(t, c.Close())
 	})
 	return c
+}
+
+func waitForRelayListener(t *testing.T, errChan <-chan error, addr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-errChan:
+			require.NoError(t, err, "the relay server must start listening")
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.FailNow(t, "the relay server did not start listening in time")
 }
