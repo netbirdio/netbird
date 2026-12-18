@@ -26,3 +26,17 @@ func TestElementsMatch(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeString(t *testing.T) {
+	tests := map[string]string{
+		"":                    "",
+		"\x00\x00":            "",
+		"Wïndows":             "Wïndows",
+		"ssh-ed25519 AAA\x00": "ssh-ed25519 AAA",
+		"bad\xc3\x28utf8":     "bad(utf8",
+		"/api\x00/v1/peers":   "/api/v1/peers",
+	}
+	for in, want := range tests {
+		assert.Equal(t, want, SanitizeString(in), "input %q", in)
+	}
+}

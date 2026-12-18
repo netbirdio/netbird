@@ -41,16 +41,3 @@ func TestExtractPeerMeta_PQMLKEMFlags(t *testing.T) {
 	assert.True(t, meta.Flags.PQMLKEMEnabled)
 	assert.True(t, meta.Flags.PQMLKEMStrict)
 }
-
-func TestCleanClientString(t *testing.T) {
-	tests := map[string]string{
-		"":                    "",
-		"\x00\x00":            "",
-		"Wïndows":             "Wïndows",
-		"ssh-ed25519 AAA\x00": "ssh-ed25519 AAA",
-		"bad\xc3\x28utf8":     "bad(utf8",
-	}
-	for in, want := range tests {
-		assert.Equal(t, want, cleanClientString(in), "input %q", in)
-	}
-}

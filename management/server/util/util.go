@@ -3,6 +3,7 @@ package util
 import (
 	"crypto/rand"
 	"math/big"
+	"strings"
 )
 
 // RandIntn returns a uniformly distributed int in [0, n) sourced from
@@ -52,4 +53,10 @@ func ElementsMatch[T comparable](a, b []T) bool {
 // ToPtr returns a pointer to the given value.
 func ToPtr[T any](value T) *T {
 	return &value
+}
+
+// SanitizeString removes NUL bytes and invalid UTF-8 sequences from client
+// input, which Postgres rejects in text columns.
+func SanitizeString(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
 }

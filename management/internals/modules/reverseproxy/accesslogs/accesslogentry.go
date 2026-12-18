@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/netbirdio/netbird/management/server/peer"
+	"github.com/netbirdio/netbird/management/server/util"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
@@ -52,7 +53,7 @@ func (a *AccessLogEntry) FromProto(serviceLog *proto.AccessLog) {
 	a.Timestamp = serviceLog.GetTimestamp().AsTime()
 	a.Method = serviceLog.GetMethod()
 	a.Host = serviceLog.GetHost()
-	a.Path = serviceLog.GetPath()
+	a.Path = util.SanitizeString(serviceLog.GetPath())
 	a.Duration = time.Duration(serviceLog.GetDurationMs()) * time.Millisecond
 	a.StatusCode = int(serviceLog.GetResponseCode())
 	a.UserId = serviceLog.GetUserId()
