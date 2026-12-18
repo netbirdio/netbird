@@ -2,7 +2,8 @@ package manager
 
 import (
 	"context"
-	"fmt"
+	"net"
+	"strings"
 	"sync"
 	"testing"
 
@@ -40,9 +41,9 @@ func (r *stubResolver) LookupCNAME(_ context.Context, host string) (string, erro
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	cname, ok := r.cnames[host]
+	cname, ok := r.cnames[strings.TrimSuffix(host, ".")]
 	if !ok {
-		return "", fmt.Errorf("lookup %s: no such host", host)
+		return "", &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 	}
 	return cname + ".", nil
 }

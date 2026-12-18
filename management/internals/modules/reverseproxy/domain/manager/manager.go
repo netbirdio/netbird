@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"strings"
 	"time"
 
@@ -59,7 +58,7 @@ func NewManager(store store, proxyMgr proxyManager, permissionsManager permissio
 	return Manager{
 		store:              store,
 		proxyManager:       proxyMgr,
-		validator:          domain.Validator{Resolver: net.DefaultResolver},
+		validator:          domain.Validator{Resolver: domain.NewSystemResolver()},
 		permissionsManager: permissionsManager,
 		accountManager:     accountManager,
 	}
@@ -171,10 +170,9 @@ func (m Manager) CreateDomain(ctx context.Context, accountID, userID, domainName
 	}
 
 	// Attempt an initial validation against the specified cluster only
-	var validated bool
-	if m.validator.IsValid(ctx, domainName, []string{targetCluster}) {
-		validated = true
-	}
+	lookupCtx, cancel := context.WithTimeout(ctx, validationTimeout)
+	validated := m.validator.IsValid(lookupCtx, domainName, []string{targetCluster})
+	cancel()
 
 	d, err := m.store.CreateCustomDomain(ctx, accountID, domainName, targetCluster, validated)
 	if err != nil {
