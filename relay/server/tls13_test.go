@@ -95,3 +95,65 @@ func tlsHandshake(addr string, maxVersion uint16) error {
 	}
 	return conn.Close()
 }
+
+func TestNewListeners_PQ(t *testing.T) {
+	classical := []tls.CurveID{tls.X25519, tls.CurveP256}
+	tests := []struct {
+		name              string
+		env               string
+		classicalAccepted bool
+	}{
+		{name: "enforced", env: "true", classicalAccepted: false},
+		{name: "not set", env: "", classicalAccepted: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(relaytls.EnvForcePQ, tt.env)
+			if tt.env == "" {
+				_ = os.Unsetenv(relaytls.EnvForcePQ)
+			}
+
+			origin := testTLSConfig(t)
+			listeners := newListeners(ListenerConfig{Address: freeAddress(t), TLSConfig: origin})
+			assert.Nil(t, origin.CurvePreferences, "the caller's TLS config must not be mutated")
+
+			var wsListener *ws.Listener
+			for _, l := range listeners {
+				switch v := l.(type) {
+				case *ws.Listener:
+					wsListener = v
+				case *quic.Listener:
+					if tt.env != "" {
+						assert.NotEmpty(t, v.TLSConfig.CurvePreferences, "QUIC curves must be restricted")
+					}
+				}
+			}
+			require.NotNil(t, wsListener, "a WS listener must be created")
+			addr := serveWS(t, wsListener)
+
+			// A client on Go's default curves offers the ML-KEM hybrids first.
+			state, err := tlsHandshakeCurves(addr, nil)
+			require.NoError(t, err, "a client with default curves must always connect")
+			assert.Equal(t, tls.X25519MLKEM768, state.CurveID, "a default client must negotiate the post-quantum hybrid")
+
+			_, err = tlsHandshakeCurves(addr, classical)
+			if tt.classicalAccepted {
+				assert.NoError(t, err, "a classical-only client must connect when post-quantum is not enforced")
+			} else {
+				assert.Error(t, err, "a classical-only client must be refused when post-quantum is enforced")
+			}
+		})
+	}
+}
+
+func tlsHandshakeCurves(addr string, curves []tls.CurveID) (tls.ConnectionState, error) {
+	conn, err := tls.Dial("tcp", addr, &tls.Config{
+		InsecureSkipVerify: true, // self-signed test certificate
+		CurvePreferences:   curves,
+	})
+	if err != nil {
+		return tls.ConnectionState{}, err
+	}
+	state := conn.ConnectionState()
+	return state, conn.Close()
+}

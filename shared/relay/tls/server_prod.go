@@ -13,6 +13,6 @@ func ServerQUICTLSConfig(originTLSCfg *tls.Config) (*tls.Config, error) {
 	}
 	cfg := originTLSCfg.Clone()
 	cfg.NextProtos = []string{NBalpn}
-	ApplyMinVersion(cfg)
+	ApplyPolicy(cfg)
 	return cfg, nil
 }
