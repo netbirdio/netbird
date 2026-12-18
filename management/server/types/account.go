@@ -23,8 +23,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/util"
 	"github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/domain"
-	"github.com/netbirdio/netbird/shared/management/networkmap"
-	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
 
@@ -260,14 +258,6 @@ func domainFromSuffix(domain, suffix string) bool {
 		return false
 	}
 	return domain == suffix || strings.HasSuffix(domain, "."+suffix)
-}
-
-func (a *Account) GetPeersCustomZone(ctx context.Context, dnsDomain string) nbdns.CustomZone {
-	twins := make(map[string]*nmdata.Peer, len(a.Peers))
-	for id, p := range a.Peers {
-		twins[id] = twinPeer(p)
-	}
-	return fromTwinCustomZone(networkmap.PeersCustomZone(ctx, a.Id, dnsDomain, twins, a.peerIPv6AllowedSet()))
 }
 
 // GetExpiredPeers returns peers that have been expired

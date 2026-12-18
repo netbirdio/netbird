@@ -51,7 +51,6 @@ import (
 	"github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/auth"
 	nbdomain "github.com/netbirdio/netbird/shared/management/domain"
-	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
 
@@ -2161,24 +2160,6 @@ func domainIsUpToDate(domain string, domainCategory string, userAuth auth.UserAu
 	return domainCategory == types.PrivateCategory || userAuth.DomainCategory != types.PrivateCategory || domain != userAuth.Domain
 }
 
-// SyncAndMarkPeer is the per-Sync entry point: it refreshes the peer's
-// network map and then marks the peer connected with a session token
-// derived from syncTime (the moment the gRPC stream opened). Any
-// concurrent stream that started earlier loses the optimistic-lock race
-// in MarkPeerConnected and bails without writing.
-func (am *DefaultAccountManager) SyncAndMarkPeer(ctx context.Context, accountID string, peerPubKey string, meta nbpeer.PeerSystemMeta, realIP net.IP, syncTime time.Time, settings *types.Settings) (*nbpeer.Peer, *types.NetworkMap, []*nmdata.PostureChecks, int64, error) {
-	peer, netMap, postureChecks, dnsfwdPort, err := am.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerPubKey, Meta: meta, RealIP: realIP, Settings: settings}, accountID)
-	if err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("error syncing peer: %w", err)
-	}
-
-	if err := am.markPeerConnected(ctx, peerPubKey, accountID, syncTime.UnixNano(), netMap, settings); err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("error marking peer as connected: %w", peerLookupError(err))
-	}
-
-	return peer, netMap, postureChecks, dnsfwdPort, nil
-}
-
 // OnPeerDisconnected is invoked when a sync stream ends. It releases the
 // peer's connection only when the stored session matches the nanosecond
 // token derived from streamStartTime — i.e. only when this is the stream
@@ -2243,7 +2224,7 @@ func (am *DefaultAccountManager) onPeerValidationChanged(ctx context.Context, ac
 	if len(peerIDs) == 0 {
 		return
 	}
-	affected := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, peerIDs)
+	affected := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(peerIDs)
 	if len(affected) == 0 {
 		// Resolution failed or found nothing; the changed peers' own maps still differ.
 		affected = peerIDs
@@ -2900,7 +2881,7 @@ func (am *DefaultAccountManager) UpdatePeerIP(ctx context.Context, accountID, us
 			return err
 		}
 		changedPeerIDs := []string{peerID}
-		affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 		err = am.networkMapController.OnPeersUpdated(ctx, peer.AccountID, changedPeerIDs, affectedPeerIDs)
 		if err != nil {
 			return fmt.Errorf("notify network map controller of peer update: %w", err)
@@ -3010,7 +2991,7 @@ func (am *DefaultAccountManager) UpdatePeerIPv6(ctx context.Context, accountID, 
 
 	if updateNetworkMap {
 		changedPeerIDs := []string{peerID}
-		affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 		if err := am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 			return fmt.Errorf("notify network map controller: %w", err)
 		}
