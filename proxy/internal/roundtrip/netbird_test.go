@@ -942,10 +942,13 @@ func TestNetBird_DialContext_StartCompletesReadiness(t *testing.T) {
 	_, _ = nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
 	_, _ = nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
 
-	nb.clientsMux.RLock()
-	started := nb.clients[accountID].started
-	nb.clientsMux.RUnlock()
-	assert.True(t, started, "the dial that started the client must mark it started")
+	require.Eventually(t, func() bool {
+		nb.clientsMux.RLock()
+		defer nb.clientsMux.RUnlock()
+		return nb.clients[accountID].started
+	}, 5*time.Second, 10*time.Millisecond, "the dial that started the client must mark it started")
+	require.Eventually(t, func() bool { return len(notifier.calls()) > 0 },
+		5*time.Second, 10*time.Millisecond, "readiness must report the service connected")
 	calls := notifier.calls()
 	require.Len(t, calls, 1, "readiness must run once, from the dial that started the client")
 	assert.Equal(t, types.ServiceID("svc-tcp"), calls[0].serviceID, "the L4 service must be reported")

@@ -401,7 +401,8 @@ func (n *NetBird) startForUse(ctx context.Context, accountID types.AccountID, en
 	defer cancel()
 	err := n.startClientNow(startCtx, entry.client)
 	if err == nil {
-		n.notifyClientReady(accountID, entry.client)
+		// Readiness waits on Management; the request must not wait past its own deadline.
+		go n.notifyClientReady(accountID, entry.client)
 		return nil
 	}
 	if errors.Is(err, embed.ErrClientRunExited) {
