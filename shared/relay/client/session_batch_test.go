@@ -2,7 +2,9 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,7 +14,36 @@ import (
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/relay/server"
 	"github.com/netbirdio/netbird/shared/relay/batch"
+	"github.com/netbirdio/netbird/shared/relay/client/dialer"
+	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
+	"github.com/netbirdio/netbird/shared/relay/messages"
 )
+
+// recordingConn stands in for the transport, so a test can see how the session wrote to it.
+type recordingConn struct {
+	dialer.Conn
+	batches  [][][]byte
+	writes   int
+	batchErr error
+}
+
+func (c *recordingConn) Protocol() string {
+	return "recording"
+}
+
+func (c *recordingConn) Write(b []byte) (int, error) {
+	c.writes++
+	return len(b), nil
+}
+
+func (c *recordingConn) WriteBatch(bufs [][]byte) error {
+	msgs := make([][]byte, 0, len(bufs))
+	for _, buf := range bufs {
+		msgs = append(msgs, slices.Clone(buf))
+	}
+	c.batches = append(c.batches, msgs)
+	return c.batchErr
+}
 
 func TestWritePacketsReachesEveryPeerOnTheRelayConnection(t *testing.T) {
 	ctx := context.Background()
@@ -68,6 +99,68 @@ func TestWritePacketsReachesEveryPeerOnTheRelayConnection(t *testing.T) {
 
 	err = writer.WritePackets([]batch.Packet{{Conn: bobToAlice, Payload: []byte("not written")}})
 	assert.ErrorIs(t, err, net.ErrClosed, "a batch without any connection of this writer must fail")
+}
+
+func TestWritePacketsUsesOneBatchWriteOnTheWrappedConnection(t *testing.T) {
+	transport := &recordingConn{}
+	s := newBatchTestSession(t, transport)
+	toBob := addBatchTestConn(s, "bob")
+	toCarol := addBatchTestConn(s, "carol")
+
+	// The proxies and the bind find the writer through the relayed connection.
+	writer := batch.WriterOf(toBob)
+	require.NotNil(t, writer, "a relayed connection must expose the batch writer")
+
+	sent := []batch.Packet{
+		{Conn: toBob, Payload: []byte("bob-1")},
+		{Conn: toCarol, Payload: []byte("carol-1")},
+		{Conn: toBob, Payload: []byte("bob-2")},
+	}
+	require.NoError(t, writer.WritePackets(sent))
+
+	assert.Zero(t, transport.writes, "a batch must not fall back to single writes")
+	require.Len(t, transport.batches, 1, "the packets must reach the transport as one batch")
+	require.Len(t, transport.batches[0], len(sent), "the batch must carry every packet")
+	for i, msg := range transport.batches[0] {
+		peerID, payload, err := messages.UnmarshalTransportMsg(msg)
+		require.NoError(t, err)
+		want := sent[i].Conn.(*Conn)
+		assert.Equal(t, want.dstID, *peerID, "message %d must be addressed to its peer", i)
+		assert.Equal(t, sent[i].Payload, payload, "message %d must carry its payload", i)
+	}
+}
+
+func TestWritePacketsReportsDatagramTooLarge(t *testing.T) {
+	transport := &recordingConn{batchErr: fmt.Errorf("%w: test", netErr.ErrDatagramTooLarge)}
+	s := newBatchTestSession(t, transport)
+	toBob := addBatchTestConn(s, "bob")
+
+	err := s.WritePackets([]batch.Packet{{Conn: toBob, Payload: []byte("bob-1")}})
+
+	assert.ErrorIs(t, err, netErr.ErrDatagramTooLarge, "the caller must learn that a packet was too large")
+	assert.True(t, s.datagramFallbackTriggered.Load(), "a too large packet in a batch must trigger the transport fallback")
+}
+
+// newBatchTestSession wraps the transport the way connect does, so the test covers the
+// connection type a real session holds.
+func newBatchTestSession(t *testing.T, transport dialer.Conn) *session {
+	t.Helper()
+	const address = "rel://127.0.0.1:1"
+	c := NewClient(address, hmacTokenStore, "alice", iface.DefaultMTU)
+	conn := &registeredConn{Conn: transport, release: func() {}}
+	encoder := messages.NewEncoder(messages.CurrentProtocolVersion, messages.MaxMessageSize)
+	s := newSession(c, conn, &RelayAddr{addr: address}, encoder)
+	t.Cleanup(s.hc.Stop)
+	return s
+}
+
+func addBatchTestConn(s *session, id string) *Conn {
+	peerID := messages.HashID(id)
+	container := newConnContainer(s.log, s, peerID, s.instanceURL)
+	s.mu.Lock()
+	s.conns[peerID] = container
+	s.mu.Unlock()
+	return container.conn
 }
 
 func connectBatchTestClient(t *testing.T, address, id string) *Client {

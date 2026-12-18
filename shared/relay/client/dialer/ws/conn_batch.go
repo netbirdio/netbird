@@ -12,22 +12,22 @@ import (
 )
 
 // WriteBatch writes every message as its own binary message and flushes them together.
-func (c *Conn) WriteBatch(bufs [][]byte) (int, error) {
+func (c *Conn) WriteBatch(bufs [][]byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
 	c.writeTimer.Reset(c.writeTimeout)
-	n, err := c.writeBatch(bufs)
+	err := c.writeBatch(bufs)
 	if !c.writeTimer.Stop() && err != nil {
-		return 0, fmt.Errorf("write timed out after %s: %w", c.writeTimeout, os.ErrDeadlineExceeded)
+		return fmt.Errorf("write timed out after %s: %w", c.writeTimeout, os.ErrDeadlineExceeded)
 	}
-	return n, err
+	return err
 }
 
-func (c *Conn) writeBatch(bufs [][]byte) (int, error) {
+func (c *Conn) writeBatch(bufs [][]byte) error {
 	bw, err := c.BulkWriter(context.Background())
 	if err != nil {
-		return 0, err
+		return err
 	}
 	closed := false
 	defer func() {
@@ -39,17 +39,12 @@ func (c *Conn) writeBatch(bufs [][]byte) (int, error) {
 		}
 	}()
 
-	n := 0
 	for _, b := range bufs {
 		if err := bw.Write(websocket.MessageBinary, b); err != nil {
-			return 0, err
+			return err
 		}
-		n += len(b)
 	}
 
 	closed = true
-	if err := bw.Close(); err != nil {
-		return 0, err
-	}
-	return n, nil
+	return bw.Close()
 }

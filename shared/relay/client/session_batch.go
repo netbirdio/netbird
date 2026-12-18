@@ -9,10 +9,6 @@ import (
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
-type batchConn interface {
-	WriteBatch(bufs [][]byte) (int, error)
-}
-
 // WritePackets sends the packets of this session's peers through the relay connection as one batch.
 func (s *session) WritePackets(pkts []batch.Packet) error {
 	bufPtrs := make([]*[]byte, 0, len(pkts))
@@ -38,31 +34,14 @@ func (s *session) WritePackets(pkts []batch.Packet) error {
 	if len(msgs) == 0 {
 		return net.ErrClosed
 	}
-	return s.writeMsgs(msgs)
+	err := s.conn.WriteBatch(msgs)
+	if errors.Is(err, netErr.ErrDatagramTooLarge) {
+		s.onDatagramTooLarge(err)
+	}
+	return err
 }
 
 func (s *session) ownsLocked(conn *Conn) bool {
 	container, ok := s.conns[conn.dstID]
 	return ok && container.conn == conn
-}
-
-func (s *session) writeMsgs(msgs [][]byte) error {
-	if bc, ok := s.conn.(batchConn); ok {
-		_, err := bc.WriteBatch(msgs)
-		return err
-	}
-
-	var tooLarge error
-	for _, msg := range msgs {
-		_, err := s.conn.Write(msg)
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, netErr.ErrDatagramTooLarge) {
-			return err
-		}
-		s.onDatagramTooLarge(err)
-		tooLarge = err
-	}
-	return tooLarge
 }
