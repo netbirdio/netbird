@@ -388,6 +388,23 @@ func (n *NetBird) replaceExitedClient(accountID types.AccountID, exited *clientE
 	}()
 }
 
+// startForUse starts the entry's client before a request uses it. A running client
+// returns ErrClientAlreadyStarted, which is ignored; a timeout makes the request
+// unprocessable. An exited client starts its replacement.
+func (n *NetBird) startForUse(ctx context.Context, accountID types.AccountID, entry *clientEntry) error {
+	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := entry.client.Start(startCtx); err != nil {
+		if errors.Is(err, embed.ErrClientRunExited) {
+			n.replaceExitedClient(accountID, entry)
+		}
+		if !errors.Is(err, embed.ErrClientAlreadyStarted) {
+			return fmt.Errorf("%w: %w", ErrClientStartFailed, err)
+		}
+	}
+	return nil
+}
+
 // servesKey reports whether entry is still the account's client and still serves key.
 func (n *NetBird) servesKey(accountID types.AccountID, entry *clientEntry, key ServiceKey) bool {
 	n.clientsMux.RLock()
@@ -758,7 +775,6 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 		n.clientsMux.RUnlock()
 		return nil, fmt.Errorf("%w for account: %s", ErrNoPeerConnection, accountID)
 	}
-	client := entry.client
 	transport := entry.transport
 	if skipTLSVerifyFromContext(req.Context()) {
 		transport = entry.insecureTransport
@@ -771,18 +787,8 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, ErrTooManyInflight
 	}
 
-	// Attempt to start the client, if the client is already running then
-	// it will return an error that we ignore, if this hits a timeout then
-	// this request is unprocessable.
-	startCtx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
-	defer cancel()
-	if err := client.Start(startCtx); err != nil {
-		if errors.Is(err, embed.ErrClientRunExited) {
-			n.replaceExitedClient(accountID, entry)
-		}
-		if !errors.Is(err, embed.ErrClientAlreadyStarted) {
-			return nil, fmt.Errorf("%w: %w", ErrClientStartFailed, err)
-		}
+	if err := n.startForUse(req.Context(), accountID, entry); err != nil {
+		return nil, err
 	}
 
 	start := time.Now()
