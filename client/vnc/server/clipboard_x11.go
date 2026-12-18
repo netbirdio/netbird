@@ -119,7 +119,10 @@ type x11Clipboard struct {
 	// owned reports whether we hold CLIPBOARD, serving ownedText.
 	owned     bool
 	ownedText string
-	sends     map[incrKey]*incrSend
+	// ownGen counts the times Set took ownership, so a check started before
+	// a later Set cannot clear the ownership that Set took.
+	ownGen uint64
+	sends  map[incrKey]*incrSend
 	// waiter receives SelectionNotify and PropertyNotify events for our
 	// window while a read is in progress.
 	waiter chan xgb.Event
@@ -139,6 +142,8 @@ func (c *x11Clipboard) Set(text string) {
 	}
 	conn, win, sel := c.conn, c.win, c.atoms.clipboard
 	c.owned, c.ownedText = true, text
+	c.ownGen++
+	gen := c.ownGen
 	c.mu.Unlock()
 
 	// ICCCM asks for the timestamp of the triggering event rather than
@@ -150,7 +155,7 @@ func (c *x11Clipboard) Set(text string) {
 		return
 	}
 	c.mu.Lock()
-	if c.conn == conn {
+	if c.conn == conn && c.ownGen == gen {
 		c.owned, c.ownedText = false, ""
 	}
 	c.mu.Unlock()
@@ -452,7 +457,7 @@ func (c *x11Clipboard) pruneSendsLocked() {
 // selection now rather than trusting the event.
 func (c *x11Clipboard) handleSelectionClear(conn *xgb.Conn, win xproto.Window, e xproto.SelectionClearEvent) {
 	c.mu.Lock()
-	sel := c.atoms.clipboard
+	sel, gen := c.atoms.clipboard, c.ownGen
 	c.mu.Unlock()
 	if e.Owner != win || e.Selection != sel {
 		return
@@ -464,7 +469,7 @@ func (c *x11Clipboard) handleSelectionClear(conn *xgb.Conn, win xproto.Window, e
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.conn != conn || !c.owned {
+	if c.conn != conn || !c.owned || c.ownGen != gen {
 		return
 	}
 	c.owned, c.ownedText = false, ""
