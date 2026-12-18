@@ -78,6 +78,20 @@ func (a *authCredentials) metadataPairs(now time.Time) ([]string, error) {
 	return peerauth.MetadataPairs(a.token, a.proof), nil
 }
 
+// probeCredentials returns the token and a proof keyed as the metadata, for a stream
+// probe to carry, or nil without an auth token.
+func (a *authCredentials) probeCredentials(now time.Time) (map[string][]byte, error) {
+	pairs, err := a.metadataPairs(now)
+	if err != nil || pairs == nil {
+		return nil, err
+	}
+	creds := make(map[string][]byte, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		creds[pairs[i]] = []byte(pairs[i+1])
+	}
+	return creds, nil
+}
+
 // signalHostname returns the host part of the Signal address, which may carry a scheme and a port.
 func signalHostname(addr string) string {
 	if strings.Contains(addr, "://") {

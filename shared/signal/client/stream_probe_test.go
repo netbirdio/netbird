@@ -234,7 +234,7 @@ func TestRegistrationProbeWriteIsSerialized(t *testing.T) {
 			for range perWriter {
 				switch i % 3 {
 				case 0:
-					client.sendRegistrationProbe(context.Background(), stream)
+					client.sendRegistrationProbe(context.Background(), stream, nil)
 				case 1:
 					assert.NoError(t, stream.write(&sigProto.EncryptedMessage{}))
 				default:

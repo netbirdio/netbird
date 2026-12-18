@@ -29,6 +29,8 @@ type recordingSignalServer struct {
 	*server.Server
 	mu        sync.Mutex
 	streamMD  metadata.MD
+	streams   int
+	probeAuth map[string][]byte
 	sendMD    []metadata.MD
 	sendCount chan struct{}
 }
@@ -37,8 +39,28 @@ func (s *recordingSignalServer) ConnectStream(stream sigProto.SignalExchange_Con
 	md, _ := metadata.FromIncomingContext(stream.Context())
 	s.mu.Lock()
 	s.streamMD = md
+	s.streams++
 	s.mu.Unlock()
-	return s.Server.ConnectStream(stream)
+	return s.Server.ConnectStream(&probeRecordingStream{SignalExchange_ConnectStreamServer: stream, server: s})
+}
+
+// probeRecordingStream records the credentials of the first message read from it, the
+// registration probe.
+type probeRecordingStream struct {
+	sigProto.SignalExchange_ConnectStreamServer
+	server *recordingSignalServer
+	read   bool
+}
+
+func (s *probeRecordingStream) Recv() (*sigProto.EncryptedMessage, error) {
+	msg, err := s.SignalExchange_ConnectStreamServer.Recv()
+	if err == nil && !s.read {
+		s.read = true
+		s.server.mu.Lock()
+		s.server.probeAuth = msg.GetPeerAuth()
+		s.server.mu.Unlock()
+	}
+	return msg, err
 }
 
 func (s *recordingSignalServer) Send(ctx context.Context, msg *sigProto.EncryptedMessage) (*sigProto.EncryptedMessage, error) {
@@ -124,8 +146,9 @@ func TestSignalHostname(t *testing.T) {
 	}
 }
 
-// The stream and every Send must carry credentials a Signal verifier accepts, for the
-// hostname the client dialed.
+// The registration probe and every Send must carry credentials a Signal verifier accepts,
+// for the hostname the client dialed. The stream metadata must not: Signal reads them
+// from the probe, and gRPC metadata cannot renew them on an open stream.
 func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
 	realServer, err := server.NewServer(context.Background(), otel.Meter(""))
 	require.NoError(t, err)
@@ -171,10 +194,16 @@ func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
 	}
 
 	recorder.mu.Lock()
-	streamMD, sendMD := recorder.streamMD, recorder.sendMD[0]
+	streamMD, probeAuth, sendMD := recorder.streamMD, recorder.probeAuth, recorder.sendMD[0]
 	recorder.mu.Unlock()
 
-	for name, md := range map[string]metadata.MD{"stream": streamMD, "send": sendMD} {
+	_, _, err = peerauth.FromMetadata(streamMD)
+	assert.ErrorIs(t, err, peerauth.ErrMissingCredentials, "the stream metadata must not carry the credentials")
+	probeMD := metadata.MD{}
+	for k, v := range probeAuth {
+		probeMD.Set(k, string(v))
+	}
+	for name, md := range map[string]metadata.MD{"registration probe": probeMD, "send": sendMD} {
 		gotToken, proof, err := peerauth.FromMetadata(md)
 		require.NoError(t, err, "%s must carry the credentials", name)
 		assert.Equal(t, token, gotToken, "%s must carry the auth token unchanged", name)
@@ -368,4 +397,66 @@ func TestClient_IssuedTokenReRegistersStream(t *testing.T) {
 		_, err := legacy.Send(ctx, &sigProto.EncryptedMessage{Key: self, RemoteKey: self})
 		return status.Code(err) == codes.PermissionDenied
 	}, 10*time.Second, 100*time.Millisecond, "the stream must re-register authenticated once the token is issued")
+}
+
+// A rotated token must renew the open stream: Signal closes a message stream when the
+// token it registered with expires, so without the renewal the stream would reconnect.
+func TestClient_RotatedTokenRenewsTheOpenStream(t *testing.T) {
+	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	require.NoError(t, err)
+	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
+		Keys:      keys,
+		Hostnames: []string{"127.0.0.1"},
+		Required:  true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(signal.Stop)
+	recorder := &recordingSignalServer{Server: signal, sendCount: make(chan struct{}, 8)}
+	addr := serveTestSignalExchange(t, recorder)
+
+	key, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
+	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	issue := func(expiry time.Time) []byte {
+		token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{Expiry: expiry, WGPub: key.PublicKey(), AuthPub: authPub})
+		require.NoError(t, err)
+		return token
+	}
+	firstExpiry := time.Now().Add(2 * time.Second)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	client, err := NewClient(ctx, addr, key, false, WithAuthKey(authKey))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.UpdateAuthToken(issue(firstExpiry))
+
+	receiveDone := make(chan struct{})
+	go func() {
+		defer close(receiveDone)
+		_ = client.Receive(ctx, func(*sigProto.Message) error { return nil })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-receiveDone
+	})
+
+	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer waitCancel()
+	client.WaitStreamConnected(waitCtx)
+	require.True(t, client.StreamConnected(), "the authenticated stream must register")
+	require.Eventually(t, func() bool { return client.currentMessageStream() != nil }, 5*time.Second, 10*time.Millisecond,
+		"Signal must confirm the stream version")
+	client.UpdateAuthToken(issue(time.Now().Add(time.Hour)))
+
+	// Wait on the clock, not on a fixed sleep: the first token must be past its expiry.
+	require.Eventually(t, func() bool { return time.Now().After(firstExpiry.Add(time.Second)) }, 10*time.Second, 50*time.Millisecond)
+	recorder.mu.Lock()
+	streams := recorder.streams
+	recorder.mu.Unlock()
+	assert.Equal(t, 1, streams, "the stream must not reconnect")
+	assert.True(t, client.StreamConnected(), "the renewed stream must outlive its first token")
 }
