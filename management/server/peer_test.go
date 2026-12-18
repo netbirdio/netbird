@@ -196,7 +196,7 @@ func TestAccountManager_GetNetworkMap(t *testing.T) {
 }
 
 func testGetNetworkMapGeneral(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	expectedId := "test_account"
 	userId := "account_creator"
@@ -264,7 +264,7 @@ func testGetNetworkMapGeneral(t *testing.T) {
 func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 	// TODO: disable until we start use policy again
 	t.Skip()
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	expectedID := "test_account"
 	userID := "account_creator"
@@ -437,7 +437,7 @@ func TestAccountManager_GetNetworkMapWithPolicy(t *testing.T) {
 }
 
 func TestAccountManager_GetPeerNetwork(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	expectedId := "test_account"
 	userId := "account_creator"
@@ -494,7 +494,7 @@ func TestAccountManager_GetPeerNetwork(t *testing.T) {
 }
 
 func TestDefaultAccountManager_GetPeer(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// account with an admin and a regular user
 	accountID := "test_account"
@@ -661,7 +661,7 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			manager, _ := createManagerWithNetworkMapStore(t)
+			manager, _, _ := createManagerWithNetworkMapStore(t)
 
 			// account with an admin and a regular user
 			accountID := "test_account"
@@ -726,7 +726,7 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 
 func TestDefaultAccountManager_GetPeers_FilterByMac(t *testing.T) {
 	ctx := context.Background()
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 	account := newAccountWithId(ctx, "mac-account", "mac-admin", "", "", "", false)
 	account.Peers["matching"] = &nbpeer.Peer{
 		ID: "matching", Key: "matching-key", Name: "laptop", DNSLabel: "laptop",
@@ -791,7 +791,7 @@ func TestDefaultAccountManager_GetPeers_FilterByMac(t *testing.T) {
 func setupTestAccountManager(b testing.TB, peers int, groups int) (*DefaultAccountManager, *update_channel.PeersUpdateManager, string, string, error) {
 	b.Helper()
 
-	manager, updateManager := createManagerWithNetworkMapStore(b)
+	manager, updateManager, _ := createManagerWithNetworkMapStore(b)
 
 	accountID := "test_account"
 	adminUser := "account_creator"
@@ -2221,7 +2221,7 @@ func TestPeerAccountPeersUpdate(t *testing.T) {
 }
 
 func Test_DeletePeer(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// account with an admin and a regular user
 	accountID := "test_account"
@@ -2317,7 +2317,7 @@ func Test_IsUniqueConstraintError(t *testing.T) {
 }
 
 func Test_AddPeer(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
@@ -2402,7 +2402,7 @@ func Test_AddPeer(t *testing.T) {
 }
 
 func TestAddPeer_UserPendingApprovalBlocked(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
@@ -2436,7 +2436,7 @@ func TestAddPeer_UserPendingApprovalBlocked(t *testing.T) {
 }
 
 func TestAddPeer_ApprovedUserCanAddPeers(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
@@ -2467,7 +2467,7 @@ func TestAddPeer_ApprovedUserCanAddPeers(t *testing.T) {
 }
 
 func TestLoginPeer_UserPendingApprovalBlocked(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
@@ -2529,7 +2529,7 @@ func TestLoginPeer_UserPendingApprovalBlocked(t *testing.T) {
 }
 
 func TestLoginPeer_ApprovedUserCanLogin(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
@@ -2573,7 +2573,7 @@ func TestLoginPeer_ApprovedUserCanLogin(t *testing.T) {
 }
 
 func TestHandleUserAddedPeer(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
 	err := manager.Store.SaveAccount(context.Background(), account)
@@ -2637,7 +2637,7 @@ func TestHandleUserAddedPeer(t *testing.T) {
 }
 
 func TestHandleSetupKeyAddedPeer(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
 	err := manager.Store.SaveAccount(context.Background(), account)
@@ -2745,7 +2745,7 @@ func TestHandleSetupKeyAddedPeer(t *testing.T) {
 }
 
 func TestProcessPeerAddAuth(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
 	err := manager.Store.SaveAccount(context.Background(), account)
@@ -2842,106 +2842,63 @@ func TestPeerWillHaveIPv6(t *testing.T) {
 // receive a fresh network map so their AAAA records for it become unstale.
 func TestSyncPeer_IPv6CapabilityChangePropagates(t *testing.T) {
 	runPeerUpdateTest(t, func(t *testing.T) {
-		manager, updateManager, _, peer1, peer2, _ := setupNetworkMapTest(t)
+		manager, _, _, _, peer2, _ := setupNetworkMapTest(t)
 
-		updMsg := updateManager.CreateChannel(context.Background(), peer1.ID)
-		t.Cleanup(func() {
-			updateManager.CloseChannel(context.Background(), peer1.ID)
-		})
-
-		// Drain any initial updates from setup.
-		drain := func() {
-			for {
-				select {
-				case <-updMsg:
-				case <-time.After(200 * time.Millisecond):
-					return
-				}
-			}
-		}
-		drain()
-
-		step(t, "no propagation when capabilities are unchanged", func(t *testing.T) {
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+		step(t, "should not signal peer updates when capabilities are unchanged", func(t *testing.T) {
+			_, _, requiresPeerUpdate, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            peer2.Meta,
 			}, peer2.AccountID)
 			require.NoError(t, err)
-			peerShouldNotReceiveUpdate(t, updMsg)
+			require.False(t, requiresPeerUpdate)
 		})
 
-		step(t, "propagation when IPv6 capability is added", func(t *testing.T) {
+		step(t, "signal peer updates when IPv6 capability is added", func(t *testing.T) {
 			newMeta := peer2.Meta
 			newMeta.Capabilities = append([]int32{}, peer2.Meta.Capabilities...)
 			newMeta.Capabilities = append(newMeta.Capabilities, nbpeer.PeerCapabilityIPv6Overlay)
 
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+			_, _, requiresPeerUpdate, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            newMeta,
 			}, peer2.AccountID)
 			require.NoError(t, err)
-			peerShouldReceiveUpdate(t, updMsg)
+			require.True(t, requiresPeerUpdate)
 		})
 	})
 }
 
 func TestSyncPeer_PQMLKEMSettingChangePropagates(t *testing.T) {
 	runPeerUpdateTest(t, func(t *testing.T) {
-		manager, updateManager, _, peer1, peer2, _ := setupNetworkMapTest(t)
-
-		updMsg := updateManager.CreateChannel(context.Background(), peer1.ID)
-		t.Cleanup(func() {
-			updateManager.CloseChannel(context.Background(), peer1.ID)
-		})
-		for drained := false; !drained; {
-			select {
-			case <-updMsg:
-			case <-time.After(200 * time.Millisecond):
-				drained = true
-			}
-		}
+		manager, _, _, _, peer2, _ := setupNetworkMapTest(t)
 
 		strictMeta := peer2.Meta
 		strictMeta.Capabilities = append(slices.Clone(peer2.Meta.Capabilities), nbpeer.PeerCapabilityPQMLKEM)
 		strictMeta.Flags.PQMLKEMEnabled = true
 		strictMeta.Flags.PQMLKEMStrict = true
 
-		step(t, "a peer turning on strict ML-KEM reaches the peers that see it", func(t *testing.T) {
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+		step(t, "a peer turning on strict ML-KEM signals peer updates", func(t *testing.T) {
+			_, _, requiresPeerUpdate, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            strictMeta,
 			}, peer2.AccountID)
 			require.NoError(t, err)
-
-			select {
-			case msg := <-updMsg:
-				require.NotNil(t, msg)
-				var remote *proto.RemotePeerConfig
-				for _, rp := range msg.Update.GetNetworkMap().GetRemotePeers() {
-					if rp.GetWgPubKey() == peer2.Key {
-						remote = rp
-					}
-				}
-				require.NotNil(t, remote, "peer1's network map must list peer2")
-				assert.Equal(t, proto.PQMLKEMMode_PQMLKEMModeStrict, remote.GetPqMlkemMode())
-			case <-time.After(peerUpdateTimeout):
-				t.Fatal("timed out waiting for the update")
-			}
+			require.True(t, requiresPeerUpdate)
 		})
 
-		step(t, "no propagation when the ML-KEM setting is unchanged", func(t *testing.T) {
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+		step(t, "no peer updates signal when the ML-KEM setting is unchanged", func(t *testing.T) {
+			_, _, requiresPeerUpdate, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            strictMeta,
 			}, peer2.AccountID)
 			require.NoError(t, err)
-			peerShouldNotReceiveUpdate(t, updMsg)
+			require.False(t, requiresPeerUpdate)
 		})
 	})
 }
 
 func TestUpdatePeer_DnsLabelCollisionWithFQDN(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2975,7 +2932,7 @@ func TestUpdatePeer_DnsLabelCollisionWithFQDN(t *testing.T) {
 }
 
 func TestUpdatePeer_DnsLabelUniqueName(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -3185,7 +3142,7 @@ func TestResolvePeerLocation(t *testing.T) {
 }
 
 func TestAddPeer_HostnameCollisionRejected(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
 	account.Settings.PeerHostnameCollisionRejected = true
@@ -3240,7 +3197,7 @@ func TestAddPeer_HostnameCollisionRejected(t *testing.T) {
 }
 
 func TestUpdatePeer_HostnameCollisionRejected(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
 	account.Settings.PeerHostnameCollisionRejected = true
@@ -3281,7 +3238,7 @@ func TestUpdatePeer_HostnameCollisionRejected(t *testing.T) {
 }
 
 func TestAddPeer_HostnameCollisionRejectedConcurrent(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
 	account.Settings.PeerHostnameCollisionRejected = true
@@ -3336,7 +3293,7 @@ func TestAddPeer_HostnameCollisionRejectedConcurrent(t *testing.T) {
 func TestAddPeer_IPCollisionKeepsLabel(t *testing.T) {
 	for _, rejectCollision := range []bool{false, true} {
 		t.Run(fmt.Sprintf("collision rejected %t", rejectCollision), func(t *testing.T) {
-			manager, _ := createManagerWithNetworkMapStore(t)
+			manager, _, _ := createManagerWithNetworkMapStore(t)
 
 			account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
 			account.Settings.PeerHostnameCollisionRejected = rejectCollision
@@ -3362,7 +3319,7 @@ func TestAddPeer_IPCollisionKeepsLabel(t *testing.T) {
 }
 
 func TestAddPeer_StoresAuthKey(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 	ctx := context.Background()
 	account := newAccountWithId(ctx, "test-account", "owner", "", "", "", false)
 	require.NoError(t, manager.Store.SaveAccount(ctx, account))
@@ -3393,7 +3350,7 @@ func TestAddPeer_StoresAuthKey(t *testing.T) {
 }
 
 func TestAddPeer_ExhaustedIPAllocationFails(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	account := newAccountWithId(context.Background(), "test-account", "owner", "", "", "", false)
 	_, tinyNet, err := net.ParseCIDR("100.64.0.0/30")

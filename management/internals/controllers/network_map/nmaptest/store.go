@@ -35,7 +35,7 @@ func StoreNetworkMap(t testing.TB, account *types.Account, peerID string) *types
 	if nmData.AccountSettings != nil && nmData.AccountSettings.DNSDomain != "" {
 		dnsDomain = nmData.AccountSettings.DNSDomain
 	}
-	peersCustomZone := networkmap.PeersCustomZone(ctx, storedAccountID(account), dnsDomain, nmData.Peers, controller.IPv6AllowedPeersFromData(nmData))
+	peersCustomZone := nmData.PeersCustomZone(ctx, storedAccountID(account), dnsDomain)
 	return controller.NetworkMapFromData(ctx, nmData, peerID, peersCustomZone, nil)
 }
 
