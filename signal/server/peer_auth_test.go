@@ -306,8 +306,8 @@ func TestProofCache_ExpiresAndSweeps(t *testing.T) {
 	c := newProofCache()
 	digest := sha256.Sum256([]byte("credentials"))
 	now := time.Now()
-	c.store("peer-a", digest, now.Add(time.Minute))
-	c.store("peer-b", digest, now.Add(time.Hour))
+	c.store("peer-a", digest, now.Add(time.Minute), now.Add(time.Minute))
+	c.store("peer-b", digest, now.Add(time.Hour), now.Add(time.Hour))
 
 	assert.True(t, c.valid("peer-a", digest, now), "entry must be valid before expiry")
 	assert.False(t, c.valid("peer-a", digest, now.Add(time.Minute)), "entry must not be valid at expiry")
@@ -321,7 +321,7 @@ func TestProofCache_ExpiresAndSweeps(t *testing.T) {
 	assert.True(t, bKept, "sweep must keep live entries")
 
 	newer := sha256.Sum256([]byte("newer credentials"))
-	c.store("peer-b", newer, now.Add(time.Hour))
+	c.store("peer-b", newer, now.Add(time.Hour), now.Add(time.Hour))
 	assert.False(t, c.valid("peer-b", digest, now), "a newer proof must replace the older one")
 	assert.True(t, c.valid("peer-b", newer, now), "the newer proof must be cached")
 }

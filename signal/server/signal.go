@@ -51,6 +51,13 @@ const (
 	labelRegistrationFound    = "found"
 	labelRegistrationNotFound = "not_found"
 
+	labelReason            = "reason"
+	labelDropForeignSender = "foreign_sender"
+	labelDropInvalidKey    = "invalid_key"
+	labelDropReplaced      = "replaced"
+	labelDropQueueFull     = "queue_full"
+	labelDropExpired       = "token_expired"
+
 	labelRoute       = "route"
 	labelRouteLocal  = "local"
 	labelRouteRemote = "remote"
@@ -60,6 +67,8 @@ const (
 
 	applicationName = "signal"
 )
+
+var errStreamTokenExpired = status.Error(codes.Unauthenticated, "peer auth token expired")
 
 var (
 	ErrPeerRegisteredAgain = errors.New("peer registered again")
@@ -154,7 +163,7 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 	defer s.metrics.SendInflight.Add(ctx, -1)
 
 	md, _ := metadata.FromIncomingContext(ctx)
-	authenticated, err := s.peerAuth.authenticate(md, msg.Key)
+	authenticated, _, err := s.peerAuth.authenticate(md, msg.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +173,12 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 		}
 	}
 
+	return s.deliver(ctx, msg)
+}
+
+// deliver routes an authorized msg to its destination: the local stream when the
+// peer is registered here, the dispatcher otherwise.
+func (s *Server) deliver(ctx context.Context, msg *proto.EncryptedMessage) (*proto.EncryptedMessage, error) {
 	if _, found := s.registry.Get(msg.RemoteKey); found {
 		s.recordReceived(ctx, msg, labelRouteLocal)
 		s.recordSendResult(ctx, labelRouteLocal, s.forwardMessageToPeer(ctx, msg))
@@ -180,7 +195,7 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 	return resp, nil
 }
 
-// recordReceived counts msg as received through Send and records its size. A
+// recordReceived counts msg as received through Send or the stream and records its size. A
 // self-addressed message is also counted as a probe: the body is encrypted, so
 // the addressing is the only thing that identifies a client heartbeat.
 func (s *Server) recordReceived(ctx context.Context, msg *proto.EncryptedMessage, route string) {
@@ -228,8 +243,10 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 	// The reader runs apart: Recv does not return on a re-registration takeover,
 	// which only cancels ctx. It ends with the stream once this handler returns.
 	if version > 0 {
-		go s.echoStreamProbes(p)
+		go s.readStream(p)
 	}
+	tokenExpired, stopExpiry := streamExpiry(p, version)
+	defer stopExpiry()
 
 	select {
 	case <-stream.Context().Done():
@@ -237,7 +254,21 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 		return nil
 	case <-ctx.Done():
 		return ErrPeerRegisteredAgain
+	case <-tokenExpired:
+		log.Debugf("peer auth token of [%s] expired, closing its stream [streamID %d]", p.Id, p.StreamID)
+		return errStreamTokenExpired
 	}
+}
+
+// streamExpiry fires when the token a message-carrying stream was authenticated with
+// expires: Send checks the token on every call, the stream only at registration. A
+// stream that carries no messages, or a legacy one, never fires.
+func streamExpiry(p *peer.Peer, version int) (<-chan time.Time, func()) {
+	if version < 1 || p.TokenExpiry.IsZero() {
+		return nil, func() {}
+	}
+	timer := time.NewTimer(time.Until(p.TokenExpiry))
+	return timer.C, func() { timer.Stop() }
 }
 
 // streamVersion returns the stream version both the client and this Signal speak,
@@ -260,31 +291,73 @@ func clientStreamVersion(ctx context.Context) int {
 	return version
 }
 
-// echoStreamProbes echoes every probe the client writes on its stream, so the
-// client's receive watchdog tests the stream both ways up to this Signal instance,
-// not what lies beyond it. Messages that are not from and to the stream's peer are
-// dropped. It returns when the stream
-// ends, on any read error including EOF.
-func (s *Server) echoStreamProbes(p *peer.Peer) {
+// readStream handles what the client writes on its stream. Its own probes are
+// echoed at once, so the receive watchdog tests the stream both ways up to this
+// Signal instance and never waits behind a delivery. Every other message is queued
+// for delivery, in order per destination. It returns when the stream ends, on any
+// read error including EOF, once the queued messages were delivered.
+func (s *Server) readStream(p *peer.Peer) {
+	deliveries := newStreamDeliveries(p.Stream.Context(), s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
+		if _, err := s.deliver(ctx, msg); err != nil {
+			log.Tracef("failed to deliver a stream message from peer [%s] to peer [%s]: %v", p.Id, msg.RemoteKey, err)
+		}
+	})
+	defer deliveries.wait()
 	for {
 		msg, err := p.Stream.Recv()
 		if err != nil {
 			return
 		}
-		if err := s.echoProbe(p, msg); err != nil {
-			return
+		if isProbeFrom(p, msg) {
+			if err := s.echoProbe(p, msg); err != nil {
+				return
+			}
+			continue
+		}
+		if reason := s.streamDropReason(p, msg); reason != "" {
+			s.recordStreamDrop(p, msg, reason)
+			continue
+		}
+		if !deliveries.enqueue(msg) {
+			s.recordStreamDrop(p, msg, labelDropQueueFull)
 		}
 	}
 }
 
-// echoProbe writes msg back to p if it is from and to p, and drops it otherwise.
-// It returns an error only when the echo could not be written.
-func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
-	if msg.GetKey() != p.Id || msg.GetRemoteKey() != p.Id {
-		log.Tracef("dropping a stream message from peer [%s] that is not a probe", p.Id)
-		return nil
+// isProbeFrom reports whether msg is a self-addressed probe from p.
+func isProbeFrom(p *peer.Peer, msg *proto.EncryptedMessage) bool {
+	return msg.GetKey() == p.Id && msg.GetRemoteKey() == p.Id
+}
+
+// streamDropReason returns why a message written on p's stream must not be
+// delivered, or "" when it may be. The stream was authenticated at registration, so
+// the message must come from p and p must still own its registration; Send
+// authenticates every call instead.
+func (s *Server) streamDropReason(p *peer.Peer, msg *proto.EncryptedMessage) string {
+	if msg.GetKey() != p.Id {
+		return labelDropForeignSender
 	}
-	s.metrics.ProbeMessages.Add(p.Stream.Context(), 1, metric.WithAttributes(attribute.String(labelRoute, labelRouteStream)))
+	if err := validatePeerKey(msg.GetRemoteKey()); err != nil {
+		return labelDropInvalidKey
+	}
+	if current, found := s.registry.Get(p.Id); !found || current != p {
+		return labelDropReplaced
+	}
+	if !p.TokenExpiry.IsZero() && !time.Now().Before(p.TokenExpiry) {
+		return labelDropExpired
+	}
+	return ""
+}
+
+func (s *Server) recordStreamDrop(p *peer.Peer, msg *proto.EncryptedMessage, reason string) {
+	log.Tracef("dropping a stream message from peer [%s] to peer [%s]: %s", p.Id, msg.GetRemoteKey(), reason)
+	s.metrics.StreamMessagesDropped.Add(p.Stream.Context(), 1, metric.WithAttributes(attribute.String(labelReason, reason)))
+}
+
+// echoProbe writes a probe back to the peer that wrote it on its stream. It returns
+// an error only when the echo could not be written.
+func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
+	s.recordReceived(p.Stream.Context(), msg, labelRouteStream)
 	if err := p.Send(msg); err != nil {
 		log.Tracef("failed to echo a probe to peer [%s]: %v", p.Id, err)
 		return err
@@ -306,7 +379,7 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 	}
 
 	md, _ := metadata.FromIncomingContext(stream.Context())
-	authenticated, err := s.peerAuth.authenticate(md, id[0])
+	authenticated, tokenExpiry, err := s.peerAuth.authenticate(md, id[0])
 	if err != nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))
 		return nil, err
@@ -314,6 +387,7 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 
 	p := peer.NewPeer(id[0], stream, cancel)
 	p.Authenticated = authenticated
+	p.TokenExpiry = tokenExpiry
 	if err := s.registry.Register(p); err != nil {
 		if errors.Is(err, peer.ErrAuthenticatedPeerExists) {
 			s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))

@@ -67,24 +67,59 @@ func TestConnectStreamConfirmsItsOwnVersionToANewerClient(t *testing.T) {
 	assert.Equal(t, []string{strconv.Itoa(proto.StreamVersion)}, header.Get(proto.HeaderStreamVersion), "Signal must confirm the version it speaks")
 }
 
-// TestStreamProbeEchoDropsOtherMessagesAndKeepsReading checks that a message that
-// is not the client's own probe is neither echoed nor forwarded, that the reader
-// keeps going after it, and that it returns at EOF instead of spinning on it.
-func TestStreamProbeEchoDropsOtherMessagesAndKeepsReading(t *testing.T) {
+// TestStreamReaderEchoesProbesAndDeliversMessages checks the reader echoes only the
+// client's own probe, delivers what it addressed to another peer, drops what claims
+// another sender, keeps reading after each, and returns at EOF instead of spinning.
+func TestStreamReaderEchoesProbesAndDeliversMessages(t *testing.T) {
 	peerA, peerB := testPeerKey(t), testPeerKey(t)
 	srv, err := NewServer(context.Background(), otel.Meter(""))
 	require.NoError(t, err)
 	target := &scriptedStream{}
 	require.NoError(t, srv.registry.Register(peer.NewPeer(peerB, target, func() {})))
 	sender := &scriptedStream{queued: []*proto.EncryptedMessage{
-		{Key: peerA, RemoteKey: peerB, Body: []byte("forwarded")},
+		{Key: peerA, RemoteKey: peerB, Body: []byte("offer")},
 		{Key: peerB, RemoteKey: peerB, Body: []byte("spoofed probe")},
+		{Key: peerB, RemoteKey: peerA, Body: []byte("spoofed sender")},
+		{Key: peerA, RemoteKey: "not-a-key", Body: []byte("bad destination")},
 		{Key: peerA, RemoteKey: peerA, Body: []byte("probe")},
 	}}
+	senderPeer := peer.NewPeer(peerA, sender, func() {})
+	require.NoError(t, srv.registry.Register(senderPeer))
 
+	runReader(t, srv, senderPeer)
+
+	assert.Equal(t, 6, sender.reads, "five messages and the EOF must be read")
+	require.Len(t, sender.sent, 1, "only the sender's own probe comes back to it")
+	assert.Equal(t, []byte("probe"), sender.sent[0].Body, "the own probe is the one echoed")
+	require.Len(t, target.sent, 1, "only the message the sender addressed to the target is delivered")
+	assert.Equal(t, []byte("offer"), target.sent[0].Body, "the delivered message")
+}
+
+// TestStreamReaderDropsMessagesAfterTakeover covers a stream whose registration was
+// replaced: it was authenticated for a registration that no longer exists.
+func TestStreamReaderDropsMessagesAfterTakeover(t *testing.T) {
+	peerA, peerB := testPeerKey(t), testPeerKey(t)
+	srv, err := NewServer(context.Background(), otel.Meter(""))
+	require.NoError(t, err)
+	target := &scriptedStream{}
+	require.NoError(t, srv.registry.Register(peer.NewPeer(peerB, target, func() {})))
+	stale := peer.NewPeer(peerA, &scriptedStream{queued: []*proto.EncryptedMessage{
+		{Key: peerA, RemoteKey: peerB, Body: []byte("offer")},
+	}}, func() {})
+	require.NoError(t, srv.registry.Register(stale))
+	require.NoError(t, srv.registry.Register(peer.NewPeer(peerA, &scriptedStream{}, func() {})))
+
+	runReader(t, srv, stale)
+
+	assert.Empty(t, target.sent, "a replaced stream must not deliver")
+}
+
+// runReader runs the stream reader of p until it returns, failing after a deadline.
+func runReader(t *testing.T, srv *Server, p *peer.Peer) {
+	t.Helper()
 	done := make(chan struct{})
 	go func() {
-		srv.echoStreamProbes(peer.NewPeer(peerA, sender, func() {}))
+		srv.readStream(p)
 		close(done)
 	}()
 	select {
@@ -92,9 +127,37 @@ func TestStreamProbeEchoDropsOtherMessagesAndKeepsReading(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the reader must return at EOF")
 	}
+}
 
-	assert.Equal(t, 4, sender.reads, "three messages and the EOF must be read")
-	require.Len(t, sender.sent, 1, "only the sender's own probe is echoed")
-	assert.Equal(t, []byte("probe"), sender.sent[0].Body, "the own probe is the one echoed")
-	assert.Empty(t, target.sent, "stream writes must never reach another peer")
+// TestConnectStreamDeliversMessagesWrittenOnTheStream covers the end to end path:
+// a message one peer writes on its stream reaches the other peer's stream.
+func TestConnectStreamDeliversMessagesWrittenOnTheStream(t *testing.T) {
+	peerA, peerB := testPeerKey(t), testPeerKey(t)
+	client := startProbeTestSignal(t)
+	version := strconv.Itoa(proto.StreamVersion)
+	streamA, _ := connectStreamWith(t, client, peerA, proto.HeaderStreamVersion, version)
+	streamB, _ := connectStreamWith(t, client, peerB, proto.HeaderStreamVersion, version)
+
+	require.NoError(t, streamA.Send(&proto.EncryptedMessage{Key: peerA, RemoteKey: peerB, Body: []byte("offer")}))
+	assert.Equal(t, []byte("offer"), recvWithin(t, streamB).Body, "the message must reach the other peer's stream")
+}
+
+// TestStreamReaderNeverPublishesInvalidPeerKeys mirrors Send: a stream message to a
+// destination that is not a peer key must not reach the dispatcher.
+func TestStreamReaderNeverPublishesInvalidPeerKeys(t *testing.T) {
+	sender := testPeerKey(t)
+	for _, tc := range invalidPeerKeyCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			s, d := newFakeDispatcherServer(t)
+			p := peer.NewPeer(sender, &scriptedStream{queued: []*proto.EncryptedMessage{
+				{Key: sender, RemoteKey: tc.key, Body: []byte("offer")},
+			}}, func() {})
+			require.NoError(t, s.registry.Register(p))
+
+			runReader(t, s, p)
+
+			published, _ := d.calls()
+			assert.Empty(t, published, "a message to an invalid peer key must never be published")
+		})
+	}
 }

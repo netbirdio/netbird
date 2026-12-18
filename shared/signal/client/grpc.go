@@ -52,6 +52,9 @@ const (
 	// registrationTimeoutJitter widens the bound per client, so a fleet that
 	// connected together does not give up together.
 	registrationTimeoutJitter = 10 * time.Second
+	// defaultStreamWriteTimeout bounds a message write on the stream before the
+	// message falls back to Send.
+	defaultStreamWriteTimeout = 5 * time.Second
 )
 
 // jitteredRegistrationTimeout draws this client's registration timeout.
@@ -62,6 +65,8 @@ func jitteredRegistrationTimeout() time.Duration {
 // errReceiveStreamStalled is reported when the receive stream is transport-alive
 // but no longer delivering messages, so the stream is torn down to reconnect.
 var errReceiveStreamStalled = errors.New("signal receive stream stalled")
+
+var errStreamWriteTimeout = errors.New("signal stream write timed out")
 
 // watchdogTimings holds the receive watchdog's thresholds. A zero field takes
 // its package default.
@@ -144,6 +149,12 @@ type GrpcClient struct {
 	auth authCredentials
 	// cancelStream closes the current stream, guarded by mux.
 	cancelStream context.CancelFunc
+	// messageStream is the stream messages are written on, nil when there is none
+	// or Signal did not confirm stream version 1. Guarded by mux.
+	messageStream *registeredStream
+	// streamWriteTimeout bounds a message write on the stream before the message
+	// falls back to Send.
+	streamWriteTimeout time.Duration
 }
 
 // Option configures optional GrpcClient behavior.
@@ -171,6 +182,7 @@ func NewClient(ctx context.Context, addr string, key wgtypes.Key, tlsEnabled boo
 		status:                StreamDisconnected,
 		connStateCallbackLock: sync.RWMutex{},
 		registrationTimeout:   jitteredRegistrationTimeout(),
+		streamWriteTimeout:    defaultStreamWriteTimeout,
 		auth:                  authCredentials{hostname: signalHostname(addr)},
 	}
 	for _, opt := range opts {
@@ -243,6 +255,28 @@ func (c *GrpcClient) UpdateAuthToken(token []byte) {
 		log.Infof("auth token issued or withdrawn, reconnecting the Signal stream")
 		cancel()
 	}
+}
+
+func (c *GrpcClient) setMessageStream(stream *registeredStream) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	c.messageStream = stream
+}
+
+// retireMessageStream stops writing messages on stream, unless another stream has
+// already replaced it.
+func (c *GrpcClient) retireMessageStream(stream *registeredStream) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	if c.messageStream == stream {
+		c.messageStream = nil
+	}
+}
+
+func (c *GrpcClient) currentMessageStream() *registeredStream {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	return c.messageStream
 }
 
 func (c *GrpcClient) setCancelStream(cancel context.CancelFunc) {
@@ -324,6 +358,10 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 			return err
 		}
 
+		if stream.version >= 1 {
+			c.setMessageStream(stream)
+			defer c.setMessageStream(nil)
+		}
 		c.notifyStreamConnected()
 
 		log.Infof("connected to the Signal Service stream")
@@ -337,7 +375,7 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 		// It probes on the stream itself when Signal echoes there, otherwise through
 		// Send, which an older Signal routes back onto the stream.
 		probe := c.sendReceiveProbe
-		if stream.echoesProbes {
+		if stream.version >= 1 {
 			probe = c.streamReceiveProbe(stream)
 		}
 		c.markReceived()
@@ -411,8 +449,10 @@ type registeredStream struct {
 	// writeMu serializes the writes on the stream: gRPC allows one SendMsg at a
 	// time per stream.
 	writeMu sync.Mutex
-	// echoesProbes is set when Signal echoes every probe written on the stream.
-	echoesProbes bool
+	// version is the stream version Signal confirmed, 0 when it confirmed none.
+	version int
+	// cancel ends the stream, which aborts a write held by flow control.
+	cancel context.CancelFunc
 }
 
 func (c *GrpcClient) setStream(stream *registeredStream) {
@@ -427,11 +467,17 @@ func (c *GrpcClient) currentStream() *registeredStream {
 	return c.stream
 }
 
-// sendProbe writes msg on the stream, after any write still in progress.
-func (s *registeredStream) sendProbe(msg *proto.EncryptedMessage) error {
+// write writes msg on the stream, after any write still in progress.
+func (s *registeredStream) write(msg *proto.EncryptedMessage) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.Send(msg)
+}
+
+func (s *registeredStream) abort() {
+	if s.cancel != nil {
+		s.cancel()
+	}
 }
 
 func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key string) (*registeredStream, error) {
@@ -451,7 +497,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if err != nil {
 		return nil, err
 	}
-	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw}
+	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw, cancel: cancel}
 	c.setStream(stream)
 	// Proxies such as AWS ALB withhold gRPC response headers until the first
 	// message. A probe written on the stream waits there until Signal has
@@ -462,7 +508,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if err != nil {
 		return nil, err
 	}
-	stream.echoesProbes = signalStreamVersion(header) >= 1
+	stream.version = signalStreamVersion(header)
 
 	return stream, nil
 }
@@ -491,7 +537,7 @@ func (c *GrpcClient) selfProbe() (*proto.EncryptedMessage, error) {
 func (c *GrpcClient) sendRegistrationProbe(ctx context.Context, stream *registeredStream) {
 	msg, err := c.selfProbe()
 	if err == nil {
-		err = stream.sendProbe(msg)
+		err = stream.write(msg)
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Debugf("failed to send signal registration probe: %v", err)
@@ -597,7 +643,7 @@ func (c *GrpcClient) SendToStream(msg *proto.EncryptedMessage) error {
 	}
 
 	// Through the stream's write lock: a watchdog probe may be writing at the same time.
-	err := stream.sendProbe(msg)
+	err := stream.write(msg)
 	if err != nil {
 		log.Errorf("error while sending message to peer [%s] [error: %v]", msg.RemoteKey, err)
 		return err
@@ -673,6 +719,37 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 		return err
 	}
 
+	if stream := c.currentMessageStream(); stream != nil {
+		err := writeWithin(parentCtx, stream, encryptedMessage, c.streamWriteTimeout)
+		if err == nil || parentCtx.Err() != nil {
+			return err
+		}
+		if errors.Is(err, errStreamWriteTimeout) {
+			// The stream is cancelled; Send carries the rest until the next stream.
+			c.retireMessageStream(stream)
+		}
+		log.Debugf("failed to write a signal message on the stream, sending it through Send: %v", err)
+	}
+
+	return c.sendEncrypted(parentCtx, encryptedMessage)
+}
+
+// sendUnary delivers a message through Send even when the stream could carry it.
+func (c *GrpcClient) sendUnary(parentCtx context.Context, msg *proto.Message) error {
+	if !c.Ready() {
+		return fmt.Errorf("no connection to signal")
+	}
+
+	encryptedMessage, err := c.encryptMessage(msg)
+	if err != nil {
+		return err
+	}
+	return c.sendEncrypted(parentCtx, encryptedMessage)
+}
+
+// sendEncrypted delivers an encrypted message through Send, deriving per-attempt
+// timeouts from parentCtx.
+func (c *GrpcClient) sendEncrypted(parentCtx context.Context, encryptedMessage *proto.EncryptedMessage) error {
 	authPairs, err := c.auth.metadataPairs(time.Now())
 	if err != nil {
 		return fmt.Errorf("auth credentials: %w", err)
@@ -703,6 +780,37 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 	}
 
 	return err
+}
+
+// writeWithin writes msg on stream, giving up after timeout or when ctx ends. On
+// timeout it cancels the stream, which is the only way to abort a write held by
+// flow control.
+func writeWithin(ctx context.Context, stream *registeredStream, msg *proto.EncryptedMessage, timeout time.Duration) error {
+	done := make(chan error, 1)
+	go func() {
+		done <- stream.write(msg)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		// A write released after the Send fallback would deliver the message twice,
+		// or out of order: end the stream and wait for the write to give up.
+		stream.abort()
+		select {
+		case err := <-done:
+			if err == nil {
+				// The write landed before the cancel: falling back would send it twice.
+				return nil
+			}
+		case <-ctx.Done():
+		}
+		return errStreamWriteTimeout
+	case <-ctx.Done():
+		return status.FromContextError(ctx.Err()).Err()
+	}
 }
 
 // markReceived records that a frame was just read from the receive stream and
@@ -772,7 +880,7 @@ func (c *GrpcClient) watchReceiveStream(ctx context.Context, cancelStream contex
 // path the watchdog guards.
 func (c *GrpcClient) sendReceiveProbe(ctx context.Context) error {
 	self := c.key.PublicKey().String()
-	return c.send(ctx, &proto.Message{
+	return c.sendUnary(ctx, &proto.Message{
 		Key:       self,
 		RemoteKey: self,
 		Body:      &proto.Body{Type: proto.Body_HEARTBEAT},
@@ -792,7 +900,7 @@ func (c *GrpcClient) streamReceiveProbe(stream *registeredStream) receiveProbe {
 		c.watchdogWg.Add(1)
 		go func() {
 			defer c.watchdogWg.Done()
-			if err := stream.sendProbe(msg); err != nil && ctx.Err() == nil {
+			if err := stream.write(msg); err != nil && ctx.Err() == nil {
 				log.Debugf("failed to write signal receive probe on the stream: %v", err)
 			}
 		}()
