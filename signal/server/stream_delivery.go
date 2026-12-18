@@ -48,15 +48,18 @@ func newStreamDeliveries(ctx context.Context, timeout time.Duration, deliver fun
 }
 
 // enqueue queues msg for its destination and reports false when that destination's
-// queue is full. A new destination waits for a free worker slot. Only the stream
-// reader calls it.
+// queue is full, or when it is a new destination and every worker slot is taken.
+// It never blocks, so the reader keeps echoing probes. Only the stream reader calls it.
 func (d *streamDeliveries) enqueue(msg *proto.EncryptedMessage) bool {
 	if queued, accepted := d.enqueueExisting(msg); queued {
 		return accepted
 	}
 
-	// Taken outside mu: the workers that free a slot need mu to retire.
-	d.slots <- struct{}{}
+	select {
+	case d.slots <- struct{}{}:
+	default:
+		return false
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	queue := make(chan *proto.EncryptedMessage, streamQueueLength)

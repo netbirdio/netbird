@@ -245,29 +245,25 @@ func TestStreamDeliveryBoundsConcurrentDestinations(t *testing.T) {
 	for i := range streamMaxDestinations {
 		require.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}))
 	}
-	extra := make(chan struct{})
-	go func() {
-		deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "one too many"})
-		close(extra)
-	}()
-
 	require.Eventually(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return running == streamMaxDestinations
 	}, 5*time.Second, 10*time.Millisecond, "every allowed destination must be delivering")
-	select {
-	case <-extra:
-		t.Fatal("a destination past the bound must wait for a free worker")
-	default:
-	}
 
-	release <- struct{}{}
-	select {
-	case <-extra:
-	case <-time.After(5 * time.Second):
-		t.Fatal("a freed worker must let the waiting destination in")
-	}
+	assert.False(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "one too many"}),
+		"a destination past the bound must be refused without waiting")
+	assert.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "peer-0"}),
+		"a destination that already has a worker must still be queued")
+
+	// Release deliveries one at a time until a worker retires and frees its slot.
+	assert.Eventually(t, func() bool {
+		select {
+		case release <- struct{}{}:
+		default:
+		}
+		return deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "after release"})
+	}, 5*time.Second, 10*time.Millisecond, "a freed worker must let a new destination in")
 	mu.Lock()
 	defer mu.Unlock()
 	assert.LessOrEqual(t, maxRunning, streamMaxDestinations, "no more destinations than the bound may deliver at once")
