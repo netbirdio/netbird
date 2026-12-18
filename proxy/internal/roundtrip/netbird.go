@@ -204,6 +204,10 @@ type NetBird struct {
 	// embed.Client.RunErr; tests override it to simulate a dead client.
 	clientRunErr func(client *embed.Client) error
 
+	// clientStart starts an embedded client. Nil uses embed.Client.Start; tests override
+	// it to simulate a client that is running, exited or not started yet.
+	clientStart func(ctx context.Context, client *embed.Client) error
+
 	// clientDial dials through an embedded client. Nil uses embed.Client.DialContext;
 	// tests override it to see which client a dial went through.
 	clientDial func(ctx context.Context, client *embed.Client, network, addr string) (net.Conn, error)
@@ -394,7 +398,7 @@ func (n *NetBird) replaceExitedClient(accountID types.AccountID, exited *clientE
 func (n *NetBird) startForUse(ctx context.Context, accountID types.AccountID, entry *clientEntry) error {
 	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := entry.client.Start(startCtx); err != nil {
+	if err := n.startClientNow(startCtx, entry.client); err != nil {
 		if errors.Is(err, embed.ErrClientRunExited) {
 			n.replaceExitedClient(accountID, entry)
 		}
@@ -403,6 +407,13 @@ func (n *NetBird) startForUse(ctx context.Context, accountID types.AccountID, en
 		}
 	}
 	return nil
+}
+
+func (n *NetBird) startClientNow(ctx context.Context, client *embed.Client) error {
+	if n.clientStart != nil {
+		return n.clientStart(ctx, client)
+	}
+	return client.Start(ctx)
 }
 
 // servesKey reports whether entry is still the account's client and still serves key.
@@ -807,8 +818,8 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // DialContext dials addr through the account's embedded client. The client is looked up
-// on every call because an exited client is replaced while its services stay. An exited
-// client starts its replacement here too, since L4-only accounts never reach RoundTrip.
+// on every call because an exited client is replaced while its services stay. It starts
+// the client like RoundTrip does, since L4-only accounts never reach RoundTrip.
 func (n *NetBird) DialContext(ctx context.Context, accountID types.AccountID, network, addr string) (net.Conn, error) {
 	n.clientsMux.RLock()
 	entry, exists := n.clients[accountID]
@@ -819,9 +830,8 @@ func (n *NetBird) DialContext(ctx context.Context, accountID types.AccountID, ne
 	client := entry.client
 	n.clientsMux.RUnlock()
 
-	if err := n.runErr(entry); err != nil {
-		n.replaceExitedClient(accountID, entry)
-		return nil, fmt.Errorf("%w: %w: %w", ErrClientStartFailed, embed.ErrClientRunExited, err)
+	if err := n.startForUse(ctx, accountID, entry); err != nil {
+		return nil, err
 	}
 
 	if n.clientDial != nil {

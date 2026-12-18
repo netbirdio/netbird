@@ -764,6 +764,7 @@ func TestNetBird_DialContext_UsesCurrentClient(t *testing.T) {
 		}
 		return nil
 	}
+	nb.clientStart = func(context.Context, *embed.Client) error { return embed.ErrClientAlreadyStarted }
 	errDialed := errors.New("dial recorded")
 	nb.clientDial = func(_ context.Context, c *embed.Client, _, _ string) (net.Conn, error) {
 		mu.Lock()
@@ -819,6 +820,14 @@ func TestNetBird_DialContext_ReplacesExitedClient(t *testing.T) {
 		}
 		return nil
 	}
+	nb.clientStart = func(_ context.Context, c *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if c == dead {
+			return embed.ErrClientRunExited
+		}
+		return embed.ErrClientAlreadyStarted
+	}
 	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
 		return nil, errors.New("engine not started")
 	}
@@ -845,4 +854,57 @@ func TestNetBird_DialContext_ReplacesExitedClient(t *testing.T) {
 	}, 10*time.Second, 10*time.Millisecond, "an L4 dial must replace the dead client using the spare token")
 	assert.Equal(t, "token-2", mgmt.token(), "the kept token must create the new peer")
 	assert.Equal(t, 1, nb.ServiceCount(accountID), "the L4 service must move to the new client")
+}
+
+// TestNetBird_DialContext_StartsClient covers an L4-only account whose client startup
+// timed out. No HTTP request will retry Start, so the next TCP or UDP dial must start
+// the client before dialing through it.
+func TestNetBird_DialContext_StartsClient(t *testing.T) {
+	nb := mockNetBird()
+
+	var mu sync.Mutex
+	var started, dialed *embed.Client
+	nb.clientStart = func(_ context.Context, c *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		started = c
+		return nil
+	}
+	errDialed := errors.New("dial recorded")
+	nb.clientDial = func(_ context.Context, c *embed.Client, _, _ string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dialed = c
+		return nil, errDialed
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+	client, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must have a client")
+
+	_, err := nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+	require.ErrorIs(t, err, errDialed)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Same(t, client, started, "the dial must start the account's client")
+	assert.Same(t, client, dialed, "the dial must go through the started client")
+}
+
+// TestNetBird_DialContext_StartFailure covers a startup that fails again on the dial.
+// The dial must report the start failure instead of dialing a client that is not up.
+func TestNetBird_DialContext_StartFailure(t *testing.T) {
+	nb := mockNetBird()
+	nb.clientStart = func(context.Context, *embed.Client) error { return context.DeadlineExceeded }
+	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
+		t.Error("a client that failed to start must not be dialed")
+		return nil, errors.New("unexpected dial")
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+
+	_, err := nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+	assert.ErrorIs(t, err, ErrClientStartFailed)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
