@@ -381,6 +381,31 @@ func TestPreserveExistingAuthSecrets(t *testing.T) {
 		assert.Equal(t, "new-password", updated.Auth.PasswordAuth.Password)
 		assert.NotEqual(t, existing.Auth.PasswordAuth, updated.Auth.PasswordAuth)
 	})
+
+	t.Run("preserve oidc client when omitted", func(t *testing.T) {
+		existing := &rpservice.Service{
+			Auth: rpservice.AuthConfig{
+				BearerAuth: &rpservice.BearerAuthConfig{
+					Enabled:    true,
+					OIDCClient: &rpservice.OIDCClientConfig{ClientID: "app-client", ClientSecret: "app-secret"},
+				},
+			},
+		}
+
+		// An update from a client that does not know oidc_client.
+		updated := &rpservice.Service{
+			Auth: rpservice.AuthConfig{
+				BearerAuth: &rpservice.BearerAuthConfig{Enabled: true, DistributionGroups: []string{"g1"}},
+			},
+		}
+
+		mgr.preserveExistingAuthSecrets(updated, existing)
+
+		require.NotNil(t, updated.Auth.BearerAuth.OIDCClient, "the per-service client must survive an update that omits it")
+		assert.Equal(t, "app-client", updated.Auth.BearerAuth.OIDCClient.ClientID)
+		assert.Equal(t, "app-secret", updated.Auth.BearerAuth.OIDCClient.ClientSecret)
+		assert.Equal(t, []string{"g1"}, updated.Auth.BearerAuth.DistributionGroups)
+	})
 }
 
 func TestPreserveServiceMetadata(t *testing.T) {

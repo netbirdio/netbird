@@ -16,7 +16,10 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/mux"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/netbirdio/netbird/idp/dex"
 
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/accesslogs"
 	activitymanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/activity/manager"
@@ -24,6 +27,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	nbgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
 	nbcache "github.com/netbirdio/netbird/management/server/cache"
+	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/management/server/users"
@@ -40,6 +44,16 @@ type fakeOIDCServer struct {
 	tokenSubject string
 	tokenExpiry  time.Duration
 	failExchange bool
+	// audience is the client ID the issued ID token is for.
+	audience string
+	// tokenRequests records the client credentials of every code exchange.
+	tokenRequests []tokenRequest
+}
+
+type tokenRequest struct {
+	clientID     string
+	clientSecret string
+	redirectURI  string
 }
 
 func newFakeOIDCServer() *fakeOIDCServer {
@@ -49,6 +63,7 @@ func newFakeOIDCServer() *fakeOIDCServer {
 		publicKey:   pub,
 		keyID:       "test-key-1",
 		tokenExpiry: time.Hour,
+		audience:    "test-client-id",
 	}
 	f.server = httptest.NewServer(f)
 	f.issuer = f.server.URL
@@ -97,6 +112,13 @@ func (f *fakeOIDCServer) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req := tokenRequest{clientID: r.PostForm.Get("client_id"), clientSecret: r.PostForm.Get("client_secret"), redirectURI: r.PostForm.Get("redirect_uri")}
+	if user, pass, ok := r.BasicAuth(); ok {
+		req.clientID, _ = url.QueryUnescape(user)
+		req.clientSecret, _ = url.QueryUnescape(pass)
+	}
+	f.tokenRequests = append(f.tokenRequests, req)
+
 	idToken := f.createIDToken()
 
 	response := map[string]interface{}{
@@ -115,7 +137,7 @@ func (f *fakeOIDCServer) createIDToken() string {
 	claims := jwt.MapClaims{
 		"iss": f.issuer,
 		"sub": f.tokenSubject,
-		"aud": "test-client-id",
+		"aud": f.audience,
 		"exp": now.Add(f.tokenExpiry).Unix(),
 		"iat": now.Unix(),
 		"nbf": now.Unix(),
@@ -185,6 +207,10 @@ func setupAuthCallbackTest(t *testing.T) *testSetup {
 }
 
 func setupAuthCallbackTestWithProxyManager(t *testing.T, proxyManager nbproxy.Manager) *testSetup {
+	return setupAuthCallbackTestWithIdP(t, proxyManager, nil)
+}
+
+func setupAuthCallbackTestWithIdP(t *testing.T, proxyManager nbproxy.Manager, idpManager idp.Manager) *testSetup {
 	t.Helper()
 
 	ctx := context.Background()
@@ -220,7 +246,7 @@ func setupAuthCallbackTestWithProxyManager(t *testing.T, proxyManager nbproxy.Ma
 		oidcConfig,
 		nil,
 		usersManager,
-		nil,
+		idpManager,
 		proxyManager,
 		nil,
 	)
@@ -767,4 +793,137 @@ func TestAuthCallback_MissingState(t *testing.T) {
 	setup.router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// connectorIdP stands in for the embedded IdP: an idp.Manager that lists its
+// upstream connectors.
+type connectorIdP struct {
+	idp.Manager
+	connectors []*dex.ConnectorConfig
+}
+
+func (c *connectorIdP) ListConnectors(context.Context) ([]*dex.ConnectorConfig, error) {
+	return c.connectors, nil
+}
+
+func (c *connectorIdP) GetUserDataByID(_ context.Context, userID string, _ idp.AppMetadata) (*idp.UserData, error) {
+	return &idp.UserData{ID: userID, Email: "user@example.com"}, nil
+}
+
+// TestAuthCallback_PerServiceOIDCClient drives a login for a service that has
+// its own OIDC client at an upstream IdP that is also an embedded IdP
+// connector. The login must go straight to that IdP with the service's client,
+// return to the management callback, exchange the code with the service's
+// credentials, and resolve to the NetBird user the embedded IdP created for the
+// same upstream identity.
+func TestAuthCallback_PerServiceOIDCClient(t *testing.T) {
+	upstream := newFakeOIDCServer()
+	defer upstream.Close()
+	upstream.audience = "app-client"
+	upstream.tokenSubject = "upstream-user"
+
+	const connectorID = "pocketid-test"
+	setup := setupAuthCallbackTestWithIdP(t, testSessionCodeManager{}, &connectorIdP{connectors: []*dex.ConnectorConfig{
+		{ID: connectorID, Type: "pocketid", Issuer: upstream.issuer},
+	}})
+	defer setup.cleanup()
+
+	ctx := context.Background()
+	netbirdUserID := dex.EncodeDexUserID("upstream-user", connectorID)
+	require.NoError(t, setup.store.SaveUser(ctx, &types.User{
+		Id:         netbirdUserID,
+		AccountID:  "testAccountId",
+		Role:       types.UserRoleUser,
+		AutoGroups: []string{"allowedGroupId"},
+		CreatedAt:  time.Now(),
+		Issued:     "api",
+	}))
+
+	svc, err := setup.store.GetServiceByID(ctx, store.LockingStrengthNone, "testAccountId", "testProxyId")
+	require.NoError(t, err)
+	svc.Auth.BearerAuth.OIDCClient = &service.OIDCClientConfig{
+		Issuer:       upstream.issuer,
+		ClientID:     "app-client",
+		ClientSecret: "app-secret",
+	}
+	require.NoError(t, setup.store.UpdateService(ctx, svc))
+
+	resp, err := setup.proxyService.GetOIDCURL(ctx, &proto.GetOIDCURLRequest{
+		RedirectUrl: "https://test-proxy.example.com/dashboard",
+		AccountId:   "testAccountId",
+	})
+	require.NoError(t, err)
+	authURL, err := url.Parse(resp.Url)
+	require.NoError(t, err)
+	assert.Equal(t, upstream.issuer+"/auth", authURL.Scheme+"://"+authURL.Host+authURL.Path, "the login should go straight to the service's IdP")
+	assert.Equal(t, "app-client", authURL.Query().Get("client_id"), "the authorize request should carry the service's client")
+	assert.Equal(t, "https://management.example.com/reverse-proxy/callback", authURL.Query().Get("redirect_uri"), "every service returns to the management callback")
+	state := authURL.Query().Get("state")
+
+	req := httptest.NewRequest(http.MethodGet, "/reverse-proxy/callback?code=test-auth-code&state="+url.QueryEscape(state), nil)
+	rec := httptest.NewRecorder()
+	setup.router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusFound, rec.Code)
+
+	location, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "test-proxy.example.com", location.Host)
+	assert.Empty(t, location.Query().Get("error"), "the mapped user should be granted access")
+	assert.NotEmpty(t, location.Query().Get("session_token"))
+
+	require.Len(t, upstream.tokenRequests, 1, "the code should be exchanged at the service's IdP")
+	assert.Equal(t, tokenRequest{clientID: "app-client", clientSecret: "app-secret", redirectURI: "https://management.example.com/reverse-proxy/callback"}, upstream.tokenRequests[0])
+	assert.Empty(t, setup.oidcServer.tokenRequests, "the management IdP must not see the exchange")
+
+	user, err := setup.store.GetUserByUserID(ctx, store.LockingStrengthNone, netbirdUserID)
+	require.NoError(t, err)
+	assert.NotNil(t, user.LastLogin, "the login should resolve to the embedded IdP's user for the upstream identity")
+}
+
+// TestAuthCallback_PerServiceOIDCClientUnknownIssuer refuses a per-service
+// client whose issuer is not a known identity source, before any redirect.
+func TestAuthCallback_PerServiceOIDCClientUnknownIssuer(t *testing.T) {
+	setup := setupAuthCallbackTestWithIdP(t, testSessionCodeManager{}, &connectorIdP{})
+	defer setup.cleanup()
+
+	ctx := context.Background()
+	svc, err := setup.store.GetServiceByID(ctx, store.LockingStrengthNone, "testAccountId", "testProxyId")
+	require.NoError(t, err)
+	svc.Auth.BearerAuth.OIDCClient = &service.OIDCClientConfig{Issuer: "https://unknown.example.org", ClientID: "app-client"}
+	require.NoError(t, setup.store.UpdateService(ctx, svc))
+
+	_, err = setup.proxyService.GetOIDCURL(ctx, &proto.GetOIDCURLRequest{
+		RedirectUrl: "https://test-proxy.example.com/dashboard",
+		AccountId:   "testAccountId",
+	})
+	require.Error(t, err, "an issuer that is not a connector must not start a login")
+}
+
+// TestAuthCallback_PerServiceOIDCClientSameIssuer uses a service client at the
+// management issuer: the user ID is the subject as-is.
+func TestAuthCallback_PerServiceOIDCClientSameIssuer(t *testing.T) {
+	setup := setupAuthCallbackTest(t)
+	defer setup.cleanup()
+
+	ctx := context.Background()
+	svc, err := setup.store.GetServiceByID(ctx, store.LockingStrengthNone, "testAccountId", "testProxyId")
+	require.NoError(t, err)
+	svc.Auth.BearerAuth.OIDCClient = &service.OIDCClientConfig{ClientID: "app-client"}
+	require.NoError(t, setup.store.UpdateService(ctx, svc))
+
+	setup.oidcServer.audience = "app-client"
+	setup.oidcServer.tokenSubject = "allowedUserId"
+	state := createTestState(t, setup.proxyService, "https://test-proxy.example.com/dashboard")
+
+	req := httptest.NewRequest(http.MethodGet, "/reverse-proxy/callback?code=test-auth-code&state="+url.QueryEscape(state), nil)
+	rec := httptest.NewRecorder()
+	setup.router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusFound, rec.Code)
+
+	location, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Empty(t, location.Query().Get("error"))
+	assert.NotEmpty(t, location.Query().Get("session_token"))
+	require.Len(t, setup.oidcServer.tokenRequests, 1)
+	assert.Equal(t, "app-client", setup.oidcServer.tokenRequests[0].clientID, "the exchange should use the service's client")
 }

@@ -301,6 +301,7 @@ func (m *Manager) initializeServiceForCreate(ctx context.Context, accountID stri
 
 	service.AccountID = accountID
 	service.InitNewRecord()
+	service.Auth.NormalizeOIDCClient()
 
 	if err := service.Auth.HashSecrets(); err != nil {
 		return fmt.Errorf("hash secrets: %w", err)
@@ -897,6 +898,7 @@ func (m *Manager) preserveExistingAuthSecrets(svc, existingService *service.Serv
 	}
 
 	preserveHeaderAuthHashes(svc.Auth.HeaderAuths, existingService.Auth.HeaderAuths)
+	svc.Auth.ApplyOIDCClientUpdate(existingService.Auth)
 }
 
 // preserveHeaderAuthHashes fills in empty header auth values from the existing

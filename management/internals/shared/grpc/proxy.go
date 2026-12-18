@@ -1614,15 +1614,16 @@ func (s *ProxyServiceServer) GetOIDCURL(ctx context.Context, req *proto.GetOIDCU
 
 	useSessionCode := s.proxyManager.ClusterSupportsSessionCode(ctx, matchedService.ProxyCluster)
 
-	provider, err := oidc.NewProvider(ctx, s.oidcConfig.Issuer)
+	oidcClient, err := s.oidcClientForService(ctx, matchedService)
+	if err != nil {
+		log.WithContext(ctx).WithField("service_id", matchedService.ID).Errorf("failed to resolve OIDC client: %v", err)
+		return nil, status.Errorf(codes.FailedPrecondition, "resolve OIDC client: %v", err)
+	}
+
+	provider, err := oidc.NewProvider(ctx, oidcClient.Issuer)
 	if err != nil {
 		log.WithContext(ctx).Errorf("failed to create OIDC provider: %v", err)
 		return nil, status.Errorf(codes.FailedPrecondition, "create OIDC provider: %v", err)
-	}
-
-	scopes := s.oidcConfig.Scopes
-	if len(scopes) == 0 {
-		scopes = []string{oidc.ScopeOpenID, "profile", "email"}
 	}
 
 	// Generate a random nonce to ensure each OIDC request gets a unique state.
@@ -1651,10 +1652,10 @@ func (s *ProxyServiceServer) GetOIDCURL(ctx context.Context, req *proto.GetOIDCU
 
 	return &proto.GetOIDCURLResponse{
 		Url: (&oauth2.Config{
-			ClientID:    s.oidcConfig.ClientID,
+			ClientID:    oidcClient.ClientID,
 			Endpoint:    provider.Endpoint(),
-			RedirectURL: s.oidcConfig.CallbackURL,
-			Scopes:      scopes,
+			RedirectURL: oidcClient.CallbackURL,
+			Scopes:      oidcClient.Scopes,
 		}).AuthCodeURL(state, oauth2.S256ChallengeOption(codeVerifier)),
 	}, nil
 }
