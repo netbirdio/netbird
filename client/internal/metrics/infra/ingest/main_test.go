@@ -79,18 +79,27 @@ func TestValidateLineProtocol_MultipleLines(t *testing.T) {
 		"netbird_sync,deployment_type=cloud,version=1.0.0,os=linux,arch=amd64,peer_id=abc duration_seconds=1.5 1234567890\n" +
 			"netbird_login,deployment_type=cloud,result=success,version=1.0.0,os=linux,arch=amd64,peer_id=abc duration_seconds=2.0 1234567890\n",
 	)
-	validated, err := validateLineProtocol(body)
+	validated, dropped, err := validateLineProtocol(body)
 	require.NoError(t, err)
+	assert.Empty(t, dropped, "no line should be dropped")
 	assert.Contains(t, string(validated), "netbird_sync")
 	assert.Contains(t, string(validated), "netbird_login")
 }
 
-func TestValidateLineProtocol_RejectsOnBadLine(t *testing.T) {
+func TestValidateLineProtocol_DropsBadLine(t *testing.T) {
 	body := []byte(
 		"netbird_sync,deployment_type=cloud,version=1.0.0,os=linux,arch=amd64,peer_id=abc duration_seconds=1.5 1234567890\n" +
 			"evil_metric,foo=bar value=1 1234567890\n",
 	)
-	_, err := validateLineProtocol(body)
+	validated, dropped, err := validateLineProtocol(body)
+	require.NoError(t, err)
+	assert.Len(t, dropped, 1, "the unknown measurement line should be dropped")
+	assert.Contains(t, string(validated), "netbird_sync", "the valid line should be kept")
+	assert.NotContains(t, string(validated), "evil_metric", "the invalid line should not be forwarded")
+}
+
+func TestValidateLineProtocol_RejectsWhenNoLineIsValid(t *testing.T) {
+	_, _, err := validateLineProtocol([]byte("evil_metric,foo=bar value=1 1234567890\n"))
 	require.Error(t, err)
 }
 
