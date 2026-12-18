@@ -183,11 +183,14 @@ func handleIngest(client *http.Client, influxURL, influxToken string) http.Handl
 			return
 		}
 
-		validated, err := validateLineProtocol(body)
+		validated, dropped, err := validateLineProtocol(body)
 		if err != nil {
 			log.Printf("WARN validation failed from %s: %v", r.RemoteAddr, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		if len(dropped) > 0 {
+			log.Printf("WARN dropped %d invalid lines from %s, first: %v", len(dropped), r.RemoteAddr, dropped[0])
 		}
 
 		forwardToInflux(w, r, client, influxURL, influxToken, validated)
@@ -195,7 +198,7 @@ func handleIngest(client *http.Client, influxURL, influxToken string) http.Handl
 }
 
 func forwardToInflux(w http.ResponseWriter, r *http.Request, client *http.Client, influxURL, influxToken string, body []byte) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, influxURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(context.WithoutCancel(r.Context()), http.MethodPost, influxURL, bytes.NewReader(body))
 	if err != nil {
 		log.Printf("ERROR create request: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -256,9 +259,10 @@ func readBody(r *http.Request) ([]byte, error) {
 
 // validateLineProtocol parses InfluxDB line protocol lines,
 // whitelists measurements and fields, and checks value bounds.
-func validateLineProtocol(body []byte) ([]byte, error) {
+func validateLineProtocol(body []byte) ([]byte, []error, error) {
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
 	var valid []string
+	var dropped []error
 
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -267,17 +271,21 @@ func validateLineProtocol(body []byte) ([]byte, error) {
 		}
 
 		if err := validateLine(line); err != nil {
-			return nil, err
+			dropped = append(dropped, err)
+			continue
 		}
 
 		valid = append(valid, line)
 	}
 
 	if len(valid) == 0 {
-		return nil, fmt.Errorf("no valid lines")
+		if len(dropped) > 0 {
+			return nil, dropped, dropped[0]
+		}
+		return nil, nil, fmt.Errorf("no valid lines")
 	}
 
-	return []byte(strings.Join(valid, "\n") + "\n"), nil
+	return []byte(strings.Join(valid, "\n") + "\n"), dropped, nil
 }
 
 func validateLine(line string) error {
