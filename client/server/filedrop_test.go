@@ -100,3 +100,17 @@ func TestFileDropSetSettingsAppliesModeAndDestinationTogether(t *testing.T) {
 	assert.Equal(t, filedrop.ModeAsk, mgr.Policy().Get().Mode)
 	assert.Equal(t, dest, mgr.Policy().DestinationDir())
 }
+
+func TestFirstPendingFileDropOffer(t *testing.T) {
+	received := func(state filedrop.State) filedrop.Transfer {
+		return filedrop.Transfer{Direction: filedrop.DirectionReceived, State: state}
+	}
+	sent := filedrop.Transfer{Direction: filedrop.DirectionSent, State: filedrop.StatePending}
+
+	assert.True(t, firstPendingFileDropOffer([]filedrop.Transfer{received(filedrop.StatePending), received(filedrop.StateCompleted), sent}),
+		"the only offer waiting for an answer should be announced")
+	assert.False(t, firstPendingFileDropOffer([]filedrop.Transfer{received(filedrop.StatePending), received(filedrop.StatePending)}),
+		"a second waiting offer should not be announced again")
+	assert.False(t, firstPendingFileDropOffer([]filedrop.Transfer{received(filedrop.StateTransferring), sent}),
+		"nothing waiting for an answer should not be announced")
+}

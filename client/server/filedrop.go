@@ -8,17 +8,21 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/netbirdio/netbird/client/internal"
 	"github.com/netbirdio/netbird/client/internal/filedrop"
 	"github.com/netbirdio/netbird/client/internal/filedrop/handoff"
 	"github.com/netbirdio/netbird/client/internal/ipcauth"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/proto"
 )
+
+const fileDropOfferNotice = "Incoming file drop offer. Run 'netbird drop list' to review it."
 
 func (s *Server) fileDropManager(ctx context.Context) (*filedrop.Manager, error) {
 	activeProf, err := s.profileManager.GetActiveProfileState()
@@ -89,6 +93,7 @@ func (s *Server) publishFileDropEvent(kind filedrop.EventKind, transfer filedrop
 	case filedrop.EventOffer:
 		metaKind = proto.MetadataKindFileDropOffer
 		userMsg = fmt.Sprintf("%s wants to send you %s", transfer.PeerName, transferLabel(transfer))
+		s.noticeFileDropOffer()
 	case filedrop.EventCompleted:
 		metaKind = proto.MetadataKindFileDropCompleted
 		if transfer.Direction == filedrop.DirectionSent {
@@ -116,6 +121,31 @@ func (s *Server) publishFileDropEvent(kind filedrop.EventKind, transfer filedrop
 			proto.MetadataFileDropPeerKey:     string(transfer.PeerKey),
 		},
 	)
+}
+
+func (s *Server) noticeFileDropOffer() {
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	s.mutex.Lock()
+	mgr, config := s.fileDrop, s.config
+	s.mutex.Unlock()
+	if mgr == nil || config == nil || config.DisableNotifications == nil || *config.DisableNotifications {
+		return
+	}
+	if !firstPendingFileDropOffer(mgr.Transfers()) {
+		return
+	}
+
+	go func() {
+		if internal.CheckUIApp() {
+			return
+		}
+		if err := sendTerminalNotification(fileDropOfferNotice); err != nil {
+			log.Errorf("send file drop offer terminal notification: %v", err)
+		}
+	}()
 }
 
 // FileDropSend starts an asynchronous transfer to a peer.
@@ -410,4 +440,14 @@ func fileDropDestinationUser(ctx context.Context, username string) (*user.User, 
 		return nil, false
 	}
 	return u, true
+}
+
+func firstPendingFileDropOffer(transfers []filedrop.Transfer) bool {
+	pending := 0
+	for _, t := range transfers {
+		if t.Direction == filedrop.DirectionReceived && t.State == filedrop.StatePending {
+			pending++
+		}
+	}
+	return pending == 1
 }
