@@ -317,9 +317,8 @@ func (m *managerImpl) redactProvidersForViewer(ctx context.Context, accountID, u
 //
 // recordID, when set, names an existing provider whose stored credential is
 // used instead of the one in req — so the dashboard can refresh the list
-// without ever holding the key. An upstream in req overrides the stored one,
-// which is what lets a form list against a URL the operator has typed but not
-// saved yet, using the credential they cannot retype.
+// without ever holding the key. Changing the upstream requires a separate
+// request with an explicit credential rather than forwarding the stored key.
 //
 // Gated on Create rather than Read: this spends the operator's credential
 // against a third party, which is not something a read-only role should be
@@ -331,6 +330,7 @@ func (m *managerImpl) DiscoverProviderModels(ctx context.Context, accountID, use
 		return nil, err
 	}
 
+	req.Proxy = nil
 	if recordID != "" {
 		record, err := m.store.GetAgentNetworkProviderByID(ctx, store.LockingStrengthNone, accountID, recordID)
 		if err != nil {
@@ -341,21 +341,15 @@ func (m *managerImpl) DiscoverProviderModels(ctx context.Context, accountID, use
 		// whichever vendor endpoint they picked.
 		req.CatalogID = record.ProviderID
 		req.APIKey = record.APIKey
-		// The upstream is the one field the caller may override, so that a URL
-		// typed into the form can be listed against before it is saved.
-		//
-		// It sends the stored credential to a host the caller named, which is
-		// a capability they already have: the same permission set updates the
-		// record's upstream, and that write runs this same check against
-		// whatever it is pointed at. What it would not otherwise be is silent,
-		// since the write leaves an activity event behind — so the override is
-		// recorded here.
-		if strings.TrimSpace(req.UpstreamURL) == "" {
-			req.UpstreamURL = record.UpstreamURL
-		} else if req.UpstreamURL != record.UpstreamURL {
-			log.WithContext(ctx).Infof("agent network provider %s listed against caller-supplied upstream %s by user %s",
-				recordID, req.UpstreamURL, userID)
+		if upstream := strings.TrimSpace(req.UpstreamURL); upstream != "" && upstream != strings.TrimSpace(record.UpstreamURL) {
+			return nil, fmt.Errorf("%w: changing the upstream requires an explicit API key without provider_id", modeldiscovery.ErrInvalidRequest)
 		}
+		req.UpstreamURL = record.UpstreamURL
+		req.Region = ""
+	}
+
+	if err := m.setDiscoveryProxy(ctx, accountID, userID, &req); err != nil {
+		return nil, err
 	}
 
 	models, err := m.modelDiscovery.Fetch(ctx, req)
