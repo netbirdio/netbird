@@ -19,7 +19,9 @@ type FileDropSink interface {
 	DestinationLabel() string
 	Prepare(offerID string) error
 	Received(offerID string, index int) (int64, error)
-	OpenWriter(offerID string, index int, name string, offset int64, size int64) (FileDropWriter, error)
+	// OpenWriter gets the file's slash-separated path inside the offer; the
+	// receiver has already refused one that could leave the destination.
+	OpenWriter(offerID string, index int, path string, offset int64, size int64) (FileDropWriter, error)
 	Deliver(offerID string) (string, error)
 	Remove(offerID string)
 	Cleanup(maxAgeSeconds int64)
@@ -59,8 +61,8 @@ func (a *platformSinkAdapter) Received(offerID string, index int) (int64, error)
 	return a.sink.Received(offerID, index)
 }
 
-func (a *platformSinkAdapter) OpenWriter(offerID string, index int, name string, offset int64, size int64) (filedrop.PlatformWriter, error) {
-	w, err := a.sink.OpenWriter(offerID, index, name, offset, size)
+func (a *platformSinkAdapter) OpenWriter(offerID string, index int, path string, offset int64, size int64) (filedrop.PlatformWriter, error) {
+	w, err := a.sink.OpenWriter(offerID, index, path, offset, size)
 	if err != nil {
 		return nil, err
 	}

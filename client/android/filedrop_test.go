@@ -113,7 +113,7 @@ func TestPayloadSourceHonoursOffset(t *testing.T) {
 	}
 }
 
-func TestPayloadRejectsMissingSourceAndOversizedText(t *testing.T) {
+func TestPayloadRejectsMissingSource(t *testing.T) {
 	payloads := NewFileDropPayloads()
 
 	if err := payloads.AddFile("no-source.bin", 1, "", nil); err == nil {
@@ -121,9 +121,6 @@ func TestPayloadRejectsMissingSourceAndOversizedText(t *testing.T) {
 	}
 	if err := payloads.AddFile("", 1, "", &stubSource{}); err == nil {
 		t.Fatal("expected an error for an empty file name")
-	}
-	if err := payloads.AddText("big", strings.Repeat("x", filedrop.MaxInlineTextSize+1)); err == nil {
-		t.Fatal("expected an error for oversized text")
 	}
 	if payloads.Length() != 0 {
 		t.Fatalf("expected no payloads, got %d", payloads.Length())
@@ -207,19 +204,43 @@ func TestFileDropSendWithoutTunnelFails(t *testing.T) {
 	}
 	defer fd.Close()
 
-	payloads := NewFileDropPayloads()
-	if err := payloads.AddText("note", "hi"); err != nil {
-		t.Fatalf("AddText: %v", err)
+	if _, err := fd.SendText("peer-key", "peer", "100.64.0.2", "hi", true); !errors.Is(err, filedrop.ErrNotConnected) {
+		t.Fatalf("SendText error = %v, want %v", err, filedrop.ErrNotConnected)
 	}
-
-	if _, err := fd.Send("peer-key", "peer", "100.64.0.2", payloads); !errors.Is(err, filedrop.ErrNotConnected) {
-		t.Fatalf("Send error = %v, want %v", err, filedrop.ErrNotConnected)
+	if _, err := fd.SendText("peer-key", "peer", "100.64.0.2", "", false); err == nil {
+		t.Fatal("expected an error for an empty text")
 	}
 	if _, err := fd.Send("peer-key", "peer", "100.64.0.2", NewFileDropPayloads()); err == nil {
 		t.Fatal("expected an error when there is nothing to send")
 	}
-	if _, err := fd.Send("peer-key", "peer", "not-an-ip", payloads); err == nil {
+	if _, err := fd.SendText("peer-key", "peer", "not-an-ip", "hi", false); err == nil {
 		t.Fatal("expected an error for an unparseable peer address")
+	}
+}
+
+func TestToFileDropTransferMapsEachKind(t *testing.T) {
+	text := toFileDropTransfer(filedrop.Transfer{Manifest: filedrop.Manifest{
+		Kind: filedrop.KindText,
+		Text: filedrop.TextContent{Content: "pin 1234", Secret: true},
+	}})
+	if text.Kind != FileDropKindText || !text.IsText || text.Text != "pin 1234" || !text.Secret {
+		t.Fatalf("text transfer = %+v", text)
+	}
+
+	file := toFileDropTransfer(filedrop.Transfer{Manifest: filedrop.Manifest{
+		Kind: filedrop.KindFile,
+		File: filedrop.FileSummary{Name: "a.pdf", Size: 10},
+	}})
+	if file.Kind != FileDropKindFile || file.Entries() != "a.pdf" || file.EntryCount != 1 || file.FileCount != 1 || file.TotalSize != 10 {
+		t.Fatalf("file transfer = %+v, entries %q", file, file.Entries())
+	}
+
+	files := toFileDropTransfer(filedrop.Transfer{Manifest: filedrop.Manifest{
+		Kind:  filedrop.KindFiles,
+		Files: filedrop.FilesSummary{Entries: []string{"photos", "b.txt"}, EntryCount: 7, FileCount: 40, TotalSize: 99},
+	}})
+	if files.Kind != FileDropKindFiles || files.IsText || files.Entries() != "photos\nb.txt" || files.EntryCount != 7 || files.FileCount != 40 || files.TotalSize != 99 {
+		t.Fatalf("files transfer = %+v, entries %q", files, files.Entries())
 	}
 }
 

@@ -30,7 +30,9 @@ type PlatformSink interface {
 	DestinationLabel() string
 	Prepare(offerID string) error
 	Received(offerID string, index int) (int64, error)
-	OpenWriter(offerID string, index int, name string, offset int64, size int64) (PlatformWriter, error)
+	// OpenWriter gets the file's slash-separated path inside the offer, already
+	// checked not to leave the destination.
+	OpenWriter(offerID string, index int, path string, offset int64, size int64) (PlatformWriter, error)
 	// Deliver publishes an offer's payloads and returns where each one landed,
 	// newline-separated, in the order the offer announced them, text payloads
 	// skipped.

@@ -46,18 +46,18 @@ func NewFileDropPayloads() *FileDropPayloads {
 	return &FileDropPayloads{}
 }
 
-// AddFile appends a file item backed by a platform-provided source.
-func (p *FileDropPayloads) AddFile(name string, size int64, contentType string, source FileSource) error {
-	if name == "" {
-		return errors.New("file name is required")
+// AddFile appends a file at path, its slash-separated place in the send; a bare name is a loose file.
+func (p *FileDropPayloads) AddFile(path string, size int64, contentType string, source FileSource) error {
+	if path == "" {
+		return errors.New("file path is required")
 	}
 	if source == nil {
-		return fmt.Errorf("file %s has no source", name)
+		return fmt.Errorf("file %s has no source", path)
 	}
 
 	p.items = append(p.items, filedrop.Payload{
 		Meta: filedrop.FileMeta{
-			Name:        name,
+			Path:        path,
 			Size:        size,
 			ContentType: contentType,
 		},
@@ -67,23 +67,11 @@ func (p *FileDropPayloads) AddFile(name string, size int64, contentType string, 
 				return nil, err
 			}
 			if stream == nil {
-				return nil, fmt.Errorf("no stream for %s", name)
+				return nil, fmt.Errorf("no stream for %s", path)
 			}
 			return &sourceStreamReader{stream: stream}, nil
 		},
 	})
-	return nil
-}
-
-// AddText appends an inline text item.
-func (p *FileDropPayloads) AddText(name, text string) error {
-	if len(text) > filedrop.MaxInlineTextSize {
-		return fmt.Errorf("text exceeds %d bytes", filedrop.MaxInlineTextSize)
-	}
-	if name == "" {
-		name = "text"
-	}
-	p.items = append(p.items, filedrop.TextPayload(name, text))
 	return nil
 }
 

@@ -21,23 +21,23 @@ func NewFileDropPayloads() *FileDropPayloads {
 	return &FileDropPayloads{}
 }
 
-// AddFile appends a file item backed by a filesystem path the extension can read.
-func (p *FileDropPayloads) AddFile(name string, size int64, contentType, path string) error {
-	if name == "" {
-		return errors.New("file name is required")
-	}
+// AddFile appends the local file at source under path, its slash-separated place in the send.
+func (p *FileDropPayloads) AddFile(path string, size int64, contentType, source string) error {
 	if path == "" {
-		return fmt.Errorf("file %s has no path", name)
+		return errors.New("file path is required")
+	}
+	if source == "" {
+		return fmt.Errorf("file %s has no source", path)
 	}
 
 	p.items = append(p.items, filedrop.Payload{
 		Meta: filedrop.FileMeta{
-			Name:        name,
+			Path:        path,
 			Size:        size,
 			ContentType: contentType,
 		},
 		Open: func(offset int64) (io.ReadCloser, error) {
-			f, err := os.Open(path)
+			f, err := os.Open(source)
 			if err != nil {
 				return nil, err
 			}
@@ -50,18 +50,6 @@ func (p *FileDropPayloads) AddFile(name string, size int64, contentType, path st
 			return f, nil
 		},
 	})
-	return nil
-}
-
-// AddText appends an inline text item.
-func (p *FileDropPayloads) AddText(name, text string) error {
-	if len(text) > filedrop.MaxInlineTextSize {
-		return fmt.Errorf("text exceeds %d bytes", filedrop.MaxInlineTextSize)
-	}
-	if name == "" {
-		name = "text"
-	}
-	p.items = append(p.items, filedrop.TextPayload(name, text))
 	return nil
 }
 

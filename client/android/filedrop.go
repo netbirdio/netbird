@@ -91,22 +91,20 @@ func (f *FileDrop) RemoveListener() {
 	f.listener = nil
 }
 
-// Send starts an asynchronous transfer and returns its local transfer ID.
+// Send starts an asynchronous transfer of files and returns its local transfer ID.
 func (f *FileDrop) Send(peerKey, peerName, peerIP string, payloads *FileDropPayloads) (string, error) {
 	if payloads == nil || payloads.Length() == 0 {
 		return "", errors.New("nothing to send")
 	}
+	return f.send(peerKey, peerName, peerIP, filedrop.Outgoing{Files: payloads.items})
+}
 
-	addr, err := netip.ParseAddr(peerIP)
-	if err != nil {
-		return "", fmt.Errorf("parse peer address %q: %w", peerIP, err)
+// SendText starts an asynchronous transfer of a text; a secret text is kept in memory only.
+func (f *FileDrop) SendText(peerKey, peerName, peerIP, text string, secret bool) (string, error) {
+	if text == "" {
+		return "", errors.New("nothing to send")
 	}
-
-	id, err := f.manager.Send(filedrop.PeerKey(peerKey), peerName, addr.Unmap(), payloads.items)
-	if err != nil {
-		return "", err
-	}
-	return string(id), nil
+	return f.send(peerKey, peerName, peerIP, filedrop.Outgoing{Text: text, Secret: secret})
 }
 
 // Accept releases a pending incoming offer for download.
@@ -185,6 +183,20 @@ func (f *FileDrop) SetPeerRule(peerKey string, rule int) error {
 func (f *FileDrop) Close() error {
 	f.RemoveListener()
 	return f.manager.Close()
+}
+
+func (f *FileDrop) send(peerKey, peerName, peerIP string, out filedrop.Outgoing) (string, error) {
+	addr, err := netip.ParseAddr(peerIP)
+	if err != nil {
+		filedrop.ReleasePayloads(out.Files)
+		return "", fmt.Errorf("parse peer address %q: %w", peerIP, err)
+	}
+
+	id, err := f.manager.Send(filedrop.PeerKey(peerKey), peerName, addr.Unmap(), out)
+	if err != nil {
+		return "", err
+	}
+	return string(id), nil
 }
 
 func (f *FileDrop) publish(kind filedrop.EventKind, transfer filedrop.Transfer) {

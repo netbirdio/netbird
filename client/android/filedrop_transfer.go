@@ -34,6 +34,13 @@ const (
 	FileDropStateFailed       = int(filedrop.StateFailed)
 )
 
+// The transfer kinds exported via gomobile.
+const (
+	FileDropKindText  = string(filedrop.KindText)
+	FileDropKindFile  = string(filedrop.KindFile)
+	FileDropKindFiles = string(filedrop.KindFiles)
+)
+
 // The failure reasons exported via gomobile.
 const (
 	FileDropReasonNone        = int(filedrop.ReasonNone)
@@ -55,15 +62,6 @@ type FileDropListener interface {
 	OnFileDropEvent(kind int, transfer *FileDropTransfer)
 }
 
-// FileDropFile is one item of a transfer.
-type FileDropFile struct {
-	Name        string
-	Size        int64
-	ContentType string
-	IsText      bool
-	Text        string
-}
-
 // FileDropTransfer is one history entry.
 type FileDropTransfer struct {
 	ID          string
@@ -77,13 +75,21 @@ type FileDropTransfer struct {
 	// user's own locale and zone rather than parsing a preformatted string.
 	CreatedAtMillis int64
 	UpdatedAtMillis int64
-	// IsText marks a transfer that is a single inline snippet rather than
-	// files, so the UI can drop the size and offer a copy action instead.
+	// Kind is one of the FileDropKind constants.
+	Kind string
+	// IsText marks a transfer that is an inline text rather than files, so the
+	// UI can drop the size and offer a copy action instead.
 	IsText bool
-	Error  string
-	Reason int
+	// Text is empty for a secret text after an engine restart.
+	Text   string
+	Secret bool
+	// EntryCount counts the top-level files and folders, FileCount every file.
+	EntryCount int
+	FileCount  int
+	Error      string
+	Reason     int
 
-	files          []*FileDropFile
+	entries        []string
 	deliveredPaths []string
 }
 
@@ -92,17 +98,9 @@ type FileDropTransferArray struct {
 	items []*FileDropTransfer
 }
 
-// FileCount returns the number of items in the transfer.
-func (t *FileDropTransfer) FileCount() int {
-	return len(t.files)
-}
-
-// GetFile returns the item at index i, or nil when out of range.
-func (t *FileDropTransfer) GetFile(i int) *FileDropFile {
-	if i < 0 || i >= len(t.files) {
-		return nil
-	}
-	return t.files[i]
+// Entries returns the first top-level names joined by newlines.
+func (t *FileDropTransfer) Entries() string {
+	return strings.Join(t.entries, "\n")
 }
 
 // DeliveredPaths returns the delivered file paths joined by newlines, so the
@@ -125,33 +123,38 @@ func (a *FileDropTransferArray) Get(i int) *FileDropTransfer {
 }
 
 func toFileDropTransfer(t filedrop.Transfer) *FileDropTransfer {
-	files := make([]*FileDropFile, 0, len(t.Files))
-	for _, f := range t.Files {
-		files = append(files, &FileDropFile{
-			Name:        f.Name,
-			Size:        f.Size,
-			ContentType: f.ContentType,
-			IsText:      f.Kind == filedrop.KindText,
-			Text:        f.Text,
-		})
-	}
-
-	return &FileDropTransfer{
+	m := t.Manifest
+	out := &FileDropTransfer{
 		ID:              string(t.ID),
 		Outgoing:        t.Direction == filedrop.DirectionSent,
 		PeerKey:         string(t.PeerKey),
 		PeerName:        t.PeerName,
 		State:           int(t.State),
 		Transferred:     t.Transferred,
-		TotalSize:       t.TotalSize,
+		TotalSize:       t.TotalSize(),
 		CreatedAtMillis: unixMillis(t.CreatedAt),
 		UpdatedAtMillis: unixMillis(t.UpdatedAt),
-		IsText:          len(t.Files) == 1 && t.Files[0].Kind == filedrop.KindText,
+		Kind:            string(m.Kind),
+		IsText:          m.Kind == filedrop.KindText,
 		Error:           t.Error,
 		Reason:          int(t.Reason),
-		files:           files,
 		deliveredPaths:  t.DeliveredPaths,
 	}
+
+	switch m.Kind {
+	case filedrop.KindText:
+		out.Text = m.Text.Content
+		out.Secret = m.Text.Secret
+	case filedrop.KindFile:
+		out.entries = []string{m.File.Name}
+		out.EntryCount = 1
+		out.FileCount = 1
+	case filedrop.KindFiles:
+		out.entries = m.Files.Entries
+		out.EntryCount = m.Files.EntryCount
+		out.FileCount = m.Files.FileCount
+	}
+	return out
 }
 
 // unixMillis renders a timestamp for the platform layer, mapping the zero time
