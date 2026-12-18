@@ -1513,7 +1513,7 @@ func TestUser_GetUsersFromAccount_ForUser(t *testing.T) {
 }
 
 func TestDefaultAccountManager_SaveUser(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	regularUserID := "regularUser"
 	serviceUserID := "serviceUser"
@@ -2267,7 +2267,7 @@ func mergeRolePermissions(role roles2.RolePermissions) roles2.Permissions {
 }
 
 func TestApproveUser(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account with admin and pending approval user
 	account := newAccountWithId(context.Background(), "account-1", "admin-user", "example.com", "", "", false)
@@ -2307,7 +2307,7 @@ func TestApproveUser(t *testing.T) {
 }
 
 func TestRejectUser(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account with admin and pending approval user
 	account := newAccountWithId(context.Background(), "account-1", "admin-user", "example.com", "", "", false)

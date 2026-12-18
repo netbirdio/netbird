@@ -21,7 +21,7 @@ const (
 )
 
 func TestDefaultAccountManager_PostureCheck(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := initTestPostureChecksAccount(am)
 	if err != nil {
@@ -440,7 +440,7 @@ func TestPostureCheckAccountPeersUpdate(t *testing.T) {
 }
 
 func TestArePostureCheckChangesAffectPeers(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := initTestPostureChecksAccount(manager)
 	require.NoError(t, err, "failed to init testing account")
@@ -562,7 +562,7 @@ func TestArePostureCheckChangesAffectPeers(t *testing.T) {
 // (no incoming ID) allocates a non-zero AccountSeqID via the
 // account_seq_counters table.
 func TestSavePostureChecks_AllocatesSeqIDOnCreate(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := initTestPostureChecksAccount(am)
 	require.NoError(t, err)
@@ -581,7 +581,7 @@ func TestSavePostureChecks_AllocatesSeqIDOnCreate(t *testing.T) {
 // not reset AccountSeqID even when the caller passes a zero value (REST
 // handler shape, because the field is `json:"-"`).
 func TestSavePostureChecks_PreservesSeqIDOnUpdate(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := initTestPostureChecksAccount(am)
 	require.NoError(t, err)

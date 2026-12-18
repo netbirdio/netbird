@@ -18,7 +18,7 @@ import (
 // the store directly) and asserts the reused PolicyLimits cap shape and
 // targets survive each step.
 func TestAgentNetwork_BudgetRuleCRUD_RealManager(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 	ctx := context.Background()
 
 	const (
@@ -71,7 +71,7 @@ func TestAgentNetwork_BudgetRuleCRUD_RealManager(t *testing.T) {
 // endpoint follows — and a request echoing anything else is rejected outright
 // rather than quietly ignored.
 func TestAgentNetwork_UpdateSettings_PreservesImmutableAndTogglesCollection(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 	ctx := context.Background()
 
 	const (

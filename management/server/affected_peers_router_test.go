@@ -55,7 +55,7 @@ type routerScenario struct {
 func setupRouterScenario(t *testing.T, directRouterPeer bool) *routerScenario {
 	t.Helper()
 
-	manager, updateManager := createManagerWithNetworkMapStore(t)
+	manager, updateManager, _ := createManagerWithNetworkMapStore(t)
 
 	return buildRouterScenario(t, manager, updateManager, directRouterPeer)
 }

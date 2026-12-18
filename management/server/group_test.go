@@ -42,7 +42,7 @@ const (
 )
 
 func TestDefaultAccountManager_CreateGroup(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	_, account, err := initTestGroupAccount(am)
 	if err != nil {
@@ -78,7 +78,7 @@ func TestDefaultAccountManager_CreateGroup(t *testing.T) {
 func TestDefaultAccountManager_BatchGroupChangesStoreEvents(t *testing.T) {
 	t.Setenv("NB_EVENT_ACTIVITY_LOG_ENABLED", "true")
 
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	_, account, err := initTestGroupAccount(am)
 	require.NoError(t, err)
@@ -111,7 +111,7 @@ func TestDefaultAccountManager_BatchGroupChangesStoreEvents(t *testing.T) {
 }
 
 func TestDefaultAccountManager_DeleteGroup(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 	_, account, err := initTestGroupAccount(am)
 	if err != nil {
 		t.Fatalf("failed to init testing account: %s", err)
@@ -219,7 +219,7 @@ func TestDefaultAccountManager_DeleteGroup(t *testing.T) {
 }
 
 func TestDefaultAccountManager_DeleteGroups(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	manager, account, err := initTestGroupAccount(am)
 	assert.NoError(t, err, "Failed to init testing account")
@@ -364,7 +364,7 @@ func TestDefaultAccountManager_DeleteGroups(t *testing.T) {
 }
 
 func TestDefaultAccountManager_DeleteGroupUnlinkedFromReverseProxyService(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 	_, account, err := initTestGroupAccount(am)
 	require.NoError(t, err, "Failed to init testing account")
 
@@ -421,7 +421,7 @@ func TestDefaultAccountManager_DeleteGroupUnlinkedFromReverseProxyService(t *tes
 }
 
 func TestDefaultAccountManager_DeleteGroupLinkedToFlowGroup(t *testing.T) {
-	am, _ := createManagerWithNetworkMapStore(t)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	ctrl := gomock.NewController(t)
 	settingsMock := settings.NewMockManager(ctrl)
@@ -1124,7 +1124,7 @@ func TestGroupAccountPeersUpdate(t *testing.T) {
 }
 
 func Test_AddPeerToGroup(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
@@ -1176,7 +1176,7 @@ func Test_AddPeerToGroup(t *testing.T) {
 }
 
 func Test_AddPeerToAll(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
@@ -1228,7 +1228,7 @@ func Test_AddPeerToAll(t *testing.T) {
 }
 
 func Test_AddPeerAndAddToAll(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
@@ -1305,7 +1305,7 @@ func uint32ToIP(n uint32) netip.Addr {
 }
 
 func Test_IncrementNetworkSerial(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
