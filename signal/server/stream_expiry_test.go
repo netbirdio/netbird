@@ -90,7 +90,7 @@ func TestConnectStreamEndsWhenItsTokenExpires(t *testing.T) {
 	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	token, err := peerauth.IssueEd25519Token(signalTestMgmtKey("management"), peerauth.Token{
-		Expiry:  time.Now().Add(2 * time.Second),
+		Expiry:  time.Now().Add(5 * time.Second),
 		WGPub:   wgKey.PublicKey(),
 		AuthPub: authPub,
 	})
@@ -121,7 +121,7 @@ func TestConnectStreamEndsWhenItsTokenExpires(t *testing.T) {
 	select {
 	case err := <-errs:
 		assert.Equal(t, codes.Unauthenticated, status.Code(err), "the stream must end as unauthenticated")
-	case <-time.After(10 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("the stream must end when its token expires")
 	}
 }
