@@ -1,5 +1,3 @@
-//go:build windows || darwin
-
 package mdm
 
 import (
@@ -12,7 +10,7 @@ import (
 )
 
 // TestAllKeysCoversEveryPolicyKey guards against the drift that adding a Key*
-// constant without listing it in allKeys causes: the desktop loaders resolve
+// constant without listing it in allKeys causes: the platform loaders resolve
 // value names through canonicalKey, so an unlisted key is silently discarded as
 // unknown. policy.go is parsed rather than hand-mirrored so the test cannot go
 // stale in the same way.
@@ -45,7 +43,7 @@ func TestAllKeysCoversEveryPolicyKey(t *testing.T) {
 				t.Fatalf("unquote %s: %v", name, err)
 			}
 			if !slices.Contains(allKeys, key) {
-				t.Errorf("%s (%q) is missing from allKeys, so the desktop loaders discard it as unknown", name, key)
+				t.Errorf("%s (%q) is missing from allKeys, so the platform loaders discard it as unknown", name, key)
 			}
 		}
 	}

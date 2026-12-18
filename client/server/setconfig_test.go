@@ -70,6 +70,8 @@ func TestSetConfig_AllFieldsSaved(t *testing.T) {
 	serverVNCAllowed := true
 	disableVNCApproval := true
 	forceRelay := true
+	pqMlkemEnabled := true
+	pqMlkemStrict := true
 	interfaceName := "utun100"
 	wireguardPort := int64(51820)
 	preSharedKey := "test-psk"
@@ -113,6 +115,8 @@ func TestSetConfig_AllFieldsSaved(t *testing.T) {
 		BlockInbound:         &blockInbound,
 		DisableIpv6:          &disableIPv6,
 		ForceRelay:           &forceRelay,
+		PqMlkemEnabled:       &pqMlkemEnabled,
+		PqMlkemStrict:        &pqMlkemStrict,
 		NatExternalIPs:       []string{"1.2.3.4", "5.6.7.8"},
 		CleanNATExternalIPs:  false,
 		CustomDNSAddress:     []byte("1.1.1.1:53"),
@@ -170,6 +174,8 @@ func TestSetConfig_AllFieldsSaved(t *testing.T) {
 	require.Equal(t, blockInbound, cfg.BlockInbound)
 	require.Equal(t, disableIPv6, cfg.DisableIPv6)
 	require.Equal(t, forceRelay, cfg.ForceRelay)
+	require.Equal(t, pqMlkemEnabled, cfg.MLKEMEnabled)
+	require.Equal(t, pqMlkemStrict, cfg.MLKEMStrict)
 	require.Equal(t, []string{"1.2.3.4", "5.6.7.8"}, cfg.NATExternalIPs)
 	require.Equal(t, "1.1.1.1:53", cfg.CustomDNSAddress)
 	// IFaceBlackList contains defaults + extras
@@ -226,6 +232,8 @@ func verifyAllFieldsCovered(t *testing.T, req *proto.SetConfigRequest) {
 		"BlockInbound":                  true,
 		"DisableIpv6":                   true,
 		"ForceRelay":                    true,
+		"PqMlkemEnabled":                true,
+		"PqMlkemStrict":                 true,
 		"NatExternalIPs":                true,
 		"CustomDNSAddress":              true,
 		"ExtraIFaceBlacklist":           true,
@@ -290,6 +298,8 @@ func TestCLIFlags_MappedToSetConfig(t *testing.T) {
 		"block-inbound":                     "BlockInbound",
 		"disable-ipv6":                      "DisableIpv6",
 		"force-relay":                       "ForceRelay",
+		"enable-pq-mlkem":                   "PqMlkemEnabled",
+		"pq-mlkem-strict":                   "PqMlkemStrict",
 		"external-ip-map":                   "NatExternalIPs",
 		"dns-resolver-address":              "CustomDNSAddress",
 		"extra-iface-blacklist":             "ExtraIFaceBlacklist",

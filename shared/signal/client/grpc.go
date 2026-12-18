@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	gproto "google.golang.org/protobuf/proto"
 
 	nbgrpc "github.com/netbirdio/netbird/client/grpc"
 	"github.com/netbirdio/netbird/client/netevents"
@@ -63,6 +65,7 @@ type ConnStateNotifier interface {
 // GrpcClient Wraps the Signal Exchange Service gRpc client
 type GrpcClient struct {
 	key        wgtypes.Key
+	publicKey  wgtypes.Key
 	sharedKeys *encryption.SharedKeyCache
 	realClient proto.SignalExchangeClient
 	signalConn *grpc.ClientConn
@@ -130,6 +133,7 @@ func NewClient(ctx context.Context, addr string, key wgtypes.Key, tlsEnabled boo
 	c := &GrpcClient{
 		ctx:                       ctx,
 		key:                       key,
+		publicKey:                 key.PublicKey(),
 		sharedKeys:                encryption.NewSharedKeyCache(key),
 		mux:                       sync.Mutex{},
 		status:                    StreamDisconnected,
@@ -537,6 +541,9 @@ func (c *GrpcClient) decryptMessage(msg *proto.EncryptedMessage) (*proto.Message
 	if err != nil {
 		return nil, err
 	}
+	if sender := body.GetSenderKey(); sender != nil && !bytes.Equal(sender, remoteKey[:]) {
+		return nil, fmt.Errorf("message from %s was sent by another peer, dropping it", remoteKey.String())
+	}
 
 	return &proto.Message{
 		Key:       msg.Key,
@@ -553,7 +560,14 @@ func (c *GrpcClient) encryptMessage(msg *proto.Message) (*proto.EncryptedMessage
 		return nil, err
 	}
 
-	encryptedBody, err := c.sharedKeys.EncryptMessage(remoteKey, msg.Body)
+	// Cloned so the caller's body is not mutated.
+	body := &proto.Body{}
+	if msg.GetBody() != nil {
+		body = gproto.Clone(msg.GetBody()).(*proto.Body)
+	}
+	body.SenderKey = c.publicKey[:]
+
+	encryptedBody, err := c.sharedKeys.EncryptMessage(remoteKey, body)
 	if err != nil {
 		return nil, err
 	}

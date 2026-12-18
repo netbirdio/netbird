@@ -51,6 +51,14 @@ const (
 	KeyPreSharedKey        = "preSharedKey"
 	KeyRosenpassEnabled    = "rosenpassEnabled"
 	KeyRosenpassPermissive = "rosenpassPermissive"
+	// KeyMLKEMEnabled and KeyMLKEMStrict enforce the ML-KEM post-quantum PSK
+	// exchange and its fail-closed mode. Either wins over NB_ENABLE_PQ_MLKEM and
+	// NB_PQ_MLKEM_STRICT in the daemon environment. Strict applies only while
+	// ML-KEM is enabled. An unreadable mlkemStrict is enforced as true. An
+	// unreadable mlkemEnabled is dropped: turning it on would replace strict
+	// Rosenpass with permissive ML-KEM.
+	KeyMLKEMEnabled        = "mlkemEnabled"
+	KeyMLKEMStrict         = "mlkemStrict"
 	KeyWireguardPort       = "wireguardPort"
 	KeyEnableLocalMetrics  = "enableLocalMetrics"
 	KeyLocalMetricsAddress = "localMetricsAddress"
@@ -92,6 +100,15 @@ const (
 	// as a string; must be an https URL with a host. Absent = defer to the
 	// management-supplied URL (or the default upload server).
 	KeyBundleUploadURL = "debugBundleUploadURL"
+
+	// KeyDisableUpdateNotifications stops the daemon from announcing new
+	// client versions, so the UI shows no update indicator, tray icon or
+	// notification. Read as a bool; true = never announce, false = announce
+	// even when the --disable-update-notifications service flag is set, absent =
+	// defer to that flag (announce when it is unset).
+	// Daemon-only: NOT stored on Config. Detection and management-driven
+	// installs are unaffected.
+	KeyDisableUpdateNotifications = "disableUpdateNotifications"
 
 	// KeyExtraIFaceBlackList adds interface name prefixes to the blacklist
 	// used for connection candidate discovery. Additive, unlike every other

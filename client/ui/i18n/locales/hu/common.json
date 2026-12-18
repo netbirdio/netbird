@@ -675,7 +675,7 @@
         "message": "Megakadályozza, hogy a Peerek elérjék a helyi hálózatot vagy annak eszközeit, amikor ez az eszköz irányítja a forgalmukat."
     },
     "settings.security.rosenpass.label": {
-        "message": "Kvantumellenálló titkosítás engedélyezése"
+        "message": "Rosenpass engedélyezése"
     },
     "settings.security.rosenpass.help": {
         "message": "Post-kvantum kulcscsere hozzáadása Rosenpass segítségével a WireGuard® tetejére."
