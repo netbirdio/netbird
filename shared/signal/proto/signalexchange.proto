@@ -25,6 +25,11 @@ message EncryptedMessage {
 
   // encrypted message Body
   bytes body = 4;
+
+  // peer auth credentials for Signal, keyed as the peer auth metadata. Only a
+  // self-addressed probe on a stream of version 1 or later carries them: the
+  // registration probe to register, a later one to renew the token.
+  map<string, bytes> peerAuth = 5;
 }
 
 // A decrypted representation of the EncryptedMessage. Used locally before/after encryption
