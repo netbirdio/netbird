@@ -394,17 +394,21 @@ func (n *NetBird) replaceExitedClient(accountID types.AccountID, exited *clientE
 
 // startForUse starts the entry's client before a request uses it. A running client
 // returns ErrClientAlreadyStarted, which is ignored; a timeout makes the request
-// unprocessable. An exited client starts its replacement.
+// unprocessable. An exited client starts its replacement. When this call is the one
+// that started the client, after a background startup timed out, it runs readiness.
 func (n *NetBird) startForUse(ctx context.Context, accountID types.AccountID, entry *clientEntry) error {
 	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := n.startClientNow(startCtx, entry.client); err != nil {
-		if errors.Is(err, embed.ErrClientRunExited) {
-			n.replaceExitedClient(accountID, entry)
-		}
-		if !errors.Is(err, embed.ErrClientAlreadyStarted) {
-			return fmt.Errorf("%w: %w", ErrClientStartFailed, err)
-		}
+	err := n.startClientNow(startCtx, entry.client)
+	if err == nil {
+		n.notifyClientReady(accountID, entry.client)
+		return nil
+	}
+	if errors.Is(err, embed.ErrClientRunExited) {
+		n.replaceExitedClient(accountID, entry)
+	}
+	if !errors.Is(err, embed.ErrClientAlreadyStarted) {
+		return fmt.Errorf("%w: %w", ErrClientStartFailed, err)
 	}
 	return nil
 }
@@ -594,8 +598,12 @@ func (n *NetBird) runClientStartup(accountID types.AccountID, client *embed.Clie
 	startCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// A request may have started the client first; it is up, so readiness still runs here.
-	if err := client.Start(startCtx); err != nil && !errors.Is(err, embed.ErrClientAlreadyStarted) {
+	// Only the caller whose Start started the client runs readiness. A request or dial
+	// that got there first has run it already.
+	if err := n.startClientNow(startCtx, client); err != nil {
+		if errors.Is(err, embed.ErrClientAlreadyStarted) {
+			return
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			n.logger.WithField("account_id", accountID).Warn("netbird client start timed out, will retry on first request")
 		} else {

@@ -908,3 +908,67 @@ func TestNetBird_DialContext_StartFailure(t *testing.T) {
 	assert.ErrorIs(t, err, ErrClientStartFailed)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+// TestNetBird_DialContext_StartCompletesReadiness covers a background startup that timed
+// out, followed by a dial that starts the client. The dial started it, so it must mark the
+// client started and tell Management the service is connected, exactly once.
+func TestNetBird_DialContext_StartCompletesReadiness(t *testing.T) {
+	notifier := &mockStatusNotifier{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, notifier, &mockMgmtClient{})
+	// The background startup timed out: it neither started the client nor ran readiness.
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var mu sync.Mutex
+	running := false
+	nb.clientStart = func(context.Context, *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if running {
+			return embed.ErrClientAlreadyStarted
+		}
+		running = true
+		return nil
+	}
+	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
+		return nil, errors.New("dial recorded")
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+	require.Empty(t, notifier.calls(), "no readiness before the client starts")
+
+	_, _ = nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+	_, _ = nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+
+	nb.clientsMux.RLock()
+	started := nb.clients[accountID].started
+	nb.clientsMux.RUnlock()
+	assert.True(t, started, "the dial that started the client must mark it started")
+	calls := notifier.calls()
+	require.Len(t, calls, 1, "readiness must run once, from the dial that started the client")
+	assert.Equal(t, types.ServiceID("svc-tcp"), calls[0].serviceID, "the L4 service must be reported")
+	assert.True(t, calls[0].connected, "the service must be reported connected")
+}
+
+// TestNetBird_RunClientStartup_SkipsReadinessWhenStartedElsewhere covers a request or dial
+// that started the client before the background startup got the lock. That caller ran
+// readiness already, so the background startup must not run it a second time.
+func TestNetBird_RunClientStartup_SkipsReadinessWhenStartedElsewhere(t *testing.T) {
+	notifier := &mockStatusNotifier{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, notifier, &mockMgmtClient{})
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+	nb.clientStart = func(context.Context, *embed.Client) error { return embed.ErrClientAlreadyStarted }
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+	client, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must have a client")
+
+	nb.runClientStartup(accountID, client)
+
+	assert.Empty(t, notifier.calls(), "readiness belongs to the caller whose Start started the client")
+}
