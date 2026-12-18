@@ -79,7 +79,14 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (dialer.Co
 		return nil, err
 	}
 
-	return NewConn(session), nil
+	conn, err := NewConn(session)
+	if err != nil {
+		if closeErr := session.CloseWithError(0, "no control stream"); closeErr != nil {
+			log.Debugf("failed to close relay quic connection without a control stream: %v", closeErr)
+		}
+		return nil, err
+	}
+	return conn, nil
 }
 
 func prepareURL(address string) (string, error) {
