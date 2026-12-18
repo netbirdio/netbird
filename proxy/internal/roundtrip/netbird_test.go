@@ -947,10 +947,11 @@ func TestNetBird_DialContext_StartCompletesReadiness(t *testing.T) {
 		defer nb.clientsMux.RUnlock()
 		return nb.clients[accountID].started
 	}, 5*time.Second, 10*time.Millisecond, "the dial that started the client must mark it started")
-	require.Eventually(t, func() bool { return len(notifier.calls()) > 0 },
+	require.Eventually(t, func() bool { return len(notifier.calls()) == 1 },
 		5*time.Second, 10*time.Millisecond, "readiness must report the service connected")
+	require.Never(t, func() bool { return len(notifier.calls()) > 1 },
+		200*time.Millisecond, 10*time.Millisecond, "readiness must run once, from the dial that started the client")
 	calls := notifier.calls()
-	require.Len(t, calls, 1, "readiness must run once, from the dial that started the client")
 	assert.Equal(t, types.ServiceID("svc-tcp"), calls[0].serviceID, "the L4 service must be reported")
 	assert.True(t, calls[0].connected, "the service must be reported connected")
 }
@@ -974,4 +975,40 @@ func TestNetBird_RunClientStartup_SkipsReadinessWhenStartedElsewhere(t *testing.
 	nb.runClientStartup(accountID, client)
 
 	assert.Empty(t, notifier.calls(), "readiness belongs to the caller whose Start started the client")
+}
+
+// TestNetBird_DialContext_ReadinessSkipsReplacedEntry covers an entry replaced while the
+// request-driven readiness waited for the account lifecycle lock. Readiness belongs to the
+// client that was started, so it must not mark the replacement started or report it.
+func TestNetBird_DialContext_ReadinessSkipsReplacedEntry(t *testing.T) {
+	notifier := &mockStatusNotifier{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, notifier, &mockMgmtClient{})
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+	nb.clientStart = func(context.Context, *embed.Client) error { return nil }
+	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
+		return nil, errors.New("dial recorded")
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+
+	// Hold the lifecycle lock, as a RemovePeer/AddPeer pair would, so readiness has to wait.
+	lifecycle := nb.accountLifecycle(accountID)
+	lifecycle.Lock()
+	_, _ = nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+
+	nb.clientsMux.Lock()
+	old := nb.clients[accountID]
+	replacement := &clientEntry{client: old.client, services: old.services}
+	nb.clients[accountID] = replacement
+	nb.clientsMux.Unlock()
+	lifecycle.Unlock()
+
+	require.Never(t, func() bool {
+		nb.clientsMux.RLock()
+		defer nb.clientsMux.RUnlock()
+		return replacement.started || len(notifier.calls()) > 0
+	}, 300*time.Millisecond, 10*time.Millisecond, "readiness must not run for a replaced entry")
 }

@@ -402,7 +402,7 @@ func (n *NetBird) startForUse(ctx context.Context, accountID types.AccountID, en
 	err := n.startClientNow(startCtx, entry.client)
 	if err == nil {
 		// Readiness waits on Management; the request must not wait past its own deadline.
-		go n.notifyClientReady(accountID, entry.client)
+		go n.readyAfterRequestStart(accountID, entry)
 		return nil
 	}
 	if errors.Is(err, embed.ErrClientRunExited) {
@@ -412,6 +412,23 @@ func (n *NetBird) startForUse(ctx context.Context, accountID types.AccountID, en
 		return fmt.Errorf("%w: %w", ErrClientStartFailed, err)
 	}
 	return nil
+}
+
+// readyAfterRequestStart runs readiness for a client a request started. It holds the
+// account lifecycle lock, as background startup does, so a removal or replacement cannot
+// run during readyHandler, and skips an entry that was replaced before it got the lock.
+func (n *NetBird) readyAfterRequestStart(accountID types.AccountID, entry *clientEntry) {
+	lifecycle := n.accountLifecycle(accountID)
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+
+	n.clientsMux.RLock()
+	current := n.clients[accountID] == entry
+	n.clientsMux.RUnlock()
+	if !current {
+		return
+	}
+	n.notifyClientReady(accountID, entry.client)
 }
 
 func (n *NetBird) startClientNow(ctx context.Context, client *embed.Client) error {
