@@ -88,8 +88,10 @@ type WorkerICE struct {
 	remoteSessionChanged bool
 	muxAgent             sync.Mutex
 
-	// probing is set while ConfirmPathAlive runs
-	probing atomic.Bool
+	// probing is set while ConfirmPathAlive runs, probeDeadline is the unix
+	// nanosecond time at which that run stops watching.
+	probing       atomic.Bool
+	probeDeadline atomic.Int64
 
 	localUfrag string
 	localPwd   string
@@ -238,10 +240,12 @@ func (w *WorkerICE) InProgress() bool {
 // been silent for iceProbeSilence. A closed agent takes the same path as an ICE
 // disconnect, without waiting for the ICE disconnected timeout. A pair that
 // keeps answering is left alone. It blocks until the window ends or the agent
-// is closed, and a second call while one is running returns at once. reason
-// names what prompted the probe.
+// is closed. A call while another is running extends that one's window and
+// returns at once. reason names what prompted the probe.
 func (w *WorkerICE) ConfirmPathAlive(reason string) {
+	w.probeDeadline.Store(time.Now().Add(iceSuspectWindow).UnixNano())
 	if !w.probing.CompareAndSwap(false, true) {
+		w.log.Debugf("ICE probe already running, extended its window for %s", reason)
 		return
 	}
 	defer w.probing.Store(false)
@@ -282,7 +286,7 @@ func (w *WorkerICE) ConfirmPathAlive(reason string) {
 			w.closeSilentAgent(agent, reason, silence)
 			return
 		}
-		if time.Since(start) >= iceSuspectWindow {
+		if time.Now().UnixNano() >= w.probeDeadline.Load() {
 			w.log.Debugf("ICE path kept answering for %v after %s: keeping it", iceSuspectWindow, reason)
 			return
 		}

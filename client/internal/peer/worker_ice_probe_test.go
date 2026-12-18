@@ -115,7 +115,8 @@ func TestWorkerICE_ConfirmPathAlive_ClosesSilentPath(t *testing.T) {
 	assert.Nil(t, w.currentAgent(), "the silent path's agent must be closed and released")
 }
 
-// A remote that keeps answering must be left alone for the whole window.
+// A remote that keeps answering must be left alone for the whole window, and
+// the probe must end by itself once the window is over.
 func TestWorkerICE_ConfirmPathAlive_KeepsAnsweringPath(t *testing.T) {
 	w, agentA, _ := newConnectedAgents(t)
 
@@ -127,20 +128,18 @@ func TestWorkerICE_ConfirmPathAlive_KeepsAnsweringPath(t *testing.T) {
 
 	select {
 	case <-done:
-		t.Fatal("probe must keep watching a path that answers")
-	case <-time.After(iceProbeSilence + 2*time.Second):
+	case <-time.After(iceSuspectWindow + 3*time.Second):
+		t.Fatal("probe must end when its window is over")
 	}
-	assert.Same(t, agentA, w.currentAgent(), "an answering path must keep its agent")
-
-	// ConfirmPathAlive stops with the worker context, installed by the helper cleanup.
-	w.Close()
+	assert.Same(t, agentA, w.currentAgent(), "an answering path must keep its agent for the whole window")
 }
 
-// A probe that is already running absorbs further hints.
+// A probe that is already running absorbs further hints and extends its window.
 func TestWorkerICE_ConfirmPathAlive_SecondCallReturnsAtOnce(t *testing.T) {
 	w, _, _ := newConnectedAgents(t)
 
 	w.probing.Store(true)
+	w.probeDeadline.Store(0)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -153,6 +152,8 @@ func TestWorkerICE_ConfirmPathAlive_SecondCallReturnsAtOnce(t *testing.T) {
 		t.Fatal("a second probe must return immediately")
 	}
 	assert.True(t, w.probing.Load(), "the running probe's flag must stay set")
+	assert.Greater(t, w.probeDeadline.Load(), time.Now().UnixNano(),
+		"a later hint must push the running probe's deadline into the future")
 }
 
 // Without an agent there is nothing to probe.

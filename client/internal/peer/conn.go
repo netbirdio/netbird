@@ -730,6 +730,9 @@ func (conn *Conn) onRelayDisconnected(relayedConn *relayClient.Conn) {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 
+	// Taken before the superseded check on purpose: a remote that is shutting
+	// down can report a relay connection that is already superseded. The probe
+	// leaves a peer that still answers alone, so a stale hint costs nothing.
 	conn.probeICEPathLocked("relay connection to the peer closed")
 
 	if relayedConn != nil && conn.relayedConnRef != relayedConn {
