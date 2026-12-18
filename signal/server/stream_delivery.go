@@ -15,8 +15,9 @@ import (
 const streamQueueLength = 256
 
 // streamMaxDestinations bounds the destinations one stream delivers to at once, so a
-// client writing to many peers cannot start a worker for each. Past it the reader
-// waits for a worker to finish, which holds the client back through flow control.
+// client writing to many peers cannot start a worker for each. Past it a message to a
+// new destination is dropped: waiting would stall the reader past the client's write
+// timeout, and the client would then reconnect the whole stream.
 const streamMaxDestinations = 128
 
 // streamDeliveries delivers the messages one stream writes, in the order they were

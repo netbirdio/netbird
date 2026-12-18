@@ -221,8 +221,8 @@ func TestStreamDeliveryGivesUpAfterTheSendTimeout(t *testing.T) {
 }
 
 // TestStreamDeliveryBoundsConcurrentDestinations writes to more destinations than a
-// stream may deliver to at once, all stuck: the reader must wait for a free worker
-// instead of starting one per destination.
+// stream may deliver to at once, all stuck: a new destination past the bound must be
+// refused at once, while destinations that already have a worker still get queued.
 func TestStreamDeliveryBoundsConcurrentDestinations(t *testing.T) {
 	release := make(chan struct{})
 	var mu sync.Mutex
