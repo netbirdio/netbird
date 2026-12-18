@@ -7,7 +7,6 @@ import (
 	"net"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/netbirdio/ice/v4"
@@ -88,10 +87,12 @@ type WorkerICE struct {
 	remoteSessionChanged bool
 	muxAgent             sync.Mutex
 
-	// probing is set while ConfirmPathAlive runs, probeDeadline is the unix
-	// nanosecond time at which that run stops watching.
-	probing       atomic.Bool
-	probeDeadline atomic.Int64
+	// probeRunning is set while ConfirmPathAlive runs and probeDeadline is when
+	// that run stops watching. Both are guarded by probeMu so a hint arriving
+	// as a run ends either extends it or starts the next one.
+	probeMu       sync.Mutex
+	probeRunning  bool
+	probeDeadline time.Time
 
 	localUfrag string
 	localPwd   string
@@ -243,12 +244,16 @@ func (w *WorkerICE) InProgress() bool {
 // is closed. A call while another is running extends that one's window and
 // returns at once. reason names what prompted the probe.
 func (w *WorkerICE) ConfirmPathAlive(reason string) {
-	w.probeDeadline.Store(time.Now().Add(iceSuspectWindow).UnixNano())
-	if !w.probing.CompareAndSwap(false, true) {
+	if !w.startProbe() {
 		w.log.Debugf("ICE probe already running, extended its window for %s", reason)
 		return
 	}
-	defer w.probing.Store(false)
+	owned := true
+	defer func() {
+		if owned {
+			w.stopProbe()
+		}
+	}()
 
 	w.muxAgent.Lock()
 	agent := w.agent
@@ -286,11 +291,46 @@ func (w *WorkerICE) ConfirmPathAlive(reason string) {
 			w.closeSilentAgent(agent, reason, silence)
 			return
 		}
-		if time.Now().UnixNano() >= w.probeDeadline.Load() {
+		if w.finishProbeIfExpired() {
+			owned = false
 			w.log.Debugf("ICE path kept answering for %v after %s: keeping it", iceSuspectWindow, reason)
 			return
 		}
 	}
+}
+
+// startProbe records a hint and reports whether the caller has to run the
+// probe. A hint that finds a probe running only pushes its deadline out.
+func (w *WorkerICE) startProbe() bool {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	w.probeDeadline = time.Now().Add(iceSuspectWindow)
+	if w.probeRunning {
+		return false
+	}
+	w.probeRunning = true
+	return true
+}
+
+// finishProbeIfExpired releases the running probe when its window is over, in
+// the same critical section that accepts hints.
+func (w *WorkerICE) finishProbeIfExpired() bool {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	if time.Now().Before(w.probeDeadline) {
+		return false
+	}
+	w.probeRunning = false
+	return true
+}
+
+func (w *WorkerICE) stopProbe() {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	w.probeRunning = false
 }
 
 // closeSilentAgent closes agent if it is still the current one. A newer

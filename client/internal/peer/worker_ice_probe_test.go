@@ -138,8 +138,10 @@ func TestWorkerICE_ConfirmPathAlive_KeepsAnsweringPath(t *testing.T) {
 func TestWorkerICE_ConfirmPathAlive_SecondCallReturnsAtOnce(t *testing.T) {
 	w, _, _ := newConnectedAgents(t)
 
-	w.probing.Store(true)
-	w.probeDeadline.Store(0)
+	w.probeMu.Lock()
+	w.probeRunning = true
+	w.probeDeadline = time.Time{}
+	w.probeMu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -151,8 +153,10 @@ func TestWorkerICE_ConfirmPathAlive_SecondCallReturnsAtOnce(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("a second probe must return immediately")
 	}
-	assert.True(t, w.probing.Load(), "the running probe's flag must stay set")
-	assert.Greater(t, w.probeDeadline.Load(), time.Now().UnixNano(),
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+	assert.True(t, w.probeRunning, "the running probe's flag must stay set")
+	assert.True(t, w.probeDeadline.After(time.Now()),
 		"a later hint must push the running probe's deadline into the future")
 }
 
@@ -162,5 +166,7 @@ func TestWorkerICE_ConfirmPathAlive_NoAgent(t *testing.T) {
 
 	w.ConfirmPathAlive("test")
 
-	assert.False(t, w.probing.Load(), "the flag must be released when there is nothing to probe")
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+	assert.False(t, w.probeRunning, "the flag must be released when there is nothing to probe")
 }
