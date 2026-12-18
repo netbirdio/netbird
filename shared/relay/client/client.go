@@ -520,6 +520,26 @@ func (c *Client) serverInstanceAddress() (string, netip.Addr, error) {
 	return s.instanceURL.String(), connectedIP(s.conn), nil
 }
 
+// closeConnExcept closes the connection to dstPeerID unless it is keep. It
+// reports whether a connection was closed.
+func (c *Client) closeConnExcept(dstPeerID string, keep *Conn) bool {
+	s := c.CurrentSession()
+	if s == nil {
+		return false
+	}
+	peerID := messages.HashID(dstPeerID)
+
+	s.mu.Lock()
+	container, ok := s.conns[peerID]
+	s.mu.Unlock()
+	if !ok || container.conn == keep {
+		return false
+	}
+
+	// closeConn rejects the container if it was replaced in the meantime.
+	return s.closeConn(container, peerID) == nil
+}
+
 func (c *Client) readWithTimeout(ctx context.Context, conn net.Conn, buf []byte) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, serverResponseTimeout)
 	defer cancel()
