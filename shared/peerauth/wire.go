@@ -73,6 +73,9 @@ func UnmarshalRelayExtension(ext []byte) (Proof, error) {
 	return Proof{}, ErrNoProof
 }
 
+// MetadataKeys lists the gRPC metadata keys that carry the token and the proof.
+var MetadataKeys = []string{MetadataToken, MetadataTimestamp, MetadataHostname, MetadataSignature}
+
 // MetadataPairs returns the gRPC metadata key-value pairs carrying the token and the proof.
 func MetadataPairs(token []byte, p Proof) []string {
 	return []string{

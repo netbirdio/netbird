@@ -22,15 +22,7 @@ func connectStreamWith(t *testing.T, client proto.SignalExchangeClient, id strin
 	t.Helper()
 
 	md := metadata.Pairs(append([]string{proto.HeaderId, id}, kv...)...)
-	ctx, cancel := context.WithCancel(metadata.NewOutgoingContext(context.Background(), md))
-	t.Cleanup(cancel)
-
-	stream, err := client.ConnectStream(ctx)
-	require.NoError(t, err)
-	header, err := stream.Header()
-	require.NoError(t, err)
-	require.NotEmpty(t, header.Get(proto.HeaderRegistered), "stream must be registered")
-	return stream, header
+	return registerStream(t, client, md, clientStreamVersion(metadata.NewIncomingContext(context.Background(), md)) > 0)
 }
 
 // TestConnectStreamEchoesEveryStreamProbe covers a client that announced the stream
@@ -119,7 +111,7 @@ func runReader(t *testing.T, srv *Server, p *peer.Peer) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
-		srv.readStream(p)
+		srv.readStream(p, make(chan time.Time, 1))
 		close(done)
 	}()
 	select {

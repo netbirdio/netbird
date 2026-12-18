@@ -115,7 +115,7 @@ func TestStreamDeliveryIsNotHeldByAStuckDestination(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		srv.readStream(sender)
+		srv.readStream(sender, make(chan time.Time, 1))
 		close(done)
 	}()
 
@@ -151,7 +151,7 @@ func TestStreamDeliveryDropsWhenADestinationFallsBehind(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		srv.readStream(sender)
+		srv.readStream(sender, make(chan time.Time, 1))
 		close(done)
 	}()
 	require.Eventually(t, func() bool {

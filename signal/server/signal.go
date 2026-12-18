@@ -19,6 +19,7 @@ import (
 	"github.com/netbirdio/signal-dispatcher/dispatcher"
 
 	"github.com/netbirdio/netbird/shared/lifecycle"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/profiling"
 	"github.com/netbirdio/netbird/shared/signal/proto"
 	"github.com/netbirdio/netbird/signal/metrics"
@@ -46,6 +47,7 @@ const (
 	labelErrorFailedRegistration = "failed_registration"
 	labelErrorPeerAuth           = "peer_auth"
 	labelErrorAlreadyRegistered  = "already_registered"
+	labelErrorMissingProbe       = "missing_probe"
 
 	labelRegistrationStatus   = "status"
 	labelRegistrationFound    = "found"
@@ -64,6 +66,9 @@ const (
 	labelRouteStream = "stream"
 
 	sendTimeout = 10 * time.Second
+	// registrationProbeTimeout stays below the client's registration timeout, so a
+	// stream without its probe ends here first.
+	registrationProbeTimeout = 10 * time.Second
 
 	applicationName = "signal"
 )
@@ -218,15 +223,26 @@ func (s *Server) recordSendResult(ctx context.Context, route, result string) {
 
 // ConnectStream connects to the exchange stream
 func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) error {
+	version := streamVersion(stream.Context())
+	md, _ := metadata.FromIncomingContext(stream.Context())
+	var registrationProbe *proto.EncryptedMessage
+	if version > 0 {
+		probe, err := s.awaitRegistrationProbe(stream, md)
+		if err != nil {
+			return err
+		}
+		registrationProbe = probe
+		md = withProbeCredentials(md, probe)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
-	p, err := s.RegisterPeer(stream, cancel)
+	p, err := s.registerPeer(stream, cancel, md)
 	if err != nil {
 		return err
 	}
 
 	defer s.DeregisterPeer(p)
 
-	version := streamVersion(stream.Context())
 	header := s.successHeader
 	if version > 0 {
 		header = metadata.Join(header, metadata.Pairs(proto.HeaderStreamVersion, strconv.Itoa(version)))
@@ -240,34 +256,126 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 
 	log.Debugf("peer connected [%s] [streamID %d] [authenticated: %t]", p.Id, p.StreamID, p.Authenticated)
 
-	// The reader runs apart: Recv does not return on a re-registration takeover,
-	// which only cancels ctx. It ends with the stream once this handler returns.
-	if version > 0 {
-		go s.readStream(p)
+	renewed := make(chan time.Time, 1)
+	if registrationProbe != nil {
+		if err := s.echoProbe(p, registrationProbe); err != nil {
+			return err
+		}
+		// The reader runs apart: Recv does not return on a re-registration takeover,
+		// which only cancels ctx. It ends with the stream once this handler returns.
+		go s.readStream(p, renewed)
 	}
 	tokenExpired, stopExpiry := streamExpiry(p, version)
-	defer stopExpiry()
+	defer func() { stopExpiry() }()
 
-	select {
-	case <-stream.Context().Done():
-		log.Debugf("peer stream closing [%s] [streamID %d] ", p.Id, p.StreamID)
-		return nil
-	case <-ctx.Done():
-		return ErrPeerRegisteredAgain
-	case <-tokenExpired:
-		log.Debugf("peer auth token of [%s] expired, closing its stream [streamID %d]", p.Id, p.StreamID)
-		return errStreamTokenExpired
+	for {
+		select {
+		case <-stream.Context().Done():
+			log.Debugf("peer stream closing [%s] [streamID %d] ", p.Id, p.StreamID)
+			return nil
+		case <-ctx.Done():
+			return ErrPeerRegisteredAgain
+		case expiry := <-renewed:
+			tokenExpired, stopExpiry = rearmStreamExpiry(stopExpiry, expiry)
+		case <-tokenExpired:
+			log.Debugf("peer auth token of [%s] expired, closing its stream [streamID %d]", p.Id, p.StreamID)
+			return errStreamTokenExpired
+		}
 	}
 }
 
+// awaitRegistrationProbe reads the first message of a stream of version 1 or later,
+// which must be the client's registration probe: it carries the peer auth credentials,
+// and the client writes it right after opening the stream.
+func (s *Server) awaitRegistrationProbe(stream proto.SignalExchange_ConnectStreamServer, md metadata.MD) (*proto.EncryptedMessage, error) {
+	type result struct {
+		msg *proto.EncryptedMessage
+		err error
+	}
+	// Recv runs apart because it does not return on a deadline; returning from the
+	// handler ends the stream, which unblocks it.
+	read := make(chan result, 1)
+	go func() {
+		msg, err := stream.Recv()
+		read <- result{msg, err}
+	}()
+
+	timer := time.NewTimer(registrationProbeTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-read:
+		if r.err != nil {
+			return nil, r.err
+		}
+		if !isRegistrationProbe(md, r.msg) {
+			s.recordRegistrationFailure(stream.Context(), labelErrorMissingProbe)
+			return nil, status.Error(codes.InvalidArgument, "the first stream message must be the registration probe")
+		}
+		return r.msg, nil
+	case <-timer.C:
+		s.recordRegistrationFailure(stream.Context(), labelErrorMissingProbe)
+		return nil, status.Errorf(codes.DeadlineExceeded, "no registration probe within %s", registrationProbeTimeout)
+	case <-stream.Context().Done():
+		return nil, stream.Context().Err()
+	}
+}
+
+func (s *Server) recordRegistrationFailure(ctx context.Context, label string) {
+	s.metrics.RegistrationFailures.Add(ctx, 1, metric.WithAttributes(attribute.String(labelError, label)))
+}
+
+// isRegistrationProbe reports whether msg is a probe addressed to and from the peer
+// the stream metadata names.
+func isRegistrationProbe(md metadata.MD, msg *proto.EncryptedMessage) bool {
+	id := md.Get(proto.HeaderId)
+	return len(id) > 0 && msg.GetKey() == id[0] && msg.GetRemoteKey() == id[0]
+}
+
+// withProbeCredentials returns md with the peer auth credentials of probe in place of
+// any the metadata carries. Only the peer auth keys are taken, so a probe cannot
+// rewrite the peer ID or the stream version.
+func withProbeCredentials(md metadata.MD, probe *proto.EncryptedMessage) metadata.MD {
+	creds := probe.GetPeerAuth()
+	if len(creds) == 0 {
+		return md
+	}
+	out := md.Copy()
+	for _, key := range peerauth.MetadataKeys {
+		out.Delete(key)
+		if value, ok := creds[key]; ok {
+			out.Set(key, string(value))
+		}
+	}
+	return out
+}
+
+// probeCredentials returns the peer auth credentials of probe as metadata, nil when it
+// carries none.
+func probeCredentials(probe *proto.EncryptedMessage) metadata.MD {
+	if len(probe.GetPeerAuth()) == 0 {
+		return nil
+	}
+	return withProbeCredentials(metadata.MD{}, probe)
+}
+
 // streamExpiry fires when the token a message-carrying stream was authenticated with
-// expires: Send checks the token on every call, the stream only at registration. A
-// stream that carries no messages, or a legacy one, never fires.
+// expires: Send checks the token on every call, the stream at registration and on each
+// renewal probe. A stream that carries no messages, or a legacy one, never fires.
 func streamExpiry(p *peer.Peer, version int) (<-chan time.Time, func()) {
 	if version < 1 || p.TokenExpiry.IsZero() {
 		return nil, func() {}
 	}
-	timer := time.NewTimer(time.Until(p.TokenExpiry))
+	return newExpiryTimer(p.TokenExpiry)
+}
+
+// rearmStreamExpiry stops the current expiry timer and starts one for expiry.
+func rearmStreamExpiry(stop func(), expiry time.Time) (<-chan time.Time, func()) {
+	stop()
+	return newExpiryTimer(expiry)
+}
+
+func newExpiryTimer(expiry time.Time) (<-chan time.Time, func()) {
+	timer := time.NewTimer(time.Until(expiry))
 	return timer.C, func() { timer.Stop() }
 }
 
@@ -296,7 +404,8 @@ func clientStreamVersion(ctx context.Context) int {
 // Signal instance and never waits behind a delivery. Every other message is queued
 // for delivery, in order per destination. It returns when the stream ends, on any
 // read error including EOF, once the queued messages were delivered.
-func (s *Server) readStream(p *peer.Peer) {
+func (s *Server) readStream(p *peer.Peer, renewed chan time.Time) {
+	tokenExpiry := p.TokenExpiry
 	deliveries := newStreamDeliveries(p.Stream.Context(), s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
 		if _, err := s.deliver(ctx, msg); err != nil {
 			log.Tracef("failed to deliver a stream message from peer [%s] to peer [%s]: %v", p.Id, msg.RemoteKey, err)
@@ -309,17 +418,52 @@ func (s *Server) readStream(p *peer.Peer) {
 			return
 		}
 		if isProbeFrom(p, msg) {
+			if expiry, ok := s.renewStreamToken(p, msg, tokenExpiry); ok {
+				tokenExpiry = expiry
+				publishRenewal(renewed, expiry)
+			}
 			if err := s.echoProbe(p, msg); err != nil {
 				return
 			}
 			continue
 		}
-		if reason := s.streamDropReason(p, msg); reason != "" {
+		if reason := s.streamDropReason(p, msg, tokenExpiry); reason != "" {
 			s.recordStreamDrop(p, msg, reason)
 			continue
 		}
 		if !deliveries.enqueue(msg) {
 			s.recordStreamDrop(p, msg, labelDropQueueFull)
+		}
+	}
+}
+
+// renewStreamToken authenticates the credentials a probe on p's stream carries and
+// returns the new token expiry. Only an authenticated stream renews, and only to a later
+// expiry: a failed renewal leaves the stream to close at the current one.
+func (s *Server) renewStreamToken(p *peer.Peer, probe *proto.EncryptedMessage, current time.Time) (time.Time, bool) {
+	md := probeCredentials(probe)
+	if md == nil || !p.Authenticated {
+		return time.Time{}, false
+	}
+	authenticated, expiry, err := s.peerAuth.authenticate(md, p.Id)
+	if err != nil || !authenticated || !expiry.After(current) {
+		return time.Time{}, false
+	}
+	return expiry, true
+}
+
+// publishRenewal hands expiry to the stream handler, replacing a renewal it has not
+// taken yet. Only the reader sends on renewed.
+func publishRenewal(renewed chan time.Time, expiry time.Time) {
+	for {
+		select {
+		case renewed <- expiry:
+			return
+		default:
+		}
+		select {
+		case <-renewed:
+		default:
 		}
 	}
 }
@@ -333,7 +477,7 @@ func isProbeFrom(p *peer.Peer, msg *proto.EncryptedMessage) bool {
 // delivered, or "" when it may be. The stream was authenticated at registration, so
 // the message must come from p and p must still own its registration; Send
 // authenticates every call instead.
-func (s *Server) streamDropReason(p *peer.Peer, msg *proto.EncryptedMessage) string {
+func (s *Server) streamDropReason(p *peer.Peer, msg *proto.EncryptedMessage, tokenExpiry time.Time) string {
 	if msg.GetKey() != p.Id {
 		return labelDropForeignSender
 	}
@@ -343,7 +487,7 @@ func (s *Server) streamDropReason(p *peer.Peer, msg *proto.EncryptedMessage) str
 	if current, found := s.registry.Get(p.Id); !found || current != p {
 		return labelDropReplaced
 	}
-	if !p.TokenExpiry.IsZero() && !time.Now().Before(p.TokenExpiry) {
+	if !tokenExpiry.IsZero() && !time.Now().Before(tokenExpiry) {
 		return labelDropExpired
 	}
 	return ""
@@ -358,7 +502,8 @@ func (s *Server) recordStreamDrop(p *peer.Peer, msg *proto.EncryptedMessage, rea
 // an error only when the echo could not be written.
 func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
 	s.recordReceived(p.Stream.Context(), msg, labelRouteStream)
-	if err := p.Send(msg); err != nil {
+	echo := &proto.EncryptedMessage{Key: msg.GetKey(), RemoteKey: msg.GetRemoteKey(), Body: msg.GetBody()}
+	if err := p.Send(echo); err != nil {
 		log.Tracef("failed to echo a probe to peer [%s]: %v", p.Id, err)
 		return err
 	}

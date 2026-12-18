@@ -38,8 +38,8 @@ func startProbeTestSignal(t *testing.T) proto.SignalExchangeClient {
 	return proto.NewSignalExchangeClient(conn)
 }
 
-// connectPeer opens a registered stream for id, announcing a registration probe
-// when probe is set.
+// connectPeer opens a registered stream for id, announcing the stream version when
+// probe is set.
 func connectPeer(t *testing.T, client proto.SignalExchangeClient, id string, probe bool) proto.SignalExchange_ConnectStreamClient {
 	t.Helper()
 
@@ -47,15 +47,32 @@ func connectPeer(t *testing.T, client proto.SignalExchangeClient, id string, pro
 	if probe {
 		md.Append(proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion))
 	}
+	stream, _ := registerStream(t, client, md, probe)
+	return stream
+}
+
+// registerStream opens a stream with md and waits for its registration. With
+// probe set it writes the registration probe first, as a client of stream version 1
+// does, and consumes its echo.
+func registerStream(t *testing.T, client proto.SignalExchangeClient, md metadata.MD, probe bool) (proto.SignalExchange_ConnectStreamClient, metadata.MD) {
+	t.Helper()
+
 	ctx, cancel := context.WithCancel(metadata.NewOutgoingContext(context.Background(), md))
 	t.Cleanup(cancel)
 
 	stream, err := client.ConnectStream(ctx)
 	require.NoError(t, err)
+	id := md.Get(proto.HeaderId)[0]
+	if probe {
+		require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: id, RemoteKey: id, Body: []byte("registration")}))
+	}
 	header, err := stream.Header()
 	require.NoError(t, err)
 	require.NotEmpty(t, header.Get(proto.HeaderRegistered), "stream must be registered")
-	return stream
+	if probe {
+		require.Equal(t, []byte("registration"), recvWithin(t, stream).Body, "the registration probe must come back first")
+	}
+	return stream, header
 }
 
 // recvWithin reads one message from stream, failing the test after the deadline.
@@ -94,9 +111,17 @@ func sendMarker(t *testing.T, client proto.SignalExchangeClient, id string) {
 func TestConnectStreamEchoesTheRegistrationProbe(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, peerA, true)
+	md := metadata.Pairs(proto.HeaderId, peerA, proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion))
+	ctx, cancel := context.WithCancel(metadata.NewOutgoingContext(context.Background(), md))
+	t.Cleanup(cancel)
+	stream, err := client.ConnectStream(ctx)
+	require.NoError(t, err)
 
+	// The probe goes out before the header arrives: a proxy may hold the header until then.
 	require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: peerA, RemoteKey: peerA, Body: []byte("probe")}))
+	header, err := stream.Header()
+	require.NoError(t, err)
+	require.NotEmpty(t, header.Get(proto.HeaderRegistered), "stream must be registered")
 	assert.Equal(t, []byte("probe"), recvWithin(t, stream).Body, "the probe must come back on the stream it was written to")
 }
 
