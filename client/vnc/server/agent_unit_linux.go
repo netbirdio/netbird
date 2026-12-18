@@ -139,6 +139,9 @@ func startAgentUnit(uid uint32, unit string, argv, env []string, token string) (
 		_ = stderrR.Close()
 	}()
 	if err := waitUnitActive(ctx, mgr, unit); err != nil {
+		// No exit handle is returned, so nothing waits for the relay: end it
+		// here rather than leave it blocked on a unit that keeps stderr open.
+		_ = stderrR.Close()
 		return nil, err
 	}
 	return exited, nil
