@@ -45,15 +45,15 @@ const (
 	peerExpirationUserBlocked      peerExpirationReason = "blocked owner account"
 )
 
-// GetPeers returns a list of peers under the given account filtering out peers that do not belong to a user if
-// the current user is not an admin.
+// GetPeers returns every peer of the account when all is set. Otherwise it returns only the user's own peers,
+// or none when the account restricts regular users from viewing peers.
 func (am *DefaultAccountManager) GetPeers(ctx context.Context, accountID, userID, nameFilter, ipFilter, macFilter string, all bool) ([]*nbpeer.Peer, error) {
 	user, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, userID)
 	if err != nil {
 		return nil, err
 	}
 
-	if all || user.HasAdminPower() {
+	if all {
 		return am.Store.GetAccountPeers(ctx, store.LockingStrengthNone, accountID, nameFilter, ipFilter, macFilter)
 	}
 

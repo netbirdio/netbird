@@ -40,6 +40,8 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
 	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/internals/server/config"
@@ -586,6 +588,7 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 		role                types.UserRole
 		limitedViewSettings bool
 		isServiceUser       bool
+		ownPeersOnly        bool
 		expectedPeerCount   int
 	}{
 		{
@@ -658,6 +661,12 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 			isServiceUser:       false,
 			expectedPeerCount:   2,
 		},
+		{
+			name:              "Admin whose peers read grant was denied by the caller",
+			role:              types.UserRoleAdmin,
+			ownPeersOnly:      true,
+			expectedPeerCount: 1,
+		},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -712,7 +721,10 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 				return
 			}
 
-			peers, err := manager.GetPeers(context.Background(), accountID, someUser, "", "", "", false)
+			canReadPeers, _, err := manager.permissionsManager.ValidateUserPermissions(context.Background(), accountID, someUser, modules.Peers, operations.Read)
+			require.NoError(t, err)
+
+			peers, err := manager.GetPeers(context.Background(), accountID, someUser, "", "", "", canReadPeers && !testCase.ownPeersOnly)
 			if err != nil {
 				t.Fatal(err)
 				return
@@ -763,7 +775,7 @@ func TestDefaultAccountManager_GetPeers_FilterByMac(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			peers, err := manager.GetPeers(ctx, account.Id, "mac-admin", tt.nameFilter, tt.ipFilter, tt.macFilter, false)
+			peers, err := manager.GetPeers(ctx, account.Id, "mac-admin", tt.nameFilter, tt.ipFilter, tt.macFilter, true)
 			require.NoError(t, err)
 			ids := make([]string, 0, len(peers))
 			for _, peer := range peers {
