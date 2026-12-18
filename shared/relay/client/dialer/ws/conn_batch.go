@@ -3,6 +3,7 @@
 package ws
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -24,7 +25,7 @@ func (c *Conn) WriteBatch(bufs [][]byte) (int, error) {
 }
 
 func (c *Conn) writeBatch(bufs [][]byte) (int, error) {
-	bw, err := c.BulkWriter(c.ctx)
+	bw, err := c.BulkWriter(context.Background())
 	if err != nil {
 		return 0, err
 	}
