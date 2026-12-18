@@ -171,7 +171,7 @@ func handoffPayload(f *os.File, name string) (filedrop.Payload, error) {
 	var once sync.Once
 	return filedrop.Payload{
 		Meta: filedrop.FileMeta{
-			Name:        name,
+			Path:        name,
 			Size:        size,
 			ContentType: mime.TypeByExtension(filepath.Ext(name)),
 		},

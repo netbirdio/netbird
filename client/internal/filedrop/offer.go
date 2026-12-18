@@ -2,6 +2,7 @@ package filedrop
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -10,20 +11,42 @@ import (
 
 // Offer is one incoming transfer as tracked by the receiver.
 type Offer struct {
-	ID         OfferID
-	Sender     PeerKey
-	SenderName string
-	Files      []FileMeta
-	Decision   Decision
-	State      State
-	CreatedAt  time.Time
-	ExpiresAt  time.Time
-	Progress   []int64
+	ID          OfferID
+	Sender      PeerKey
+	SenderName  string
+	Manifest    Manifest
+	Decision    Decision
+	State       State
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+	Transferred int64
+}
+
+type uploadRequest struct {
+	index  int
+	path   string
+	offset int64
+	size   int64
+}
+
+type stagedFile struct {
+	path string
+	size int64
+}
+
+type uploadState struct {
+	filesDone int
+	bytesDone int64
+	current   *stagedFile
+	lastTop   string
+	tops      int
+	busy      bool
 }
 
 type offerEntry struct {
 	offer   Offer
 	decided chan struct{}
+	upload  uploadState
 }
 
 // OfferStore tracks incoming offers and their decisions.
@@ -49,7 +72,7 @@ func NewOfferStore(ttl time.Duration) *OfferStore {
 }
 
 // Add registers a new offer with the given initial decision and returns its snapshot.
-func (s *OfferStore) Add(sender PeerKey, senderName string, files []FileMeta, decision Decision) Offer {
+func (s *OfferStore) Add(sender PeerKey, senderName string, manifest Manifest, decision Decision) Offer {
 	now := s.nowFunc()
 
 	entry := &offerEntry{
@@ -57,12 +80,11 @@ func (s *OfferStore) Add(sender PeerKey, senderName string, files []FileMeta, de
 			ID:         s.newID(),
 			Sender:     sender,
 			SenderName: senderName,
-			Files:      files,
+			Manifest:   manifest.clone(),
 			Decision:   decision,
 			State:      stateForDecision(decision),
 			CreatedAt:  now,
 			ExpiresAt:  now.Add(s.ttl),
-			Progress:   make([]int64, len(files)),
 		},
 		decided: make(chan struct{}),
 	}
@@ -198,16 +220,16 @@ func (s *OfferStore) Await(ctx context.Context, sender PeerKey, id OfferID) (Off
 	return offer, nil
 }
 
-// SetProgress records the staged byte count for one file of an offer.
-func (s *OfferStore) SetProgress(id OfferID, index int, received int64) {
+// SetProgress records how many bytes of the offer are staged in all.
+func (s *OfferStore) SetProgress(id OfferID, transferred int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	entry, ok := s.offers[id]
-	if !ok || index < 0 || index >= len(entry.offer.Progress) {
+	if !ok {
 		return
 	}
-	entry.offer.Progress[index] = received
+	entry.offer.Transferred = transferred
 	if entry.offer.State == StatePending {
 		entry.offer.State = StateTransferring
 	}
@@ -260,7 +282,7 @@ func (s *OfferStore) Complete(id OfferID) (Offer, bool) {
 		return Offer{}, false
 	}
 
-	if !entry.offer.fullyStaged() {
+	if !entry.fullyStaged() {
 		return Offer{}, false
 	}
 
@@ -268,43 +290,159 @@ func (s *OfferStore) Complete(id OfferID) (Offer, bool) {
 	return entry.offer.clone(), true
 }
 
-func (o Offer) awaitsNoUpload() bool {
-	for _, f := range o.Files {
-		if f.Kind != KindText {
-			return false
-		}
+func (s *OfferStore) beginUpload(sender PeerKey, id OfferID, req uploadRequest) (Offer, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.offers[id]
+	if !ok || entry.offer.Sender != sender {
+		return Offer{}, 0, ErrOfferNotFound
 	}
-	return true
+	if entry.offer.Decision != DecisionAccepted {
+		return Offer{}, 0, ErrNotAccepted
+	}
+	if entry.upload.busy {
+		return Offer{}, 0, ErrUploadBusy
+	}
+	if err := entry.checkUpload(req); err != nil {
+		return Offer{}, 0, fmt.Errorf("%w: %s", ErrInvalidOffer, err)
+	}
+
+	entry.startFile(req)
+	entry.upload.busy = true
+	return entry.offer.clone(), entry.upload.bytesDone, nil
 }
 
-func (o Offer) fullyStaged() bool {
-	for i, f := range o.Files {
-		if f.Kind == KindText {
-			continue
-		}
-		if i >= len(o.Progress) || o.Progress[i] < f.Size {
-			return false
+func (s *OfferStore) endUpload(id OfferID, received int64) (Offer, bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.offers[id]
+	if !ok {
+		return Offer{}, false, false
+	}
+
+	up := &entry.upload
+	up.busy = false
+
+	current := int64(0)
+	if cur := up.current; cur != nil {
+		if received >= cur.size {
+			up.filesDone++
+			up.bytesDone += cur.size
+			up.current = nil
+		} else {
+			current = received
 		}
 	}
-	return true
+
+	entry.offer.Transferred = up.bytesDone + current
+	return entry.offer.clone(), up.filesDone >= entry.offer.Manifest.FileCount(), true
+}
+
+func (s *OfferStore) fileStatus(sender PeerKey, id OfferID, index int) (bool, string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	entry, ok := s.offers[id]
+	if !ok || entry.offer.Sender != sender || index < 0 || index >= entry.offer.Manifest.FileCount() {
+		return false, "", ErrOfferNotFound
+	}
+
+	switch {
+	case index < entry.upload.filesDone:
+		return true, "", nil
+	case index > entry.upload.filesDone:
+		return false, "", fmt.Errorf("%w: file %d is not next", ErrInvalidOffer, index)
+	case entry.upload.current != nil:
+		return false, entry.upload.current.path, nil
+	default:
+		return false, "", nil
+	}
+}
+
+func (e *offerEntry) checkUpload(req uploadRequest) error {
+	m := e.offer.Manifest
+	up := e.upload
+
+	if up.filesDone >= m.FileCount() {
+		return fmt.Errorf("no file left to receive")
+	}
+	if req.index != up.filesDone {
+		return fmt.Errorf("expected file %d, got %d", up.filesDone, req.index)
+	}
+	if !validRelPath(req.path) {
+		return fmt.Errorf("invalid file path")
+	}
+	if err := validateFileSize(req.size); err != nil {
+		return err
+	}
+	if req.offset < 0 || req.offset > req.size {
+		return fmt.Errorf("offset out of range")
+	}
+	if up.bytesDone > m.TotalSize()-req.size {
+		return fmt.Errorf("upload exceeds the announced size")
+	}
+
+	if cur := up.current; cur != nil {
+		if cur.path != req.path || cur.size != req.size {
+			return fmt.Errorf("upload does not match the file in progress")
+		}
+		return nil
+	}
+	if req.offset != 0 {
+		return fmt.Errorf("no file in progress to resume")
+	}
+	return e.checkNewFile(req.path, req.size)
+}
+
+func (e *offerEntry) checkNewFile(path string, size int64) error {
+	m := e.offer.Manifest
+	if m.Kind == KindFile {
+		if path != m.File.Name || size != m.File.Size {
+			return fmt.Errorf("upload does not match the announced file")
+		}
+		return nil
+	}
+
+	top := topEntry(path)
+	if top == e.upload.lastTop {
+		return nil
+	}
+	n := e.upload.tops + 1
+	if n > m.Files.EntryCount {
+		return fmt.Errorf("upload has more entries than announced")
+	}
+	if n <= len(m.Files.Entries) && m.Files.Entries[n-1] != top {
+		return fmt.Errorf("upload entry was not announced")
+	}
+	return nil
+}
+
+func (e *offerEntry) startFile(req uploadRequest) {
+	if e.upload.current != nil {
+		return
+	}
+	if top := topEntry(req.path); top != e.upload.lastTop {
+		e.upload.lastTop = top
+		e.upload.tops++
+	}
+	e.upload.current = &stagedFile{path: req.path, size: req.size}
+}
+
+func (e *offerEntry) fullyStaged() bool {
+	m := e.offer.Manifest
+	return e.upload.filesDone >= m.FileCount() && e.upload.bytesDone == m.TotalSize()
+}
+
+func (o Offer) awaitsNoUpload() bool {
+	return o.Manifest.FileCount() == 0
 }
 
 func (o Offer) clone() Offer {
 	c := o
-	c.Files = make([]FileMeta, len(o.Files))
-	copy(c.Files, o.Files)
-	c.Progress = make([]int64, len(o.Progress))
-	copy(c.Progress, o.Progress)
+	c.Manifest = o.Manifest.clone()
 	return c
-}
-
-// TotalSize is the announced byte count across every file of the offer.
-func (o Offer) TotalSize() int64 {
-	var total int64
-	for _, f := range o.Files {
-		total += f.Size
-	}
-	return total
 }
 
 func stateForDecision(d Decision) State {

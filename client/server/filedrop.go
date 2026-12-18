@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -142,40 +144,16 @@ func (s *Server) FileDropSend(ctx context.Context, req *proto.FileDropSendReques
 		return nil, fmt.Errorf("parse peer address: %w", err)
 	}
 
-	payloads, err := s.buildFileDropPayloads(ctx, req)
+	out, err := buildFileDropOutgoing(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 
-	id, err := mgr.Send(filedrop.PeerKey(req.GetPeerKey()), peerState.FQDN, addr.Unmap(), payloads)
+	id, err := mgr.Send(filedrop.PeerKey(req.GetPeerKey()), peerState.FQDN, addr.Unmap(), out)
 	if err != nil {
 		return nil, err
 	}
 	return &proto.FileDropSendResponse{TransferId: string(id)}, nil
-}
-
-func (s *Server) buildFileDropPayloads(ctx context.Context, req *proto.FileDropSendRequest) ([]filedrop.Payload, error) {
-	text := req.GetText()
-	if len(text) > filedrop.MaxInlineTextSize {
-		return nil, fmt.Errorf("text exceeds %d bytes", filedrop.MaxInlineTextSize)
-	}
-	if req.GetHandoffSocket() != "" && len(req.GetPaths()) > 0 {
-		return nil, errors.New("paths and a handoff socket are mutually exclusive")
-	}
-
-	payloads, err := fileDropFilePayloads(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-
-	if text != "" {
-		payloads = append(payloads, filedrop.TextPayload("text", text))
-	}
-
-	if len(payloads) == 0 {
-		return nil, errors.New("nothing to send")
-	}
-	return payloads, nil
 }
 
 // FileDropDecide accepts or declines a pending incoming offer.
@@ -317,39 +295,78 @@ func (s *Server) FileDropSetPeerRule(ctx context.Context, req *proto.FileDropSet
 }
 
 func fileDropTransferToProto(t filedrop.Transfer) *proto.FileDropTransfer {
-	files := make([]*proto.FileDropFile, 0, len(t.Files))
-	for _, f := range t.Files {
-		files = append(files, &proto.FileDropFile{
-			Name:        f.Name,
-			Size:        f.Size,
-			ContentType: f.ContentType,
-			IsText:      f.Kind == filedrop.KindText,
-			Text:        f.Text,
-		})
-	}
-
-	return &proto.FileDropTransfer{
+	m := t.Manifest
+	pt := &proto.FileDropTransfer{
 		Id:             string(t.ID),
 		Outgoing:       t.Direction == filedrop.DirectionSent,
 		PeerKey:        string(t.PeerKey),
 		PeerName:       t.PeerName,
-		Files:          files,
 		State:          proto.FileDropState(t.State),
 		Transferred:    t.Transferred,
-		TotalSize:      t.TotalSize,
+		TotalSize:      t.TotalSize(),
 		CreatedAt:      timestamppb.New(t.CreatedAt),
 		UpdatedAt:      timestamppb.New(t.UpdatedAt),
 		DeliveredPaths: t.DeliveredPaths,
 		Error:          t.Error,
 		Reason:         proto.FileDropReason(t.Reason),
+		Sources:        t.Sources,
 	}
+
+	switch m.Kind {
+	case filedrop.KindText:
+		pt.Kind = proto.FileDropKind_FILE_DROP_KIND_TEXT
+		pt.Text = m.Text.Content
+		pt.Secret = m.Text.Secret
+	case filedrop.KindFile:
+		pt.Kind = proto.FileDropKind_FILE_DROP_KIND_FILE
+		pt.Entries = []string{m.File.Name}
+		pt.EntryCount = 1
+		pt.FileCount = 1
+	default:
+		pt.Kind = proto.FileDropKind_FILE_DROP_KIND_FILES
+		pt.Entries = m.Files.Entries
+		pt.EntryCount = int32(m.Files.EntryCount)
+		pt.FileCount = int32(m.Files.FileCount)
+	}
+	return pt
 }
 
 func transferLabel(t filedrop.Transfer) string {
-	if len(t.Files) == 1 {
-		return t.Files[0].Name
+	m := t.Manifest
+	switch m.Kind {
+	case filedrop.KindText:
+		return "a text"
+	case filedrop.KindFile:
+		return m.File.Name
 	}
-	return fmt.Sprintf("%d files", len(t.Files))
+	if m.Files.EntryCount == 1 && len(m.Files.Entries) == 1 {
+		return m.Files.Entries[0]
+	}
+	return fmt.Sprintf("%d files", m.Files.FileCount)
+}
+
+func buildFileDropOutgoing(ctx context.Context, req *proto.FileDropSendRequest) (filedrop.Outgoing, error) {
+	if req.GetHandoffSocket() != "" && len(req.GetPaths()) > 0 {
+		return filedrop.Outgoing{}, errors.New("paths and a handoff socket are mutually exclusive")
+	}
+
+	payloads, err := fileDropFilePayloads(ctx, req)
+	if err != nil {
+		return filedrop.Outgoing{}, err
+	}
+	slices.SortStableFunc(payloads, func(a, b filedrop.Payload) int {
+		return strings.Compare(a.Meta.Path, b.Meta.Path)
+	})
+
+	sources := slices.Clone(req.GetPaths())
+	slices.Sort(sources)
+
+	return filedrop.Outgoing{
+		Text:    req.GetText(),
+		Secret:  req.GetSecret(),
+		Files:   payloads,
+		Sources: sources,
+	}, nil
 }
 
 func fileDropFilePayloads(ctx context.Context, req *proto.FileDropSendRequest) ([]filedrop.Payload, error) {
@@ -393,7 +410,7 @@ func fileDropPayload(caller ipcauth.Identity, path string) (filedrop.Payload, er
 
 	return filedrop.Payload{
 		Meta: filedrop.FileMeta{
-			Name:        filepath.Base(path),
+			Path:        filepath.Base(path),
 			Size:        info.Size(),
 			ContentType: mime.TypeByExtension(filepath.Ext(path)),
 		},

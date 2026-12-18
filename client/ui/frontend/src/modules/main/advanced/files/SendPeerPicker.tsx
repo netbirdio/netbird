@@ -11,12 +11,13 @@ import { shortenDns } from "@/lib/formatters";
 import { useStatus } from "@/contexts/StatusContext";
 import { ClipboardPreview } from "@/components/ClipboardPreview";
 import { dotClass, peerStatusLabelKey } from "@/modules/main/advanced/peers/Peers";
+import { SecretToggle } from "@/modules/main/advanced/files/SecretToggle";
 
 export type SendMode = "files" | "clipboard";
 
 type Props = {
     children: ReactNode;
-    onPick: (peer: PeerStatus, mode: SendMode, clipboard: string) => void;
+    onPick: (peer: PeerStatus, mode: SendMode, clipboard: string, secret: boolean) => void;
 };
 
 const itemClass = cn(
@@ -37,6 +38,7 @@ export const SendPeerPicker = ({ children, onPick }: Props) => {
     const [open, setOpen] = useState(false);
     const [mode, setMode] = useState<SendMode | null>(null);
     const [clipboard, setClipboard] = useState("");
+    const [secret, setSecret] = useState(false);
     const { status } = useStatus();
 
     // Read on open so the clipboard entry can be disabled and previewed before
@@ -71,15 +73,19 @@ export const SendPeerPicker = ({ children, onPick }: Props) => {
 
     const setOpenState = (next: boolean) => {
         setOpen(next);
-        if (!next) setMode(null);
+        if (!next) {
+            setMode(null);
+            setSecret(false);
+        }
     };
 
     const choose = (peer: PeerStatus) => {
         if (!mode) return;
         const picked = mode;
         const text = clipboard;
+        const asSecret = secret;
         setOpenState(false);
-        onPick(peer, picked, text);
+        onPick(peer, picked, text, asSecret);
     };
 
     return (
@@ -104,6 +110,8 @@ export const SendPeerPicker = ({ children, onPick }: Props) => {
                         <PeerStep
                             mode={mode}
                             clipboard={clipboard}
+                            secret={secret}
+                            onSecretChange={setSecret}
                             peers={peers}
                             onBack={() => setMode(null)}
                             onSelect={choose}
@@ -169,12 +177,16 @@ const ModeStep = ({
 const PeerStep = ({
     mode,
     clipboard,
+    secret,
+    onSecretChange,
     peers,
     onBack,
     onSelect,
 }: {
     mode: SendMode;
     clipboard: string;
+    secret: boolean;
+    onSecretChange: (secret: boolean) => void;
     peers: PeerStatus[];
     onBack: () => void;
     onSelect: (peer: PeerStatus) => void;
@@ -211,7 +223,16 @@ const PeerStep = ({
                     {t(modeLabelKey(mode))}
                 </span>
             </button>
-            {mode === "clipboard" && <ClipboardPreview text={clipboard} className={"mx-1 mb-1"} />}
+            {mode === "clipboard" && (
+                <>
+                    <ClipboardPreview text={clipboard} className={"mx-1 mb-1"} />
+                    <SecretToggle
+                        checked={secret}
+                        onChange={onSecretChange}
+                        className={"mx-1 mb-1 px-1"}
+                    />
+                </>
+            )}
             <div className={"-mx-1 my-1 h-px bg-nb-gray-850"} />
             <div role={"search"} className={"flex h-8 items-center gap-2 px-2 pb-1"}>
                 <Search size={14} aria-hidden={"true"} className={"shrink-0 text-nb-gray-200"} />

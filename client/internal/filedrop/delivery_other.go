@@ -2,6 +2,12 @@
 
 package filedrop
 
-func chownToDirOwner(string, string) error {
-	return nil
+import "os"
+
+type fileOwner struct{}
+
+func destinationOwner(*os.Root) fileOwner {
+	return fileOwner{}
 }
+
+func (fileOwner) apply(*os.Root, string) {}

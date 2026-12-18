@@ -18,30 +18,26 @@ const EventFilesDropped = "netbird:files:dropped"
 
 const EventFilesOpen = "netbird:files:open"
 
-// FileDropFile mirrors one payload item of a transfer.
-type FileDropFile struct {
-	Name        string `json:"name"`
-	Size        int64  `json:"size"`
-	ContentType string `json:"contentType"`
-	IsText      bool   `json:"isText"`
-	Text        string `json:"text"`
-}
-
 // FileDropTransfer mirrors proto.FileDropTransfer for the frontend.
 type FileDropTransfer struct {
-	ID             string         `json:"id"`
-	Outgoing       bool           `json:"outgoing"`
-	PeerKey        string         `json:"peerKey"`
-	PeerName       string         `json:"peerName"`
-	Files          []FileDropFile `json:"files"`
-	State          int32          `json:"state"`
-	Transferred    int64          `json:"transferred"`
-	TotalSize      int64          `json:"totalSize"`
-	CreatedAt      time.Time      `json:"createdAt"`
-	UpdatedAt      time.Time      `json:"updatedAt"`
-	DeliveredPaths []string       `json:"deliveredPaths"`
-	Error          string         `json:"error"`
-	Reason         int32          `json:"reason"`
+	ID             string    `json:"id"`
+	Outgoing       bool      `json:"outgoing"`
+	PeerKey        string    `json:"peerKey"`
+	PeerName       string    `json:"peerName"`
+	Kind           int32     `json:"kind"`
+	Text           string    `json:"text"`
+	Secret         bool      `json:"secret"`
+	Entries        []string  `json:"entries"`
+	EntryCount     int32     `json:"entryCount"`
+	FileCount      int32     `json:"fileCount"`
+	State          int32     `json:"state"`
+	Transferred    int64     `json:"transferred"`
+	TotalSize      int64     `json:"totalSize"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+	DeliveredPaths []string  `json:"deliveredPaths"`
+	Error          string    `json:"error"`
+	Reason         int32     `json:"reason"`
 }
 
 // FileDropSettings mirrors the daemon's receiving policy with ordinal enums.
@@ -78,8 +74,8 @@ func (s *FileDrop) List(ctx context.Context) ([]FileDropTransfer, error) {
 	return out, nil
 }
 
-// Send starts a transfer of local files and/or an inline text to a peer.
-func (s *FileDrop) Send(ctx context.Context, peerKey string, paths []string, text string) (string, error) {
+// Send starts a transfer of local files or of an inline text to a peer.
+func (s *FileDrop) Send(ctx context.Context, peerKey string, paths []string, text string, secret bool) (string, error) {
 	cli, err := s.conn.Client()
 	if err != nil {
 		return "", err
@@ -88,6 +84,7 @@ func (s *FileDrop) Send(ctx context.Context, peerKey string, paths []string, tex
 		PeerKey: peerKey,
 		Paths:   paths,
 		Text:    text,
+		Secret:  secret,
 	})
 	if err != nil {
 		return "", err
@@ -212,22 +209,17 @@ func (s *FileDrop) Open(_ context.Context, path string) error {
 }
 
 func fileDropTransferFromProto(t *proto.FileDropTransfer) FileDropTransfer {
-	files := make([]FileDropFile, 0, len(t.GetFiles()))
-	for _, f := range t.GetFiles() {
-		files = append(files, FileDropFile{
-			Name:        f.GetName(),
-			Size:        f.GetSize(),
-			ContentType: f.GetContentType(),
-			IsText:      f.GetIsText(),
-			Text:        f.GetText(),
-		})
-	}
 	return FileDropTransfer{
 		ID:             t.GetId(),
 		Outgoing:       t.GetOutgoing(),
 		PeerKey:        t.GetPeerKey(),
 		PeerName:       t.GetPeerName(),
-		Files:          files,
+		Kind:           int32(t.GetKind()),
+		Text:           t.GetText(),
+		Secret:         t.GetSecret(),
+		Entries:        append([]string{}, t.GetEntries()...),
+		EntryCount:     t.GetEntryCount(),
+		FileCount:      t.GetFileCount(),
 		State:          int32(t.GetState()),
 		Transferred:    t.GetTransferred(),
 		TotalSize:      t.GetTotalSize(),

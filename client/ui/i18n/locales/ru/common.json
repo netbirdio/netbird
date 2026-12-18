@@ -1700,5 +1700,29 @@
     },
     "error.profile_unowned": {
         "message": "У этого профиля пока нет владельца."
+    },
+    "files.title.more": {
+        "message": "+ещё {count}"
+    },
+    "files.row.file": {
+        "message": "1 файл"
+    },
+    "files.row.files": {
+        "message": "Файлов: {count}"
+    },
+    "files.secret.title": {
+        "message": "Секретный текст"
+    },
+    "files.secret.unavailable": {
+        "message": "Секретный текст больше недоступен"
+    },
+    "files.action.show": {
+        "message": "Показать"
+    },
+    "files.action.hide": {
+        "message": "Скрыть"
+    },
+    "files.send.secret": {
+        "message": "Отправить как секрет"
     }
 }

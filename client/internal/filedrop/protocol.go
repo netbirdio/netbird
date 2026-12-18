@@ -3,6 +3,8 @@ package filedrop
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -20,11 +22,20 @@ const HeaderReceivedBytes = "Netbird-Received-Bytes"
 // DefaultOfferTTL bounds how long an offer waits for the receiver's decision.
 const DefaultOfferTTL = 5 * time.Minute
 
-// MaxOfferFiles bounds the number of items a single offer may announce.
-const MaxOfferFiles = 512
+// MaxOfferFiles bounds the number of files a single offer may announce.
+const MaxOfferFiles = 100_000
 
 // MaxInlineTextSize bounds an inline text snippet, which is held in memory.
 const MaxInlineTextSize = 64 * 1024
+
+// MaxEntryNames bounds how many top-level names a files offer lists.
+const MaxEntryNames = 5
+
+// HeaderPath carries the path-escaped relative path of an uploaded file.
+const HeaderPath = "Netbird-Path"
+
+// HeaderFileComplete marks, in a HEAD response, a file the receiver already has whole.
+const HeaderFileComplete = "Netbird-File-Complete"
 
 // MaxFileSize bounds one announced payload, and MaxOfferSize the whole offer.
 // Every announced byte is staged in the spool before it is delivered, so
@@ -38,7 +49,11 @@ const (
 // peer cannot flood the offer store or the consent prompts behind it.
 const MaxSenderOffers = 16
 
-const maxOfferBodySize = 1 << 20
+const (
+	maxOfferBodySize      = 1 << 20
+	maxPathBytes          = 4096
+	maxPathComponentBytes = 255
+)
 
 const (
 	pathOffers      = "/v1/offers"
@@ -62,10 +77,11 @@ const (
 	ModeAutoAccept
 )
 
-// The payload kinds an offer can announce.
+// The kinds of content an offer can announce.
 const (
-	KindFile Kind = iota
-	KindText
+	KindText  Kind = "text"
+	KindFile  Kind = "file"
+	KindFiles Kind = "files"
 )
 
 // The states a transfer moves through.
@@ -87,6 +103,7 @@ var (
 	ErrNotAccepted   = errors.New("offer not accepted")
 	ErrUnknownPeer   = errors.New("unknown peer")
 	ErrInvalidOffer  = errors.New("invalid offer")
+	ErrUploadBusy    = errors.New("another upload of this offer is in progress")
 )
 
 // OfferID identifies a single transfer offer on the receiving peer.
@@ -101,25 +118,52 @@ type Decision uint8
 // Mode is the receiver's profile-local policy for incoming offers.
 type Mode uint8
 
-// Kind distinguishes payloads that are written to the spool from inline text snippets.
-type Kind uint8
+// Kind tells what an offer carries: inline text, one file, or several files and folders.
+type Kind string
 
 // State is the lifecycle state of a transfer, on either side.
 type State uint8
 
-// FileMeta describes one payload item announced in an offer.
+// FileMeta describes one file to upload under its slash-separated relative path.
 type FileMeta struct {
+	Path        string
+	Size        int64
+	ContentType string
+}
+
+// TextContent is the inline content of a text offer.
+type TextContent struct {
+	Content string `json:"content"`
+	Secret  bool   `json:"secret,omitempty"`
+}
+
+// FileSummary announces a single loose file.
+type FileSummary struct {
 	Name        string `json:"name"`
 	Size        int64  `json:"size"`
 	ContentType string `json:"contentType,omitempty"`
-	Kind        Kind   `json:"kind,omitempty"`
-	Text        string `json:"text,omitempty"`
+}
+
+// FilesSummary announces several files, folders, or both, naming only the first entries.
+type FilesSummary struct {
+	Entries    []string `json:"entries"`
+	EntryCount int      `json:"entryCount"`
+	FileCount  int      `json:"fileCount"`
+	TotalSize  int64    `json:"totalSize"`
+}
+
+// Manifest is what an offer announces: one kind and its summary.
+type Manifest struct {
+	Kind  Kind         `json:"kind"`
+	Text  TextContent  `json:"text,omitzero"`
+	File  FileSummary  `json:"file,omitzero"`
+	Files FilesSummary `json:"files,omitzero"`
 }
 
 // OfferRequest is the JSON body of POST /v1/offers. It carries metadata only.
 type OfferRequest struct {
-	SenderName string     `json:"senderName,omitempty"`
-	Files      []FileMeta `json:"files"`
+	SenderName string `json:"senderName,omitempty"`
+	Manifest
 }
 
 // OfferResponse is returned for an offer and for every poll of its status.
@@ -176,20 +220,127 @@ func (m Mode) valid() bool {
 	}
 }
 
-// String implements fmt.Stringer.
-func (k Kind) String() string {
-	switch k {
+func (k Kind) valid() bool {
+	return k == KindText || k == KindFile || k == KindFiles
+}
+
+// FileCount is the number of files the offer uploads; text uploads none.
+func (m Manifest) FileCount() int {
+	switch m.Kind {
 	case KindFile:
-		return "file"
-	case KindText:
-		return "text"
+		return 1
+	case KindFiles:
+		return m.Files.FileCount
 	default:
-		return fmt.Sprintf("unknown(%d)", uint8(k))
+		return 0
 	}
 }
 
-func (k Kind) valid() bool {
-	return k == KindFile || k == KindText
+// TotalSize is the number of bytes the offer uploads.
+func (m Manifest) TotalSize() int64 {
+	switch m.Kind {
+	case KindFile:
+		return m.File.Size
+	case KindFiles:
+		return m.Files.TotalSize
+	default:
+		return 0
+	}
+}
+
+// Redacted returns the manifest without the content of a secret text.
+func (m Manifest) Redacted() Manifest {
+	if m.Kind == KindText && m.Text.Secret {
+		m.Text.Content = ""
+	}
+	return m
+}
+
+func (m Manifest) clone() Manifest {
+	m.Files.Entries = slices.Clone(m.Files.Entries)
+	return m
+}
+
+func (m Manifest) validate() error {
+	if !m.onlyKindSet() {
+		return fmt.Errorf("offer of kind %q carries another kind's summary", m.Kind)
+	}
+
+	switch m.Kind {
+	case KindText:
+		return m.Text.validate()
+	case KindFile:
+		return m.File.validate()
+	case KindFiles:
+		return m.Files.validate()
+	default:
+		return fmt.Errorf("unknown offer kind %q", m.Kind)
+	}
+}
+
+func (m Manifest) onlyKindSet() bool {
+	textSet := m.Text != TextContent{}
+	fileSet := m.File != FileSummary{}
+	filesSet := !m.Files.zero()
+
+	switch m.Kind {
+	case KindText:
+		return !fileSet && !filesSet
+	case KindFile:
+		return !textSet && !filesSet
+	case KindFiles:
+		return !textSet && !fileSet
+	default:
+		return true
+	}
+}
+
+func (t TextContent) validate() error {
+	if t.Content == "" {
+		return fmt.Errorf("empty text")
+	}
+	if len(t.Content) > MaxInlineTextSize {
+		return fmt.Errorf("inline text exceeds %d bytes", MaxInlineTextSize)
+	}
+	return nil
+}
+
+func (f FileSummary) validate() error {
+	if !validEntryName(f.Name) {
+		return fmt.Errorf("invalid file name")
+	}
+	return validateFileSize(f.Size)
+}
+
+func (f FilesSummary) validate() error {
+	if f.EntryCount < 1 {
+		return fmt.Errorf("offer announces no entries")
+	}
+	if f.FileCount < f.EntryCount {
+		return fmt.Errorf("offer announces %d files for %d entries", f.FileCount, f.EntryCount)
+	}
+	if f.FileCount > MaxOfferFiles {
+		return fmt.Errorf("offer announces more than %d files", MaxOfferFiles)
+	}
+	if len(f.Entries) != min(f.EntryCount, MaxEntryNames) {
+		return fmt.Errorf("offer names %d of %d entries", len(f.Entries), f.EntryCount)
+	}
+	for _, name := range f.Entries {
+		if !validEntryName(name) {
+			return fmt.Errorf("invalid entry name")
+		}
+	}
+	if f.TotalSize < 0 {
+		return fmt.Errorf("negative total size")
+	}
+	if f.TotalSize > MaxOfferSize {
+		return fmt.Errorf("offer exceeds the %d byte limit", MaxOfferSize)
+	}
+	return nil
+}
+
+func (f FilesSummary) zero() bool {
+	return len(f.Entries) == 0 && f.EntryCount == 0 && f.FileCount == 0 && f.TotalSize == 0
 }
 
 // String implements fmt.Stringer.
@@ -221,4 +372,38 @@ func (s State) terminal() bool {
 	default:
 		return false
 	}
+}
+
+func validateFileSize(size int64) error {
+	if size < 0 {
+		return fmt.Errorf("negative file size")
+	}
+	if size > MaxFileSize {
+		return fmt.Errorf("file %d bytes exceeds the %d byte limit", size, MaxFileSize)
+	}
+	return nil
+}
+
+func validEntryName(name string) bool {
+	if name == "" || name == "." || name == ".." || len(name) > maxPathComponentBytes {
+		return false
+	}
+	return !strings.ContainsAny(name, "/\\\x00")
+}
+
+func validRelPath(path string) bool {
+	if len(path) > maxPathBytes {
+		return false
+	}
+	for _, part := range strings.Split(path, "/") {
+		if !validEntryName(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func topEntry(path string) string {
+	top, _, _ := strings.Cut(path, "/")
+	return top
 }

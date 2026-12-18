@@ -1700,5 +1700,29 @@
     },
     "error.profile_unowned": {
         "message": "Ennek a profilnak még nincs tulajdonosa."
+    },
+    "files.title.more": {
+        "message": "+{count} további"
+    },
+    "files.row.file": {
+        "message": "1 fájl"
+    },
+    "files.row.files": {
+        "message": "{count} fájl"
+    },
+    "files.secret.title": {
+        "message": "Titkos szöveg"
+    },
+    "files.secret.unavailable": {
+        "message": "Titkos szöveg, már nem érhető el"
+    },
+    "files.action.show": {
+        "message": "Megjelenítés"
+    },
+    "files.action.hide": {
+        "message": "Elrejtés"
+    },
+    "files.send.secret": {
+        "message": "Küldés titkosként"
     }
 }

@@ -1697,5 +1697,29 @@
     },
     "notify.filedrop.always": {
         "message": "Завжди приймати"
+    },
+    "files.title.more": {
+        "message": "+ще {count}"
+    },
+    "files.row.file": {
+        "message": "1 файл"
+    },
+    "files.row.files": {
+        "message": "Файлів: {count}"
+    },
+    "files.secret.title": {
+        "message": "Секретний текст"
+    },
+    "files.secret.unavailable": {
+        "message": "Секретний текст більше недоступний"
+    },
+    "files.action.show": {
+        "message": "Показати"
+    },
+    "files.action.hide": {
+        "message": "Сховати"
+    },
+    "files.send.secret": {
+        "message": "Надіслати як секрет"
     }
 }

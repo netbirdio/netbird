@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -26,15 +27,15 @@ const (
 // DialFunc opens a connection to the receiving peer over the tunnel.
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
-// Payload is one item to send; Open is called per attempt starting at an offset.
+// Payload is one file to send; Open is called per attempt starting at an offset.
 type Payload struct {
 	Meta    FileMeta
 	Open    func(offset int64) (io.ReadCloser, error)
 	Release func()
 }
 
-// ProgressFunc reports staged bytes for one item as the upload streams.
-type ProgressFunc func(index int, sent int64, total int64)
+// ProgressFunc reports how many bytes of the whole send the receiver has taken.
+type ProgressFunc func(transferred int64)
 
 // ClientConfig configures the sending side.
 type ClientConfig struct {
@@ -81,22 +82,14 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}, nil
 }
 
-// TextPayload builds an inline text payload, which is carried in the offer itself.
-func TextPayload(name, text string) Payload {
-	return Payload{
-		Meta: FileMeta{
-			Name:        name,
-			Size:        int64(len(text)),
-			ContentType: "text/plain",
-			Kind:        KindText,
-			Text:        text,
-		},
+// Send offers the content to the peer at addr and uploads its files once accepted.
+func (c *Client) Send(ctx context.Context, addr netip.AddrPort, out Outgoing, progress ProgressFunc) (OfferID, error) {
+	manifest, err := out.Manifest()
+	if err != nil {
+		return "", err
 	}
-}
 
-// Send offers the payloads to the peer at addr and uploads them once accepted.
-func (c *Client) Send(ctx context.Context, addr netip.AddrPort, payloads []Payload, progress ProgressFunc) (OfferID, error) {
-	id, decision, err := c.Offer(ctx, addr, payloads)
+	id, decision, err := c.Offer(ctx, addr, manifest)
 	if err != nil {
 		return id, err
 	}
@@ -109,15 +102,12 @@ func (c *Client) Send(ctx context.Context, addr netip.AddrPort, payloads []Paylo
 		return id, err
 	}
 
-	return id, c.Upload(ctx, addr, id, payloads, progress)
+	return id, c.Upload(ctx, addr, id, out.Files, progress)
 }
 
-// Offer announces the payloads and returns the offer ID with its initial decision.
-func (c *Client) Offer(ctx context.Context, addr netip.AddrPort, payloads []Payload) (OfferID, Decision, error) {
-	if len(payloads) == 0 {
-		return "", DecisionPending, fmt.Errorf("%w: no payloads", ErrInvalidOffer)
-	}
-	return c.postOffer(ctx, baseURL(addr), payloads)
+// Offer announces the manifest and returns the offer ID with its initial decision.
+func (c *Client) Offer(ctx context.Context, addr netip.AddrPort, manifest Manifest) (OfferID, Decision, error) {
+	return c.postOffer(ctx, baseURL(addr), manifest)
 }
 
 // AwaitDecision resolves a pending decision by long-polling the receiver.
@@ -128,16 +118,20 @@ func (c *Client) AwaitDecision(ctx context.Context, addr netip.AddrPort, id Offe
 	return c.awaitDecision(ctx, baseURL(addr), id)
 }
 
-// Upload streams every non-inline payload of an accepted offer.
+// Upload streams the files of an accepted offer, one after the other in their given order.
 func (c *Client) Upload(ctx context.Context, addr netip.AddrPort, id OfferID, payloads []Payload, progress ProgressFunc) error {
 	base := baseURL(addr)
+	var done int64
 	for i, p := range payloads {
-		if p.Meta.Kind == KindText {
-			continue
+		report := func(sent int64) {
+			if progress != nil {
+				progress(done + sent)
+			}
 		}
-		if err := c.uploadFile(ctx, base, id, i, p, progress); err != nil {
-			return fmt.Errorf("upload %s: %w", p.Meta.Name, err)
+		if err := c.uploadFile(ctx, base, id, i, p, report); err != nil {
+			return fmt.Errorf("upload %s: %w", p.Meta.Path, err)
 		}
+		done += p.Meta.Size
 	}
 	return nil
 }
@@ -161,13 +155,8 @@ func (c *Client) Cancel(ctx context.Context, addr netip.AddrPort, id OfferID) er
 	return nil
 }
 
-func (c *Client) postOffer(ctx context.Context, base string, payloads []Payload) (OfferID, Decision, error) {
-	files := make([]FileMeta, len(payloads))
-	for i, p := range payloads {
-		files[i] = p.Meta
-	}
-
-	body, err := json.Marshal(OfferRequest{SenderName: c.senderName, Files: files})
+func (c *Client) postOffer(ctx context.Context, base string, manifest Manifest) (OfferID, Decision, error) {
+	body, err := json.Marshal(OfferRequest{SenderName: c.senderName, Manifest: manifest})
 	if err != nil {
 		return "", DecisionPending, fmt.Errorf("encode offer: %w", err)
 	}
@@ -188,6 +177,8 @@ func (c *Client) postOffer(ctx context.Context, base string, payloads []Payload)
 	case http.StatusCreated, http.StatusAccepted:
 	case http.StatusForbidden:
 		return "", DecisionPending, ErrRefused
+	case http.StatusBadRequest:
+		return "", DecisionPending, fmt.Errorf("%w: %s", ErrInvalidOffer, statusError(resp))
 	default:
 		return "", DecisionPending, statusError(resp)
 	}
@@ -261,7 +252,7 @@ func (c *Client) pollDecision(ctx context.Context, base string, id OfferID) (Dec
 	return offer.Decision, nil
 }
 
-func (c *Client) uploadFile(ctx context.Context, base string, id OfferID, index int, p Payload, progress ProgressFunc) error {
+func (c *Client) uploadFile(ctx context.Context, base string, id OfferID, index int, p Payload, report func(int64)) error {
 	var lastErr error
 
 	for attempt := range maxUploadAttempts {
@@ -270,30 +261,32 @@ func (c *Client) uploadFile(ctx context.Context, base string, id OfferID, index 
 			if !sleepCtx(ctx, uploadRetryDelay) {
 				return ctx.Err()
 			}
-			confirmed, err := c.confirmedOffset(ctx, base, id, index)
+			confirmed, complete, err := c.confirmedOffset(ctx, base, id, index)
 			if err != nil {
 				lastErr = err
 				continue
 			}
+			if complete {
+				return nil
+			}
+			if confirmed > p.Meta.Size {
+				return fmt.Errorf("%w: receiver holds more bytes than the file has", ErrInvalidOffer)
+			}
 			offset = confirmed
 		}
 
-		if offset >= p.Meta.Size {
-			return nil
-		}
-
-		if err := c.putFile(ctx, base, id, index, p, offset, progress); err != nil {
+		if err := c.putFile(ctx, base, id, index, p, offset, report); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			// A refusal and a vanished offer are answers, not transport
 			// hiccups: the receiver has withdrawn, and retrying only keeps
 			// pushing bytes at someone who said no.
-			if errors.Is(err, ErrNotAccepted) || errors.Is(err, ErrOfferNotFound) {
+			if errors.Is(err, ErrNotAccepted) || errors.Is(err, ErrOfferNotFound) || errors.Is(err, ErrInvalidOffer) {
 				return err
 			}
 			lastErr = err
-			log.Debugf("upload attempt %d for %s: %v", attempt+1, p.Meta.Name, err)
+			log.Debugf("upload attempt %d for file %d: %v", attempt+1, index, err)
 			continue
 		}
 		return nil
@@ -302,14 +295,15 @@ func (c *Client) uploadFile(ctx context.Context, base string, id OfferID, index 
 	return lastErr
 }
 
-func (c *Client) putFile(ctx context.Context, base string, id OfferID, index int, p Payload, offset int64, progress ProgressFunc) error {
-	if p.Open == nil {
-		return fmt.Errorf("payload %s has no reader", p.Meta.Name)
+func (c *Client) putFile(ctx context.Context, base string, id OfferID, index int, p Payload, offset int64, report func(int64)) error {
+	if report == nil {
+		report = func(int64) {}
 	}
 
-	body, err := p.Open(offset)
+	length := p.Meta.Size - offset
+	body, err := openPayload(p, offset, length)
 	if err != nil {
-		return fmt.Errorf("open payload: %w", err)
+		return err
 	}
 	defer func() {
 		if err := body.Close(); err != nil {
@@ -317,24 +311,23 @@ func (c *Client) putFile(ctx context.Context, base string, id OfferID, index int
 		}
 	}()
 
-	var reader io.Reader = body
-	if progress != nil {
-		reader = &progressReader{
-			r:     body,
-			sent:  offset,
-			total: p.Meta.Size,
-			report: func(sent int64) {
-				progress(index, sent, p.Meta.Size)
-			},
-		}
+	reader := &progressReader{
+		r:      body,
+		sent:   offset,
+		total:  p.Meta.Size,
+		report: report,
 	}
 
-	url := fileURL(base, id, index) + "?offset=" + strconv.FormatInt(offset, 10)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, reader)
+	target := fileURL(base, id, index) + "?offset=" + strconv.FormatInt(offset, 10)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, reader)
 	if err != nil {
 		return fmt.Errorf("build upload request: %w", err)
 	}
-	req.ContentLength = p.Meta.Size - offset
+	req.ContentLength = length
+	if length == 0 {
+		req.Body = http.NoBody
+	}
+	req.Header.Set(HeaderPath, url.PathEscape(p.Meta.Path))
 	req.Header.Set("Content-Type", contentTypeOrDefault(p.Meta.ContentType))
 
 	resp, err := c.http.Do(req)
@@ -343,43 +336,52 @@ func (c *Client) putFile(ctx context.Context, base string, id OfferID, index int
 	}
 	defer drainAndClose(resp)
 
-	if resp.StatusCode == http.StatusForbidden {
+	switch resp.StatusCode {
+	case http.StatusNoContent, http.StatusOK:
+		if length == 0 {
+			report(offset)
+		}
+		return nil
+	case http.StatusForbidden:
 		return ErrNotAccepted
-	}
-	if resp.StatusCode == http.StatusNotFound {
+	case http.StatusNotFound:
 		return ErrOfferNotFound
-	}
-	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
+	case http.StatusBadRequest, http.StatusLengthRequired:
+		return fmt.Errorf("%w: %s", ErrInvalidOffer, statusError(resp))
+	default:
 		return statusError(resp)
 	}
-	return nil
 }
 
-func (c *Client) confirmedOffset(ctx context.Context, base string, id OfferID, index int) (int64, error) {
+func (c *Client) confirmedOffset(ctx context.Context, base string, id OfferID, index int) (int64, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, fileURL(base, id, index), nil)
 	if err != nil {
-		return 0, fmt.Errorf("build probe request: %w", err)
+		return 0, false, fmt.Errorf("build probe request: %w", err)
 	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("probe upload: %w", err)
+		return 0, false, fmt.Errorf("probe upload: %w", err)
 	}
 	defer drainAndClose(resp)
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, statusError(resp)
+		return 0, false, statusError(resp)
+	}
+
+	if complete, err := strconv.ParseBool(resp.Header.Get(HeaderFileComplete)); err == nil && complete {
+		return 0, true, nil
 	}
 
 	raw := resp.Header.Get(HeaderReceivedBytes)
 	if raw == "" {
-		return 0, nil
+		return 0, false, nil
 	}
 	offset, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || offset < 0 {
-		return 0, fmt.Errorf("invalid %s header %q", HeaderReceivedBytes, raw)
+		return 0, false, fmt.Errorf("invalid %s header %q", HeaderReceivedBytes, raw)
 	}
-	return offset, nil
+	return offset, false, nil
 }
 
 func baseURL(addr netip.AddrPort) string {
@@ -392,6 +394,20 @@ func offerURL(base string, id OfferID) string {
 
 func fileURL(base string, id OfferID, index int) string {
 	return offerURL(base, id) + "/" + segmentFiles + "/" + strconv.Itoa(index)
+}
+
+func openPayload(p Payload, offset, length int64) (io.ReadCloser, error) {
+	if length == 0 {
+		return io.NopCloser(http.NoBody), nil
+	}
+	if p.Open == nil {
+		return nil, fmt.Errorf("payload %s has no reader", p.Meta.Path)
+	}
+	body, err := p.Open(offset)
+	if err != nil {
+		return nil, fmt.Errorf("open payload: %w", err)
+	}
+	return body, nil
 }
 
 func contentTypeOrDefault(ct string) string {

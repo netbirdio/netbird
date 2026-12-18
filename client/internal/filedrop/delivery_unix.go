@@ -3,27 +3,40 @@
 package filedrop
 
 import (
-	"fmt"
 	"os"
 	"syscall"
+
+	log "github.com/sirupsen/logrus"
 )
 
-func chownToDirOwner(path, dir string) error {
-	info, err := os.Stat(dir)
+type fileOwner struct {
+	uid   int
+	gid   int
+	adopt bool
+}
+
+func destinationOwner(root *os.Root) fileOwner {
+	info, err := root.Stat(".")
 	if err != nil {
-		return fmt.Errorf("stat destination dir: %w", err)
+		log.Debugf("stat destination dir: %v", err)
+		return fileOwner{}
 	}
 
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return nil
+		return fileOwner{}
 	}
 	if os.Geteuid() != 0 || int(stat.Uid) == os.Geteuid() {
-		return nil
+		return fileOwner{}
 	}
+	return fileOwner{uid: int(stat.Uid), gid: int(stat.Gid), adopt: true}
+}
 
-	if err := os.Chown(path, int(stat.Uid), int(stat.Gid)); err != nil {
-		return fmt.Errorf("chown delivered file: %w", err)
+func (o fileOwner) apply(root *os.Root, name string) {
+	if !o.adopt {
+		return
 	}
-	return nil
+	if err := root.Lchown(name, o.uid, o.gid); err != nil {
+		log.Debugf("failed to adopt owner for %s: %v", name, err)
+	}
 }

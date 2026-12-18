@@ -57,6 +57,7 @@ import { usePeerDetail } from "@/contexts/PeerDetailContext";
 import { useFocusVisible } from "@/hooks/useFocusVisible";
 import { peerStatusLabelKey } from "./Peers";
 import { useDirection } from "@/hooks/useDirection";
+import { SecretToggle } from "@/modules/main/advanced/files/SecretToggle";
 
 const DEFAULT_TRANSITION: Transition = {
     duration: 0.32,
@@ -308,6 +309,7 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
     const [clipboard, setClipboard] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [pendingText, setPendingText] = useState<string | null>(null);
+    const [secret, setSecret] = useState(false);
     // Deliberately not gated on connStatus: an idle peer is the normal resting
     // state under lazy connections, and the outgoing packets of the transfer are
     // exactly what wakes it. Only a peer without an overlay address has nothing
@@ -340,7 +342,7 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
         try {
             const paths = await FileDrop.PickFiles();
             if (!paths || paths.length === 0) return;
-            await FileDrop.Send(peer.pubKey, paths, "");
+            await FileDrop.Send(peer.pubKey, paths, "", false);
             finishSend();
         } catch (e) {
             setError(String(e));
@@ -365,8 +367,9 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
         if (pendingText === null) return;
         setError(null);
         try {
-            await FileDrop.Send(peer.pubKey, [], pendingText);
+            await FileDrop.Send(peer.pubKey, [], pendingText, secret);
             setPendingText(null);
+            setSecret(false);
             finishSend();
         } catch (e) {
             setError(String(e));
@@ -433,11 +436,17 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
                 <div className={"flex flex-col gap-2"}>
                     <ClipboardPreview text={pendingText} />
                     <div className={"flex items-center justify-end gap-2"}>
+                        <SecretToggle
+                            checked={secret}
+                            onChange={setSecret}
+                            className={"mr-auto"}
+                        />
                         <Button
                             variant={"secondary"}
                             size={"xs"}
                             onClick={() => {
                                 setPendingText(null);
+                                setSecret(false);
                                 setError(null);
                             }}
                         >

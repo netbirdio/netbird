@@ -30,7 +30,7 @@ type PeerResolver interface {
 // Notifier receives receiver-side transfer events for the platform layer to surface.
 type Notifier interface {
 	OnOffer(offer Offer)
-	OnProgress(offer Offer, index int, received int64)
+	OnProgress(offer Offer)
 	OnCompleted(offer Offer)
 	OnFailed(offer Offer, err error)
 	OnWithdrawn(offer Offer)

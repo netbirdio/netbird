@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { type TFunction } from "i18next";
 import { Events } from "@wailsio/runtime";
 import * as ScrollArea from "@radix-ui/react-scroll-area";
 import {
@@ -7,10 +8,13 @@ import {
     CheckIcon,
     ChevronDownIcon,
     CopyIcon,
+    EyeIcon,
+    EyeOffIcon,
     FileDownIcon,
     FileUpIcon,
     FolderDownIcon,
     FolderOpenIcon,
+    LockIcon,
     MoreVerticalIcon,
     QuoteIcon,
     SendIcon,
@@ -27,6 +31,7 @@ import {
     isTerminalState,
     PeerRule,
     stateLabelKey,
+    TransferKind,
     TransferState,
 } from "@/lib/filedrop";
 import { SearchInput } from "@/components/inputs/SearchInput";
@@ -47,18 +52,36 @@ import {
 const EVENT_FILEDROP = "netbird:filedrop";
 const POLL_MS = 1000;
 
-const transferTitle = (transfer: FileDropTransfer): string => {
-    const files = transfer.files ?? [];
-    if (files.length === 1 && files[0].isText) {
-        return `“${files[0].text}”`;
+const isTextTransfer = (transfer: FileDropTransfer): boolean =>
+    transfer.kind === TransferKind.Text;
+
+const isMaskedSecret = (transfer: FileDropTransfer): boolean =>
+    isTextTransfer(transfer) && transfer.secret;
+
+const transferTitle = (transfer: FileDropTransfer, t: TFunction, revealed = false): string => {
+    if (isTextTransfer(transfer)) {
+        if (transfer.secret && transfer.text === "") return t("files.secret.unavailable");
+        if (transfer.secret && !revealed) return t("files.secret.title");
+        return `“${transfer.text}”`;
     }
-    return files.map((f) => f.name).join(", ");
+    const entries = transfer.entries ?? [];
+    const more = transfer.entryCount - entries.length;
+    const names = entries.join(", ");
+    return more > 0 ? `${names} ${t("files.title.more", { count: more })}` : names;
 };
 
-const isTextTransfer = (transfer: FileDropTransfer): boolean =>
-    (transfer.files ?? []).length === 1 && transfer.files[0].isText;
+const sizeLabel = (transfer: FileDropTransfer, t: TFunction): string => {
+    const size = formatBytes(transfer.totalSize);
+    if (transfer.kind !== TransferKind.Files) return size;
+    const count =
+        transfer.fileCount === 1
+            ? t("files.row.file")
+            : t("files.row.files", { count: transfer.fileCount });
+    return `${count} · ${size}`;
+};
 
 const kindIcon = (transfer: FileDropTransfer) => {
+    if (isMaskedSecret(transfer)) return LockIcon;
     if (isTextTransfer(transfer)) return QuoteIcon;
     return transfer.outgoing ? FileUpIcon : FileDownIcon;
 };
@@ -117,10 +140,10 @@ export const Files = () => {
         if (!q) return all;
         return all.filter(
             (tr) =>
-                transferTitle(tr).toLowerCase().includes(q) ||
+                transferTitle(tr, t).toLowerCase().includes(q) ||
                 tr.peerName.toLowerCase().includes(q),
         );
-    }, [transfers, search]);
+    }, [transfers, search, t]);
 
     const pending = filtered.filter((tr) => !tr.outgoing && tr.state === TransferState.Pending);
     const rest = filtered.filter((tr) => tr.outgoing || tr.state !== TransferState.Pending);
@@ -223,7 +246,7 @@ const SendActions = ({ onSent }: { onSent: () => void }) => {
         try {
             const paths = await FileDrop.PickFiles();
             if (!paths || paths.length === 0) return;
-            await FileDrop.Send(peer.pubKey, paths, "");
+            await FileDrop.Send(peer.pubKey, paths, "", false);
             onSent();
         } catch (e) {
             setError(String(e));
@@ -232,14 +255,14 @@ const SendActions = ({ onSent }: { onSent: () => void }) => {
 
     // Sends the text the picker previewed, not a fresh read: the clipboard may
     // have changed between showing it and confirming the recipient.
-    const sendClipboard = async (peer: PeerStatus, text: string) => {
+    const sendClipboard = async (peer: PeerStatus, text: string, secret: boolean) => {
         setError(null);
         if (!text) {
             setError(t("peers.details.sendClipboard.empty"));
             return;
         }
         try {
-            await FileDrop.Send(peer.pubKey, [], text);
+            await FileDrop.Send(peer.pubKey, [], text, secret);
             onSent();
         } catch (e) {
             setError(String(e));
@@ -249,8 +272,10 @@ const SendActions = ({ onSent }: { onSent: () => void }) => {
     return (
         <div className={"relative flex shrink-0 items-center"}>
             <SendPeerPicker
-                onPick={(peer, mode, clipboard) =>
-                    void (mode === "files" ? sendFiles(peer) : sendClipboard(peer, clipboard))
+                onPick={(peer, mode, clipboard, secret) =>
+                    void (mode === "files"
+                        ? sendFiles(peer)
+                        : sendClipboard(peer, clipboard, secret))
                 }
             >
                 <Button variant={"primary"} size={"xs"}>
@@ -313,13 +338,15 @@ const PendingOfferRow = ({ transfer, onChanged }: RowProps) => {
                         }
                     >
                         <TruncatedText
-                            text={transferTitle(transfer)}
+                            text={transferTitle(transfer, t)}
                             className={"block min-w-0 truncate"}
                         />
-                        <span className={"shrink-0 font-normal text-nb-gray-400"}>
-                            {" · "}
-                            {formatBytes(transfer.totalSize)}
-                        </span>
+                        {!isTextTransfer(transfer) && (
+                            <span className={"shrink-0 font-normal text-nb-gray-400"}>
+                                {" · "}
+                                {sizeLabel(transfer, t)}
+                            </span>
+                        )}
                     </span>
                     <span className={"truncate text-xs text-nb-gray-400"}>
                         {t("files.offer.subtitle", { peer: transfer.peerName })}
@@ -351,7 +378,10 @@ const PendingOfferRow = ({ transfer, onChanged }: RowProps) => {
 const TransferRow = ({ transfer, onChanged }: RowProps) => {
     const { t } = useTranslation();
     const [copied, setCopied] = useState(false);
+    const [revealed, setRevealed] = useState(false);
     const isText = isTextTransfer(transfer);
+    const hasText = isText && transfer.text !== "";
+    const masked = isMaskedSecret(transfer) && hasText;
     const RowKindIcon = kindIcon(transfer);
     const live = !isTerminalState(transfer.state);
     const delivered =
@@ -385,7 +415,7 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
     const time = timeLabel(transfer.createdAt as unknown as string);
 
     const copyText = async () => {
-        await navigator.clipboard.writeText(transfer.files[0]?.text ?? "");
+        await navigator.clipboard.writeText(transfer.text);
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
     };
@@ -405,7 +435,7 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
             />
             <div className={"flex min-w-0 flex-1 flex-col gap-0.5 leading-tight"}>
                 <TruncatedText
-                    text={transferTitle(transfer)}
+                    text={transferTitle(transfer, t, revealed)}
                     className={cn(
                         "block truncate text-[0.81rem] font-medium text-nb-gray-100",
                         isText && "italic",
@@ -420,7 +450,7 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
                     {!isText && (
                         <span className={"shrink-0"}>
                             {" · "}
-                            {formatBytes(transfer.totalSize)}
+                            {sizeLabel(transfer, t)}
                         </span>
                     )}
                 </span>
@@ -449,7 +479,15 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
                     "opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100",
                 )}
             >
-                {isText && (
+                {masked && (
+                    <RowIconButton
+                        label={t(revealed ? "files.action.hide" : "files.action.show")}
+                        onClick={() => setRevealed((v) => !v)}
+                    >
+                        {revealed ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
+                    </RowIconButton>
+                )}
+                {hasText && (
                     <RowIconButton label={t("files.action.copy")} onClick={() => void copyText()}>
                         {copied ? (
                             <CheckIcon size={14} className={"text-green-400"} />

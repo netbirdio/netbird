@@ -52,7 +52,7 @@ func (r *receiver) identify(addr netip.Addr) (senderIdentity, bool) {
 }
 
 func (r *receiver) submitOffer(sender senderIdentity, req OfferRequest) (Offer, error) {
-	if err := validateOffer(req.Files); err != nil {
+	if err := req.Manifest.validate(); err != nil {
 		return Offer{}, fmt.Errorf("%w: %s", ErrInvalidOffer, err)
 	}
 
@@ -75,7 +75,7 @@ func (r *receiver) submitOffer(sender senderIdentity, req OfferRequest) (Offer, 
 		decision = DecisionAccepted
 	}
 
-	offer := r.offers.Add(sender.key, senderName, req.Files, decision)
+	offer := r.offers.Add(sender.key, senderName, req.Manifest, decision)
 	if err := r.spool.Prepare(offer.ID); err != nil {
 		r.offers.Remove(offer.ID)
 		log.Errorf("prepare spool for offer: %v", err)
@@ -118,35 +118,63 @@ func (r *receiver) withdraw(sender senderIdentity, id OfferID) error {
 	return nil
 }
 
-func (r *receiver) receivedBytes(sender senderIdentity, id OfferID, index int) (int64, error) {
-	offer, ok := r.offers.Get(sender.key, id)
-	if !ok || index >= len(offer.Files) {
-		return 0, ErrOfferNotFound
+func (r *receiver) receivedBytes(sender senderIdentity, id OfferID, index int) (int64, bool, error) {
+	complete, path, err := r.offers.fileStatus(sender.key, id, index)
+	if err != nil || complete || path == "" {
+		return 0, complete, err
 	}
 
-	received, err := r.spool.Received(id, index)
+	received, err := r.spool.Received(id, index, path)
 	if err != nil {
 		log.Debugf("probe spool file: %v", err)
-		return 0, fmt.Errorf("%w: read staged size", ErrStorage)
+		return 0, false, fmt.Errorf("%w: read staged size", ErrStorage)
 	}
-	return received, nil
+	return received, false, nil
 }
 
-func (r *receiver) upload(sender senderIdentity, id OfferID, index int, offset int64, body io.Reader) error {
-	offer, ok := r.offers.Get(sender.key, id)
-	if !ok || index >= len(offer.Files) {
-		return ErrOfferNotFound
-	}
-	if offer.Decision != DecisionAccepted {
-		return ErrNotAccepted
-	}
-	if offer.Files[index].Kind == KindText {
-		return fmt.Errorf("%w: text payloads carry no body", ErrInvalidOffer)
+func (r *receiver) upload(sender senderIdentity, id OfferID, req uploadRequest, body io.Reader) error {
+	offer, base, err := r.offers.beginUpload(sender.key, id, req)
+	if err != nil {
+		return err
 	}
 
-	size := offer.Files[index].Size
-	if offset < 0 || offset > size {
-		return fmt.Errorf("%w: offset out of range", ErrInvalidOffer)
+	received, err := r.stage(sender, offer, base, req, body)
+
+	offer, allFiles, ok := r.offers.endUpload(id, received)
+	if !ok {
+		return ErrOfferNotFound
+	}
+
+	// A withdrawn offer is an answer, not a failure: the state it moved to is
+	// the one the user chose, and the spool is already gone.
+	if errors.Is(err, ErrNotAccepted) || errors.Is(err, ErrInvalidOffer) {
+		return err
+	}
+
+	r.notifyProgress(offer)
+
+	if err != nil {
+		r.offers.SetState(id, StateFailed)
+		r.notifyFailed(offer, err)
+		log.Warnf("file drop receive %s from %s: stage file %d: %v", id, offer.SenderName, req.index, err)
+		return fmt.Errorf("%w: stage payload", ErrStorage)
+	}
+
+	if !allFiles {
+		return nil
+	}
+	return r.complete(offer)
+}
+
+func (r *receiver) stage(sender senderIdentity, offer Offer, base int64, req uploadRequest, body io.Reader) (int64, error) {
+	if req.offset > 0 {
+		staged, err := r.spool.Received(offer.ID, req.index, req.path)
+		if err != nil {
+			return 0, fmt.Errorf("read staged size: %w", err)
+		}
+		if req.offset > staged {
+			return staged, fmt.Errorf("%w: offset past the staged bytes", ErrInvalidOffer)
+		}
 	}
 
 	// The decision is read once, at the top, but a whole file goes into this
@@ -160,7 +188,7 @@ func (r *receiver) upload(sender senderIdentity, id OfferID, index int, offset i
 			if r.policy.Evaluate(sender.key) == ModeOff {
 				return false
 			}
-			current, ok := r.offers.Get(sender.key, id)
+			current, ok := r.offers.Get(sender.key, offer.ID)
 			return ok && current.Decision == DecisionAccepted
 		},
 	}
@@ -170,37 +198,29 @@ func (r *receiver) upload(sender senderIdentity, id OfferID, index int, offset i
 	// file. Reports are thinned the same way the sender thins its own.
 	staged := &progressReader{
 		r:     watched,
-		sent:  offset,
-		total: size,
+		sent:  req.offset,
+		total: req.size,
 		report: func(sent int64) {
-			r.offers.SetProgress(id, index, sent)
-			r.notifyProgress(offer, index, sent)
+			r.offers.SetProgress(offer.ID, base+sent)
+			offer.Transferred = base + sent
+			r.notifyProgress(offer)
 		},
 	}
 
-	received, err := r.spool.Write(id, index, offer.Files[index].Name, offset, staged, size)
+	return r.spool.Write(offer.ID, req.index, req.path, req.offset, staged, req.size)
+}
 
-	// A withdrawn offer is an answer, not a failure: the state it moved to is
-	// the one the user chose, and the spool is already gone.
-	if errors.Is(err, ErrNotAccepted) {
-		return err
-	}
-
-	r.offers.SetProgress(id, index, received)
-	r.notifyProgress(offer, index, received)
-
-	if err != nil {
-		r.offers.SetState(id, StateFailed)
-		r.notifyFailed(offer, err)
-		log.Warnf("file drop receive %s from %s: stage payload %d (%s): %v",
-			id, offer.SenderName, index, offer.Files[index].Name, err)
-		return fmt.Errorf("%w: stage payload", ErrStorage)
-	}
-
-	if completed, ok := r.offers.Complete(id); ok {
+func (r *receiver) complete(offer Offer) error {
+	completed, ok := r.offers.Complete(offer.ID)
+	if ok {
 		r.notifyCompleted(completed)
+		return nil
 	}
-	return nil
+
+	err := fmt.Errorf("%w: received bytes do not match the announced size", ErrInvalidOffer)
+	r.offers.SetState(offer.ID, StateFailed)
+	r.notifyFailed(offer, err)
+	return err
 }
 
 // expireOverdue reclaims offers past their decision deadline and stale spool data.
@@ -245,9 +265,9 @@ func (r *receiver) notifyOffer(offer Offer) {
 	}
 }
 
-func (r *receiver) notifyProgress(offer Offer, index int, received int64) {
+func (r *receiver) notifyProgress(offer Offer) {
 	if r.notifier != nil {
-		r.notifier.OnProgress(offer, index, received)
+		r.notifier.OnProgress(offer)
 	}
 }
 
@@ -267,40 +287,4 @@ func (r *receiver) notifyWithdrawn(offer Offer) {
 	if r.notifier != nil {
 		r.notifier.OnWithdrawn(offer)
 	}
-}
-
-func validateOffer(files []FileMeta) error {
-	if len(files) == 0 {
-		return fmt.Errorf("offer announces no files")
-	}
-	if len(files) > MaxOfferFiles {
-		return fmt.Errorf("offer announces more than %d files", MaxOfferFiles)
-	}
-
-	var total int64
-	for _, f := range files {
-		if !f.Kind.valid() {
-			return fmt.Errorf("unknown payload kind %s", f.Kind)
-		}
-		if f.Kind == KindText {
-			if len(f.Text) > MaxInlineTextSize {
-				return fmt.Errorf("inline text exceeds %d bytes", MaxInlineTextSize)
-			}
-			continue
-		}
-		if f.Size < 0 {
-			return fmt.Errorf("negative file size")
-		}
-		if f.Size > MaxFileSize {
-			return fmt.Errorf("file %d bytes exceeds the %d byte limit", f.Size, MaxFileSize)
-		}
-		// Accumulated against the remaining headroom rather than summed first:
-		// 512 files of 2^60 wrap an int64 back through zero, so a plain sum
-		// would report a small total for an enormous offer.
-		if total > MaxOfferSize-f.Size {
-			return fmt.Errorf("offer exceeds the %d byte limit", MaxOfferSize)
-		}
-		total += f.Size
-	}
-	return nil
 }

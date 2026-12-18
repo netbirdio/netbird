@@ -52,10 +52,10 @@ type Transfer struct {
 	Direction      Direction     `json:"direction"`
 	PeerKey        PeerKey       `json:"peerKey"`
 	PeerName       string        `json:"peerName"`
-	Files          []FileMeta    `json:"files"`
+	Manifest       Manifest      `json:"manifest"`
+	Sources        []string      `json:"sources,omitempty"`
 	State          State         `json:"state"`
 	Transferred    int64         `json:"transferred"`
-	TotalSize      int64         `json:"totalSize"`
 	CreatedAt      time.Time     `json:"createdAt"`
 	UpdatedAt      time.Time     `json:"updatedAt"`
 	DeliveredPaths []string      `json:"deliveredPaths,omitempty"`
@@ -86,13 +86,19 @@ func LoadHistory(store Store) *History {
 	return h
 }
 
+// TotalSize is the number of bytes the transfer uploads.
+func (t Transfer) TotalSize() int64 {
+	return t.Manifest.TotalSize()
+}
+
 func (t Transfer) terminal() bool {
 	return t.State.terminal()
 }
 
 func (t Transfer) clone() Transfer {
 	c := t
-	c.Files = slices.Clone(t.Files)
+	c.Manifest = t.Manifest.clone()
+	c.Sources = slices.Clone(t.Sources)
 	c.DeliveredPaths = slices.Clone(t.DeliveredPaths)
 	return c
 }
@@ -194,7 +200,12 @@ func (h *History) settleInterrupted() bool {
 }
 
 func (h *History) persist() {
-	if err := saveSection(h.store, namespaceHistory, h.entries); err != nil {
+	stored := make([]Transfer, len(h.entries))
+	for i, t := range h.entries {
+		t.Manifest = t.Manifest.Redacted()
+		stored[i] = t
+	}
+	if err := saveSection(h.store, namespaceHistory, stored); err != nil {
 		log.Warnf("failed to write file drop history: %v", err)
 	}
 }

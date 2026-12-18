@@ -1263,21 +1263,12 @@ enum FileDropState {
   FILE_DROP_STATE_FAILED = 6;
 }
 
-message FileDropFile {
-  string name = 1;
-  int64 size = 2;
-  string contentType = 3;
-  bool isText = 4;
-  // text carries an inline snippet; it never becomes a file on disk.
-  string text = 5;
-}
-
 message FileDropTransfer {
   string id = 1;
   bool outgoing = 2;
   string peerKey = 3;
   string peerName = 4;
-  repeated FileDropFile files = 5;
+  reserved 5;
   FileDropState state = 6;
   int64 transferred = 7;
   int64 totalSize = 8;
@@ -1286,15 +1277,23 @@ message FileDropTransfer {
   repeated string deliveredPaths = 11;
   string error = 12;
   FileDropReason reason = 13;
+  FileDropKind kind = 14;
+  string text = 15;
+  bool secret = 16;
+  repeated string entries = 17;
+  int32 entryCount = 18;
+  int32 fileCount = 19;
+  repeated string sources = 21;
 }
 
 message FileDropSendRequest {
   string peerKey = 1;
   // paths are local files to send; the daemon opens them as the caller.
   repeated string paths = 2;
-  // text is an inline snippet payload, sent instead of or alongside files.
+  // text is an inline snippet payload, sent instead of files.
   string text = 3;
   string handoffSocket = 4;
+  bool secret = 5;
 }
 
 message FileDropSendResponse {
@@ -1348,3 +1347,10 @@ message FileDropSetPeerRuleRequest {
 }
 
 message FileDropSetPeerRuleResponse {}
+
+// FileDropKind tells what a transfer carries.
+enum FileDropKind {
+  FILE_DROP_KIND_FILE = 0;
+  FILE_DROP_KIND_FILES = 1;
+  FILE_DROP_KIND_TEXT = 2;
+}

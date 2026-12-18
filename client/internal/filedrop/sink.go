@@ -13,8 +13,8 @@ import (
 // platform whose destination is not a filesystem path can implement its own.
 type Sink interface {
 	Prepare(id OfferID) error
-	Received(id OfferID, index int) (int64, error)
-	Write(id OfferID, index int, name string, offset int64, r io.Reader, limit int64) (int64, error)
+	Received(id OfferID, index int, path string) (int64, error)
+	Write(id OfferID, index int, path string, offset int64, r io.Reader, limit int64) (int64, error)
 	Deliver(offer Offer, destDir string) ([]string, error)
 	Remove(id OfferID)
 	Cleanup(maxAge time.Duration, now time.Time)
@@ -117,16 +117,16 @@ func (s *platformSink) Prepare(id OfferID) error {
 	return s.platform.Prepare(string(id))
 }
 
-func (s *platformSink) Received(id OfferID, index int) (int64, error) {
+func (s *platformSink) Received(id OfferID, index int, _ string) (int64, error) {
 	return s.platform.Received(string(id), index)
 }
 
-func (s *platformSink) Write(id OfferID, index int, name string, offset int64, r io.Reader, limit int64) (int64, error) {
+func (s *platformSink) Write(id OfferID, index int, path string, offset int64, r io.Reader, limit int64) (int64, error) {
 	if offset < 0 {
 		return 0, fmt.Errorf("negative offset %d", offset)
 	}
 
-	w, err := s.platform.OpenWriter(string(id), index, name, offset, limit)
+	w, err := s.platform.OpenWriter(string(id), index, path, offset, limit)
 	if err != nil {
 		return offset, fmt.Errorf("open destination: %w", err)
 	}

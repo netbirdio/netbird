@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -38,8 +37,8 @@ func (s *Spool) OfferDir(id OfferID) string {
 	return filepath.Join(s.root, string(id))
 }
 
-func (s *Spool) filePath(id OfferID, index int) string {
-	return filepath.Join(s.OfferDir(id), strconv.Itoa(index))
+func (s *Spool) filePath(id OfferID, index int, path string) string {
+	return filepath.Join(s.OfferDir(id), sanitizeRelPath(path, index))
 }
 
 // Prepare creates the directory for an offer.
@@ -50,9 +49,9 @@ func (s *Spool) Prepare(id OfferID) error {
 	return nil
 }
 
-// Received returns how many bytes of one item are already staged.
-func (s *Spool) Received(id OfferID, index int) (int64, error) {
-	info, err := os.Stat(s.filePath(id, index))
+// Received returns how many bytes of one file are already staged.
+func (s *Spool) Received(id OfferID, index int, path string) (int64, error) {
+	info, err := os.Lstat(s.filePath(id, index, path))
 	if os.IsNotExist(err) {
 		return 0, nil
 	}
@@ -62,15 +61,16 @@ func (s *Spool) Received(id OfferID, index int) (int64, error) {
 	return info.Size(), nil
 }
 
-// Write appends the payload at offset, truncating any bytes past it first. The
-// announced name plays no part: payloads are staged under their index and only
-// take their name in Deliver.
-func (s *Spool) Write(id OfferID, index int, _ string, offset int64, r io.Reader, limit int64) (int64, error) {
+// Write appends the file at offset under its relative path, truncating any bytes past it first.
+func (s *Spool) Write(id OfferID, index int, rel string, offset int64, r io.Reader, limit int64) (int64, error) {
 	if offset < 0 {
 		return 0, fmt.Errorf("negative offset %d", offset)
 	}
 
-	path := s.filePath(id, index)
+	path := s.filePath(id, index, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return 0, fmt.Errorf("create spool dir: %w", err)
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("open spool file: %w", err)
@@ -95,17 +95,16 @@ func (s *Spool) Write(id OfferID, index int, _ string, offset int64, r io.Reader
 	return offset + written, nil
 }
 
-// Deliver moves an offer's staged payloads into destDir under their announced
-// names and returns where each one landed.
+// Deliver moves an offer's staged entries into destDir and returns where each one landed.
 func (s *Spool) Deliver(offer Offer, destDir string) ([]string, error) {
 	defer s.lock(offer.ID)()
 
 	return deliver(s, offer, destDir)
 }
 
-// Path returns the staged path of one item for the platform layer to deliver from.
-func (s *Spool) Path(id OfferID, index int) string {
-	return s.filePath(id, index)
+// Path returns where one file of an offer is staged.
+func (s *Spool) Path(id OfferID, index int, rel string) string {
+	return s.filePath(id, index, rel)
 }
 
 // Remove deletes an offer's staged payloads.

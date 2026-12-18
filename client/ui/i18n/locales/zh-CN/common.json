@@ -1700,5 +1700,29 @@
     },
     "error.profile_unowned": {
         "message": "此配置文件尚未设置所有者。"
+    },
+    "files.title.more": {
+        "message": "另外 {count} 项"
+    },
+    "files.row.file": {
+        "message": "1 个文件"
+    },
+    "files.row.files": {
+        "message": "{count} 个文件"
+    },
+    "files.secret.title": {
+        "message": "机密文本"
+    },
+    "files.secret.unavailable": {
+        "message": "机密文本，已不可用"
+    },
+    "files.action.show": {
+        "message": "显示"
+    },
+    "files.action.hide": {
+        "message": "隐藏"
+    },
+    "files.send.secret": {
+        "message": "作为机密发送"
     }
 }

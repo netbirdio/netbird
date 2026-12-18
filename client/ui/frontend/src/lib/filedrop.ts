@@ -20,6 +20,12 @@ export const enum PeerRule {
     Block = 2,
 }
 
+export const enum TransferKind {
+    File = 0,
+    Files = 1,
+    Text = 2,
+}
+
 export const enum FailureReason {
     None = 0,
     Unreachable = 1,

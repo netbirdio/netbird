@@ -55,7 +55,7 @@ func (n *recordingNotifier) OnOffer(o Offer) {
 	n.offers = append(n.offers, o)
 }
 
-func (n *recordingNotifier) OnProgress(Offer, int, int64) {
+func (n *recordingNotifier) OnProgress(Offer) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.progress++
@@ -135,7 +135,7 @@ func filePayload(t *testing.T, name string, content []byte) Payload {
 	require.NoError(t, os.WriteFile(path, content, 0o600))
 
 	return Payload{
-		Meta: FileMeta{Name: name, Size: int64(len(content)), ContentType: "application/octet-stream"},
+		Meta: FileMeta{Path: name, Size: int64(len(content)), ContentType: "application/octet-stream"},
 		Open: func(offset int64) (io.ReadCloser, error) {
 			f, err := os.Open(path)
 			if err != nil {
@@ -152,6 +152,21 @@ func filePayload(t *testing.T, name string, content []byte) Payload {
 
 var testAddr = netip.AddrPortFrom(netip.AddrFrom4([4]byte{100, 64, 0, 1}), Port)
 
+func fileManifest(name string, size int64) Manifest {
+	return Manifest{Kind: KindFile, File: FileSummary{Name: name, Size: size}}
+}
+
+func stagePartial(t *testing.T, store *OfferStore, spool Sink, id OfferID, path string, size int64, content string) {
+	t.Helper()
+
+	_, _, err := store.beginUpload(testPeer, id, uploadRequest{index: 0, path: path, size: size})
+	require.NoError(t, err)
+	written, err := spool.Write(id, 0, path, 0, strings.NewReader(content), size)
+	require.NoError(t, err)
+	_, _, ok := store.endUpload(id, written)
+	require.True(t, ok)
+}
+
 func TestAutoAcceptTransfersPayload(t *testing.T) {
 	srv, client, notifier := startTestServer(t, ModeAutoAccept, staticResolver{key: testPeer, name: "laptop"})
 
@@ -159,7 +174,7 @@ func TestAutoAcceptTransfersPayload(t *testing.T) {
 	payload := filePayload(t, "report.bin", content)
 
 	var lastSent int64
-	id, err := client.Send(context.Background(), testAddr, []Payload{payload}, func(_ int, sent, _ int64) {
+	id, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{payload}}, func(sent int64) {
 		lastSent = sent
 	})
 	require.NoError(t, err)
@@ -167,7 +182,7 @@ func TestAutoAcceptTransfersPayload(t *testing.T) {
 
 	assert.Equal(t, int64(len(content)), lastSent, "progress must reach the full payload size")
 
-	staged, err := os.ReadFile(srv.FileSpool().Path(id, 0))
+	staged, err := os.ReadFile(srv.FileSpool().Path(id, 0, "report.bin"))
 	require.NoError(t, err)
 	assert.Equal(t, content, staged, "staged bytes should match what was sent")
 
@@ -198,10 +213,10 @@ func TestAskModeAcceptReleasesUpload(t *testing.T) {
 		}
 	}()
 
-	id, err := client.Send(context.Background(), testAddr, []Payload{payload}, nil)
+	id, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{payload}}, nil)
 	require.NoError(t, err)
 
-	staged, err := os.ReadFile(srv.FileSpool().Path(id, 0))
+	staged, err := os.ReadFile(srv.FileSpool().Path(id, 0, "note.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, content, staged, "payload should arrive after acceptance")
 
@@ -224,17 +239,17 @@ func TestAskModeDeclineKeepsPayloadOut(t *testing.T) {
 		}
 	}()
 
-	id, err := client.Send(context.Background(), testAddr, []Payload{filePayload(t, "x.bin", []byte("data"))}, nil)
+	id, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{filePayload(t, "x.bin", []byte("data"))}}, nil)
 	require.ErrorIs(t, err, ErrDeclined, "sender must see the decline")
 
-	_, statErr := os.Stat(srv.FileSpool().Path(id, 0))
+	_, statErr := os.Stat(srv.FileSpool().Path(id, 0, "x.bin"))
 	assert.True(t, os.IsNotExist(statErr), "declined payload must never be staged")
 }
 
 func TestOffModeRefusesOffer(t *testing.T) {
 	_, client, notifier := startTestServer(t, ModeOff, staticResolver{key: testPeer})
 
-	_, err := client.Send(context.Background(), testAddr, []Payload{filePayload(t, "x.bin", []byte("data"))}, nil)
+	_, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{filePayload(t, "x.bin", []byte("data"))}}, nil)
 	require.ErrorIs(t, err, ErrRefused, "an off receiver must refuse the offer")
 
 	offers, _, _, _ := notifier.snapshot()
@@ -244,7 +259,7 @@ func TestOffModeRefusesOffer(t *testing.T) {
 func TestUnknownSenderIsRefused(t *testing.T) {
 	_, client, _ := startTestServer(t, ModeAutoAccept, staticResolver{unknown: true})
 
-	_, err := client.Send(context.Background(), testAddr, []Payload{filePayload(t, "x.bin", []byte("data"))}, nil)
+	_, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{filePayload(t, "x.bin", []byte("data"))}}, nil)
 	require.ErrorIs(t, err, ErrRefused, "an unresolvable source address must be refused")
 }
 
@@ -254,24 +269,24 @@ func TestUploadResumesFromConfirmedOffset(t *testing.T) {
 	content := []byte(strings.Repeat("resume", 500))
 	payload := filePayload(t, "big.bin", content)
 
-	offer := srv.Offers().Add(testPeer, "", []FileMeta{payload.Meta}, DecisionAccepted)
+	offer := srv.Offers().Add(testPeer, "", fileManifest("big.bin", payload.Meta.Size), DecisionAccepted)
 	require.NoError(t, srv.Spool().Prepare(offer.ID))
 
 	half := int64(len(content) / 2)
-	_, err := srv.Spool().Write(offer.ID, 0, "", 0, strings.NewReader(string(content[:half])), half)
-	require.NoError(t, err)
+	stagePartial(t, srv.Offers(), srv.Spool(), offer.ID, "big.bin", payload.Meta.Size, string(content[:half]))
 
 	srv.mu.RLock()
 	base := "http://" + srv.listener.Addr().String()
 	srv.mu.RUnlock()
 
-	confirmed, err := client.confirmedOffset(context.Background(), base, offer.ID, 0)
+	confirmed, complete, err := client.confirmedOffset(context.Background(), base, offer.ID, 0)
 	require.NoError(t, err)
+	require.False(t, complete, "a half-staged file is not complete")
 	require.Equal(t, half, confirmed, "receiver must report the staged prefix")
 
 	require.NoError(t, client.putFile(context.Background(), base, offer.ID, 0, payload, confirmed, nil))
 
-	staged, err := os.ReadFile(srv.FileSpool().Path(offer.ID, 0))
+	staged, err := os.ReadFile(srv.FileSpool().Path(offer.ID, 0, "big.bin"))
 	require.NoError(t, err)
 	assert.Equal(t, content, staged, "resumed upload must reconstruct the full payload")
 }
@@ -281,7 +296,7 @@ func TestUploadIsBoundedByAnnouncedSize(t *testing.T) {
 
 	// The request is issued raw: the stdlib client refuses to send a body that
 	announced := int64(10)
-	offer := srv.Offers().Add(testPeer, "", []FileMeta{{Name: "lie.bin", Size: announced}}, DecisionAccepted)
+	offer := srv.Offers().Add(testPeer, "", fileManifest("lie.bin", announced), DecisionAccepted)
 	require.NoError(t, srv.Spool().Prepare(offer.ID))
 
 	srv.mu.RLock()
@@ -296,16 +311,16 @@ func TestUploadIsBoundedByAnnouncedSize(t *testing.T) {
 
 	oversized := strings.Repeat("A", 100)
 	request := "PUT /v1/offers/" + string(offer.ID) + "/files/0?offset=0 HTTP/1.1\r\n" +
-		"Host: filedrop\r\nContent-Length: 100\r\nConnection: close\r\n\r\n" + oversized
+		"Host: filedrop\r\nNetbird-Path: lie.bin\r\nContent-Length: 100\r\nConnection: close\r\n\r\n" + oversized
 	_, err = conn.Write([]byte(request))
 	require.NoError(t, err)
 
-	_, err = io.ReadAll(conn)
+	response, err := io.ReadAll(conn)
 	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(response), "HTTP/1.1 400"), "an upload over the announced size must be refused")
 
-	staged, err := os.ReadFile(srv.FileSpool().Path(offer.ID, 0))
-	require.NoError(t, err)
-	assert.Len(t, staged, int(announced), "staged size must be capped at the announced size")
+	_, statErr := os.Stat(srv.FileSpool().Path(offer.ID, 0, "lie.bin"))
+	assert.True(t, os.IsNotExist(statErr), "nothing of a refused upload may be staged")
 }
 
 func TestWithdrawIsRefusedOnceTheOfferCompleted(t *testing.T) {
@@ -317,11 +332,9 @@ func TestWithdrawIsRefusedOnceTheOfferCompleted(t *testing.T) {
 	r := &receiver{offers: store, policy: NewPolicyStore(testProfile), spool: spool, notifier: notifier}
 
 	content := "payload"
-	offer := store.Add(testPeer, "sender", []FileMeta{{Name: "a.txt", Size: int64(len(content))}}, DecisionAccepted)
+	offer := store.Add(testPeer, "sender", fileManifest("a.txt", int64(len(content))), DecisionAccepted)
 	require.NoError(t, spool.Prepare(offer.ID))
-	_, err = spool.Write(offer.ID, 0, "", 0, strings.NewReader(content), int64(len(content)))
-	require.NoError(t, err)
-	store.SetProgress(offer.ID, 0, int64(len(content)))
+	stagePartial(t, store, spool, offer.ID, "a.txt", int64(len(content)), content)
 
 	_, ok := store.Complete(offer.ID)
 	require.True(t, ok, "the offer completes once fully staged")
@@ -329,7 +342,7 @@ func TestWithdrawIsRefusedOnceTheOfferCompleted(t *testing.T) {
 	err = r.withdraw(senderIdentity{key: testPeer}, offer.ID)
 	require.ErrorIs(t, err, ErrNotAccepted, "a completed offer must not be withdrawn")
 
-	staged, serr := spool.Received(offer.ID, 0)
+	staged, serr := spool.Received(offer.ID, 0, "a.txt")
 	require.NoError(t, serr)
 	assert.Equal(t, int64(len(content)), staged, "the staged payload must survive the withdrawal")
 }
@@ -382,9 +395,9 @@ func TestDeliverHoldsTheOfferLockAgainstRemove(t *testing.T) {
 
 	store := NewOfferStore(time.Minute)
 	content := strings.Repeat("Z", 8<<10)
-	offer := store.Add(testPeer, "sender", []FileMeta{{Name: "a.bin", Size: int64(len(content))}}, DecisionAccepted)
+	offer := store.Add(testPeer, "sender", fileManifest("a.bin", int64(len(content))), DecisionAccepted)
 	require.NoError(t, spool.Prepare(offer.ID))
-	_, err = spool.Write(offer.ID, 0, "", 0, strings.NewReader(content), int64(len(content)))
+	_, err = spool.Write(offer.ID, 0, "a.bin", 0, strings.NewReader(content), int64(len(content)))
 	require.NoError(t, err)
 
 	full, ok := store.Get(testPeer, offer.ID)
@@ -426,7 +439,7 @@ func TestCancelWithdrawsPendingOffer(t *testing.T) {
 	defer cancelSend()
 
 	go func() {
-		_, _ = client.Send(sendCtx, testAddr, []Payload{filePayload(t, "x.bin", []byte("data"))}, nil)
+		_, _ = client.Send(sendCtx, testAddr, Outgoing{Files: []Payload{filePayload(t, "x.bin", []byte("data"))}}, nil)
 	}()
 
 	var id OfferID
@@ -452,17 +465,18 @@ func TestCancelWithdrawsPendingOffer(t *testing.T) {
 func TestTextPayloadStaysInline(t *testing.T) {
 	srv, client, _ := startTestServer(t, ModeAutoAccept, staticResolver{key: testPeer})
 
-	id, err := client.Send(context.Background(), testAddr, []Payload{TextPayload("snippet", "hello peer")}, nil)
+	id, err := client.Send(context.Background(), testAddr, Outgoing{Text: "hello peer"}, nil)
 	require.NoError(t, err)
 
 	offer, ok := srv.Offers().Get(testPeer, id)
 	require.True(t, ok)
-	require.Len(t, offer.Files, 1)
-	assert.Equal(t, "hello peer", offer.Files[0].Text, "text must arrive in the offer itself")
+	assert.Equal(t, KindText, offer.Manifest.Kind, "the offer must announce text")
+	assert.Equal(t, "hello peer", offer.Manifest.Text.Content, "text must arrive in the offer itself")
 	assert.Equal(t, StateCompleted, offer.State, "a text-only offer completes without an upload")
 
-	_, statErr := os.Stat(srv.FileSpool().Path(id, 0))
-	assert.True(t, os.IsNotExist(statErr), "text payloads must not be written to the spool")
+	entries, err := os.ReadDir(srv.FileSpool().OfferDir(id))
+	require.NoError(t, err)
+	assert.Empty(t, entries, "text must not be written to the spool")
 }
 
 func TestOfferExpiresWithoutDecision(t *testing.T) {
@@ -477,7 +491,7 @@ func TestOfferExpiresWithoutDecision(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	offer := srv.Offers().Add(testPeer, "", []FileMeta{{Name: "x", Size: 1}}, DecisionPending)
+	offer := srv.Offers().Add(testPeer, "", fileManifest("x", 1), DecisionPending)
 
 	awaited, err := srv.Offers().Await(context.Background(), testPeer, offer.ID)
 	require.NoError(t, err)
@@ -487,7 +501,7 @@ func TestOfferExpiresWithoutDecision(t *testing.T) {
 
 func TestDecideIsFinal(t *testing.T) {
 	store := NewOfferStore(time.Minute)
-	offer := store.Add(testPeer, "", []FileMeta{{Name: "x", Size: 1}}, DecisionPending)
+	offer := store.Add(testPeer, "", fileManifest("x", 1), DecisionPending)
 
 	_, ok := store.Decide(offer.ID, DecisionDeclined)
 	require.True(t, ok, "the first decision must be recorded")
@@ -502,7 +516,7 @@ func TestDecideIsFinal(t *testing.T) {
 
 func TestOfferIsScopedToItsSender(t *testing.T) {
 	store := NewOfferStore(time.Minute)
-	offer := store.Add(testPeer, "", []FileMeta{{Name: "x", Size: 1}}, DecisionAccepted)
+	offer := store.Add(testPeer, "", fileManifest("x", 1), DecisionAccepted)
 
 	_, ok := store.Get("other-peer", offer.ID)
 	assert.False(t, ok, "another peer must not see the offer")
@@ -522,15 +536,16 @@ func TestBlockingASenderStopsAnAcceptedUpload(t *testing.T) {
 	r := &receiver{offers: store, policy: policy, spool: spool}
 
 	content := strings.Repeat("x", 512<<10)
-	offer := store.Add(testPeer, "sender", []FileMeta{{Name: "a.bin", Size: int64(len(content))}}, DecisionAccepted)
+	offer := store.Add(testPeer, "sender", fileManifest("a.bin", int64(len(content))), DecisionAccepted)
 	require.NoError(t, spool.Prepare(offer.ID))
 
 	require.NoError(t, policy.SetSenderRule(testPeer, SenderRuleBlock))
 
-	err = r.upload(senderIdentity{key: testPeer}, offer.ID, 0, 0, strings.NewReader(content))
+	req := uploadRequest{index: 0, path: "a.bin", size: int64(len(content))}
+	err = r.upload(senderIdentity{key: testPeer}, offer.ID, req, strings.NewReader(content))
 	require.ErrorIs(t, err, ErrNotAccepted, "a blocked sender must not keep uploading")
 
-	staged, serr := spool.Received(offer.ID, 0)
+	staged, serr := spool.Received(offer.ID, 0, "a.bin")
 	require.NoError(t, serr)
 	assert.Less(t, staged, int64(len(content)), "the copy must stop short of the announced size")
 }
@@ -552,7 +567,7 @@ func TestBlockingASenderRevokesAnAcceptedOffer(t *testing.T) {
 	mgr.server = srv
 	mgr.mu.Unlock()
 
-	offer := srv.Offers().Add(testPeer, "sender", []FileMeta{{Name: "a.bin", Size: 10}}, DecisionAccepted)
+	offer := srv.Offers().Add(testPeer, "sender", fileManifest("a.bin", 10), DecisionAccepted)
 	require.NoError(t, srv.Spool().Prepare(offer.ID))
 	mgr.OnOffer(offer)
 
@@ -751,14 +766,14 @@ func TestSpoolWriteTruncatesStaleTail(t *testing.T) {
 	id := OfferID("offer")
 	require.NoError(t, spool.Prepare(id))
 
-	_, err = spool.Write(id, 0, "", 0, strings.NewReader("AAAAAAAAAA"), 10)
+	_, err = spool.Write(id, 0, "f.bin", 0, strings.NewReader("AAAAAAAAAA"), 10)
 	require.NoError(t, err)
 
-	total, err := spool.Write(id, 0, "", 2, strings.NewReader("BB"), 10)
+	total, err := spool.Write(id, 0, "f.bin", 2, strings.NewReader("BB"), 10)
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), total, "staged size follows the resumed write")
 
-	staged, err := os.ReadFile(spool.Path(id, 0))
+	staged, err := os.ReadFile(spool.Path(id, 0, "f.bin"))
 	require.NoError(t, err)
 	assert.Equal(t, "AABB", string(staged), "stale bytes past the offset must be dropped")
 }
@@ -821,29 +836,31 @@ func TestDeliverReportsWhatLandedWhenOneItemFails(t *testing.T) {
 	destDir := t.TempDir()
 
 	store := NewOfferStore(time.Minute)
-	files := []FileMeta{
-		{Name: "first.txt", Size: 4},
-		{Name: "second.txt", Size: 4},
-		{Name: "third.txt", Size: 4},
-	}
-	offer := store.Add(testPeer, "sender", files, DecisionAccepted)
+	manifest := Manifest{Kind: KindFiles, Files: FilesSummary{
+		Entries: []string{"first.txt", "second.txt", "third.txt"}, EntryCount: 3, FileCount: 3, TotalSize: 8,
+	}}
+	offer := store.Add(testPeer, "sender", manifest, DecisionAccepted)
 	require.NoError(t, spool.Prepare(offer.ID))
 
-	// Stage every item but the middle one, which is the state a failed write
-	// leaves behind.
-	for _, i := range []int{0, 2} {
-		_, err = spool.Write(offer.ID, i, "", 0, strings.NewReader("data"), 4)
+	for i, name := range []string{"first.txt", "third.txt"} {
+		_, err = spool.Write(offer.ID, i, name, 0, strings.NewReader("data"), 4)
 		require.NoError(t, err)
+	}
+
+	// A staged entry that is not a regular file cannot be delivered; the spool
+	// never holds one, so it stands in for an entry whose delivery breaks.
+	if err := os.Symlink("first.txt", filepath.Join(spool.OfferDir(offer.ID), "second.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 
 	full, ok := store.Get(testPeer, offer.ID)
 	require.True(t, ok)
 
 	delivered, derr := spool.Deliver(full, destDir)
-	require.Error(t, derr, "the missing item must be reported")
+	require.Error(t, derr, "the broken entry must be reported")
 	assert.Contains(t, derr.Error(), "second.txt", "the error must name what failed")
 
-	require.Len(t, delivered, 2, "the items that landed must be reported, not discarded")
+	require.Len(t, delivered, 2, "the entries that landed must be reported, not discarded")
 	for _, p := range delivered {
 		_, serr := os.Stat(p)
 		require.NoErrorf(t, serr, "a reported path must exist: %s", p)
@@ -855,8 +872,8 @@ func TestDeliverReportsWhatLandedWhenOneItemFails(t *testing.T) {
 	for _, e := range entries {
 		names[e.Name()] = true
 	}
-	assert.True(t, names["first.txt"], "the item before the failure must be delivered")
-	assert.True(t, names["third.txt"], "the item after the failure must still be attempted")
+	assert.True(t, names["first.txt"], "the entry before the failure must be delivered")
+	assert.True(t, names["third.txt"], "the entry after the failure must still be attempted")
 }
 
 func TestParseOfferPath(t *testing.T) {
@@ -891,36 +908,6 @@ func TestParseOfferPath(t *testing.T) {
 	}
 }
 
-func TestValidateOffer(t *testing.T) {
-	assert.Error(t, validateOffer(nil), "an empty offer is invalid")
-	assert.Error(t, validateOffer([]FileMeta{{Name: "x", Size: -1}}), "a negative size is invalid")
-	assert.Error(t, validateOffer(make([]FileMeta, MaxOfferFiles+1)), "too many files is invalid")
-	assert.Error(t, validateOffer([]FileMeta{{
-		Name: "x", Kind: KindText, Text: strings.Repeat("a", MaxInlineTextSize+1),
-	}}), "oversized inline text is invalid")
-
-	assert.Error(t, validateOffer([]FileMeta{{Name: "x", Size: MaxFileSize + 1}}),
-		"a file over the per-file limit is invalid")
-
-	overAggregate := make([]FileMeta, 4)
-	for i := range overAggregate {
-		overAggregate[i] = FileMeta{Name: "x", Size: MaxOfferSize / 3}
-	}
-	assert.Error(t, validateOffer(overAggregate), "an offer over the aggregate limit is invalid")
-
-	// 512 x 2^60 sums back through zero in an int64, so a plain accumulation
-	// would wave this through as a nil-byte offer.
-	wrapping := make([]FileMeta, MaxOfferFiles)
-	for i := range wrapping {
-		wrapping[i] = FileMeta{Name: "x", Size: 1 << 60}
-	}
-	assert.Error(t, validateOffer(wrapping), "sizes that overflow int64 must not wrap past the limit")
-
-	assert.NoError(t, validateOffer([]FileMeta{{Name: "x", Size: 10}}))
-	assert.NoError(t, validateOffer([]FileMeta{{Name: "x", Size: MaxFileSize}}),
-		"a file exactly at the limit is allowed")
-}
-
 func TestOfferStoreBoundsOffersPerSender(t *testing.T) {
 	policy := NewPolicyStore(testProfile)
 	require.NoError(t, policy.Set(Policy{Mode: ModeAsk}))
@@ -929,7 +916,7 @@ func TestOfferStoreBoundsOffersPerSender(t *testing.T) {
 	require.NoError(t, err)
 
 	r := &receiver{offers: NewOfferStore(time.Minute), policy: policy, spool: spool}
-	req := OfferRequest{Files: []FileMeta{{Name: "a.bin", Size: 10}}}
+	req := OfferRequest{Manifest: fileManifest("a.bin", 10)}
 
 	for i := range MaxSenderOffers {
 		_, err := r.submitOffer(senderIdentity{key: testPeer}, req)
@@ -1008,7 +995,7 @@ func TestNewClientRequiresDialer(t *testing.T) {
 func TestSendRejectsEmptyPayloadSet(t *testing.T) {
 	_, client, _ := startTestServer(t, ModeAutoAccept, staticResolver{key: testPeer})
 
-	_, err := client.Send(context.Background(), testAddr, nil, nil)
+	_, err := client.Send(context.Background(), testAddr, Outgoing{}, nil)
 	assert.True(t, errors.Is(err, ErrInvalidOffer), "sending nothing is an invalid offer")
 }
 
@@ -1078,7 +1065,7 @@ func TestSendUsesTheWellKnownPort(t *testing.T) {
 
 	mgr := senderManager(t, serverAddr, Port)
 
-	id, err := mgr.Send(testPeer, "receiver", netip.AddrFrom4([4]byte{100, 64, 0, 9}), []Payload{TextPayload("t", "hello")})
+	id, err := mgr.Send(testPeer, "receiver", netip.AddrFrom4([4]byte{100, 64, 0, 9}), Outgoing{Text: "hello"})
 	require.NoError(t, err)
 
 	waitForState(t, mgr, id, StateCompleted)
@@ -1087,7 +1074,7 @@ func TestSendUsesTheWellKnownPort(t *testing.T) {
 func TestSendFailsWhenNothingListensOnTheWellKnownPort(t *testing.T) {
 	mgr := senderManager(t, "127.0.0.1:1", 1)
 
-	id, err := mgr.Send(testPeer, "receiver", netip.AddrFrom4([4]byte{100, 64, 0, 9}), []Payload{TextPayload("t", "hello")})
+	id, err := mgr.Send(testPeer, "receiver", netip.AddrFrom4([4]byte{100, 64, 0, 9}), Outgoing{Text: "hello"})
 	require.NoError(t, err)
 
 	waitForState(t, mgr, id, StateFailed)

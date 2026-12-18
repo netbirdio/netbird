@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -278,17 +279,19 @@ func (m *Manager) Close() error {
 }
 
 // Send starts an asynchronous transfer and returns its local transfer ID.
-func (m *Manager) Send(peer PeerKey, peerName string, addr netip.Addr, payloads []Payload) (OfferID, error) {
-	if len(payloads) == 0 {
-		return "", fmt.Errorf("%w: no payloads", ErrInvalidOffer)
-	}
-
+func (m *Manager) Send(peer PeerKey, peerName string, addr netip.Addr, out Outgoing) (OfferID, error) {
+	payloads := out.Files
 	started := false
 	defer func() {
 		if !started {
 			ReleasePayloads(payloads)
 		}
 	}()
+
+	manifest, err := out.Manifest()
+	if err != nil {
+		return "", err
+	}
 
 	m.mu.Lock()
 	dial, senderName := m.dial, m.senderName
@@ -315,9 +318,9 @@ func (m *Manager) Send(peer PeerKey, peerName string, addr netip.Addr, payloads 
 		Direction: DirectionSent,
 		PeerKey:   peer,
 		PeerName:  peerName,
-		Files:     payloadMetas(payloads),
+		Manifest:  manifest,
+		Sources:   slices.Clone(out.Sources),
 		State:     StatePending,
-		TotalSize: payloadTotal(payloads),
 		CreatedAt: time.Now(),
 	}
 	m.history.Upsert(transfer)
@@ -443,7 +446,7 @@ func (m *Manager) SetSenderRule(peer PeerKey, rule SenderRule) error {
 
 func (m *Manager) runSend(ctx context.Context, client *Client, handle *sendHandle, transfer Transfer, payloads []Payload) {
 	addr := netip.AddrPortFrom(handle.ip, Port)
-	remoteID, decision, err := client.Offer(ctx, addr, payloads)
+	remoteID, decision, err := client.Offer(ctx, addr, transfer.Manifest)
 	if err != nil {
 		m.failSend(ctx, transfer.ID, "offer", err)
 		return
@@ -462,14 +465,8 @@ func (m *Manager) runSend(ctx context.Context, client *Client, handle *sendHandl
 
 	m.history.SetProgress(transfer.ID, 0)
 
-	completed := make([]int64, len(payloads))
-	progress := func(index int, sent, _ int64) {
-		completed[index] = sent
-		var total int64
-		for _, n := range completed {
-			total += n
-		}
-		m.history.SetProgress(transfer.ID, total)
+	progress := func(transferred int64) {
+		m.history.SetProgress(transfer.ID, transferred)
 		m.emit(EventProgress, m.transferOf(transfer.ID))
 	}
 
@@ -478,7 +475,7 @@ func (m *Manager) runSend(ctx context.Context, client *Client, handle *sendHandl
 		return
 	}
 
-	m.history.SetProgress(transfer.ID, transfer.TotalSize)
+	m.history.SetProgress(transfer.ID, transfer.TotalSize())
 	m.finishTransfer(transfer.ID, StateCompleted, "")
 	m.emit(EventCompleted, m.transferOf(transfer.ID))
 }
@@ -567,9 +564,8 @@ func (m *Manager) OnOffer(offer Offer) {
 		Direction: DirectionReceived,
 		PeerKey:   offer.Sender,
 		PeerName:  offer.SenderName,
-		Files:     offer.Files,
+		Manifest:  offer.Manifest.clone(),
 		State:     offer.State,
-		TotalSize: offer.TotalSize(),
 		CreatedAt: offer.CreatedAt,
 	}
 	m.history.Upsert(transfer)
@@ -583,15 +579,8 @@ func (m *Manager) OnOffer(offer Offer) {
 }
 
 // OnProgress implements Notifier.
-func (m *Manager) OnProgress(offer Offer, index int, received int64) {
-	var total int64
-	for i, n := range offer.Progress {
-		if i == index {
-			n = received
-		}
-		total += n
-	}
-	m.history.SetProgress(offer.ID, total)
+func (m *Manager) OnProgress(offer Offer) {
+	m.history.SetProgress(offer.ID, offer.Transferred)
 	m.emit(EventProgress, m.transferOf(offer.ID))
 }
 
@@ -622,7 +611,7 @@ func (m *Manager) OnCompleted(offer Offer) {
 		if !transfer.terminal() {
 			transfer.State = StateFailed
 			transfer.Error = err.Error()
-			transfer.DeliveredPaths = delivered
+			transfer.DeliveredPaths = delivered[:min(len(delivered), MaxEntryNames)]
 			m.history.Upsert(transfer)
 		}
 		m.emit(EventFailed, m.transferOf(offer.ID))
@@ -630,8 +619,8 @@ func (m *Manager) OnCompleted(offer Offer) {
 	}
 
 	transfer.State = StateCompleted
-	transfer.Transferred = transfer.TotalSize
-	transfer.DeliveredPaths = delivered
+	transfer.Transferred = transfer.TotalSize()
+	transfer.DeliveredPaths = delivered[:min(len(delivered), MaxEntryNames)]
 	transfer.Error = ""
 	m.history.Upsert(transfer)
 	m.emit(EventCompleted, transfer)
@@ -689,22 +678,6 @@ func ReleasePayloads(payloads []Payload) {
 			p.Release()
 		}
 	}
-}
-
-func payloadMetas(payloads []Payload) []FileMeta {
-	metas := make([]FileMeta, len(payloads))
-	for i, p := range payloads {
-		metas[i] = p.Meta
-	}
-	return metas
-}
-
-func payloadTotal(payloads []Payload) int64 {
-	var total int64
-	for _, p := range payloads {
-		total += p.Meta.Size
-	}
-	return total
 }
 
 // transportFailure reports whether the offer never reached the receiver; any HTTP

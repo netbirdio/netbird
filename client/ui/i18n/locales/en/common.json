@@ -2286,5 +2286,37 @@
     "notify.filedrop.always": {
         "message": "Always accept",
         "description": "Consent-notification button: accept this offer and auto-accept this sender from now on."
+    },
+    "files.title.more": {
+        "message": "+{count} more",
+        "description": "Suffix after the listed entry names when a transfer has more top-level items. {count} is how many more; keep {count}."
+    },
+    "files.row.file": {
+        "message": "1 file",
+        "description": "File count of a transfer holding exactly one file."
+    },
+    "files.row.files": {
+        "message": "{count} files",
+        "description": "File count of a transfer holding several files. {count} is the number of files; keep {count}."
+    },
+    "files.secret.title": {
+        "message": "Secret text",
+        "description": "Title of a transfer carrying a secret text, shown instead of its content until revealed."
+    },
+    "files.secret.unavailable": {
+        "message": "Secret text, no longer available",
+        "description": "Title of a secret text whose content is gone: it is never written to disk, so it does not survive a restart."
+    },
+    "files.action.show": {
+        "message": "Show",
+        "description": "Row action revealing a masked secret text."
+    },
+    "files.action.hide": {
+        "message": "Hide",
+        "description": "Row action masking a revealed secret text again."
+    },
+    "files.send.secret": {
+        "message": "Send as secret",
+        "description": "Toggle when sending text: the receiver sees it masked until revealed, and neither side writes it to disk."
     }
 }

@@ -1700,5 +1700,29 @@
     },
     "error.profile_unowned": {
         "message": "Dieses Profil hat noch keinen Besitzer."
+    },
+    "files.title.more": {
+        "message": "+{count} weitere"
+    },
+    "files.row.file": {
+        "message": "1 Datei"
+    },
+    "files.row.files": {
+        "message": "{count} Dateien"
+    },
+    "files.secret.title": {
+        "message": "Geheimer Text"
+    },
+    "files.secret.unavailable": {
+        "message": "Geheimer Text, nicht mehr verfügbar"
+    },
+    "files.action.show": {
+        "message": "Anzeigen"
+    },
+    "files.action.hide": {
+        "message": "Ausblenden"
+    },
+    "files.send.secret": {
+        "message": "Als geheim senden"
     }
 }

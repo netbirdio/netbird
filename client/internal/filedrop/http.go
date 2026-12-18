@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -110,23 +111,26 @@ func (t *httpTransport) handleOfferCancel(w http.ResponseWriter, sender senderId
 }
 
 func (t *httpTransport) handleUploadProbe(w http.ResponseWriter, sender senderIdentity, id OfferID, index int) {
-	received, err := t.recv.receivedBytes(sender, id, index)
+	received, complete, err := t.recv.receivedBytes(sender, id, index)
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	w.Header().Set(HeaderReceivedBytes, strconv.FormatInt(received, 10))
+	if complete {
+		w.Header().Set(HeaderFileComplete, "true")
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
 func (t *httpTransport) handleUpload(w http.ResponseWriter, r *http.Request, sender senderIdentity, id OfferID, index int) {
-	offset, err := parseOffset(r.URL.Query().Get("offset"))
+	req, status, err := parseUpload(r, index)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, status, err.Error())
 		return
 	}
 
-	if err := t.recv.upload(sender, id, index, offset, r.Body); err != nil {
+	if err := t.recv.upload(sender, id, req, r.Body); err != nil {
 		writeDomainError(w, err)
 		return
 	}
@@ -161,6 +165,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrInvalidOffer):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrUploadBusy):
+		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrStorage):
 		writeError(w, http.StatusInsufficientStorage, err.Error())
 	default:
@@ -195,6 +201,31 @@ func parseOfferPath(path string) (OfferID, int, bool, error) {
 	default:
 		return "", 0, false, fmt.Errorf("unknown offer path")
 	}
+}
+
+func parseUpload(r *http.Request, index int) (uploadRequest, int, error) {
+	offset, err := parseOffset(r.URL.Query().Get("offset"))
+	if err != nil {
+		return uploadRequest{}, http.StatusBadRequest, err
+	}
+	if r.ContentLength < 0 {
+		return uploadRequest{}, http.StatusLengthRequired, fmt.Errorf("content length required")
+	}
+	if offset > MaxFileSize || r.ContentLength > MaxFileSize {
+		return uploadRequest{}, http.StatusBadRequest, fmt.Errorf("upload exceeds the file size limit")
+	}
+
+	path, err := url.PathUnescape(r.Header.Get(HeaderPath))
+	if err != nil || !validRelPath(path) {
+		return uploadRequest{}, http.StatusBadRequest, fmt.Errorf("invalid %s header", HeaderPath)
+	}
+
+	return uploadRequest{
+		index:  index,
+		path:   path,
+		offset: offset,
+		size:   offset + r.ContentLength,
+	}, http.StatusOK, nil
 }
 
 func parseOffset(raw string) (int64, error) {

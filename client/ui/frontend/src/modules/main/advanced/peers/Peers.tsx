@@ -81,7 +81,7 @@ export const Peers = () => {
             const raw = ev.data;
             const paths = (Array.isArray(raw[0]) ? raw[0] : raw) as string[];
             if (paths.length === 0) return;
-            void FileDrop.Send(target, paths, "").then(() => setSection("files"));
+            void FileDrop.Send(target, paths, "", false).then(() => setSection("files"));
         });
         return off;
     }, [setDropTargetBoth, setSection]);
