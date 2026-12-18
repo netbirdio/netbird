@@ -96,6 +96,27 @@ func (s SimpleRecord) Len() uint16 {
 	}
 }
 
+// QuoteTXT returns value as a single quoted TXT character-string in zone file
+// presentation format, escaping per RFC 1035 section 5.1.
+func QuoteTXT(value string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < ' ' || c > '~':
+			fmt.Fprintf(&b, "\\%03d", c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 var invalidHostMatcher = regexp.MustCompile(invalidHostLabel)
 
 // GetParsedDomainLabel returns a domain label with max 59 characters,

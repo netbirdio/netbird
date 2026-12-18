@@ -23,6 +23,7 @@ func TestRecordTypeAndRdata(t *testing.T) {
 		{recordType: "AAAA", expectedRecordType: 28, rdata: "test.com", expectedRdata: "test.com", expectedErr: nil},
 		{recordType: "CNAME", expectedRecordType: 5, rdata: "test.com", expectedRdata: "test.com.", expectedErr: nil},
 		{recordType: "CNAME", expectedRecordType: 5, rdata: "test.com.", expectedRdata: "test.com.", expectedErr: nil},
+		{recordType: "TXT", expectedRecordType: 16, rdata: `a "b"`, expectedRdata: `"a \"b\""`, expectedErr: nil},
 		{recordType: "TypeMX", expectedErr: ErrDnsUnsupportedRecordType},
 	}
 
