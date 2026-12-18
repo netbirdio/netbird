@@ -2317,7 +2317,7 @@
     },
     "files.action.retry": {
         "message": "Send again",
-        "description": "Row action on a declined outgoing transfer: sends the same files or text to the same peer again, as a new transfer."
+        "description": "Row action on an outgoing transfer that did not complete (declined, expired, cancelled or failed): sends the same files or text to the same peer again, as a new transfer."
     },
     "files.send.secret": {
         "message": "Send as secret",

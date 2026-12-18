@@ -59,12 +59,15 @@ const isTextTransfer = (transfer: FileDropTransfer): boolean =>
 const isMaskedSecret = (transfer: FileDropTransfer): boolean =>
     isTextTransfer(transfer) && transfer.secret;
 
-const isDeclined = (transfer: FileDropTransfer): boolean =>
-    transfer.state === TransferState.Declined ||
-    (transfer.state === TransferState.Failed && transfer.reason === FailureReason.Unreachable);
+const RETRYABLE_STATES = new Set<number>([
+    TransferState.Declined,
+    TransferState.Expired,
+    TransferState.Cancelled,
+    TransferState.Failed,
+]);
 
 const canRetry = (transfer: FileDropTransfer): boolean => {
-    if (!transfer.outgoing || !isDeclined(transfer)) return false;
+    if (!transfer.outgoing || !RETRYABLE_STATES.has(transfer.state)) return false;
     if (isTextTransfer(transfer)) return transfer.text !== "";
     return (transfer.sources ?? []).length > 0;
 };
