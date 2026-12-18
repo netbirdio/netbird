@@ -357,7 +357,7 @@ func (s *Server) recordStreamDrop(p *peer.Peer, msg *proto.EncryptedMessage, rea
 // echoProbe writes a probe back to the peer that wrote it on its stream. It returns
 // an error only when the echo could not be written.
 func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
-	s.metrics.ProbeMessages.Add(p.Stream.Context(), 1, metric.WithAttributes(attribute.String(labelRoute, labelRouteStream)))
+	s.recordReceived(p.Stream.Context(), msg, labelRouteStream)
 	if err := p.Send(msg); err != nil {
 		log.Tracef("failed to echo a probe to peer [%s]: %v", p.Id, err)
 		return err
