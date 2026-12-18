@@ -4,20 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
 	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/netbirdio/netbird/client/internal/filedrop"
+	"github.com/netbirdio/netbird/client/internal/filedrop/handoff"
 	"github.com/netbirdio/netbird/client/internal/ipcauth"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/proto"
@@ -346,86 +343,23 @@ func transferLabel(t filedrop.Transfer) string {
 }
 
 func buildFileDropOutgoing(ctx context.Context, req *proto.FileDropSendRequest) (filedrop.Outgoing, error) {
-	if req.GetHandoffSocket() != "" && len(req.GetPaths()) > 0 {
-		return filedrop.Outgoing{}, errors.New("paths and a handoff socket are mutually exclusive")
-	}
+	out := filedrop.Outgoing{Text: req.GetText(), Secret: req.GetSecret()}
 
-	payloads, err := fileDropFilePayloads(ctx, req)
-	if err != nil {
-		return filedrop.Outgoing{}, err
-	}
-	slices.SortStableFunc(payloads, func(a, b filedrop.Payload) int {
-		return strings.Compare(a.Meta.Path, b.Meta.Path)
-	})
-
-	sources := slices.Clone(req.GetPaths())
-	slices.Sort(sources)
-
-	return filedrop.Outgoing{
-		Text:    req.GetText(),
-		Secret:  req.GetSecret(),
-		Files:   payloads,
-		Sources: sources,
-	}, nil
-}
-
-func fileDropFilePayloads(ctx context.Context, req *proto.FileDropSendRequest) ([]filedrop.Payload, error) {
-	if req.GetHandoffSocket() == "" && len(req.GetPaths()) == 0 {
-		return nil, nil
+	addr := req.GetHandoffSocket()
+	if addr == "" {
+		return out, nil
 	}
 
 	caller, ok := ipcauth.CallerIdentity(ctx)
 	if !ok {
-		return nil, errors.New("caller identity required to send files")
+		return filedrop.Outgoing{}, errors.New("caller identity required to send files")
 	}
-
-	if socket := req.GetHandoffSocket(); socket != "" {
-		return receiveFileDropHandoff(caller, socket)
-	}
-
-	payloads := make([]filedrop.Payload, 0, len(req.GetPaths()))
-	for _, path := range req.GetPaths() {
-		payload, err := fileDropPayload(caller, path)
-		if err != nil {
-			return nil, err
-		}
-		payloads = append(payloads, payload)
-	}
-	return payloads, nil
-}
-
-func fileDropPayload(caller ipcauth.Identity, path string) (filedrop.Payload, error) {
-	f, err := ipcauth.OpenOwnedFile(caller, path)
+	payloads, sources, err := handoff.Receive(caller, addr)
 	if err != nil {
-		return filedrop.Payload{}, fmt.Errorf("open %s: %w", path, err)
+		return filedrop.Outgoing{}, fmt.Errorf("file handoff: %w", err)
 	}
-	info, err := f.Stat()
-	closeErr := f.Close()
-	if err != nil {
-		return filedrop.Payload{}, fmt.Errorf("stat %s: %w", path, err)
-	}
-	if closeErr != nil {
-		return filedrop.Payload{}, fmt.Errorf("close %s: %w", path, closeErr)
-	}
-
-	return filedrop.Payload{
-		Meta: filedrop.FileMeta{
-			Path:        filepath.Base(path),
-			Size:        info.Size(),
-			ContentType: mime.TypeByExtension(filepath.Ext(path)),
-		},
-		Open: func(offset int64) (io.ReadCloser, error) {
-			f, err := ipcauth.OpenOwnedFile(caller, path)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := f.Seek(offset, io.SeekStart); err != nil {
-				_ = f.Close()
-				return nil, err
-			}
-			return f, nil
-		},
-	}, nil
+	out.Files, out.Sources = payloads, sources
+	return out, nil
 }
 
 // seedFileDropDestination gives a profile a delivery directory on first use, so

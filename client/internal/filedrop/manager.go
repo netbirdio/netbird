@@ -683,6 +683,9 @@ func ReleasePayloads(payloads []Payload) {
 // transportFailure reports whether the offer never reached the receiver; any HTTP
 // response, refusal included, means the receiver answered.
 func transportFailure(err error) bool {
+	if errors.Is(err, ErrSourceUnavailable) {
+		return false
+	}
 	var urlErr *url.Error
 	return errors.As(err, &urlErr)
 }

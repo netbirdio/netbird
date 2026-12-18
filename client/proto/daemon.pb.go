@@ -8162,10 +8162,10 @@ func (x *FileDropTransfer) GetSources() []string {
 type FileDropSendRequest struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	PeerKey string                 `protobuf:"bytes,1,opt,name=peerKey,proto3" json:"peerKey,omitempty"`
-	// paths are local files to send; the daemon opens them as the caller.
-	Paths []string `protobuf:"bytes,2,rep,name=paths,proto3" json:"paths,omitempty"`
 	// text is an inline snippet payload, sent instead of files.
-	Text          string `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	Text string `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	// handoffSocket names the sender's channel (a Unix socket or a named pipe)
+	// the daemon reads the file list and the files from.
 	HandoffSocket string `protobuf:"bytes,4,opt,name=handoffSocket,proto3" json:"handoffSocket,omitempty"`
 	Secret        bool   `protobuf:"varint,5,opt,name=secret,proto3" json:"secret,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -8207,13 +8207,6 @@ func (x *FileDropSendRequest) GetPeerKey() string {
 		return x.PeerKey
 	}
 	return ""
-}
-
-func (x *FileDropSendRequest) GetPaths() []string {
-	if x != nil {
-		return x.Paths
-	}
-	return nil
 }
 
 func (x *FileDropSendRequest) GetText() string {
@@ -9628,13 +9621,12 @@ const file_daemon_proto_rawDesc = "" +
 	"entryCount\x18\x12 \x01(\x05R\n" +
 	"entryCount\x12\x1c\n" +
 	"\tfileCount\x18\x13 \x01(\x05R\tfileCount\x12\x18\n" +
-	"\asources\x18\x15 \x03(\tR\asourcesJ\x04\b\x05\x10\x06\"\x97\x01\n" +
+	"\asources\x18\x15 \x03(\tR\asourcesJ\x04\b\x05\x10\x06\"\x87\x01\n" +
 	"\x13FileDropSendRequest\x12\x18\n" +
-	"\apeerKey\x18\x01 \x01(\tR\apeerKey\x12\x14\n" +
-	"\x05paths\x18\x02 \x03(\tR\x05paths\x12\x12\n" +
+	"\apeerKey\x18\x01 \x01(\tR\apeerKey\x12\x12\n" +
 	"\x04text\x18\x03 \x01(\tR\x04text\x12$\n" +
 	"\rhandoffSocket\x18\x04 \x01(\tR\rhandoffSocket\x12\x16\n" +
-	"\x06secret\x18\x05 \x01(\bR\x06secret\"6\n" +
+	"\x06secret\x18\x05 \x01(\bR\x06secretJ\x04\b\x02\x10\x03\"6\n" +
 	"\x14FileDropSendResponse\x12\x1e\n" +
 	"\n" +
 	"transferId\x18\x01 \x01(\tR\n" +

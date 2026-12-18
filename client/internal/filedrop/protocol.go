@@ -104,6 +104,8 @@ var (
 	ErrUnknownPeer   = errors.New("unknown peer")
 	ErrInvalidOffer  = errors.New("invalid offer")
 	ErrUploadBusy    = errors.New("another upload of this offer is in progress")
+
+	ErrSourceUnavailable = errors.New("source file unavailable")
 )
 
 // OfferID identifies a single transfer offer on the receiving peer.

@@ -1288,10 +1288,11 @@ message FileDropTransfer {
 
 message FileDropSendRequest {
   string peerKey = 1;
-  // paths are local files to send; the daemon opens them as the caller.
-  repeated string paths = 2;
+  reserved 2;
   // text is an inline snippet payload, sent instead of files.
   string text = 3;
+  // handoffSocket names the sender's channel (a Unix socket or a named pipe)
+  // the daemon reads the file list and the files from.
   string handoffSocket = 4;
   bool secret = 5;
 }

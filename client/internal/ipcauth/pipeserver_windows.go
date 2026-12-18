@@ -42,6 +42,27 @@ func PipeServerTrusted(conn net.Conn) error {
 	return nil
 }
 
+// PipeServedBy reports an error unless the pipe behind conn was created by id, or by an administrator when id is privileged.
+func PipeServedBy(conn net.Conn, id Identity) error {
+	fdConn, ok := conn.(interface{ Fd() uintptr })
+	if !ok {
+		return fmt.Errorf("connection %T does not expose a pipe handle", conn)
+	}
+
+	owner, err := pipeOwnerSID(windows.Handle(fdConn.Fd()))
+	if err != nil {
+		return err
+	}
+
+	if id.Known() && id.SID != "" && owner == id.SID {
+		return nil
+	}
+	if id.IsPrivileged() && (owner == sidLocalSystem || owner == sidAdministrators) {
+		return nil
+	}
+	return fmt.Errorf("pipe owned by %s, not by %s", owner, id)
+}
+
 // PipeOwnedBySelf reports whether the pipe behind conn was created by this very
 // user, which is how a client recognises a daemon running as itself. Ownership it
 // cannot read is reported as false.

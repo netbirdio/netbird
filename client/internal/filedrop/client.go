@@ -282,7 +282,8 @@ func (c *Client) uploadFile(ctx context.Context, base string, id OfferID, index 
 			// A refusal and a vanished offer are answers, not transport
 			// hiccups: the receiver has withdrawn, and retrying only keeps
 			// pushing bytes at someone who said no.
-			if errors.Is(err, ErrNotAccepted) || errors.Is(err, ErrOfferNotFound) || errors.Is(err, ErrInvalidOffer) {
+			if errors.Is(err, ErrNotAccepted) || errors.Is(err, ErrOfferNotFound) || errors.Is(err, ErrInvalidOffer) ||
+				errors.Is(err, ErrSourceUnavailable) {
 				return err
 			}
 			lastErr = err
