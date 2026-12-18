@@ -109,6 +109,7 @@ func newConnContainer(log *log.Entry, s *session, peerID messages.PeerID, instan
 	cn.localAddrFn = func() net.Addr {
 		return s.conn.LocalAddr()
 	}
+	cn.batchWriter = s
 	return cc
 }
 
