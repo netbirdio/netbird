@@ -57,7 +57,7 @@ func (s *Selection) collectRoot(r root, recursive bool) error {
 	case info.IsDir() && recursive:
 		return s.walkFolder(r)
 	case info.IsDir():
-		return fmt.Errorf("%s is a folder", r.local)
+		return fmt.Errorf("%s is a folder, use -r to send folders", r.local)
 	default:
 		return fmt.Errorf("%s is not a regular file or folder", r.local)
 	}
