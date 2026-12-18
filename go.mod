@@ -107,7 +107,7 @@ require (
 	github.com/pion/transport/v3 v3.1.1
 	github.com/pion/turn/v4 v4.1.1
 	github.com/pires/go-proxyproto v0.11.0
-	github.com/pkg/sftp v1.13.9
+	github.com/pkg/sftp v1.13.13
 	github.com/prometheus/client_golang v1.23.2
 	github.com/prometheus/client_model v0.6.2
 	github.com/quic-go/quic-go v0.64.0
