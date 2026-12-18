@@ -142,11 +142,15 @@ func TestSendFallsBackToSendWhenTheStreamWriteIsStuck(t *testing.T) {
 	})
 	a.client.streamWriteTimeout = 50 * time.Millisecond
 
-	for _, payload := range []string{"offer", "candidate"} {
+	bodies := []struct {
+		kind    sigProto.Body_Type
+		payload string
+	}{{sigProto.Body_OFFER, "offer"}, {sigProto.Body_CANDIDATE, "candidate"}}
+	for _, body := range bodies {
 		require.NoError(t, a.client.Send(&sigProto.Message{
 			Key:       a.key.PublicKey().String(),
 			RemoteKey: b.key.PublicKey().String(),
-			Body:      &sigProto.Body{Type: sigProto.Body_CANDIDATE, Payload: payload},
+			Body:      &sigProto.Body{Type: body.kind, Payload: body.payload},
 		}))
 		assert.Zero(t, stuck.inFlight.Load(), "the stuck write must be over once Send returns")
 	}
