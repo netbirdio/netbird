@@ -451,6 +451,8 @@ type registeredStream struct {
 	writeMu sync.Mutex
 	// version is the stream version Signal confirmed, 0 when it confirmed none.
 	version int
+	// cancel ends the stream, which aborts a write held by flow control.
+	cancel context.CancelFunc
 }
 
 func (c *GrpcClient) setStream(stream *registeredStream) {
@@ -472,6 +474,12 @@ func (s *registeredStream) write(msg *proto.EncryptedMessage) error {
 	return s.Send(msg)
 }
 
+func (s *registeredStream) abort() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
 func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key string) (*registeredStream, error) {
 	c.setStream(nil)
 
@@ -489,7 +497,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if err != nil {
 		return nil, err
 	}
-	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw}
+	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw, cancel: cancel}
 	c.setStream(stream)
 	// Proxies such as AWS ALB withhold gRPC response headers until the first
 	// message. A probe written on the stream waits there until Signal has
@@ -717,8 +725,7 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 			return err
 		}
 		if errors.Is(err, errStreamWriteTimeout) {
-			// The stuck write still holds the stream, so every later write would wait
-			// the same timeout. Send carries the rest until the next stream.
+			// The stream is cancelled; Send carries the rest until the next stream.
 			c.retireMessageStream(stream)
 		}
 		log.Debugf("failed to write a signal message on the stream, sending it through Send: %v", err)
@@ -775,8 +782,9 @@ func (c *GrpcClient) sendEncrypted(parentCtx context.Context, encryptedMessage *
 	return err
 }
 
-// writeWithin writes msg on stream, giving up after timeout or when ctx ends. A
-// write held by flow control returns once the stream is cancelled.
+// writeWithin writes msg on stream, giving up after timeout or when ctx ends. On
+// timeout it cancels the stream, which is the only way to abort a write held by
+// flow control.
 func writeWithin(ctx context.Context, stream *registeredStream, msg *proto.EncryptedMessage, timeout time.Duration) error {
 	done := make(chan error, 1)
 	go func() {
@@ -788,6 +796,14 @@ func writeWithin(ctx context.Context, stream *registeredStream, msg *proto.Encry
 	case err := <-done:
 		return err
 	case <-timer.C:
+		// A write released after the Send fallback would deliver the message twice,
+		// or out of order: end the stream and wait for the write to give up.
+		stream.abort()
+		select {
+		case err := <-done:
+			log.Tracef("signal stream write ended after the stream was cancelled: %v", err)
+		case <-ctx.Done():
+		}
 		return errStreamWriteTimeout
 	case <-ctx.Done():
 		return status.FromContextError(ctx.Err()).Err()

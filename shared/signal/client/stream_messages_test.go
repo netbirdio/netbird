@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,30 +102,44 @@ func TestSendUsesSendWithoutStreamVersion(t *testing.T) {
 	exchangeOffer(t, &probeTestSignal{Server: realServer, hideStreamEcho: true})
 }
 
-// stuckClientStream never completes a write until released, as a stream held by
-// flow control would.
+// stuckClientStream never completes a write until released or cancelled, as a
+// stream held by flow control would.
 type stuckClientStream struct {
 	sigProto.SignalExchange_ConnectStreamClient
-	release chan struct{}
+	release   chan struct{}
+	cancelled chan struct{}
+	inFlight  atomic.Int32
 }
 
 func (s *stuckClientStream) Send(*sigProto.EncryptedMessage) error {
-	<-s.release
-	return nil
+	s.inFlight.Add(1)
+	defer s.inFlight.Add(-1)
+	select {
+	case <-s.release:
+		return nil
+	case <-s.cancelled:
+		return context.Canceled
+	}
 }
 
 // TestSendFallsBackToSendWhenTheStreamWriteIsStuck covers a stream write that does
 // not complete: the message must still arrive through Send, and later messages must
-// skip the stuck stream instead of waiting the same timeout again.
+// skip the stuck stream instead of waiting the same timeout again. The stuck write
+// must be over before the fallback, or a late release would deliver a second copy.
 func TestSendFallsBackToSendWhenTheStreamWriteIsStuck(t *testing.T) {
 	realServer, err := server.NewServer(context.Background(), otel.Meter(""))
 	require.NoError(t, err)
 	addr := serveTestSignalExchange(t, &probeTestSignal{Server: realServer})
 	a, b := connectMessagePeer(t, addr), connectMessagePeer(t, addr)
 
-	stuck := &stuckClientStream{release: make(chan struct{})}
+	stuck := &stuckClientStream{release: make(chan struct{}), cancelled: make(chan struct{})}
 	t.Cleanup(func() { close(stuck.release) })
-	a.client.setMessageStream(&registeredStream{SignalExchange_ConnectStreamClient: stuck, version: 1})
+	var cancelOnce sync.Once
+	a.client.setMessageStream(&registeredStream{
+		SignalExchange_ConnectStreamClient: stuck,
+		version:                            1,
+		cancel:                             func() { cancelOnce.Do(func() { close(stuck.cancelled) }) },
+	})
 	a.client.streamWriteTimeout = 50 * time.Millisecond
 
 	for _, payload := range []string{"offer", "candidate"} {
@@ -133,6 +148,7 @@ func TestSendFallsBackToSendWhenTheStreamWriteIsStuck(t *testing.T) {
 			RemoteKey: b.key.PublicKey().String(),
 			Body:      &sigProto.Body{Type: sigProto.Body_CANDIDATE, Payload: payload},
 		}))
+		assert.Zero(t, stuck.inFlight.Load(), "the stuck write must be over once Send returns")
 	}
 	assert.Nil(t, a.client.currentMessageStream(), "a stuck stream must stop carrying messages")
 	assert.Eventually(t, func() bool { return len(b.received()) == 2 }, 10*time.Second, 20*time.Millisecond,
