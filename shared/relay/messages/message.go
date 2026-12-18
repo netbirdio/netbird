@@ -228,6 +228,15 @@ func ReadVersion(msg []byte) (ProtocolVersion, error) {
 	return version, nil
 }
 
+// ReadMsgType returns the message type carried in the frame header. It does not
+// check which side may send that type.
+func ReadMsgType(msg []byte) (MsgType, error) {
+	if len(msg) < sizeOfProtoHeader {
+		return MsgTypeUnknown, ErrInvalidMessageLength
+	}
+	return MsgType(msg[1]), nil
+}
+
 // SelectVersion returns the highest protocol version both sides support.
 func SelectVersion(advertised, supported ProtocolVersion) ProtocolVersion {
 	if advertised < supported {
@@ -317,6 +326,17 @@ func DetermineServerMessageType(msg []byte) (MsgType, error) {
 	default:
 		return MsgTypeUnknown, fmt.Errorf("invalid msg type %d", msgType)
 	}
+}
+
+// IsDatagramMsg reports whether msg is sent as a datagram on a connection that
+// has a control stream. Every other message goes on the stream. The rule is the
+// same for both directions.
+func IsDatagramMsg(msg []byte) bool {
+	msgType, err := ReadMsgType(msg)
+	if err != nil {
+		return false
+	}
+	return msgType == MsgTypeTransport || msgType == MsgTypeHealthCheck
 }
 
 // MarshalAuthMsg initial authentication message
