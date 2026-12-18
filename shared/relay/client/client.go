@@ -347,7 +347,12 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 	dialers := c.getDialers(mode)
 
 	var conn net.Conn
-	if c.serverIP.IsValid() {
+	useServerIP := c.serverIP.IsValid()
+	if useServerIP && !c.serverIPDialAllowed() {
+		c.log.Debugf("not dialing server IP %s: an HTTP proxy applies, dialing by name", c.serverIP)
+		useServerIP = false
+	}
+	if useServerIP {
 		var err error
 		conn, err = c.dialRaceDirect(ctx, mode, dialers)
 		if err != nil {
