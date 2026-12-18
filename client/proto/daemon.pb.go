@@ -1072,8 +1072,10 @@ type StatusResponse struct {
 	SessionExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=sessionExpiresAt,proto3" json:"sessionExpiresAt,omitempty"`
 	ClientRoutesDisabled *bool                  `protobuf:"varint,5,opt,name=clientRoutesDisabled,proto3,oneof" json:"clientRoutesDisabled,omitempty"`
 	RunningConfig        *RunningConfig         `protobuf:"bytes,6,opt,name=runningConfig,proto3" json:"runningConfig,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Active local NetBird DNS resolver in ip:port format.
+	DnsResolverAddress string `protobuf:"bytes,7,opt,name=dnsResolverAddress,proto3" json:"dnsResolverAddress,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
@@ -1146,6 +1148,13 @@ func (x *StatusResponse) GetRunningConfig() *RunningConfig {
 		return x.RunningConfig
 	}
 	return nil
+}
+
+func (x *StatusResponse) GetDnsResolverAddress() string {
+	if x != nil {
+		return x.DnsResolverAddress
+	}
+	return ""
 }
 
 type RunningConfig struct {
@@ -7957,7 +7966,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x11getFullPeerStatus\x18\x01 \x01(\bR\x11getFullPeerStatus\x12(\n" +
 	"\x0fshouldRunProbes\x18\x02 \x01(\bR\x0fshouldRunProbes\x12'\n" +
 	"\fwaitForReady\x18\x03 \x01(\bH\x00R\fwaitForReady\x88\x01\x01B\x0f\n" +
-	"\r_waitForReady\"\xd9\x02\n" +
+	"\r_waitForReady\"\x89\x03\n" +
 	"\x0eStatusResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x122\n" +
 	"\n" +
@@ -7966,7 +7975,8 @@ const file_daemon_proto_rawDesc = "" +
 	"\rdaemonVersion\x18\x03 \x01(\tR\rdaemonVersion\x12F\n" +
 	"\x10sessionExpiresAt\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x10sessionExpiresAt\x127\n" +
 	"\x14clientRoutesDisabled\x18\x05 \x01(\bH\x00R\x14clientRoutesDisabled\x88\x01\x01\x12;\n" +
-	"\rrunningConfig\x18\x06 \x01(\v2\x15.daemon.RunningConfigR\rrunningConfigB\x17\n" +
+	"\rrunningConfig\x18\x06 \x01(\v2\x15.daemon.RunningConfigR\rrunningConfig\x12.\n" +
+	"\x12dnsResolverAddress\x18\a \x01(\tR\x12dnsResolverAddressB\x17\n" +
 	"\x15_clientRoutesDisabled\"\xeb\x06\n" +
 	"\rRunningConfig\x12$\n" +
 	"\rinterfaceName\x18\x01 \x01(\tR\rinterfaceName\x12$\n" +
