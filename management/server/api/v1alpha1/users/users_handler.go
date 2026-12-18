@@ -8,43 +8,41 @@ import (
 	"github.com/gorilla/mux"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/account"
 	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/apiv1alpha1"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 	"github.com/netbirdio/netbird/shared/management/status"
-
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
 )
 
 type Handler struct {
-	accountManager account.Manager
+	accountManager     account.Manager
+	permissionsManager permissions.Manager
 }
 
-func NewHandler(accountManager account.Manager) *Handler {
+func NewHandler(accountManager account.Manager, permissionsManager permissions.Manager) *Handler {
 	return &Handler{
-		accountManager: accountManager,
+		accountManager:     accountManager,
+		permissionsManager: permissionsManager,
 	}
 }
 
 func (h *Handler) WithEndpointsForRouter(router *mux.Router) *mux.Router {
-	router.HandleFunc("/users", h.getAllUsers).Methods("GET", "OPTIONS")
-	router.HandleFunc("/users", h.createUser).Methods("POST", "OPTIONS")
-	router.HandleFunc("/users/{userId}", h.updateUser).Methods("PUT", "OPTIONS")
-	router.HandleFunc("/users/{userId}", h.deleteUser).Methods("DELETE", "OPTIONS")
+	router.HandleFunc("/users", h.permissionsManager.WithPermission(modules.Users, operations.Read, h.getAllUsers, h.getOwnUser)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/users", h.permissionsManager.WithPermission(modules.Users, operations.Create, h.createUser)).Methods("POST", "OPTIONS")
+	router.HandleFunc("/users/{userId}", h.permissionsManager.WithPermission(modules.Users, operations.Update, h.updateUser)).Methods("PUT", "OPTIONS")
+	router.HandleFunc("/users/{userId}", h.permissionsManager.WithPermission(modules.Users, operations.Delete, h.deleteUser)).Methods("DELETE", "OPTIONS")
 	return router
 }
 
 // updateUser is a PUT requests to update User data
-func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	if r.Method != http.MethodPut {
 		util.WriteErrorResponse("wrong HTTP method", http.StatusMethodNotAllowed, w)
-		return
-	}
-
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
 		return
 	}
 
@@ -59,6 +57,11 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
 	existingUser, err := h.accountManager.GetUserByID(r.Context(), targetUserID)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
+		return
+	}
+
+	if existingUser.AccountID != userAuth.AccountId {
+		util.WriteError(r.Context(), status.Errorf(status.PermissionDenied, "user not found"), w)
 		return
 	}
 
@@ -97,15 +100,9 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteUser is a DELETE request to delete a user
-func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	if r.Method != http.MethodDelete {
 		util.WriteErrorResponse("wrong HTTP method", http.StatusMethodNotAllowed, w)
-		return
-	}
-
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
 		return
 	}
 
@@ -117,7 +114,7 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.accountManager.DeleteUser(r.Context(), accountID, userID, targetUserID)
+	err := h.accountManager.DeleteUser(r.Context(), accountID, userID, targetUserID)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
@@ -127,21 +124,15 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // createUser creates a User in the system with a status "invited" (effectively this is a user invite).
-func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	if r.Method != http.MethodPost {
 		util.WriteErrorResponse("wrong HTTP method", http.StatusMethodNotAllowed, w)
-		return
-	}
-
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
 		return
 	}
 	accountID, userID := userAuth.AccountId, userAuth.UserId
 
 	req := &apiv1alpha1.UserCreateRequest{}
-	err = json.NewDecoder(r.Body).Decode(req)
+	err := json.NewDecoder(r.Body).Decode(req)
 	if err != nil {
 		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
 		return
@@ -179,15 +170,9 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 
 // getAllUsers returns a list of users of the account this user belongs to.
 // It also gathers additional user data (like email and name) from the IDP manager.
-func (h *Handler) getAllUsers(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) getAllUsers(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	if r.Method != http.MethodGet {
 		util.WriteErrorResponse("wrong HTTP method", http.StatusMethodNotAllowed, w)
-		return
-	}
-
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
 		return
 	}
 
@@ -222,6 +207,21 @@ func (h *Handler) getAllUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	util.WriteJSONObject(r.Context(), w, users)
+}
+
+func (h *Handler) getOwnUser(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) bool {
+	if r.URL.Query().Get("service_user") != "" {
+		return false
+	}
+
+	user, err := h.accountManager.GetCurrentUserInfo(r.Context(), *userAuth)
+	if err != nil {
+		util.WriteError(r.Context(), err, w)
+		return true
+	}
+
+	util.WriteJSONObject(r.Context(), w, []*apiv1alpha1.User{toUserResponse(user.UserInfo, userAuth.UserId)})
+	return true
 }
 
 func toUserResponse(user *types.UserInfo, currenUserID string) *apiv1alpha1.User {

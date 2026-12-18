@@ -39,17 +39,18 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/internals/shared/grpc"
 	nbcache "github.com/netbirdio/netbird/management/server/cache"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	peershandler "github.com/netbirdio/netbird/management/server/http/handlers/peers"
 	"github.com/netbirdio/netbird/management/server/http/testing/testing_tools"
 	"github.com/netbirdio/netbird/management/server/integrations/integrated_validator"
 	"github.com/netbirdio/netbird/management/server/job"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
 	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/auth"
@@ -551,7 +552,7 @@ func TestDefaultAccountManager_GetPeer(t *testing.T) {
 		return
 	}
 
-	// the user can see its own peer
+	// authorization is enforced at the HTTP layer, the manager returns any peer of the account
 	peer, err := manager.GetPeer(context.Background(), accountID, peer1.ID, someUser)
 	if err != nil {
 		t.Fatal(err)
@@ -559,12 +560,13 @@ func TestDefaultAccountManager_GetPeer(t *testing.T) {
 	}
 	assert.NotNil(t, peer)
 
-	// the user can NOT see peer2 because it is not owned by them.
-	// Regular users only see peers they directly own.
-	_, err = manager.GetPeer(context.Background(), accountID, peer2.ID, someUser)
-	assert.Error(t, err)
+	peer, err = manager.GetPeer(context.Background(), accountID, peer2.ID, someUser)
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	assert.NotNil(t, peer)
 
-	// admin users can always access all the peers
 	peer, err = manager.GetPeer(context.Background(), accountID, peer1.ID, adminUser)
 	if err != nil {
 		t.Fatal(err)
@@ -586,6 +588,7 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 		role                types.UserRole
 		limitedViewSettings bool
 		isServiceUser       bool
+		ownPeersOnly        bool
 		expectedPeerCount   int
 	}{
 		{
@@ -600,7 +603,7 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 			role:                types.UserRoleUser,
 			limitedViewSettings: false,
 			isServiceUser:       true,
-			expectedPeerCount:   2,
+			expectedPeerCount:   1,
 		},
 		{
 			name:                "Regular user, limited view settings",
@@ -614,7 +617,7 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 			role:                types.UserRoleUser,
 			limitedViewSettings: true,
 			isServiceUser:       true,
-			expectedPeerCount:   2,
+			expectedPeerCount:   0,
 		},
 		{
 			name:                "Admin, no limited view settings, not a service user",
@@ -657,6 +660,12 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 			limitedViewSettings: true,
 			isServiceUser:       false,
 			expectedPeerCount:   2,
+		},
+		{
+			name:              "Admin whose peers read grant was denied by the caller",
+			role:              types.UserRoleAdmin,
+			ownPeersOnly:      true,
+			expectedPeerCount: 1,
 		},
 	}
 	for _, testCase := range testCases {
@@ -712,7 +721,10 @@ func TestDefaultAccountManager_GetPeers(t *testing.T) {
 				return
 			}
 
-			peers, err := manager.GetPeers(context.Background(), accountID, someUser, "", "", "")
+			canReadPeers, _, err := manager.permissionsManager.ValidateUserPermissions(context.Background(), accountID, someUser, modules.Peers, operations.Read)
+			require.NoError(t, err)
+
+			peers, err := manager.GetPeers(context.Background(), accountID, someUser, "", "", "", canReadPeers && !testCase.ownPeersOnly)
 			if err != nil {
 				t.Fatal(err)
 				return
@@ -763,7 +775,7 @@ func TestDefaultAccountManager_GetPeers_FilterByMac(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			peers, err := manager.GetPeers(ctx, account.Id, "mac-admin", tt.nameFilter, tt.ipFilter, tt.macFilter)
+			peers, err := manager.GetPeers(ctx, account.Id, "mac-admin", tt.nameFilter, tt.ipFilter, tt.macFilter, true)
 			require.NoError(t, err)
 			ids := make([]string, 0, len(peers))
 			for _, peer := range peers {
@@ -773,9 +785,8 @@ func TestDefaultAccountManager_GetPeers_FilterByMac(t *testing.T) {
 
 			query := url.Values{"name": {tt.nameFilter}, "ip": {tt.ipFilter}, "mac": {tt.macFilter}}
 			req := httptest.NewRequest(http.MethodGet, "/api/peers?"+query.Encode(), nil)
-			req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{AccountId: account.Id, UserId: "mac-admin"})
 			recorder := httptest.NewRecorder()
-			handler.GetAllPeers(recorder, req)
+			handler.GetAllPeers(recorder, req, &auth.UserAuth{AccountId: account.Id, UserId: "mac-admin"})
 			require.Equal(t, http.StatusOK, recorder.Code, "peer listing should succeed: %s", recorder.Body.String())
 			var response []api.PeerBatch
 			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
@@ -988,7 +999,7 @@ func BenchmarkGetPeers(b *testing.B) {
 
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				_, err := manager.GetPeers(context.Background(), accountID, userID, "", "", "")
+				_, err := manager.GetPeers(context.Background(), accountID, userID, "", "", "", true)
 				if err != nil {
 					b.Fatalf("GetPeers failed: %v", err)
 				}
@@ -1326,7 +1337,7 @@ func Test_RegisterPeerByUser(t *testing.T) {
 	settingsMockManager := settings.NewMockManager(ctrl)
 	permissionsManager := permissions.NewManager(s)
 	peerLiveness := peerlivenesstest.NewStarted(t, s)
-	peersManager := peers.NewManager(s, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(s, peerLiveness)
 
 	ctx := context.Background()
 
@@ -1354,7 +1365,7 @@ func Test_RegisterPeerByUser(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
-	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
+	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, peerLiveness)), &config.Config{}, nmapDbStore)
 
 	am, err := BuildManager(context.Background(), nil, s, networkMapController, job.NewJobManager(nil, s, peersManager), nil, "", eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	assert.NoError(t, err)
@@ -1438,7 +1449,7 @@ func Test_RegisterPeerBySetupKey(t *testing.T) {
 		AnyTimes()
 	permissionsManager := permissions.NewManager(s)
 	peerLiveness := peerlivenesstest.NewStarted(t, s)
-	peersManager := peers.NewManager(s, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(s, peerLiveness)
 
 	ctx := context.Background()
 
@@ -1466,7 +1477,7 @@ func Test_RegisterPeerBySetupKey(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
-	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
+	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, peerLiveness)), &config.Config{}, nmapDbStore)
 
 	am, err := BuildManager(context.Background(), nil, s, networkMapController, job.NewJobManager(nil, s, peersManager), nil, "", eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	assert.NoError(t, err)
@@ -1617,7 +1628,7 @@ func Test_RegisterPeerRollbackOnFailure(t *testing.T) {
 
 	permissionsManager := permissions.NewManager(s)
 	peerLiveness := peerlivenesstest.NewStarted(t, s)
-	peersManager := peers.NewManager(s, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(s, peerLiveness)
 
 	ctx := context.Background()
 
@@ -1645,7 +1656,7 @@ func Test_RegisterPeerRollbackOnFailure(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
-	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
+	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, peerLiveness)), &config.Config{}, nmapDbStore)
 
 	am, err := BuildManager(context.Background(), nil, s, networkMapController, job.NewJobManager(nil, s, peersManager), nil, "", eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	assert.NoError(t, err)
@@ -1723,7 +1734,7 @@ func Test_LoginPeer(t *testing.T) {
 		AnyTimes()
 	permissionsManager := permissions.NewManager(s)
 	peerLiveness := peerlivenesstest.NewStarted(t, s)
-	peersManager := peers.NewManager(s, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(s, peerLiveness)
 
 	ctx := context.Background()
 
@@ -1751,7 +1762,7 @@ func Test_LoginPeer(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
-	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
+	networkMapController := controller.NewController(ctx, s, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(s, peers.NewManager(s, peerLiveness)), &config.Config{}, nmapDbStore)
 
 	am, err := BuildManager(context.Background(), nil, s, networkMapController, job.NewJobManager(nil, s, peersManager), nil, "", eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	assert.NoError(t, err)
@@ -2621,18 +2632,21 @@ func TestHandleUserAddedPeer(t *testing.T) {
 		assert.Contains(t, err.Error(), "user not found")
 	})
 
-	t.Run("temporary peer requires permissions", func(t *testing.T) {
+	t.Run("temporary peer keeps the caller's account and groups unset", func(t *testing.T) {
 		regularUser := types.NewRegularUser("regular-user-2", "", "")
 		regularUser.AccountID = account.Id
+		regularUser.AutoGroups = []string{"group1"}
 		err = manager.Store.SaveUser(context.Background(), regularUser)
 		require.NoError(t, err)
 
 		opEvent := &activity.Event{}
 		config := &peerAddAuthConfig{}
 
-		// Should fail because user doesn't have permissions for temporary peers
 		err = manager.handleUserAddedPeer(context.Background(), account.Id, regularUser.Id, true, opEvent, config)
-		require.Error(t, err)
+		require.NoError(t, err)
+		assert.Empty(t, config.AccountID)
+		assert.Empty(t, config.GroupsToAdd)
+		assert.Equal(t, activity.PeerAddedByUser, opEvent.Activity)
 	})
 }
 
@@ -2803,8 +2817,8 @@ func TestProcessPeerAddAuth(t *testing.T) {
 		peer := &nbpeer.Peer{Ephemeral: false}
 
 		config, err := manager.processPeerAddAuth(context.Background(), account.Id, regularUser.Id, "", peer, true, true, false, opEvent)
-		require.Error(t, err) // Will fail permission check but that's expected
-		_ = config            // avoid unused warning
+		require.NoError(t, err)
+		assert.True(t, config.Ephemeral)
 	})
 
 	t.Run("proxy embedded peer (no auth)", func(t *testing.T) {

@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
-	"go.uber.org/mock/gomock"
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
-	"github.com/netbirdio/netbird/management/server/permissions"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
@@ -31,6 +31,26 @@ func authContext(accountID, userID string) context.Context {
 		AccountId: accountID,
 		UserId:    userID,
 	})
+}
+
+// serveRoutes serves req through the registered routes of a handler with the store and
+// revocation guard of h, gated by the real permission wrapper over perms.
+func serveRoutes(perms *permissions.MockManager, h *handler, w http.ResponseWriter, req *http.Request) {
+	perms.EXPECT().
+		WithPermission(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(module modules.Module, operation operations.Operation, handlerFunc func(http.ResponseWriter, *http.Request, *auth.UserAuth), onDenied ...permissions.PermissionDeniedHandler) http.HandlerFunc {
+			return permissions.WithPermission(perms, module, operation, handlerFunc, onDenied...)
+		}).AnyTimes()
+
+	router := mux.NewRouter()
+	RegisterEndpoints(h.store, perms, h.revocationGuard, router)
+	router.ServeHTTP(w, req)
+}
+
+func permissionResult(allowed bool) func(context.Context, string, string, modules.Module, operations.Operation) (bool, context.Context, error) {
+	return func(ctx context.Context, _, _ string, _ modules.Module, _ operations.Operation) (bool, context.Context, error) {
+		return allowed, ctx, nil
+	}
 }
 
 func TestCreateToken_AccountScoped(t *testing.T) {
@@ -49,11 +69,10 @@ func TestCreateToken_AccountScoped(t *testing.T) {
 	)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Create).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Create).DoAndReturn(permissionResult(true))
 
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 	}
 
 	body := `{"name": "my-token"}`
@@ -61,7 +80,7 @@ func TestCreateToken_AccountScoped(t *testing.T) {
 	req = req.WithContext(authContext(accountID, "user-1"))
 	w := httptest.NewRecorder()
 
-	h.createToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
 
 	var resp api.ProxyTokenCreated
@@ -92,11 +111,10 @@ func TestCreateToken_WithExpiration(t *testing.T) {
 	)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Create).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Create).DoAndReturn(permissionResult(true))
 
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 	}
 
 	body := `{"name": "expiring-token", "expires_in": 3600}`
@@ -104,7 +122,7 @@ func TestCreateToken_WithExpiration(t *testing.T) {
 	req = req.WithContext(authContext("acc-123", "user-1"))
 	w := httptest.NewRecorder()
 
-	h.createToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
 
 	require.NotNil(t, savedToken)
@@ -117,18 +135,16 @@ func TestCreateToken_EmptyName(t *testing.T) {
 	defer ctrl.Finish()
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Create).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Create).DoAndReturn(permissionResult(true))
 
-	h := &handler{
-		permissionsManager: permsMgr,
-	}
+	h := &handler{}
 
 	body := `{"name": ""}`
 	req := httptest.NewRequest("POST", "/reverse-proxies/proxy-tokens", bytes.NewBufferString(body))
 	req = req.WithContext(authContext("acc-123", "user-1"))
 	w := httptest.NewRecorder()
 
-	h.createToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -137,18 +153,16 @@ func TestCreateToken_PermissionDenied(t *testing.T) {
 	defer ctrl.Finish()
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Create).Return(false, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Create).DoAndReturn(permissionResult(false))
 
-	h := &handler{
-		permissionsManager: permsMgr,
-	}
+	h := &handler{}
 
 	body := `{"name": "test"}`
 	req := httptest.NewRequest("POST", "/reverse-proxies/proxy-tokens", bytes.NewBufferString(body))
 	req = req.WithContext(authContext("acc-123", "user-1"))
 	w := httptest.NewRecorder()
 
-	h.createToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusForbidden, w.Code)
 }
 
@@ -166,18 +180,17 @@ func TestListTokens(t *testing.T) {
 	}, nil)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Read).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Read).DoAndReturn(permissionResult(true))
 
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 	}
 
 	req := httptest.NewRequest("GET", "/reverse-proxies/proxy-tokens", nil)
 	req = req.WithContext(authContext(accountID, "user-1"))
 	w := httptest.NewRecorder()
 
-	h.listTokens(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
 
 	var resp []api.ProxyToken
@@ -204,19 +217,17 @@ func TestRevokeToken_Success(t *testing.T) {
 	mockStore.EXPECT().RevokeProxyAccessToken(gomock.Any(), "tok-1").Return(nil)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Delete).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Delete).DoAndReturn(permissionResult(true))
 
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 	}
 
 	req := httptest.NewRequest("DELETE", "/reverse-proxies/proxy-tokens/tok-1", nil)
 	req = req.WithContext(authContext(accountID, "user-1"))
-	req = mux.SetURLVars(req, map[string]string{"tokenId": "tok-1"})
 	w := httptest.NewRecorder()
 
-	h.revokeToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
@@ -233,19 +244,17 @@ func TestRevokeToken_WrongAccount(t *testing.T) {
 	}, nil)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Delete).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Delete).DoAndReturn(permissionResult(true))
 
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 	}
 
 	req := httptest.NewRequest("DELETE", "/reverse-proxies/proxy-tokens/tok-1", nil)
 	req = req.WithContext(authContext("acc-123", "user-1"))
-	req = mux.SetURLVars(req, map[string]string{"tokenId": "tok-1"})
 	w := httptest.NewRecorder()
 
-	h.revokeToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
@@ -260,19 +269,17 @@ func TestRevokeToken_ManagementWideToken(t *testing.T) {
 	}, nil)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Delete).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Delete).DoAndReturn(permissionResult(true))
 
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 	}
 
 	req := httptest.NewRequest("DELETE", "/reverse-proxies/proxy-tokens/tok-1", nil)
 	req = req.WithContext(authContext("acc-123", "user-1"))
-	req = mux.SetURLVars(req, map[string]string{"tokenId": "tok-1"})
 	w := httptest.NewRecorder()
 
-	h.revokeToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
@@ -297,12 +304,11 @@ func TestRevokeToken_GuardRefuses(t *testing.T) {
 	}, nil)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Delete).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Delete).DoAndReturn(permissionResult(true))
 
 	var checked *types.ProxyAccessToken
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 		revocationGuard: revocationGuardFunc(func(_ context.Context, token *types.ProxyAccessToken) error {
 			checked = token
 			return status.Errorf(status.PreconditionFailed, "token is in use")
@@ -311,10 +317,9 @@ func TestRevokeToken_GuardRefuses(t *testing.T) {
 
 	req := httptest.NewRequest("DELETE", "/reverse-proxies/proxy-tokens/tok-1", nil)
 	req = req.WithContext(authContext(accountID, "user-1"))
-	req = mux.SetURLVars(req, map[string]string{"tokenId": "tok-1"})
 	w := httptest.NewRecorder()
 
-	h.revokeToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusPreconditionFailed, w.Code)
 	assert.Contains(t, w.Body.String(), "token is in use")
 	require.NotNil(t, checked)
@@ -335,11 +340,10 @@ func TestRevokeToken_GuardAllows(t *testing.T) {
 	mockStore.EXPECT().RevokeProxyAccessToken(gomock.Any(), "tok-1").Return(nil)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Delete).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Delete).DoAndReturn(permissionResult(true))
 
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 		revocationGuard: revocationGuardFunc(func(context.Context, *types.ProxyAccessToken) error {
 			return nil
 		}),
@@ -347,10 +351,9 @@ func TestRevokeToken_GuardAllows(t *testing.T) {
 
 	req := httptest.NewRequest("DELETE", "/reverse-proxies/proxy-tokens/tok-1", nil)
 	req = req.WithContext(authContext(accountID, "user-1"))
-	req = mux.SetURLVars(req, map[string]string{"tokenId": "tok-1"})
 	w := httptest.NewRecorder()
 
-	h.revokeToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
@@ -369,11 +372,10 @@ func TestRevokeToken_GuardFailure(t *testing.T) {
 	}, nil)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Delete).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), accountID, "user-1", modules.Services, operations.Delete).DoAndReturn(permissionResult(true))
 
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 		revocationGuard: revocationGuardFunc(func(context.Context, *types.ProxyAccessToken) error {
 			return errors.New("connection refused")
 		}),
@@ -381,10 +383,9 @@ func TestRevokeToken_GuardFailure(t *testing.T) {
 
 	req := httptest.NewRequest("DELETE", "/reverse-proxies/proxy-tokens/tok-1", nil)
 	req = req.WithContext(authContext(accountID, "user-1"))
-	req = mux.SetURLVars(req, map[string]string{"tokenId": "tok-1"})
 	w := httptest.NewRecorder()
 
-	h.revokeToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.Contains(t, w.Body.String(), "internal server error")
 	assert.NotContains(t, w.Body.String(), "connection refused")
@@ -403,13 +404,12 @@ func TestRevokeToken_GuardNotConsultedForForeignToken(t *testing.T) {
 	}, nil)
 
 	permsMgr := permissions.NewMockManager(ctrl)
-	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Delete).Return(true, context.Background(), nil)
+	permsMgr.EXPECT().ValidateUserPermissions(gomock.Any(), "acc-123", "user-1", modules.Services, operations.Delete).DoAndReturn(permissionResult(true))
 
 	// A foreign token must read as not found, not reveal through the guard's
 	// answer that it belongs to some account's managed proxy.
 	h := &handler{
-		store:              mockStore,
-		permissionsManager: permsMgr,
+		store: mockStore,
 		revocationGuard: revocationGuardFunc(func(context.Context, *types.ProxyAccessToken) error {
 			t.Fatal("guard consulted for a token the caller does not own")
 			return nil
@@ -418,9 +418,8 @@ func TestRevokeToken_GuardNotConsultedForForeignToken(t *testing.T) {
 
 	req := httptest.NewRequest("DELETE", "/reverse-proxies/proxy-tokens/tok-1", nil)
 	req = req.WithContext(authContext("acc-123", "user-1"))
-	req = mux.SetURLVars(req, map[string]string{"tokenId": "tok-1"})
 	w := httptest.NewRecorder()
 
-	h.revokeToken(w, req)
+	serveRoutes(permsMgr, h, w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }

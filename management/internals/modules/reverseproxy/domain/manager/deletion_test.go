@@ -9,13 +9,33 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	"github.com/netbirdio/netbird/management/server/activity"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/auth"
 )
+
+func allowAllPermissions(t *testing.T) permissions.Manager {
+	t.Helper()
+	perms := permissions.NewMockManager(gomock.NewController(t))
+	perms.EXPECT().
+		ValidateUserPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _, _ string, _ modules.Module, _ operations.Operation) (bool, context.Context, error) {
+			return true, ctx, nil
+		}).AnyTimes()
+	perms.EXPECT().
+		WithPermission(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(module modules.Module, operation operations.Operation, h func(http.ResponseWriter, *http.Request, *auth.UserAuth), onDenied ...permissions.PermissionDeniedHandler) http.HandlerFunc {
+			return permissions.WithPermission(perms, module, operation, h, onDenied...)
+		}).AnyTimes()
+	return perms
+}
 
 func TestDeleteDomain_ServiceDependencies(t *testing.T) {
 	for _, tt := range []struct {
@@ -49,7 +69,7 @@ func TestDeleteDomain_ServiceDependencies(t *testing.T) {
 			}
 			require.NoError(t, env.store.CreateService(ctx, svc))
 			router := mux.NewRouter()
-			RegisterEndpoints(router, env.manager)
+			RegisterEndpoints(router, env.manager, allowAllPermissions(t))
 			deleteDomain := func() *httptest.ResponseRecorder {
 				req := httptest.NewRequest(http.MethodDelete, "/domains/"+d.ID, nil)
 				req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{AccountId: accountA, UserId: accountAUser})

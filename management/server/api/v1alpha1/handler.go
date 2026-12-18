@@ -7,14 +7,12 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
-	"github.com/netbirdio/netbird/management/server/account"
-	"github.com/netbirdio/netbird/shared/management/http/apiv1alpha1"
-
-	"github.com/netbirdio/netbird/management/server/permissions"
-
 	peersmodule "github.com/netbirdio/netbird/management/internals/modules/peers"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/server/account"
 	"github.com/netbirdio/netbird/management/server/api/v1alpha1/peers"
 	"github.com/netbirdio/netbird/management/server/api/v1alpha1/users"
+	"github.com/netbirdio/netbird/shared/management/http/apiv1alpha1"
 )
 
 func NewAPIV1Handler(
@@ -35,6 +33,6 @@ func NewAPIV1Handler(
 	peersHandler := peers.NewHandler(accountManager, peerManager, networkMapController, permissionsManager)
 	_ = peersHandler.WithEndpointsForRouter(router)
 
-	usersHandler := users.NewHandler(accountManager)
+	usersHandler := users.NewHandler(accountManager, permissionsManager)
 	return usersHandler.WithEndpointsForRouter(router), nil
 }

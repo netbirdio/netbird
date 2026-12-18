@@ -16,9 +16,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/mock_server"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -66,17 +63,6 @@ func newTestStore(t *testing.T) store.Store {
 	})
 	require.NoError(t, err)
 	return testStore
-}
-
-func allowAll(t *testing.T) *permissions.MockManager {
-	t.Helper()
-	perms := permissions.NewMockManager(gomock.NewController(t))
-	perms.EXPECT().
-		ValidateUserPermissions(gomock.Any(), testAccountID, testUserID, modules.Routes, gomock.Any()).
-		DoAndReturn(func(ctx context.Context, _, _ string, _ modules.Module, _ operations.Operation) (bool, context.Context, error) {
-			return true, ctx, nil
-		}).AnyTimes()
-	return perms
 }
 
 type storedEvent struct {
@@ -144,7 +130,7 @@ func setupManager(t *testing.T) *managerEnv {
 	}
 
 	conn := dbtest.NewConn(t)
-	env.manager = NewManager(repo, conn, env.store, accountManager, allowAll(t)).(*managerImpl)
+	env.manager = NewManager(repo, conn, env.store, accountManager).(*managerImpl)
 	return env
 }
 
@@ -424,23 +410,6 @@ func TestManager_DeleteUnknownExitNode(t *testing.T) {
 	err := env.manager.DeleteExitNode(context.Background(), testAccountID, testUserID, "missing")
 	assertStatus(t, err, status.NotFound)
 	assert.Empty(t, env.deletedPolicies, "no policy should be deleted for an unknown exit node")
-}
-
-func TestManager_PermissionDenied(t *testing.T) {
-	ctx := context.Background()
-	ctrl := gomock.NewController(t)
-
-	perms := permissions.NewMockManager(ctrl)
-	perms.EXPECT().
-		ValidateUserPermissions(gomock.Any(), testAccountID, testUserID, modules.Routes, operations.Create).
-		Return(false, ctx, nil)
-
-	// No repository expectations: a denied request must not touch the database.
-	repo := exitnodes.NewMockRepository(ctrl)
-	m := NewManager(repo, dbtest.NewConn(t), newTestStore(t), &mock_server.MockAccountManager{}, perms)
-
-	_, err := m.CreateExitNode(ctx, testAccountID, testUserID, exitNode("US Egress", "peer-c"))
-	assertStatus(t, err, status.PermissionDenied)
 }
 
 func TestManager_WritesStoreActivityEvents(t *testing.T) {

@@ -37,6 +37,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/domain"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy"
 	proxymanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy/manager"
@@ -59,7 +60,6 @@ import (
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/posture"
 	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/store"
@@ -1047,28 +1047,6 @@ func TestAccountManager_AddAccountDeletionHook_RejectsNil(t *testing.T) {
 	assert.PanicsWithValue(t, "nil account deletion hook", func() {
 		manager.AddAccountDeletionHook(nil)
 	}, "registering a nil hook should panic instead of breaking a later deletion")
-}
-
-func TestAccountManager_DeleteAccount_DeletionHooksSkippedWithoutPermission(t *testing.T) {
-	manager, _, _ := createManagerWithNetworkMapStore(t)
-
-	ownerID := "account_creator"
-	account, err := createAccount(manager, "test_account", ownerID, "")
-	require.NoError(t, err)
-
-	adminID := "regular_admin"
-	account.Users[adminID] = types.NewAdminUser(adminID)
-	require.NoError(t, manager.Store.SaveAccount(context.Background(), account))
-
-	called := false
-	manager.AddAccountDeletionHook(func(context.Context, string) error {
-		called = true
-		return nil
-	})
-
-	err = manager.DeleteAccount(context.Background(), account.Id, adminID)
-	require.Error(t, err, "only the owner may delete the account")
-	assert.False(t, called, "hooks should not run for a caller who may not delete the account")
 }
 
 func BenchmarkTest_GetAccountWithclaims(b *testing.B) {
@@ -3957,7 +3935,7 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 
 	permissionsManager := permissions.NewManager(store)
 	peerLiveness := peerlivenesstest.NewStarted(t, store)
-	peersManager := peers.NewManager(store, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(store, peerLiveness)
 
 	proxyManager := proxy.NewMockManager(ctrl)
 	proxyManager.EXPECT().
@@ -3975,7 +3953,7 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 	requestBuffer := NewAccountRequestBuffer(ctx, store)
 
 	peerValidator := MockIntegratedValidator{}
-	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, peerValidator, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(store, peers.NewManager(store, permissionsManager, peerLiveness)), &config.Config{}, nmdataStore)
+	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, peerValidator, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(store, peers.NewManager(store, peerLiveness)), &config.Config{}, nmdataStore)
 	manager, err := BuildManager(ctx, &config.Config{}, store, networkMapController, job.NewJobManager(nil, store, peersManager), nil, "", eventStore, nil, false, peerValidator, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	if err != nil {
 		return nil, nil, err
@@ -3989,7 +3967,7 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 	if err != nil {
 		return nil, nil, err
 	}
-	manager.SetServiceManager(reverseproxymanager.NewManager(store, manager, permissionsManager, proxyController, proxyManager, nil))
+	manager.SetServiceManager(reverseproxymanager.NewManager(store, manager, proxyController, proxyManager, nil))
 
 	return manager, updateManager, nil
 }

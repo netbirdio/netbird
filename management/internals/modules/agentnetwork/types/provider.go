@@ -195,6 +195,20 @@ func (p *Provider) RedactedForViewer() *Provider {
 	return &c
 }
 
+// RedactProvidersForViewer returns the providers as RedactedForViewer copies,
+// keeping nil entries in place.
+func RedactProvidersForViewer(providers []*Provider) []*Provider {
+	out := make([]*Provider, 0, len(providers))
+	for _, p := range providers {
+		if p == nil {
+			out = append(out, nil)
+			continue
+		}
+		out = append(out, p.RedactedForViewer())
+	}
+	return out
+}
+
 func (p *Provider) ToAPIResponse() *api.AgentNetworkProvider {
 	models := make([]api.AgentNetworkProviderModel, 0, len(p.Models))
 	for _, m := range p.Models {

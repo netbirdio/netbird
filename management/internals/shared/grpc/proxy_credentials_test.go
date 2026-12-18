@@ -56,7 +56,7 @@ func credentialServer(t *testing.T) (*nbgrpc.ProxyServiceServer, context.Context
 	ctx = peer.NewContext(ctx, &peer.Peer{Addr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort("192.0.2.1:443"))})
 	server := nbgrpc.NewProxyServiceServer(nil, nil, nil, nbgrpc.ProxyOIDCConfig{}, nil, nil, nil, nil, nil)
 	t.Cleanup(server.Close)
-	server.SetServiceManager(servicemanager.NewManager(s, nil, nil, nil, nil, nil))
+	server.SetServiceManager(servicemanager.NewManager(s, nil, nil, nil, nil))
 	interceptor, _, closeInterceptor := nbgrpc.NewProxyAuthInterceptors(s)
 	t.Cleanup(closeInterceptor)
 	return server, ctx, interceptor

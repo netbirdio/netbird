@@ -21,7 +21,6 @@ func TestValidateDomain_ReturnsReason(t *testing.T) {
 	tests := []struct {
 		name    string
 		setup   func(t *testing.T, env *domainTestEnv, d *domain.Domain)
-		user    string
 		want    status.Type
 		message string
 	}{
@@ -49,14 +48,6 @@ func TestValidateDomain_ReturnsReason(t *testing.T) {
 			want:    status.PreconditionFailed,
 			message: "custom domain test.example.com has no target cluster",
 		},
-		{
-			name: "permission denied",
-			setup: func(_ *testing.T, env *domainTestEnv, d *domain.Domain) {
-				env.resolver.set("validation."+d.Domain, testCluster)
-			},
-			user: accountAMember,
-			want: status.PermissionDenied,
-		},
 	}
 
 	for _, tt := range tests {
@@ -65,12 +56,8 @@ func TestValidateDomain_ReturnsReason(t *testing.T) {
 			d, err := env.manager.CreateDomain(ctx, accountA, accountAUser, "test.example.com", testCluster)
 			require.NoError(t, err)
 			tt.setup(t, env, d)
-			user := accountAUser
-			if tt.user != "" {
-				user = tt.user
-			}
 
-			err = env.manager.ValidateDomain(ctx, accountA, user, d.ID)
+			err = env.manager.ValidateDomain(ctx, accountA, accountAUser, d.ID)
 			sErr, ok := status.FromError(err)
 			require.True(t, ok, "expected a status error, got %v", err)
 			assert.Equal(t, tt.want, sErr.Type(), "status type")

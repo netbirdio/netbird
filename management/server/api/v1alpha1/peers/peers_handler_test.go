@@ -19,11 +19,12 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	peersmodule "github.com/netbirdio/netbird/management/internals/modules/peers"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
+	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/apiv1alpha1"
@@ -118,7 +119,7 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 	permissionsManager := permissions.NewMockManager(ctrl2)
 	permissionsManager.EXPECT().ValidateAccountAccess(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(context.Background(), nil).AnyTimes()
 	permissionsManager.EXPECT().
-		ValidateUserPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Eq(modules.Peers), gomock.Eq(operations.Read)).
+		ValidateUserPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Eq(modules.Peers), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, accountID, userID string, module modules.Module, operation operations.Operation) (bool, context.Context, error) {
 			user, ok := account.Users[userID]
 			if !ok {
@@ -127,12 +128,31 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 			return user.HasAdminPower() || user.IsServiceUser, ctx, nil
 		}).
 		AnyTimes()
+	permissionsManager.EXPECT().
+		ValidateUserPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Eq(modules.Groups), gomock.Eq(operations.Read)).
+		DoAndReturn(func(ctx context.Context, _, userID string, _ modules.Module, _ operations.Operation) (bool, context.Context, error) {
+			user, ok := account.Users[userID]
+			if !ok {
+				return false, ctx, fmt.Errorf("user not found")
+			}
+			return user.HasAdminPower(), ctx, nil
+		}).
+		AnyTimes()
+	permissionsManager.EXPECT().
+		WithPermission(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(module modules.Module, operation operations.Operation, h func(http.ResponseWriter, *http.Request, *auth.UserAuth), onDenied ...permissions.PermissionDeniedHandler) http.HandlerFunc {
+			return permissions.WithPermission(permissionsManager, module, operation, h, onDenied...)
+		}).
+		AnyTimes()
 
 	peerManager := peersmodule.NewMockManager(ctrl2)
 
 	return &Handler{
 		peersManager: peerManager,
 		accountManager: &mock_server.MockAccountManager{
+			GetAllGroupsFunc: func(_ context.Context, _, _ string) ([]*types.Group, error) {
+				return maps.Values(account.Groups), nil
+			},
 			UpdatePeerFunc: func(_ context.Context, accountID, userID string, update *nbpeer.Peer) (*nbpeer.Peer, error) {
 				var p *nbpeer.Peer
 				for _, peer := range peers {
@@ -177,7 +197,7 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 					return nil, fmt.Errorf("user not found")
 				}
 			},
-			GetPeersFunc: func(_ context.Context, accountID, userID string, nameFilter, ipFilter, macFilter string) ([]*nbpeer.Peer, int, error) {
+			GetPeersFunc: func(_ context.Context, accountID, userID string, nameFilter, ipFilter, macFilter string, _ bool) ([]*nbpeer.Peer, int, error) {
 				return peers, len(peers), nil
 			},
 			GetPeerGroupsFunc: func(ctx context.Context, accountID, peerID string) ([]*types.Group, error) {
@@ -522,6 +542,106 @@ func TestPeersHandlerUpdatePeerIP(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tc.expectedIP, updatedPeer.Ip)
 			}
+		})
+	}
+}
+
+func serveAs(t *testing.T, p *Handler, userID, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequest(method, path, nil)
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+		UserId:    userID,
+		Domain:    "hotmail.com",
+		AccountId: "test_id",
+	})
+
+	v1validator, err := apiv1alpha1.CreateV1ApiValidatingMiddleware()
+	require.NoError(t, err)
+	router := mux.NewRouter()
+	router.Use(v1validator.Handler)
+	router = p.WithEndpointsForRouter(router)
+
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	return recorder
+}
+
+func TestGetPeers_RegularUserSeesOwnPeers(t *testing.T) {
+	ownPeer := &nbpeer.Peer{ID: "own", UserID: regularUser, Status: &nbpeer.PeerStatus{}}
+	p := initTestMetaData(t, ownPeer)
+
+	p.peersManager.(*peersmodule.MockManager).EXPECT().
+		GetPeersPaginated(gomock.Any(), "test_id", regularUser, gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _, _ string, _ store.PaginationState, filters store.PeerFilters, _ store.PeerSorting) ([]*nbpeer.Peer, int, error) {
+			assert.Equal(t, regularUser, filters.UserId, "a regular user's listing must be scoped to its own peers")
+			return []*nbpeer.Peer{ownPeer}, 1, nil
+		})
+
+	rec := serveAs(t, p, regularUser, http.MethodGet, "/peers?user_id="+adminUser)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var got apiv1alpha1.PeerBatch
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Peers, 1)
+	assert.Equal(t, "own", got.Peers[0].Id)
+	assert.Equal(t, 1, got.PeerCount)
+	assert.Empty(t, got.Peers[0].Groups, "a caller without groups read must not see the groups of its peers")
+}
+
+func TestGetPeers_AdminSeesPeerGroups(t *testing.T) {
+	peer := &nbpeer.Peer{ID: "peer", UserID: regularUser, Status: &nbpeer.PeerStatus{}}
+	p := initTestMetaData(t, peer)
+
+	p.peersManager.(*peersmodule.MockManager).EXPECT().
+		GetPeersPaginated(gomock.Any(), "test_id", adminUser, gomock.Any(), gomock.Any(), gomock.Any()).
+		Return([]*nbpeer.Peer{peer}, 1, nil)
+
+	rec := serveAs(t, p, adminUser, http.MethodGet, "/peers")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var got apiv1alpha1.PeerBatch
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Peers, 1)
+	assert.NotEmpty(t, got.Peers[0].Groups, "a caller with groups read should see peer groups")
+}
+
+func TestGetPeers_RegularUserViewBlocked(t *testing.T) {
+	p := initTestMetaData(t)
+	p.accountManager.(*mock_server.MockAccountManager).GetAccountSettingsFunc = func(context.Context, string, string) (*types.Settings, error) {
+		return &types.Settings{RegularUsersViewBlocked: true}, nil
+	}
+
+	// No GetPeersPaginated expectation: a blocked view must not list peers.
+	rec := serveAs(t, p, regularUser, http.MethodGet, "/peers")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var got apiv1alpha1.PeerBatch
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Empty(t, got.Peers)
+	assert.Zero(t, got.PeerCount)
+}
+
+func TestPeer_RegularUserAccess(t *testing.T) {
+	ownPeer := &nbpeer.Peer{ID: "own", UserID: regularUser, Status: &nbpeer.PeerStatus{}}
+	otherPeer := &nbpeer.Peer{ID: "other", UserID: adminUser, Status: &nbpeer.PeerStatus{}}
+	p := initTestMetaData(t, ownPeer, otherPeer)
+
+	tt := []struct {
+		name           string
+		method         string
+		path           string
+		expectedStatus int
+	}{
+		{name: "get own peer", method: http.MethodGet, path: "/peers/own", expectedStatus: http.StatusOK},
+		{name: "get peer of another user", method: http.MethodGet, path: "/peers/other", expectedStatus: http.StatusNotFound},
+		{name: "delete own peer", method: http.MethodDelete, path: "/peers/own", expectedStatus: http.StatusForbidden},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := serveAs(t, p, regularUser, tc.method, tc.path)
+			assert.Equal(t, tc.expectedStatus, rec.Code, rec.Body.String())
 		})
 	}
 }
