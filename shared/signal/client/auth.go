@@ -26,14 +26,24 @@ type authCredentials struct {
 	proof    peerauth.Proof
 }
 
+// tokenChange is how an auth token update changed the token.
+type tokenChange int
+
+const (
+	tokenUnchanged tokenChange = iota
+	// tokenRotated replaced a token with another one.
+	tokenRotated
+	// tokenAppearedOrWithdrawn changes how the stream must register.
+	tokenAppearedOrWithdrawn
+)
+
 // update replaces the auth token; an empty one means none, so Signal is called as by a legacy peer.
-// It reports whether a token appeared or was withdrawn, which changes how the stream must register.
-func (a *authCredentials) update(token []byte) bool {
+func (a *authCredentials) update(token []byte) tokenChange {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// Management re-sends the same token on every config update; a new proof would miss Signal's cache.
 	if bytes.Equal(a.token, token) {
-		return false
+		return tokenUnchanged
 	}
 	had := a.token != nil
 	a.token = nil
@@ -41,7 +51,10 @@ func (a *authCredentials) update(token []byte) bool {
 		a.token = append([]byte(nil), token...)
 	}
 	a.proof = peerauth.Proof{}
-	return had != (a.token != nil)
+	if had != (a.token != nil) {
+		return tokenAppearedOrWithdrawn
+	}
+	return tokenRotated
 }
 
 // metadataPairs returns the token and a proof as gRPC metadata, or nil without an auth token.

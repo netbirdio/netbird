@@ -254,7 +254,7 @@ func (c *GrpcClient) Close() error {
 // authenticated: a legacy registration leaves the peer ID open to legacy callers, and an
 // authenticated one refuses the peer's own legacy calls.
 func (c *GrpcClient) UpdateAuthToken(token []byte) {
-	if !c.auth.update(token) {
+	if c.auth.update(token) != tokenAppearedOrWithdrawn {
 		return
 	}
 	c.mux.Lock()
