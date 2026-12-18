@@ -137,16 +137,22 @@ export const Files = () => {
         }
     }, []);
 
+    const live = useMemo(
+        () => (transfers ?? []).some((tr) => !isTerminalState(tr.state)),
+        [transfers],
+    );
+
     useEffect(() => {
         searchRef.current?.focus();
         void refresh();
-        const id = setInterval(() => void refresh(), POLL_MS);
-        const off = Events.On(EVENT_FILEDROP, () => void refresh());
-        return () => {
-            clearInterval(id);
-            off();
-        };
+        return Events.On(EVENT_FILEDROP, () => void refresh());
     }, [refresh]);
+
+    useEffect(() => {
+        if (!live) return;
+        const id = setInterval(() => void refresh(), POLL_MS);
+        return () => clearInterval(id);
+    }, [live, refresh]);
 
     const filtered = useMemo(() => {
         const all = transfers ?? [];
