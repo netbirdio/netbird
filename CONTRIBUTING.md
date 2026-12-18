@@ -172,7 +172,7 @@ The desktop UI client (`client/ui`) is built with [Wails v3](https://v3.wails.io
 
 - Go ≥ 1.26
 - Node ≥ 20 and **pnpm** (`corepack enable && corepack prepare pnpm@latest --activate`)
-- The `wails3` CLI: `go install github.com/wailsapp/wails/v3/cmd/wails3@latest`
+- The `wails3` CLI, installed from this checkout during [local setup](#local-netbird-setup)
 - The `task` runner: `go install github.com/go-task/task/v3/cmd/task@latest`
 - Linux only: `libwebkitgtk-6.0-dev`, `libgtk-4-dev`, `libsoup-3.0-dev`
 
@@ -207,7 +207,7 @@ golangci-lint run
 
 > **IMPORTANT**: All the steps below have to get executed at least once to get the development setup up and running!
 
-Now that everything NetBird requires to run is installed, the actual NetBird code can be checked out and set up:
+After installing the system prerequisites, check out and set up the NetBird code:
 
 1. [Fork](https://guides.github.com/activities/forking/#fork) the NetBird repository
 
@@ -242,7 +242,17 @@ Now that everything NetBird requires to run is installed, the actual NetBird cod
    go mod download
    ```
 
-7. Configure Git hooks for automatic linting:
+7. If you are working on the desktop UI, install `wails3` from this repository root:
+
+   ```shell
+   go install -mod=mod github.com/wailsapp/wails/v3/cmd/wails3
+   ```
+
+   Leave off the `@version` suffix so Go uses this checkout's `go.mod`, including its Wails fork replacement, and the binding generator matches the runtime. `-mod=mod` allows Go to resolve CLI-only dependencies and may update `go.mod` and `go.sum`; keep those tool-only changes out of unrelated contributions.
+
+   The [frontend UI](.github/workflows/frontend-ui.yml) and [release](.github/workflows/release.yml) workflows install the upstream Wails CLI for binding generation. They pass the `require` version from `go.mod` as an `@version` suffix, so Go resolves that install outside the checkout's module context.
+
+8. Configure Git hooks for automatic linting:
 
    ```bash
    make setup-hooks
