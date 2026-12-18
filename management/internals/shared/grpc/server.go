@@ -1043,7 +1043,13 @@ func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer 
 		components := nmapData.GetPeerNetworkMapComponents(peer.ID, peersCustomZone)
 		plainResp = ToComponentSyncResponse(ctx, s.config, s.config.HttpConfig, s.config.DeviceAuthorizationFlow, types.TwinPeer(peer), turnToken, relayToken, components, dnsName, postureChecks, types.TwinAccountSettings(settings), settings.Extra, peerGroups, dnsFwdPort)
 	} else {
-		networkMap := nmapData.GetPeerNetworkMap(ctx, peer.ID, peersCustomZone, s.appMetrics.AccountManagerMetrics())
+		start := time.Now()
+		networkMap := nmapData.GetPeerNetworkMap(ctx, peer.ID, peersCustomZone)
+		if metrics := s.appMetrics.AccountManagerMetrics(); metrics != nil {
+			objectCount := int64(len(networkMap.Peers) + len(networkMap.OfflinePeers) + len(networkMap.Routes) + len(networkMap.FirewallRules) + len(networkMap.RoutesFirewallRules))
+			metrics.CountNetworkMapObjects(objectCount)
+			metrics.CountGetPeerNetworkMapDuration(time.Since(start))
+		}
 		plainResp = ToSyncResponse(ctx, s.config, s.config.HttpConfig, s.config.DeviceAuthorizationFlow, types.TwinPeer(peer), turnToken, relayToken, networkMap, dnsName, postureChecks, nil, types.TwinAccountSettings(settings), settings.Extra, peerGroups, dnsFwdPort)
 	}
 

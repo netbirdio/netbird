@@ -2,9 +2,7 @@ package networkmap
 
 import (
 	"context"
-	"time"
 
-	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/types"
 )
@@ -256,22 +254,12 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 	return components
 }
 
-func (nmd *NetworkMapData) GetPeerNetworkMap(ctx context.Context, peerID string, peersCustomZone nmdata.CustomZone, metrics *telemetry.AccountManagerMetrics) *types.NetworkMap {
-	start := time.Now()
-
+func (nmd *NetworkMapData) GetPeerNetworkMap(ctx context.Context, peerID string, peersCustomZone nmdata.CustomZone) *types.NetworkMap {
 	components := nmd.GetPeerNetworkMapComponents(peerID, peersCustomZone)
 	if components.IsEmpty() {
 		return &types.NetworkMap{Network: components.Network}
 	}
-	nm := types.CalculateNetworkMapFromComponents(ctx, components)
-
-	if metrics != nil {
-		objectCount := int64(len(nm.Peers) + len(nm.OfflinePeers) + len(nm.Routes) + len(nm.FirewallRules) + len(nm.RoutesFirewallRules))
-		metrics.CountNetworkMapObjects(objectCount)
-		metrics.CountGetPeerNetworkMapDuration(time.Since(start))
-	}
-
-	return nm
+	return types.CalculateNetworkMapFromComponents(ctx, components)
 }
 
 func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(
