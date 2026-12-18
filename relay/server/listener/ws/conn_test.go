@@ -72,7 +72,10 @@ func newConnPair(t *testing.T) (*Conn, *websocket.Conn) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), connTestTimeout)
 	t.Cleanup(cancel)
-	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	client, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.CloseNow() })
 

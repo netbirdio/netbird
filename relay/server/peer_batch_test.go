@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/relay/metrics"
 	"github.com/netbirdio/netbird/shared/relay/auth/allow"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
@@ -119,7 +120,7 @@ func TestPeer_SendLoopStopsOnClosedConnection(t *testing.T) {
 func newPeerWithQueuedMessages(t *testing.T, conn *batchRecorderConn) (*Peer, [][]byte) {
 	t.Helper()
 	relay := newTestRelay(t, &allow.Auth{})
-	peer := NewPeer(relay.metrics, messages.HashID("peer"), messages.CurrentProtocolVersion, conn, relay.store, relay.notifier)
+	peer := NewPeer(relay.metrics, metrics.NewPeerActivity(), messages.HashID("peer"), messages.CurrentProtocolVersion, conn, relay.store, relay.notifier)
 
 	sent := make([][]byte, 0, queuedTestMessages)
 	for i := range queuedTestMessages {
