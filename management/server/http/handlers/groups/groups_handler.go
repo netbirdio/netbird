@@ -213,11 +213,20 @@ func (h *handler) createGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	issued := types.GroupIssuedAPI
+	if req.Issued != nil {
+		if !req.Issued.Valid() {
+			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "invalid group issued value %q, expected api or jwt", *req.Issued), w)
+			return
+		}
+		issued = string(*req.Issued)
+	}
+
 	group := types.Group{
 		Name:      req.Name,
 		Peers:     peers,
 		Resources: resources,
-		Issued:    types.GroupIssuedAPI,
+		Issued:    issued,
 	}
 
 	err = h.accountManager.CreateGroup(r.Context(), accountID, userID, &group)
