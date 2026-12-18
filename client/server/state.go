@@ -84,17 +84,18 @@ func cleanStateByName(ctx context.Context, statePath, name string) (*proto.Clean
 	registerStates(mgr)
 
 	cleanErr := mgr.CleanupStateByName(name)
-	if cleanErr != nil && !errors.Is(cleanErr, statemanager.ErrStateRetained) {
-		return nil, status.Errorf(codes.Internal, "failed to clean state %s: %v", name, cleanErr)
-	}
 
-	// A kept state may have been reduced by its cleanup, so it is saved too.
+	// A kept or failed state may have been reduced by its cleanup, so it is
+	// saved too.
 	if err := mgr.PersistState(ctx); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to persist state changes: %v", err)
 	}
 
-	if cleanErr != nil {
+	switch {
+	case errors.Is(cleanErr, statemanager.ErrStateRetained):
 		return nil, status.Error(codes.Aborted, cleanErr.Error())
+	case cleanErr != nil:
+		return nil, status.Errorf(codes.Internal, "failed to clean state %s: %v", name, cleanErr)
 	}
 	return &proto.CleanStateResponse{
 		CleanedStates: 1,

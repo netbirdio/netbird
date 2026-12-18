@@ -2,6 +2,7 @@ package statemanager
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -172,4 +173,36 @@ func TestDeletedStateStaysDeletedAcrossSingleStateOperations(t *testing.T) {
 	names, err := New(path).GetSavedStateNames()
 	require.NoError(t, err)
 	assert.Empty(t, names, "the deleted state must not be written back")
+}
+
+// failingState drops its stale part in Cleanup and then fails, as a cleanup
+// that got part way does.
+type failingState struct {
+	Done  []string `json:"done,omitempty"`
+	Stale []string `json:"stale,omitempty"`
+}
+
+func (s *failingState) Name() string { return "failing_state" }
+
+func (s *failingState) Cleanup() error {
+	s.Done = nil
+	return errors.New("could not stop the rest")
+}
+
+// A cleanup that fails part way keeps the state, reduced by what it did get
+// done, rather than the state as it was before.
+func TestFailedCleanupKeepsTheReducedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"failing_state":{"done":["a"],"stale":["b"]}}`), 0o600))
+
+	m := New(path)
+	m.RegisterState(&failingState{})
+	require.Error(t, m.PerformCleanup(), "the failure is reported")
+	require.NoError(t, m.PersistState(context.Background()))
+
+	reloaded := New(path)
+	reloaded.RegisterState(&failingState{})
+	require.NoError(t, reloaded.LoadState(&failingState{}))
+	assert.Equal(t, &failingState{Stale: []string{"b"}}, reloaded.GetState(&failingState{}),
+		"the part already cleaned must not come back")
 }
