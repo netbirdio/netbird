@@ -156,7 +156,7 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 	}
 
 	streamMessagesDropped, err := meter.Int64Counter(p+"stream_messages_dropped_total",
-		metric.WithDescription("Total number of messages written on a peer stream that were not delivered, by reason"),
+		metric.WithDescription("Total number of messages written on a peer stream that were dropped before delivery, by reason"),
 	)
 	if err != nil {
 		return nil, err
