@@ -112,6 +112,10 @@ func TestRestoreCandidate(t *testing.T) {
 	_, ok = restoreCandidate(consoleState{Active: principals(sidA, sidB)}, parkedAB)
 	assert.False(t, ok, "two parked remote owners: no single owner to restore")
 
+	got, ok = restoreCandidate(consoleState{Active: principals(sidA, sidA)}, parkedA)
+	assert.True(t, ok, "two active sessions of one owner are one candidate")
+	assert.Equal(t, sidA, got, "candidate is the owner of both sessions")
+
 	_, ok = restoreCandidate(consoleState{SignedIn: principals(sidA)}, parkedA)
 	assert.False(t, ok, "a disconnected owner does not come back")
 }
@@ -215,12 +219,6 @@ func TestEnforceFilter(t *testing.T) {
 		f := &recordingFilter{applyErr: errors.New("access denied")}
 		i := &sessionIsolation{filter: f}
 		assert.Contains(t, i.enforceFilter(owner, "wt0", true), "access denied", "fail closed with the cause")
-	})
-
-	t.Run("unreadable owner disconnects", func(t *testing.T) {
-		f := &recordingFilter{applyErr: errors.New("parse owner sid")}
-		i := &sessionIsolation{filter: f}
-		assert.NotEmpty(t, i.enforceFilter(isolationOwner{owned: true}, "wt0", true), "fail closed")
 	})
 }
 

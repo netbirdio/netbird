@@ -144,7 +144,8 @@ func TestRegisteredUnknownForKnownPeer(t *testing.T) {
 	require.Equal(t, profilemanager.RegistrationSSO, loginAndReport(t, config, mgmURL, "", "token"))
 
 	// The peer is now known: logging in again registers nothing, even with
-	// a credential, so the recorded kind must not be overwritten.
+	// a credential, so no kind is reported and a caller keeps the one it
+	// recorded.
 	assert.Equal(t, profilemanager.RegistrationUnknown, loginAndReport(t, config, mgmURL, testSetupKey, ""),
 		"login of an already registered peer reports no registration")
 }

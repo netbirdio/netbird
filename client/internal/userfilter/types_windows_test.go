@@ -5,6 +5,7 @@ import (
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // The WFP structs are passed to fwpuclnt.dll by pointer, so their Go layout
@@ -37,6 +38,8 @@ func TestFilterFieldOffsets(t *testing.T) {
 	assert.Equal(t, uintptr(wtFwpmFilter0_weight_Offset), unsafe.Offsetof(f.weight), "FWPM_FILTER0.weight")
 	assert.Equal(t, uintptr(wtFwpmFilter0_filterCondition_Offset), unsafe.Offsetof(f.filterCondition), "FWPM_FILTER0.filterCondition")
 	assert.Equal(t, uintptr(wtFwpmFilter0_action_Offset), unsafe.Offsetof(f.action), "FWPM_FILTER0.action")
+	assert.Equal(t, uintptr(wtFwpmFilter0_providerContextKey_Offset), unsafe.Offsetof(f.providerContextKey), "FWPM_FILTER0.providerContextKey")
+	assert.Equal(t, uintptr(wtFwpmFilter0_reserved_Offset), unsafe.Offsetof(f.reserved), "FWPM_FILTER0.reserved")
 
 	var c wtFwpmFilterCondition0
 	assert.Equal(t, uintptr(wtFwpmFilterCondition0_conditionValue_Offset), unsafe.Offsetof(c.conditionValue), "FWPM_FILTER_CONDITION0.conditionValue")
@@ -58,9 +61,8 @@ func TestAccountsDescriptorRejectsNonSID(t *testing.T) {
 		"S-1-12-1-1234567890-1234567890-1234567890-1234567890",
 	} {
 		sd, err := accountsDescriptor(owner)
-		assert.NoError(t, err, "user SID %s is accepted", owner)
-		if sd != nil {
-			assert.NotZero(t, sd.Length(), "descriptor has content")
-		}
+		require.NoError(t, err, "user SID %s is accepted", owner)
+		require.NotNil(t, sd, "descriptor for %s", owner)
+		assert.Contains(t, sd.String(), owner, "the owner is granted access in the descriptor")
 	}
 }

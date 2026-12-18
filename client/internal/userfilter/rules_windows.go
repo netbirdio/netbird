@@ -182,6 +182,10 @@ func addFilter(session uintptr, filter *wtFwpmFilter0, name string) error {
 	return nil
 }
 
+// transactionWaitMSec bounds the wait for the filter engine lock, so a stuck
+// transaction returns an error to the isolation loop instead of stalling it.
+const transactionWaitMSec = 10000
+
 func openSession() (uintptr, error) {
 	display, err := createWtFwpmDisplayData0("NetBird account filter", "Restricts the NetBird interface to allowed accounts")
 	if err != nil {
@@ -190,7 +194,7 @@ func openSession() (uintptr, error) {
 	session := wtFwpmSession0{
 		displayData:          *display,
 		flags:                cFWPM_SESSION_FLAG_DYNAMIC,
-		txnWaitTimeoutInMSec: windows.INFINITE,
+		txnWaitTimeoutInMSec: transactionWaitMSec,
 	}
 	var handle uintptr
 	if err := fwpmEngineOpen0(nil, cRPC_C_AUTHN_WINNT, nil, &session, unsafe.Pointer(&handle)); err != nil {

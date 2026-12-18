@@ -249,9 +249,14 @@ func runSessionWindow(ctx context.Context, ch chan<- struct{}, ready chan<- erro
 	defer procWTSUnRegisterSessionNotificationEx.Call(uintptr(wtsCurrentServer), hwnd) //nolint:errcheck
 
 	threadID := windows.GetCurrentThreadId()
+	loopDone := make(chan struct{})
+	defer close(loopDone)
 	go func() {
-		<-ctx.Done()
-		procPostThreadMessageW.Call(uintptr(threadID), wmQuit, 0, 0) //nolint:errcheck
+		select {
+		case <-ctx.Done():
+			procPostThreadMessageW.Call(uintptr(threadID), wmQuit, 0, 0) //nolint:errcheck
+		case <-loopDone:
+		}
 	}()
 
 	ready <- nil

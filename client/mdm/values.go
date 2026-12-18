@@ -53,6 +53,7 @@ var securityBoolFallbacks = map[string]bool{
 	KeyEnableSSHRemotePortForwarding: false,
 	KeyEnableLocalMetrics:            false,
 	KeyMLKEMStrict:                   true,
+	KeyStrictSessionIsolation:        true,
 }
 
 // valueChecks decides whether a value is usable. A key with an unusable value

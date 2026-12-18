@@ -523,7 +523,12 @@ func (s *Server) isLoginRequired(ctx context.Context) (bool, error) {
 	}
 	defer authClient.Close()
 
-	return authClient.IsLoginRequired(ctx)
+	target, haveTarget := s.registrationTargetOfActiveProfile()
+	needsLogin, err := authClient.IsLoginRequired(ctx)
+	if haveTarget {
+		s.recordRegistration(target, authClient.Registered())
+	}
+	return needsLogin, err
 }
 
 // loginAttempt attempts to login using the provided information. It returns
@@ -538,6 +543,9 @@ func (s *Server) loginAttempt(ctx context.Context, setupKey, jwtToken string) (i
 	}
 	defer authClient.Close()
 
+	// The profile is captured before the round trip: a switch while Management
+	// is answering must not move the result onto another profile.
+	target, haveTarget := s.registrationTargetOfActiveProfile()
 	var status internal.StatusType
 	err, isAuthError := authClient.Login(ctx, setupKey, jwtToken)
 	if err != nil {
@@ -550,28 +558,47 @@ func (s *Server) loginAttempt(ctx context.Context, setupKey, jwtToken string) (i
 		}
 		return status, err
 	}
-	if kind := authClient.Registered(); kind != profilemanager.RegistrationUnknown {
-		s.recordRegistration(kind)
+	if haveTarget {
+		s.recordRegistration(target, authClient.Registered())
 	}
 	return "", nil
 }
 
-// recordRegistration stores on the active profile how its peer was just
-// registered. Session isolation reads it to tell a user's profile from a
-// machine profile. A failure leaves the previous value and is logged.
-func (s *Server) recordRegistration(kind profilemanager.RegistrationKind) {
+// registrationTarget names the profile a registration result belongs to.
+type registrationTarget struct {
+	id         profilemanager.ID
+	configPath string
+}
+
+// registrationTargetOfActiveProfile resolves the active profile, so a result
+// obtained later is stored on the profile that produced it. It reports false,
+// after logging why, when the profile cannot be resolved.
+func (s *Server) registrationTargetOfActiveProfile() (registrationTarget, bool) {
 	activeProf, err := s.profileManager.GetActiveProfileState()
 	if err != nil {
 		log.Warnf("failed to read active profile to record its registration: %v", err)
-		return
+		return registrationTarget{}, false
 	}
 	cfgPath, err := s.profileManager.ActiveProfilePath(activeProf)
 	if err != nil {
 		log.Warnf("failed to resolve profile %s to record its registration: %v", activeProf.ID, err)
+		return registrationTarget{}, false
+	}
+	return registrationTarget{id: activeProf.ID, configPath: cfgPath}, true
+}
+
+// recordRegistration stores on the target profile how its peer is registered.
+// Session isolation reads it to tell a user's profile from a machine profile.
+// An unknown kind keeps the stored value; a failure is logged and keeps it too.
+// The write is serialized with SetConfig, which rewrites the same file.
+func (s *Server) recordRegistration(target registrationTarget, kind profilemanager.RegistrationKind) {
+	if kind == profilemanager.RegistrationUnknown {
 		return
 	}
-	if _, err := profilemanager.UpdateConfig(profilemanager.ConfigInput{ConfigPath: cfgPath, Registration: &kind}); err != nil {
-		log.Warnf("failed to record registration of profile %s: %v", activeProf.ID, err)
+	s.guardedConfigMu.Lock()
+	defer s.guardedConfigMu.Unlock()
+	if _, err := profilemanager.UpdateConfig(profilemanager.ConfigInput{ConfigPath: target.configPath, Registration: &kind}); err != nil {
+		log.Warnf("failed to record registration of profile %s: %v", target.id, err)
 	}
 }
 

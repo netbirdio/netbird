@@ -15,6 +15,9 @@ type windowsManager struct {
 	session uintptr
 	luid    uint64
 	owner   string
+	// stale holds sessions that failed to close; their filters stay in force
+	// until a later call closes them.
+	stale []uintptr
 }
 
 // New returns a manager backed by WFP.
@@ -31,7 +34,7 @@ func (m *windowsManager) Apply(ifaceName, ownerSID string) error {
 		return err
 	}
 	if m.session != 0 && m.luid == luid && m.owner == ownerSID {
-		return nil
+		return m.closeStale()
 	}
 
 	sd, err := accountsDescriptor(ownerSID)
@@ -47,24 +50,42 @@ func (m *windowsManager) Apply(ifaceName, ownerSID string) error {
 	m.session, m.luid, m.owner = session, luid, ownerSID
 	log.Infof("NetBird interface %s restricted to account %s and the service accounts", ifaceName, ownerSID)
 	if old != 0 {
-		if err := fwpmEngineClose0(old); err != nil {
-			log.Warnf("failed to close previous account filter session: %v", wrapErr(err))
+		m.stale = append(m.stale, old)
+	}
+	return m.closeStale()
+}
+
+// closeStale closes the sessions that were replaced or removed, and keeps the
+// ones that fail to close for the next call. Their filters stay in force until
+// the handle closes, so the failure is returned.
+func (m *windowsManager) closeStale() error {
+	var failed []uintptr
+	var firstErr error
+	for _, h := range m.stale {
+		if err := fwpmEngineClose0(h); err != nil {
+			failed = append(failed, h)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("close previous account filter session: %w", wrapErr(err))
+			}
 		}
 	}
-	return nil
+	m.stale = failed
+	return firstErr
 }
 
 func (m *windowsManager) Remove() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.session == 0 {
+	if m.session != 0 {
+		m.stale = append(m.stale, m.session)
+		m.session, m.luid, m.owner = 0, 0, ""
+	}
+	if len(m.stale) == 0 {
 		return nil
 	}
-	session := m.session
-	m.session, m.luid, m.owner = 0, 0, ""
-	if err := fwpmEngineClose0(session); err != nil {
-		return fmt.Errorf("close account filter session: %w", wrapErr(err))
+	if err := m.closeStale(); err != nil {
+		return err
 	}
 	log.Infof("NetBird interface account filter removed")
 	return nil

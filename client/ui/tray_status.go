@@ -34,7 +34,10 @@ func (t *Tray) applyStatus(st services.Status) {
 		!strings.EqualFold(t.lastStatus, services.StatusSessionExpired)
 
 	triggerLogin := t.consumePendingConnectLogin(st.Status)
-	firstSnapshot := !t.signInChecked && !services.IsDaemonOutage(st.Status)
+	// Connecting has not decided whether a login is needed, so it keeps the
+	// sign-in check pending.
+	firstSnapshot := !t.signInChecked && !services.IsDaemonOutage(st.Status) &&
+		!strings.EqualFold(st.Status, services.StatusConnecting)
 	if firstSnapshot {
 		t.signInChecked = true
 	}
@@ -114,7 +117,7 @@ func (t *Tray) loginAtSignIn(status string) {
 	if !needsLoginStatus(status) {
 		return
 	}
-	if v, ok := mdm.NewLoader(nil).Load().GetBool(mdm.KeyOpenLoginAtSignIn); !ok || !v {
+	if v, ok := t.svc.MDMLoader.Load().GetBool(mdm.KeyOpenLoginAtSignIn); !ok || !v {
 		return
 	}
 	ctx := context.Background()
@@ -128,12 +131,39 @@ func (t *Tray) loginAtSignIn(status string) {
 		log.Debugf("login at sign-in: list profiles: %v", err)
 		return
 	}
-	if len(profiles) == 0 || activeIsForeign(ctx, t.svc.Profiles, profiles) {
-		log.Debugf("login at sign-in: active profile is not this user's, not starting a login")
+	if !activeIsOwn(ctx, t.svc.Profiles, profiles) {
+		log.Debugf("login at sign-in: active profile is not known to be this user's, not starting a login")
+		return
+	}
+	// The calls above take time; the daemon may have connected meanwhile.
+	t.statusMu.Lock()
+	stillNeeded := needsLoginStatus(t.lastStatus)
+	t.statusMu.Unlock()
+	if !stillNeeded {
+		log.Debugf("login at sign-in: the daemon no longer needs a login")
 		return
 	}
 	log.Infof("login at sign-in: profile needs a login, starting SSO (policy %s)", mdm.KeyOpenLoginAtSignIn)
 	t.app.Event.Emit(services.EventTriggerLogin)
+}
+
+// activeIsOwn reports whether the active profile is one of the user's own. An
+// active profile that cannot be determined is not taken to be theirs.
+func activeIsOwn(ctx context.Context, svc *services.Profiles, profiles []services.Profile) bool {
+	active, err := svc.GetActive(ctx)
+	if err != nil {
+		log.Debugf("login at sign-in: get active profile: %v", err)
+		return false
+	}
+	if active.ID == "" {
+		return false
+	}
+	for _, p := range profiles {
+		if p.ID == active.ID {
+			return true
+		}
+	}
+	return false
 }
 
 func needsLoginStatus(status string) bool {

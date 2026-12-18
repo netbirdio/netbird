@@ -72,6 +72,9 @@ type consoleObserver interface {
 type isolationOwner struct {
 	principal ipcauth.Principal
 	owned     bool
+	// profile is the connected profile the owner was read from, so an action
+	// taken on the decision can tell the connection changed in between.
+	profile profilemanager.ID
 }
 
 type isolationAction int
@@ -134,10 +137,11 @@ func restoreCandidate(st consoleState, isParked func(ipcauth.Principal) bool) (i
 	var found ipcauth.Principal
 	n := 0
 	for _, p := range st.Active {
-		if isParked(p) {
-			found = p
-			n++
+		if !isParked(p) || (n > 0 && samePrincipal(found, p)) {
+			continue
 		}
+		found = p
+		n++
 	}
 	return found, n == 1
 }
@@ -204,6 +208,9 @@ type sessionIsolation struct {
 	// filterPending is set while the filter is wanted but the interface does
 	// not exist yet.
 	filterPending atomic.Bool
+	// policyUnreadable is set while the MDM policy source cannot be read, so
+	// the failure is logged once per outage.
+	policyUnreadable atomic.Bool
 
 	mu sync.Mutex
 	// parked maps an owner principal to the profile the isolation took down.
@@ -320,12 +327,24 @@ func (i *sessionIsolation) run(ctx context.Context) {
 }
 
 // strictNow reads the strict-mode policy, so a change through MDM applies
-// on the next evaluation.
+// on the next evaluation. A policy source that cannot be read keeps strict
+// mode on: an administrator may have set it, and dropping it would open what
+// it was there to close.
 func (i *sessionIsolation) strictNow() bool {
 	if i.server.mdmLoader == nil {
 		return false
 	}
-	v, ok := i.server.mdmLoader.Load().GetBool(mdm.KeyStrictSessionIsolation)
+	policy, err := i.server.mdmLoader.LoadWithError()
+	if err != nil {
+		if !i.policyUnreadable.Swap(true) {
+			log.Warnf("session isolation: MDM policy unreadable, keeping strict mode on: %v", err)
+		}
+		return true
+	}
+	if i.policyUnreadable.Swap(false) {
+		log.Infof("session isolation: MDM policy readable again")
+	}
+	v, ok := policy.GetBool(mdm.KeyStrictSessionIsolation)
 	return ok && v
 }
 
@@ -372,11 +391,11 @@ func (i *sessionIsolation) tickRunning(ctx context.Context, owner isolationOwner
 	i.mu.Unlock()
 
 	if d.action == isolationPark {
-		i.park(ctx, owner.principal, d.reason)
+		i.park(ctx, owner, d.reason)
 		return
 	}
 	if reason := i.enforceFilter(owner, ifaceName, strict); reason != "" {
-		i.park(ctx, owner.principal, reason)
+		i.park(ctx, owner, reason)
 		// The filter would fail again right after a reconnect.
 		i.deferRestore(owner.principal)
 	}
@@ -441,10 +460,17 @@ func (i *sessionIsolation) tickIdle(ctx context.Context, st consoleState, err er
 	}
 }
 
-func (i *sessionIsolation) park(ctx context.Context, owner ipcauth.Principal, reason string) {
+func (i *sessionIsolation) park(ctx context.Context, subject isolationOwner, reason string) {
+	owner := subject.principal
 	active, err := i.server.profileManager.GetActiveProfileState()
 	if err != nil {
 		log.Errorf("session isolation: read active profile: %v", err)
+		return
+	}
+	if subject.profile != "" && active.ID != subject.profile {
+		// The decision was about another connection; the next tick decides
+		// about this one.
+		log.Debugf("session isolation: not disconnecting: profile %s is active, the decision was about %s", active.ID, subject.profile)
 		return
 	}
 
@@ -584,5 +610,9 @@ func (s *Server) sessionOwner(strict bool) (isolationOwner, string, bool) {
 	if s.config != nil {
 		ifaceName = s.config.WgIface
 	}
-	return isolationSubject(s.config, strict), ifaceName, true
+	owner := isolationSubject(s.config, strict)
+	if active, err := s.profileManager.GetActiveProfileState(); err == nil {
+		owner.profile = active.ID
+	}
+	return owner, ifaceName, true
 }
