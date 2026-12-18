@@ -334,7 +334,10 @@ func (h *Handler) listPeers(w http.ResponseWriter, r *http.Request, userAuth *au
 	}
 	dnsDomain := h.networkMapController.GetDNSDomain(settings)
 
-	grps, _ := h.accountManager.GetAllGroups(r.Context(), userAuth.AccountId, userAuth.UserId)
+	var grps []*types.Group
+	if groupsCtx, err := permissions.Require(r.Context(), h.permissionsManager, userAuth.AccountId, userAuth.UserId, modules.Groups, operations.Read); err == nil {
+		grps, _ = h.accountManager.GetAllGroups(groupsCtx, userAuth.AccountId, userAuth.UserId)
+	}
 
 	grpsInfoMap := groups.ToGroupsInfoMap(grps, len(peers))
 	respBody := make([]*api.PeerBatch, 0, len(peers))

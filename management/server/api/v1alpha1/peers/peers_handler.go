@@ -22,6 +22,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/api/v1alpha1/groups"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/store"
+	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/apiv1alpha1"
 	"github.com/netbirdio/netbird/shared/management/http/util"
@@ -307,7 +308,10 @@ func (h *Handler) listPeers(w http.ResponseWriter, r *http.Request, userAuth *au
 
 	dnsDomain := h.networkMapController.GetDNSDomain(settings)
 
-	grps, _ := h.accountManager.GetAllGroups(r.Context(), accountID, userID)
+	var grps []*types.Group
+	if groupsCtx, err := permissions.Require(r.Context(), h.permissionsManager, accountID, userID, modules.Groups, operations.Read); err == nil {
+		grps, _ = h.accountManager.GetAllGroups(groupsCtx, accountID, userID)
+	}
 
 	grpsInfoMap := groups.ToGroupsInfoMap(grps, len(peers))
 	validPeers, invalidPeers, err := h.accountManager.GetValidatedPeers(r.Context(), accountID)

@@ -129,6 +129,16 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 		}).
 		AnyTimes()
 	permissionsManager.EXPECT().
+		ValidateUserPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Eq(modules.Groups), gomock.Eq(operations.Read)).
+		DoAndReturn(func(ctx context.Context, _, userID string, _ modules.Module, _ operations.Operation) (bool, context.Context, error) {
+			user, ok := account.Users[userID]
+			if !ok {
+				return false, ctx, fmt.Errorf("user not found")
+			}
+			return user.HasAdminPower(), ctx, nil
+		}).
+		AnyTimes()
+	permissionsManager.EXPECT().
 		WithPermission(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		DoAndReturn(func(module modules.Module, operation operations.Operation, h func(http.ResponseWriter, *http.Request, *auth.UserAuth), onDenied ...permissions.PermissionDeniedHandler) http.HandlerFunc {
 			return permissions.WithPermission(permissionsManager, module, operation, h, onDenied...)
@@ -140,6 +150,9 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 	return &Handler{
 		peersManager: peerManager,
 		accountManager: &mock_server.MockAccountManager{
+			GetAllGroupsFunc: func(_ context.Context, _, _ string) ([]*types.Group, error) {
+				return maps.Values(account.Groups), nil
+			},
 			UpdatePeerFunc: func(_ context.Context, accountID, userID string, update *nbpeer.Peer) (*nbpeer.Peer, error) {
 				var p *nbpeer.Peer
 				for _, peer := range peers {
@@ -573,6 +586,24 @@ func TestGetPeers_RegularUserSeesOwnPeers(t *testing.T) {
 	require.Len(t, got.Peers, 1)
 	assert.Equal(t, "own", got.Peers[0].Id)
 	assert.Equal(t, 1, got.PeerCount)
+	assert.Empty(t, got.Peers[0].Groups, "a caller without groups read must not see the groups of its peers")
+}
+
+func TestGetPeers_AdminSeesPeerGroups(t *testing.T) {
+	peer := &nbpeer.Peer{ID: "peer", UserID: regularUser, Status: &nbpeer.PeerStatus{}}
+	p := initTestMetaData(t, peer)
+
+	p.peersManager.(*peersmodule.MockManager).EXPECT().
+		GetPeersPaginated(gomock.Any(), "test_id", adminUser, gomock.Any(), gomock.Any(), gomock.Any()).
+		Return([]*nbpeer.Peer{peer}, 1, nil)
+
+	rec := serveAs(t, p, adminUser, http.MethodGet, "/peers")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var got apiv1alpha1.PeerBatch
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got.Peers, 1)
+	assert.NotEmpty(t, got.Peers[0].Groups, "a caller with groups read should see peer groups")
 }
 
 func TestGetPeers_RegularUserViewBlocked(t *testing.T) {
