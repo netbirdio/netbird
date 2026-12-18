@@ -14,6 +14,11 @@ import (
 // them would stall the reader and the sender's other destinations.
 const streamQueueLength = 256
 
+// streamMaxDestinations bounds the destinations one stream delivers to at once, so a
+// client writing to many peers cannot start a worker for each. Past it the reader
+// waits for a worker to finish, which holds the client back through flow control.
+const streamMaxDestinations = 128
+
 // streamDeliveries delivers the messages one stream writes, in the order they were
 // written for each destination. Each destination with queued messages has one
 // worker, which exits once its queue is empty.
@@ -21,6 +26,9 @@ type streamDeliveries struct {
 	ctx     context.Context
 	timeout time.Duration
 	deliver func(context.Context, *proto.EncryptedMessage)
+
+	// slots holds one token per running worker, up to streamMaxDestinations.
+	slots chan struct{}
 
 	mu     sync.Mutex
 	queues map[string]chan *proto.EncryptedMessage
@@ -34,28 +42,45 @@ func newStreamDeliveries(ctx context.Context, timeout time.Duration, deliver fun
 		ctx:     context.WithoutCancel(ctx),
 		timeout: timeout,
 		deliver: deliver,
+		slots:   make(chan struct{}, streamMaxDestinations),
 		queues:  make(map[string]chan *proto.EncryptedMessage),
 	}
 }
 
 // enqueue queues msg for its destination and reports false when that destination's
-// queue is full.
+// queue is full. A new destination waits for a free worker slot. Only the stream
+// reader calls it.
 func (d *streamDeliveries) enqueue(msg *proto.EncryptedMessage) bool {
+	if queued, accepted := d.enqueueExisting(msg); queued {
+		return accepted
+	}
+
+	// Taken outside mu: the workers that free a slot need mu to retire.
+	d.slots <- struct{}{}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	queue := make(chan *proto.EncryptedMessage, streamQueueLength)
+	queue <- msg
+	d.queues[msg.RemoteKey] = queue
+	d.wg.Add(1)
+	go d.run(msg.RemoteKey, queue)
+	return true
+}
 
+// enqueueExisting queues msg when its destination already has a worker. It reports
+// whether it did, and whether the queue had room.
+func (d *streamDeliveries) enqueueExisting(msg *proto.EncryptedMessage) (queued, accepted bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	queue, ok := d.queues[msg.RemoteKey]
 	if !ok {
-		queue = make(chan *proto.EncryptedMessage, streamQueueLength)
-		d.queues[msg.RemoteKey] = queue
-		d.wg.Add(1)
-		go d.run(msg.RemoteKey, queue)
+		return false, false
 	}
 	select {
 	case queue <- msg:
-		return true
+		return true, true
 	default:
-		return false
+		return true, false
 	}
 }
 
@@ -63,6 +88,7 @@ func (d *streamDeliveries) enqueue(msg *proto.EncryptedMessage) bool {
 // enqueue either reaches this worker or starts a new one, never an orphaned queue.
 func (d *streamDeliveries) run(destination string, queue chan *proto.EncryptedMessage) {
 	defer d.wg.Done()
+	defer func() { <-d.slots }()
 	for {
 		d.mu.Lock()
 		select {

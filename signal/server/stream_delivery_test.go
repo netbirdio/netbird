@@ -219,3 +219,56 @@ func TestStreamDeliveryGivesUpAfterTheSendTimeout(t *testing.T) {
 
 	runReader(t, srv, sender)
 }
+
+// TestStreamDeliveryBoundsConcurrentDestinations writes to more destinations than a
+// stream may deliver to at once, all stuck: the reader must wait for a free worker
+// instead of starting one per destination.
+func TestStreamDeliveryBoundsConcurrentDestinations(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	running, maxRunning := 0, 0
+	deliveries := newStreamDeliveries(context.Background(), time.Minute, func(context.Context, *proto.EncryptedMessage) {
+		mu.Lock()
+		running++
+		maxRunning = max(maxRunning, running)
+		mu.Unlock()
+		<-release
+		mu.Lock()
+		running--
+		mu.Unlock()
+	})
+	t.Cleanup(func() {
+		close(release)
+		deliveries.wait()
+	})
+
+	for i := range streamMaxDestinations {
+		require.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}))
+	}
+	extra := make(chan struct{})
+	go func() {
+		deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "one too many"})
+		close(extra)
+	}()
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return running == streamMaxDestinations
+	}, 5*time.Second, 10*time.Millisecond, "every allowed destination must be delivering")
+	select {
+	case <-extra:
+		t.Fatal("a destination past the bound must wait for a free worker")
+	default:
+	}
+
+	release <- struct{}{}
+	select {
+	case <-extra:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a freed worker must let the waiting destination in")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	assert.LessOrEqual(t, maxRunning, streamMaxDestinations, "no more destinations than the bound may deliver at once")
+}
