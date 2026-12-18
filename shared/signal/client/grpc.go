@@ -63,6 +63,30 @@ func jitteredRegistrationTimeout() time.Duration {
 // but no longer delivering messages, so the stream is torn down to reconnect.
 var errReceiveStreamStalled = errors.New("signal receive stream stalled")
 
+// watchdogTimings holds the receive watchdog's thresholds. A zero field takes
+// its package default.
+type watchdogTimings struct {
+	idleThreshold time.Duration
+	probeTimeout  time.Duration
+	interval      time.Duration
+}
+
+func (t watchdogTimings) withDefaults() watchdogTimings {
+	if t.idleThreshold == 0 {
+		t.idleThreshold = receiveInactivityThreshold
+	}
+	if t.probeTimeout == 0 {
+		t.probeTimeout = receiveProbeTimeout
+	}
+	if t.interval == 0 {
+		t.interval = receiveWatchdogInterval
+	}
+	return t
+}
+
+// receiveProbe sends one watchdog probe that should come back on the receive stream.
+type receiveProbe func(ctx context.Context) error
+
 // ConnStateNotifier is a wrapper interface of the status recorder
 type ConnStateNotifier interface {
 	MarkSignalDisconnected(error)
@@ -77,7 +101,8 @@ type GrpcClient struct {
 	realClient proto.SignalExchangeClient
 	signalConn *grpc.ClientConn
 	ctx        context.Context
-	stream     proto.SignalExchange_ConnectStreamClient
+	// stream is the registered stream SendToStream writes on, guarded by mux.
+	stream *registeredStream
 	// connectedCh used to notify goroutines waiting for the connection to the Signal stream
 	connectedCh chan struct{}
 	mux         sync.Mutex
@@ -112,6 +137,7 @@ type GrpcClient struct {
 	// new stream feeds the same worker, and only triggers a reconnect storm.
 	receiveHandoffBlocked atomic.Bool
 	watchdogWg            sync.WaitGroup
+	watchdog              watchdogTimings
 
 	registrationTimeout time.Duration
 
@@ -308,11 +334,17 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 
 		// Guard the receive direction: the transport can stay healthy while the
 		// server stops delivering messages. The watchdog reconnects via cancelStream.
+		// It probes on the stream itself when Signal echoes there, otherwise through
+		// Send, which an older Signal routes back onto the stream.
+		probe := c.sendReceiveProbe
+		if stream.echoesProbes {
+			probe = c.streamReceiveProbe(stream)
+		}
 		c.markReceived()
 		c.watchdogWg.Add(1)
 		go func() {
 			defer c.watchdogWg.Done()
-			c.watchReceiveStream(streamCtx, cancelStream)
+			c.watchReceiveStream(streamCtx, cancelStream, probe)
 		}()
 
 		// start receiving messages from the Signal stream (from other peers through signal)
@@ -373,8 +405,37 @@ func (c *GrpcClient) notifyStreamConnected() {
 	}
 }
 
-func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key string) (proto.SignalExchange_ConnectStreamClient, error) {
-	c.stream = nil
+// registeredStream is a stream Signal registered, with what Signal confirmed for it.
+type registeredStream struct {
+	proto.SignalExchange_ConnectStreamClient
+	// writeMu serializes the writes on the stream: gRPC allows one SendMsg at a
+	// time per stream.
+	writeMu sync.Mutex
+	// echoesProbes is set when Signal echoes every probe written on the stream.
+	echoesProbes bool
+}
+
+func (c *GrpcClient) setStream(stream *registeredStream) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	c.stream = stream
+}
+
+func (c *GrpcClient) currentStream() *registeredStream {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	return c.stream
+}
+
+// sendProbe writes msg on the stream, after any write still in progress.
+func (s *registeredStream) sendProbe(msg *proto.EncryptedMessage) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.Send(msg)
+}
+
+func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key string) (*registeredStream, error) {
+	c.setStream(nil)
 
 	// add key fingerprint to the request header to be identified on the server side
 	md := metadata.New(map[string]string{proto.HeaderId: key, proto.HeaderStreamVersion: strconv.Itoa(proto.StreamVersion)})
@@ -386,50 +447,72 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 		md.Append(authPairs[i], authPairs[i+1])
 	}
 	metaCtx := metadata.NewOutgoingContext(ctx, md)
-	stream, err := c.realClient.ConnectStream(metaCtx, grpc.WaitForReady(true))
-	c.stream = stream
+	raw, err := c.realClient.ConnectStream(metaCtx, grpc.WaitForReady(true))
 	if err != nil {
 		return nil, err
 	}
+	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw}
+	c.setStream(stream)
 	// Proxies such as AWS ALB withhold gRPC response headers until the first
 	// message. A probe written on the stream waits there until Signal has
 	// registered the peer and echoes it, which releases the header. The write
 	// runs apart because flow control can hold it until the stream is cancelled.
 	go c.sendRegistrationProbe(ctx, stream)
-	if err := awaitRegistration(stream, c.registrationTimeout, cancel); err != nil {
+	header, err := awaitRegistration(stream, c.registrationTimeout, cancel)
+	if err != nil {
 		return nil, err
 	}
+	stream.echoesProbes = signalStreamVersion(header) >= 1
 
 	return stream, nil
 }
 
-// sendRegistrationProbe writes a self-addressed heartbeat on stream.
-func (c *GrpcClient) sendRegistrationProbe(ctx context.Context, stream proto.SignalExchange_ConnectStreamClient) {
+// signalStreamVersion returns the stream version Signal confirmed in its
+// registration header, 0 when it confirmed none.
+func signalStreamVersion(header metadata.MD) int {
+	values := header.Get(proto.HeaderStreamVersion)
+	if len(values) == 0 {
+		return 0
+	}
+	version, err := strconv.Atoi(values[0])
+	if err != nil || version < 0 {
+		return 0
+	}
+	return version
+}
+
+// selfProbe builds the self-addressed heartbeat Signal echoes back on the stream.
+func (c *GrpcClient) selfProbe() (*proto.EncryptedMessage, error) {
 	self := c.key.PublicKey().String()
-	msg, err := c.encryptMessage(&proto.Message{Key: self, RemoteKey: self, Body: &proto.Body{Type: proto.Body_HEARTBEAT}})
+	return c.encryptMessage(&proto.Message{Key: self, RemoteKey: self, Body: &proto.Body{Type: proto.Body_HEARTBEAT}})
+}
+
+// sendRegistrationProbe writes a self-addressed heartbeat on stream.
+func (c *GrpcClient) sendRegistrationProbe(ctx context.Context, stream *registeredStream) {
+	msg, err := c.selfProbe()
 	if err == nil {
-		err = stream.Send(msg)
+		err = stream.sendProbe(msg)
 	}
 	if err != nil && ctx.Err() == nil {
 		log.Debugf("failed to send signal registration probe: %v", err)
 	}
 }
 
-func awaitRegistration(stream proto.SignalExchange_ConnectStreamClient, timeout time.Duration, cancel context.CancelFunc) error {
+func awaitRegistration(stream proto.SignalExchange_ConnectStreamClient, timeout time.Duration, cancel context.CancelFunc) (metadata.MD, error) {
 	// A timer rather than a context deadline: the stream context must outlive registration.
 	timer := time.AfterFunc(timeout, cancel)
 	header, err := stream.Header()
 	if !timer.Stop() {
-		return fmt.Errorf("no registration header from the Signal server within %s", timeout)
+		return nil, fmt.Errorf("no registration header from the Signal server within %s", timeout)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	registered := header.Get(proto.HeaderRegistered)
 	if len(registered) == 0 {
-		return fmt.Errorf("didn't receive a registration header from the Signal server whille connecting to the streams")
+		return nil, fmt.Errorf("didn't receive a registration header from the Signal server whille connecting to the streams")
 	}
-	return nil
+	return header, nil
 }
 
 // Ready indicates whether the client is okay and Ready to be used
@@ -508,11 +591,13 @@ func (c *GrpcClient) SendToStream(msg *proto.EncryptedMessage) error {
 	if !c.Ready() {
 		return fmt.Errorf("no connection to signal")
 	}
-	if c.stream == nil {
+	stream := c.currentStream()
+	if stream == nil {
 		return fmt.Errorf("connection to the Signal Exchange has not been established yet. Please call GrpcClient.Receive before sending messages")
 	}
 
-	err := c.stream.Send(msg)
+	// Through the stream's write lock: a watchdog probe may be writing at the same time.
+	err := stream.sendProbe(msg)
 	if err != nil {
 		log.Errorf("error while sending message to peer [%s] [error: %v]", msg.RemoteKey, err)
 		return err
@@ -638,18 +723,18 @@ func (c *GrpcClient) idleSinceReceive() time.Duration {
 // stopped calling Recv, so the stream looks silent while being healthy, and
 // reconnecting would not help, so the watchdog must treat it as alive.
 func (c *GrpcClient) receiveAlive() bool {
-	return c.idleSinceReceive() < receiveInactivityThreshold ||
+	return c.idleSinceReceive() < c.watchdog.withDefaults().idleThreshold ||
 		c.receiveHandoffBlocked.Load()
 }
 
 // watchReceiveStream guards against a receive stream that is transport-alive but
-// no longer delivering messages. While the stream is idle past
-// receiveInactivityThreshold it sends a self-addressed probe that the Signal
-// server routes back to this client. If the probe does not round-trip within
-// receiveProbeTimeout the receive direction is considered dead and cancelStream
-// is called so the retry loop reconnects.
-func (c *GrpcClient) watchReceiveStream(ctx context.Context, cancelStream context.CancelFunc) {
-	ticker := time.NewTicker(receiveWatchdogInterval)
+// no longer delivering messages. While the stream is idle past the idle threshold
+// it sends a probe that should come back on the stream. If the probe does not
+// round-trip within the probe timeout the receive direction is considered dead
+// and cancelStream is called so the retry loop reconnects.
+func (c *GrpcClient) watchReceiveStream(ctx context.Context, cancelStream context.CancelFunc, probe receiveProbe) {
+	timings := c.watchdog.withDefaults()
+	ticker := time.NewTicker(timings.interval)
 	defer ticker.Stop()
 
 	var probeSentAt time.Time
@@ -663,7 +748,7 @@ func (c *GrpcClient) watchReceiveStream(ctx context.Context, cancelStream contex
 				continue
 			}
 
-			if !probeSentAt.IsZero() && time.Since(probeSentAt) >= receiveProbeTimeout {
+			if !probeSentAt.IsZero() && time.Since(probeSentAt) >= timings.probeTimeout {
 				log.Warnf("signal receive stream stalled: no messages for %s and probe did not return, reconnecting", c.idleSinceReceive().Round(time.Second))
 				c.receiveStalled.Store(true)
 				c.notifyDisconnected(errReceiveStreamStalled)
@@ -672,7 +757,7 @@ func (c *GrpcClient) watchReceiveStream(ctx context.Context, cancelStream contex
 			}
 
 			if probeSentAt.IsZero() {
-				if err := c.sendReceiveProbe(ctx); err != nil {
+				if err := probe(ctx); err != nil {
 					log.Debugf("failed to send signal receive probe: %v", err)
 				}
 				probeSentAt = time.Now()
@@ -692,6 +777,27 @@ func (c *GrpcClient) sendReceiveProbe(ctx context.Context) error {
 		RemoteKey: self,
 		Body:      &proto.Body{Type: proto.Body_HEARTBEAT},
 	})
+}
+
+// streamReceiveProbe returns a probe that writes a self-addressed heartbeat on
+// stream, which Signal echoes back on it. The write runs apart: flow control can
+// hold it until the stream is cancelled, which every teardown does before it
+// waits on watchdogWg.
+func (c *GrpcClient) streamReceiveProbe(stream *registeredStream) receiveProbe {
+	return func(ctx context.Context) error {
+		msg, err := c.selfProbe()
+		if err != nil {
+			return err
+		}
+		c.watchdogWg.Add(1)
+		go func() {
+			defer c.watchdogWg.Done()
+			if err := stream.sendProbe(msg); err != nil && ctx.Err() == nil {
+				log.Debugf("failed to write signal receive probe on the stream: %v", err)
+			}
+		}()
+		return nil
+	}
 }
 
 // receive receives messages from other peers coming through the Signal Exchange

@@ -211,8 +211,13 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 
 	defer s.DeregisterPeer(p)
 
+	version := streamVersion(stream.Context())
+	header := s.successHeader
+	if version > 0 {
+		header = metadata.Join(header, metadata.Pairs(proto.HeaderStreamVersion, strconv.Itoa(version)))
+	}
 	// needed to confirm that the peer has been registered so that the client can proceed
-	err = stream.SendHeader(s.successHeader)
+	err = stream.SendHeader(header)
 	if err != nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorFailedHeader)))
 		return err
@@ -220,8 +225,10 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 
 	log.Debugf("peer connected [%s] [streamID %d] [authenticated: %t]", p.Id, p.StreamID, p.Authenticated)
 
-	if wantsRegistrationProbeEcho(stream.Context()) {
-		go s.echoRegistrationProbe(p)
+	// The reader runs apart: Recv does not return on a re-registration takeover,
+	// which only cancels ctx. It ends with the stream once this handler returns.
+	if version > 0 {
+		go s.echoStreamProbes(p)
 	}
 
 	select {
@@ -233,10 +240,10 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 	}
 }
 
-// wantsRegistrationProbeEcho reports whether the client writes a registration
-// probe on its stream and expects it back.
-func wantsRegistrationProbeEcho(ctx context.Context) bool {
-	return clientStreamVersion(ctx) >= 1
+// streamVersion returns the stream version both the client and this Signal speak,
+// 0 when the client announced none.
+func streamVersion(ctx context.Context) int {
+	return min(clientStreamVersion(ctx), proto.StreamVersion)
 }
 
 // clientStreamVersion returns the stream version the client announced, or 0 when
@@ -253,23 +260,36 @@ func clientStreamVersion(ctx context.Context) int {
 	return version
 }
 
-// echoRegistrationProbe reads the first message the client writes on its stream and
-// echoes it if it is from and to the stream's peer. Anything else is dropped:
-// forwarding it would skip the per-message authentication of Send. It reads one
-// message only, so no reader outlives the registration.
-func (s *Server) echoRegistrationProbe(p *peer.Peer) {
-	msg, err := p.Stream.Recv()
-	if err != nil {
-		return
+// echoStreamProbes echoes every probe the client writes on its stream, so the
+// client's receive watchdog tests the stream both ways up to this Signal instance,
+// not what lies beyond it. Messages that are not from and to the stream's peer are
+// dropped. It returns when the stream
+// ends, on any read error including EOF.
+func (s *Server) echoStreamProbes(p *peer.Peer) {
+	for {
+		msg, err := p.Stream.Recv()
+		if err != nil {
+			return
+		}
+		if err := s.echoProbe(p, msg); err != nil {
+			return
+		}
 	}
+}
+
+// echoProbe writes msg back to p if it is from and to p, and drops it otherwise.
+// It returns an error only when the echo could not be written.
+func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
 	if msg.GetKey() != p.Id || msg.GetRemoteKey() != p.Id {
 		log.Tracef("dropping a stream message from peer [%s] that is not a probe", p.Id)
-		return
+		return nil
 	}
 	s.metrics.ProbeMessages.Add(p.Stream.Context(), 1, metric.WithAttributes(attribute.String(labelRoute, labelRouteStream)))
 	if err := p.Send(msg); err != nil {
-		log.Tracef("failed to echo the registration probe to peer [%s]: %v", p.Id, err)
+		log.Tracef("failed to echo a probe to peer [%s]: %v", p.Id, err)
+		return err
 	}
+	return nil
 }
 
 func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, cancel context.CancelFunc) (*peer.Peer, error) {
