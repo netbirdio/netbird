@@ -2992,7 +2992,19 @@ func TestSyncPeer_SignalMessageVersionChangePropagates(t *testing.T) {
 		})
 
 		step(t, "a downgrade back to version 0 reaches the peers that see it", func(t *testing.T) {
-			_, _, _, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+			// A downgraded client logs in first. LoginPeer keeps the meta in memory only,
+			// so the stored version stays 1 until the Sync that follows the login.
+			_, _, _, _, err := manager.LoginPeer(context.Background(), types.PeerLogin{
+				WireGuardPubKey: peer2.Key,
+				SSHKey:          peer2.SSHKey,
+				Meta:            peer2.Meta,
+			})
+			require.NoError(t, err)
+			stored, err := manager.Store.GetPeerByID(context.Background(), nbstore.LockingStrengthNone, peer2.AccountID, peer2.ID)
+			require.NoError(t, err)
+			assert.Equal(t, 1, stored.Meta.SignalMessageVersion, "login alone must not change the stored version")
+
+			_, _, _, _, err = manager.SyncPeer(context.Background(), types.PeerSync{
 				WireGuardPubKey: peer2.Key,
 				Meta:            peer2.Meta,
 			}, peer2.AccountID)
