@@ -70,8 +70,6 @@ const (
 	// refusal the caller has to act on.
 	errUpdateSettingsDisabled = "update settings are disabled, you cannot use this feature without update settings enabled"
 	errNetworksDisabled       = "network selection is disabled by the administrator"
-
-	sessionExpiredNotice = "NetBird connection session expired\n\nPlease re-authenticate to connect to the network."
 )
 
 var ErrServiceNotUp = errors.New("service is not up")
@@ -3070,7 +3068,7 @@ func (s *Server) onSessionExpire() {
 	if runtime.GOOS != "windows" {
 		isUIActive := internal.CheckUIApp()
 		if !isUIActive && s.config.DisableNotifications != nil && !*s.config.DisableNotifications {
-			if err := sendTerminalNotification(sessionExpiredNotice); err != nil {
+			if err := sendTerminalNotification(); err != nil {
 				log.Errorf("send session expire terminal notification: %v", err)
 			}
 		}
@@ -3116,8 +3114,10 @@ func parseEnvDuration(envVar string, defaultDuration time.Duration) time.Duratio
 	return defaultDuration
 }
 
-// sendTerminalNotification sends message to every terminal with wall.
-func sendTerminalNotification(message string) error {
+// sendTerminalNotification sends a terminal notification message
+// to inform the user that the NetBird connection session has expired.
+func sendTerminalNotification() error {
+	message := "NetBird connection session expired\n\nPlease re-authenticate to connect to the network."
 	echoCmd := exec.Command("echo", message)
 	wallCmd := exec.Command("sudo", "wall")
 
