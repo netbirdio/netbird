@@ -6,7 +6,15 @@ import { formatBytes } from "@/lib/formatters";
 // preview into a text editor; the box clamps to three lines on top of this.
 const PREVIEW_CHARS = 280;
 
-export const ClipboardPreview = ({ text, className }: { text: string; className?: string }) => {
+export const ClipboardPreview = ({
+    text,
+    masked = false,
+    className,
+}: {
+    text: string;
+    masked?: boolean;
+    className?: string;
+}) => {
     const { t } = useTranslation();
     const clipped = text.length > PREVIEW_CHARS;
     const bytes = new TextEncoder().encode(text).length;
@@ -30,7 +38,11 @@ export const ClipboardPreview = ({ text, className }: { text: string; className?
                     "line-clamp-3",
                 )}
             >
-                {clipped ? `${text.slice(0, PREVIEW_CHARS)}…` : text}
+                {masked
+                    ? t("files.secret.title")
+                    : clipped
+                      ? `${text.slice(0, PREVIEW_CHARS)}…`
+                      : text}
             </p>
             <span className={"self-end text-[0.65rem] text-nb-gray-500 tabular-nums"}>
                 {formatBytes(bytes)}

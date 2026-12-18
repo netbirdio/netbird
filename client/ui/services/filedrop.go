@@ -38,6 +38,7 @@ type FileDropTransfer struct {
 	DeliveredPaths []string  `json:"deliveredPaths"`
 	Error          string    `json:"error"`
 	Reason         int32     `json:"reason"`
+	Sources        []string  `json:"sources"`
 }
 
 // FileDropSettings mirrors the daemon's receiving policy with ordinal enums.
@@ -227,5 +228,6 @@ func fileDropTransferFromProto(t *proto.FileDropTransfer) FileDropTransfer {
 		DeliveredPaths: append([]string{}, t.GetDeliveredPaths()...),
 		Error:          t.GetError(),
 		Reason:         int32(t.GetReason()),
+		Sources:        append([]string{}, t.GetSources()...),
 	}
 }

@@ -2315,6 +2315,10 @@
         "message": "Hide",
         "description": "Row action masking a revealed secret text again."
     },
+    "files.action.retry": {
+        "message": "Send again",
+        "description": "Row action on a declined outgoing transfer: sends the same files or text to the same peer again, as a new transfer."
+    },
     "files.send.secret": {
         "message": "Send as secret",
         "description": "Toggle when sending text: the receiver sees it masked until revealed, and neither side writes it to disk."

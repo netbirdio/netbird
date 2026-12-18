@@ -17,6 +17,7 @@ import {
     LockIcon,
     MoreVerticalIcon,
     QuoteIcon,
+    RotateCcwIcon,
     SendIcon,
     ShieldCheckIcon,
     Trash2Icon,
@@ -57,6 +58,16 @@ const isTextTransfer = (transfer: FileDropTransfer): boolean =>
 
 const isMaskedSecret = (transfer: FileDropTransfer): boolean =>
     isTextTransfer(transfer) && transfer.secret;
+
+const isDeclined = (transfer: FileDropTransfer): boolean =>
+    transfer.state === TransferState.Declined ||
+    (transfer.state === TransferState.Failed && transfer.reason === FailureReason.Unreachable);
+
+const canRetry = (transfer: FileDropTransfer): boolean => {
+    if (!transfer.outgoing || !isDeclined(transfer)) return false;
+    if (isTextTransfer(transfer)) return transfer.text !== "";
+    return (transfer.sources ?? []).length > 0;
+};
 
 const transferTitle = (transfer: FileDropTransfer, t: TFunction, revealed = false): string => {
     if (isTextTransfer(transfer)) {
@@ -379,6 +390,7 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
     const { t } = useTranslation();
     const [copied, setCopied] = useState(false);
     const [revealed, setRevealed] = useState(false);
+    const [retryError, setRetryError] = useState<string | null>(null);
     const isText = isTextTransfer(transfer);
     const hasText = isText && transfer.text !== "";
     const masked = isMaskedSecret(transfer) && hasText;
@@ -413,6 +425,21 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
 
     const stateClass = outcomeClass(transfer, progress !== null);
     const time = timeLabel(transfer.createdAt as unknown as string);
+
+    const retry = async () => {
+        setRetryError(null);
+        try {
+            await FileDrop.Send(
+                transfer.peerKey,
+                isText ? [] : (transfer.sources ?? []),
+                isText ? transfer.text : "",
+                isText && transfer.secret,
+            );
+            onChanged();
+        } catch (e) {
+            setRetryError(String(e));
+        }
+    };
 
     const copyText = async () => {
         await navigator.clipboard.writeText(transfer.text);
@@ -461,11 +488,12 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
             <span
                 className={cn(
                     "max-w-[8.5rem] shrink-0 truncate pl-2 text-xs",
-                    stateClass,
+                    retryError ? "text-red-400" : stateClass,
                     "transition-opacity group-hover:opacity-0",
                 )}
+                title={retryError ?? undefined}
             >
-                {stateLabel}
+                {retryError ?? stateLabel}
             </span>
             {/* The window is a fixed 900px wide and cannot be resized, so the
                 row actions overlay the status column on hover instead of
@@ -502,6 +530,11 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
                         onClick={() => void FileDrop.Reveal(transfer.deliveredPaths[0])}
                     >
                         <FolderOpenIcon size={14} />
+                    </RowIconButton>
+                )}
+                {canRetry(transfer) && (
+                    <RowIconButton label={t("files.action.retry")} onClick={() => void retry()}>
+                        <RotateCcwIcon size={14} />
                     </RowIconButton>
                 )}
                 {live && (

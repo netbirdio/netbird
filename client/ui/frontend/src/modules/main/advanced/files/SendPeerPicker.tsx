@@ -225,7 +225,7 @@ const PeerStep = ({
             </button>
             {mode === "clipboard" && (
                 <>
-                    <ClipboardPreview text={clipboard} className={"mx-1 mb-1"} />
+                    <ClipboardPreview text={clipboard} masked={secret} className={"mx-1 mb-1"} />
                     <SecretToggle
                         checked={secret}
                         onChange={onSecretChange}

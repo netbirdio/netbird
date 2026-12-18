@@ -434,7 +434,7 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
                 </div>
             ) : (
                 <div className={"flex flex-col gap-2"}>
-                    <ClipboardPreview text={pendingText} />
+                    <ClipboardPreview text={pendingText} masked={secret} />
                     <div className={"flex items-center justify-end gap-2"}>
                         <SecretToggle
                             checked={secret}
