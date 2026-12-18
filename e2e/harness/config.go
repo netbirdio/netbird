@@ -23,7 +23,6 @@ package harness
 const combinedConfigYAML = `server:
   listenAddress: ":8080"
   exposedAddress: "%s"
-  healthcheckAddress: ":9000"
   metricsPort: 9090
   logLevel: "info"
   logFile: "console"

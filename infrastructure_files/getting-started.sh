@@ -1240,7 +1240,6 @@ server:
   stunPorts:
     - $NETBIRD_STUN_PORT
   metricsPort: 9090
-  healthcheckAddress: ":9000"
   logLevel: "info"
   logFile: "console"
 
