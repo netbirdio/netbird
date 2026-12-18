@@ -72,9 +72,11 @@ func init() {
 // mayDelegate reports whether a daemon running as id may extend its authority to
 // callers sharing its identity. The shared service accounts are excluded: their
 // SID is held by unrelated services, so matching on it would grant them the
-// daemon's authority.
+// daemon's authority. So is any other account whose token is elevated, such as a
+// virtual, managed or domain service account: other services can run as it, and
+// IsPrivileged does not count an elevated token on its own.
 func mayDelegate(id Identity) bool {
-	return !id.IsPrivileged() && id.SID != sidLocalService && id.SID != sidNetworkService
+	return !id.IsPrivileged() && !id.Elevated && id.SID != sidLocalService && id.SID != sidNetworkService
 }
 
 // IsDaemonSelf reports whether an identity is this very process. The JSON gateway
