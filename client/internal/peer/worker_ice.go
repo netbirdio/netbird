@@ -34,6 +34,16 @@ const (
 	// below the switch margin that route selection applies, so noise alone
 	// cannot move a route. Raising it widens that residual movement.
 	latencyEWMAAlpha = 0.15
+
+	// iceProbeInterval is the spacing of the checks ConfirmPathAlive sends on
+	// the selected ICE pair, iceProbeSilence how long the pair may stay silent
+	// before the path is given up, and iceSuspectWindow how long the pair is
+	// watched in total. The window outlasts a remote that is shutting down,
+	// which closes its relay connection first and keeps answering ICE for a
+	// moment.
+	iceProbeInterval = 300 * time.Millisecond
+	iceProbeSilence  = 1200 * time.Millisecond
+	iceSuspectWindow = 10 * time.Second
 )
 
 // latencySmoothedNoiseFactor converts the spread of the raw samples into the
@@ -76,6 +86,13 @@ type WorkerICE struct {
 	sessionID            ICESessionID
 	remoteSessionChanged bool
 	muxAgent             sync.Mutex
+
+	// probeRunning is set while ConfirmPathAlive runs and probeDeadline is when
+	// that run stops watching. Both are guarded by probeMu so a hint arriving
+	// as a run ends either extends it or starts the next one.
+	probeMu       sync.Mutex
+	probeRunning  bool
+	probeDeadline time.Time
 
 	localUfrag string
 	localPwd   string
@@ -219,10 +236,127 @@ func (w *WorkerICE) InProgress() bool {
 	return w.agentConnecting
 }
 
+// ConfirmPathAlive watches the selected ICE pair for iceSuspectWindow, probing
+// it every iceProbeInterval, and closes the agent as soon as the remote has
+// been silent for iceProbeSilence. A closed agent takes the same path as an ICE
+// disconnect, without waiting for the ICE disconnected timeout. A pair that
+// keeps answering is left alone. It blocks until the window ends or the agent
+// is closed. A call while another is running extends that one's window and
+// returns at once. reason names what prompted the probe.
+func (w *WorkerICE) ConfirmPathAlive(reason string) {
+	if !w.startProbe() {
+		w.log.Debugf("ICE probe already running, extended its window for %s", reason)
+		return
+	}
+	owned := true
+	defer func() {
+		if owned {
+			w.stopProbe()
+		}
+	}()
+
+	w.muxAgent.Lock()
+	agent := w.agent
+	w.muxAgent.Unlock()
+	if agent == nil {
+		w.log.Debugf("ICE probe after %s skipped: no ICE agent", reason)
+		return
+	}
+
+	start := time.Now()
+	ticker := time.NewTicker(iceProbeInterval)
+	defer ticker.Stop()
+
+	for {
+		if !agent.PingSelectedPair() {
+			w.log.Debugf("ICE probe after %s ended: no selected pair", reason)
+			return
+		}
+
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		last, ok := agent.SelectedPairLastReceived()
+		if !ok {
+			w.log.Debugf("ICE probe after %s ended: no selected pair", reason)
+			return
+		}
+		if last.Before(start) {
+			last = start
+		}
+		if silence := time.Since(last); silence >= iceProbeSilence {
+			w.closeSilentAgent(agent, reason, silence)
+			return
+		}
+		if w.finishProbeIfExpired() {
+			owned = false
+			w.log.Debugf("ICE path kept answering for %v after %s: keeping it", iceSuspectWindow, reason)
+			return
+		}
+	}
+}
+
+// startProbe records a hint and reports whether the caller has to run the
+// probe. A hint that finds a probe running only pushes its deadline out.
+func (w *WorkerICE) startProbe() bool {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	w.probeDeadline = time.Now().Add(iceSuspectWindow)
+	if w.probeRunning {
+		return false
+	}
+	w.probeRunning = true
+	return true
+}
+
+// finishProbeIfExpired releases the running probe when its window is over, in
+// the same critical section that accepts hints.
+func (w *WorkerICE) finishProbeIfExpired() bool {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	if time.Now().Before(w.probeDeadline) {
+		return false
+	}
+	w.probeRunning = false
+	return true
+}
+
+func (w *WorkerICE) stopProbe() {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	w.probeRunning = false
+}
+
+// closeSilentAgent closes agent if it is still the current one. A newer
+// negotiation may have replaced it while the probe ran.
+func (w *WorkerICE) closeSilentAgent(agent *icemaker.ThreadSafeAgent, reason string, silence time.Duration) {
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+
+	if w.agent != agent {
+		w.log.Debugf("ICE probe after %s dropped: the ICE agent was replaced", reason)
+		return
+	}
+	w.log.Infof("ICE path silent for %v after %s: closing it", silence.Round(time.Millisecond), reason)
+	w.closeLocked()
+}
+
 func (w *WorkerICE) Close() {
 	w.muxAgent.Lock()
 	defer w.muxAgent.Unlock()
 
+	w.closeLocked()
+}
+
+// closeLocked closes the ICE agent and abandons any negotiation. The caller
+// holds muxAgent.
+func (w *WorkerICE) closeLocked() {
 	if w.agent != nil || w.agentConnecting {
 		w.renewSessionID()
 	}
