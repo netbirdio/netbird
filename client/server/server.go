@@ -678,6 +678,9 @@ func (s *Server) setConfigInputFromRequest(msg *proto.SetConfigRequest, resolved
 	config.DisableClientRoutes = msg.DisableClientRoutes
 	config.DisableServerRoutes = msg.DisableServerRoutes
 	config.DisableDNS = msg.DisableDns
+	if msg.DnsPrimaryMode != nil {
+		config.DNSPrimaryMode = msg.DnsPrimaryMode
+	}
 	config.DisableFirewall = msg.DisableFirewall
 	config.BlockLANAccess = msg.BlockLanAccess
 	config.DisableNotifications = msg.DisableNotifications
@@ -2647,6 +2650,7 @@ func configResponseFromProfile(cfg *profilemanager.Config) *proto.GetConfigRespo
 		DisableNotifications:          disableNotifications,
 		NetworkMonitor:                networkMonitor,
 		DisableDns:                    disableDNS,
+		DnsPrimaryMode:                cfg.DNSPrimaryMode,
 		DisableClientRoutes:           disableClientRoutes,
 		DisableServerRoutes:           disableServerRoutes,
 		DisableIpv6:                   disableIPv6,

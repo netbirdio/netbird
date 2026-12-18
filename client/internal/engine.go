@@ -164,6 +164,7 @@ type EngineConfig struct {
 	DisableSSHAuth                *bool
 
 	DNSRouteInterval time.Duration
+	DNSPrimaryMode   string
 
 	// ForceRelay skips direct connections and always uses a relay.
 	ForceRelay bool
@@ -2521,6 +2522,7 @@ func (e *Engine) newDnsServer() (dns.Server, error) {
 			StatusRecorder: e.statusRecorder,
 			StateManager:   e.stateManager,
 			DisableSys:     e.config.DisableDNS,
+			DNSPrimaryMode: e.config.DNSPrimaryMode,
 		})
 		if err != nil {
 			return nil, err
