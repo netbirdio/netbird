@@ -365,7 +365,15 @@ func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
 	return nil
 }
 
+// RegisterPeer registers the peer that opened stream, authenticated by the credentials in
+// the stream metadata.
 func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, cancel context.CancelFunc) (*peer.Peer, error) {
+	md, _ := metadata.FromIncomingContext(stream.Context())
+	return s.registerPeer(stream, cancel, md)
+}
+
+// registerPeer registers the peer that opened stream, authenticated by the credentials in md.
+func (s *Server) registerPeer(stream proto.SignalExchange_ConnectStreamServer, cancel context.CancelFunc, md metadata.MD) (*peer.Peer, error) {
 	log.Debugf("registering new peer")
 	start := time.Now()
 	id := metadata.ValueFromIncomingContext(stream.Context(), proto.HeaderId)
@@ -378,7 +386,6 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 		return nil, err
 	}
 
-	md, _ := metadata.FromIncomingContext(stream.Context())
 	authenticated, tokenExpiry, err := s.peerAuth.authenticate(md, id[0])
 	if err != nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))
