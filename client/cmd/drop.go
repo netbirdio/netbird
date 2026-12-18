@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -169,14 +170,15 @@ func dropList(cmd *cobra.Command, _ []string) error {
 	}
 
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tDIRECTION\tSTATE\tPEER\tCONTENT\tSIZE\tCREATED")
+	fmt.Fprintln(w, "ID\tDIRECTION\tSTATE\tPEER\tCONTENT\tFILES\tSIZE\tCREATED")
 	for _, t := range transfers {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			shortDropID(t.GetId()),
 			dropDirection(t),
 			dropStateName(t.GetState()),
 			dropPeerName(t),
 			dropPreview(t),
+			dropFileCount(t),
 			dropSize(t),
 			t.GetCreatedAt().AsTime().Local().Format(dropTimeLayout),
 		)
@@ -685,6 +687,13 @@ func dropPreview(t *proto.FileDropTransfer) string {
 		text = string(runes[:dropPreviewLen]) + "..."
 	}
 	return fmt.Sprintf("%q", text)
+}
+
+func dropFileCount(t *proto.FileDropTransfer) string {
+	if t.GetKind() == proto.FileDropKind_FILE_DROP_KIND_TEXT {
+		return "-"
+	}
+	return strconv.Itoa(int(t.GetFileCount()))
 }
 
 func dropSize(t *proto.FileDropTransfer) string {
