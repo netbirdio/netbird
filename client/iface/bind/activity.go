@@ -13,6 +13,10 @@ import (
 
 const (
 	saveFrequency = int64(5 * time.Second)
+	// unknownWarnInterval bounds how often packets from an address without a
+	// record are reported: they arrive at packet rate while a remote keeps
+	// sending into a connection this side no longer has.
+	unknownWarnInterval = int64(time.Minute)
 )
 
 type PeerRecord struct {
@@ -24,6 +28,11 @@ type ActivityRecorder struct {
 	mu         sync.RWMutex
 	peers      map[string]*PeerRecord         // publicKey to PeerRecord map
 	addrToPeer map[netip.AddrPort]*PeerRecord // address to PeerRecord map
+
+	// unknownSeen counts packets from addresses without a record since the
+	// last report; lastUnknownWarn is when that report was logged.
+	unknownSeen     atomic.Uint64
+	lastUnknownWarn atomic.Int64
 }
 
 func NewActivityRecorder() *ActivityRecorder {
@@ -82,7 +91,7 @@ func (r *ActivityRecorder) record(address netip.AddrPort) {
 	record, ok := r.addrToPeer[address]
 	r.mu.RUnlock()
 	if !ok {
-		log.Warnf("could not find record for address %s", address)
+		r.reportUnknown(address)
 		return
 	}
 
@@ -93,4 +102,21 @@ func (r *ActivityRecorder) record(address netip.AddrPort) {
 	}
 
 	_ = record.LastActivity.CompareAndSwap(last, now)
+}
+
+// reportUnknown logs a packet from an address without a record at most once
+// per unknownWarnInterval, with the number of such packets since the last
+// report. The first one is logged right away.
+func (r *ActivityRecorder) reportUnknown(address netip.AddrPort) {
+	seen := r.unknownSeen.Add(1)
+	now := int64(monotime.Now())
+	last := r.lastUnknownWarn.Load()
+	if last != 0 && now-last < unknownWarnInterval {
+		return
+	}
+	if !r.lastUnknownWarn.CompareAndSwap(last, now) {
+		return
+	}
+	r.unknownSeen.Add(-seen)
+	log.Warnf("could not find record for address %s (%d packets from unknown addresses since the last report)", address, seen)
 }
