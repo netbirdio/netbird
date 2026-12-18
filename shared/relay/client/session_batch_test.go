@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -139,6 +140,19 @@ func TestWritePacketsReportsDatagramTooLarge(t *testing.T) {
 
 	assert.ErrorIs(t, err, netErr.ErrDatagramTooLarge, "the caller must learn that a packet was too large")
 	assert.True(t, s.datagramFallbackTriggered.Load(), "a too large packet in a batch must trigger the transport fallback")
+}
+
+func TestWritePacketsTriggersFallbackWhenTheConnectionAlsoFails(t *testing.T) {
+	// A QUIC batch that hits a too large datagram and then a closed connection reports both.
+	tooLarge := fmt.Errorf("%w: test", netErr.ErrDatagramTooLarge)
+	transport := &recordingConn{batchErr: errors.Join(tooLarge, net.ErrClosed)}
+	s := newBatchTestSession(t, transport)
+	toBob := addBatchTestConn(s, "bob")
+
+	err := s.WritePackets([]batch.Packet{{Conn: toBob, Payload: []byte("bob-1")}})
+
+	assert.ErrorIs(t, err, net.ErrClosed, "the caller must learn that the connection failed")
+	assert.True(t, s.datagramFallbackTriggered.Load(), "the too large packet must still trigger the transport fallback")
 }
 
 // newBatchTestSession wraps the transport the way connect does, so the test covers the

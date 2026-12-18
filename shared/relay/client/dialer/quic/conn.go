@@ -106,7 +106,7 @@ func (c *Conn) WriteBatch(bufs [][]byte) error {
 			continue
 		}
 		if !errors.Is(err, netErr.ErrDatagramTooLarge) {
-			return err
+			return errors.Join(tooLarge, err)
 		}
 		tooLarge = err
 	}
