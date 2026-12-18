@@ -88,6 +88,7 @@ type ConfigInput struct {
 	WireguardPort                 *int
 	NetworkMonitor                *bool
 	DisableAutoConnect            *bool
+	Registration                  *RegistrationKind
 	ExtraIFaceBlackList           []string
 	DNSRouteInterval              *time.Duration
 	ClientCertPath                string
@@ -249,7 +250,24 @@ type Config struct {
 	policy *mdm.Policy `json:"-"`
 
 	Owners []string
+
+	// Registration records how the peer was last registered with Management.
+	// Empty for a profile registered before it was recorded, or not
+	// registered yet.
+	Registration RegistrationKind `json:",omitempty"`
 }
+
+// RegistrationKind is the credential a profile's peer was registered with.
+type RegistrationKind string
+
+const (
+	// RegistrationUnknown is a profile with no recorded registration.
+	RegistrationUnknown RegistrationKind = ""
+	// RegistrationSSO is a peer registered by a user signing in.
+	RegistrationSSO RegistrationKind = "sso"
+	// RegistrationSetupKey is a peer registered with a setup key.
+	RegistrationSetupKey RegistrationKind = "setup-key"
+)
 
 // ApplyMDMPolicy overlays the supplied MDM Policy on top of the current
 // Config values and records it as Policy(). The overlay is not reversible:
@@ -499,6 +517,8 @@ func (config *Config) EnsureIdentity() (bool, error) {
 		log.Infof("generated new Wireguard key")
 		config.PrivateKey = generateKey()
 		config.AuthKey = ""
+		// A new key is a new, unregistered peer.
+		config.Registration = RegistrationUnknown
 		generated = true
 	}
 
@@ -688,6 +708,12 @@ func (config *Config) apply(input ConfigInput) (updated bool, err error) {
 			config.IFaceBlackList = append(config.IFaceBlackList, iFace)
 			updated = true
 		}
+	}
+
+	if input.Registration != nil && *input.Registration != config.Registration {
+		log.Infof("recording peer registration: %q", *input.Registration)
+		config.Registration = *input.Registration
+		updated = true
 	}
 
 	if input.DisableAutoConnect != nil && *input.DisableAutoConnect != config.DisableAutoConnect {

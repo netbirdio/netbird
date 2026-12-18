@@ -615,6 +615,8 @@ var mdmOnlyKeys = []string{
 	mdm.KeySplitTunnelMode,
 	mdm.KeySplitTunnelApps,
 	mdm.KeyAllowGroups,
+	mdm.KeyStrictSessionIsolation,
+	mdm.KeyOpenLoginAtSignIn,
 }
 
 // addMDMOnlyValues writes the values of the managed keys that have no Config
@@ -994,6 +996,7 @@ func (g *BundleGenerator) addCommonConfigFields(configContent *strings.Builder) 
 	}
 	configContent.WriteString(fmt.Sprintf("WgIface: %s\n", g.internalConfig.WgIface))
 	configContent.WriteString(fmt.Sprintf("WgPort: %d\n", g.internalConfig.WgPort))
+	configContent.WriteString(fmt.Sprintf("Registration: %q\n", g.internalConfig.Registration))
 	if g.internalConfig.NetworkMonitor != nil {
 		configContent.WriteString(fmt.Sprintf("NetworkMonitor: %v\n", *g.internalConfig.NetworkMonitor))
 	}

@@ -31,6 +31,7 @@ var boolKeys = []string{
 	KeyNetworkMonitor, KeyDisableIPv6Discovery, KeyForceRelay, KeyEnableSSHRoot, KeyEnableSSHSFTP,
 	KeyEnableSSHLocalPortForwarding, KeyEnableSSHRemotePortForwarding, KeyDisableSSHAuth,
 	KeyKeepConnectedOnQuit, KeyAllowServerVNC, KeyDisableVNCApproval, KeyMLKEMEnabled, KeyMLKEMStrict,
+	KeyStrictSessionIsolation, KeyOpenLoginAtSignIn,
 }
 
 // securityBoolFallbacks holds the restrictive value of each security boolean.
@@ -52,6 +53,7 @@ var securityBoolFallbacks = map[string]bool{
 	KeyEnableSSHRemotePortForwarding: false,
 	KeyEnableLocalMetrics:            false,
 	KeyMLKEMStrict:                   true,
+	KeyStrictSessionIsolation:        true,
 }
 
 // valueChecks decides whether a value is usable. A key with an unusable value

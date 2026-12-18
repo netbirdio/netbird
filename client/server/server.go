@@ -165,6 +165,13 @@ type Server struct {
 	// stopped by the rootCtx cancellation.
 	mdmTicker *mdm.Ticker
 
+	// sessionIsolationStarted guards the one-time launch of the session
+	// isolation loop by Start.
+	sessionIsolationStarted bool
+	// isolation keeps a user's profile from serving another Windows user. Nil
+	// when isolation is off or not supported.
+	isolation *sessionIsolation
+
 	// mdmLoader is the daemon-owned source of the active MDM policy.
 	// Constructed once during Server.Start (with a nil PolicyFetcher on
 	// desktop — the build-tagged Loader.loadPlatform reads the OS
@@ -303,6 +310,13 @@ func (s *Server) Start() error {
 		s.mdmTicker = mdm.NewTicker(mdm.DefaultReloadInterval, s.mdmLoader)
 		go s.mdmTicker.Run(s.rootCtx, s.onMDMPolicyChange)
 	}
+	if !s.sessionIsolationStarted {
+		s.sessionIsolationStarted = true
+		s.isolation = newSessionIsolation(s)
+		if s.isolation != nil {
+			s.isolation.start(s.rootCtx)
+		}
+	}
 
 	// if current state contains any error, return it
 	// in all other cases we can continue execution only if status is idle and up command was
@@ -374,6 +388,11 @@ func (s *Server) Start() error {
 	if !existingConfig {
 		log.Warnf("not trying to connect when configuration was just created")
 		state.Set(internal.StatusNeedsLogin)
+		return nil
+	}
+
+	if s.isolation != nil && s.isolation.blockAutoconnect(config, activeProf.ID) {
+		state.Set(internal.StatusIdle)
 		return nil
 	}
 
@@ -504,7 +523,12 @@ func (s *Server) isLoginRequired(ctx context.Context) (bool, error) {
 	}
 	defer authClient.Close()
 
-	return authClient.IsLoginRequired(ctx)
+	target, haveTarget := s.registrationTargetOfActiveProfile()
+	needsLogin, err := authClient.IsLoginRequired(ctx)
+	if haveTarget {
+		s.recordRegistration(target, authClient.Registered())
+	}
+	return needsLogin, err
 }
 
 // loginAttempt attempts to login using the provided information. It returns
@@ -519,6 +543,9 @@ func (s *Server) loginAttempt(ctx context.Context, setupKey, jwtToken string) (i
 	}
 	defer authClient.Close()
 
+	// The profile is captured before the round trip: a switch while Management
+	// is answering must not move the result onto another profile.
+	target, haveTarget := s.registrationTargetOfActiveProfile()
 	var status internal.StatusType
 	err, isAuthError := authClient.Login(ctx, setupKey, jwtToken)
 	if err != nil {
@@ -531,7 +558,48 @@ func (s *Server) loginAttempt(ctx context.Context, setupKey, jwtToken string) (i
 		}
 		return status, err
 	}
+	if haveTarget {
+		s.recordRegistration(target, authClient.Registered())
+	}
 	return "", nil
+}
+
+// registrationTarget names the profile a registration result belongs to.
+type registrationTarget struct {
+	id         profilemanager.ID
+	configPath string
+}
+
+// registrationTargetOfActiveProfile resolves the active profile, so a result
+// obtained later is stored on the profile that produced it. It reports false,
+// after logging why, when the profile cannot be resolved.
+func (s *Server) registrationTargetOfActiveProfile() (registrationTarget, bool) {
+	activeProf, err := s.profileManager.GetActiveProfileState()
+	if err != nil {
+		log.Warnf("failed to read active profile to record its registration: %v", err)
+		return registrationTarget{}, false
+	}
+	cfgPath, err := s.profileManager.ActiveProfilePath(activeProf)
+	if err != nil {
+		log.Warnf("failed to resolve profile %s to record its registration: %v", activeProf.ID, err)
+		return registrationTarget{}, false
+	}
+	return registrationTarget{id: activeProf.ID, configPath: cfgPath}, true
+}
+
+// recordRegistration stores on the target profile how its peer is registered.
+// Session isolation reads it to tell a user's profile from a machine profile.
+// An unknown kind keeps the stored value; a failure is logged and keeps it too.
+// The write is serialized with SetConfig, which rewrites the same file.
+func (s *Server) recordRegistration(target registrationTarget, kind profilemanager.RegistrationKind) {
+	if kind == profilemanager.RegistrationUnknown {
+		return
+	}
+	s.guardedConfigMu.Lock()
+	defer s.guardedConfigMu.Unlock()
+	if _, err := profilemanager.UpdateConfig(profilemanager.ConfigInput{ConfigPath: target.configPath, Registration: &kind}); err != nil {
+		log.Warnf("failed to record registration of profile %s: %v", target.id, err)
+	}
 }
 
 // Login uses setup key to prepare configuration for the daemon.
@@ -1151,6 +1219,41 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 	}, nil
 }
 
+// switchProfileForUp switches to the profile named in msg, if any, and drops
+// the pending auth flows of the profile it left. The caller holds s.mutex.
+func (s *Server) switchProfileForUp(callerCtx context.Context, msg *proto.UpRequest, activeProf *profilemanager.ActiveProfileState) error {
+	if msg == nil || msg.ProfileName == nil {
+		return nil
+	}
+	resolved, err := s.targetProfile(callerCtx)
+	if err != nil {
+		return err
+	}
+	switched, err := s.switchProfileIfNeeded(resolved, activeProf)
+	if err != nil {
+		log.Errorf("failed to switch profile: %v", err)
+		return err
+	}
+	if switched {
+		s.dropPendingAuthFlows()
+	}
+	return nil
+}
+
+// admitIsolation refuses a connect that session isolation does not allow for
+// the profile and otherwise wakes the isolation loop. It is a no-op when
+// isolation is off.
+func (s *Server) admitIsolation(config *profilemanager.Config, profileID profilemanager.ID) error {
+	if s.isolation == nil {
+		return nil
+	}
+	if err := s.isolation.checkConnect(config, profileID); err != nil {
+		return gstatus.Error(codes.FailedPrecondition, err.Error())
+	}
+	s.isolation.kick()
+	return nil
+}
+
 // Up starts engine work in the daemon.
 func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpResponse, error) {
 	log.Infof("up request received")
@@ -1235,21 +1338,9 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		return nil, fmt.Errorf("failed to get active profile state: %w", err)
 	}
 
-	if msg != nil && msg.ProfileName != nil {
-		resolved, err := s.targetProfile(callerCtx)
-		if err != nil {
-			s.mutex.Unlock()
-			return nil, err
-		}
-		switched, err := s.switchProfileIfNeeded(resolved, activeProf)
-		if err != nil {
-			s.mutex.Unlock()
-			log.Errorf("failed to switch profile: %v", err)
-			return nil, err
-		}
-		if switched {
-			s.dropPendingAuthFlows()
-		}
+	if err := s.switchProfileForUp(callerCtx, msg, activeProf); err != nil {
+		s.mutex.Unlock()
+		return nil, err
 	}
 
 	activeProf, err = s.profileManager.GetActiveProfileState()
@@ -1266,6 +1357,10 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		s.mutex.Unlock()
 		log.Errorf("failed to get active profile config: %v", err)
 		return nil, fmt.Errorf("failed to get active profile config: %w", err)
+	}
+	if err := s.admitIsolation(config, activeProf.ID); err != nil {
+		s.mutex.Unlock()
+		return nil, err
 	}
 	s.config = config
 
