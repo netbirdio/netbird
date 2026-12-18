@@ -730,12 +730,30 @@ func (conn *Conn) onRelayDisconnected(relayedConn *relayClient.Conn) {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 
+	conn.probeICEPathLocked("relay connection to the peer closed")
+
 	if relayedConn != nil && conn.relayedConnRef != relayedConn {
 		conn.Log.Debugf("ignoring relay disconnect of a superseded connection")
 		return
 	}
 
 	conn.handleRelayDisconnectedLocked()
+}
+
+// probeICEPathLocked checks in the background that the active ICE path still
+// answers. A relay disconnect usually means the remote peer is gone, and ICE
+// alone would only notice after its disconnected timeout. The probe leaves a
+// path that answers alone, so a relay hiccup does not move the peer. The
+// caller holds mu.
+func (conn *Conn) probeICEPathLocked(reason string) {
+	if conn.ctx == nil || conn.ctx.Err() != nil || conn.workerICE == nil {
+		return
+	}
+	if conn.currentConnPriority != conntype.ICEP2P && conn.currentConnPriority != conntype.ICETurn {
+		return
+	}
+
+	go conn.workerICE.ConfirmPathAlive(reason)
 }
 
 // handleRelayDisconnectedLocked handles relay disconnection. Caller must hold conn.mu.
