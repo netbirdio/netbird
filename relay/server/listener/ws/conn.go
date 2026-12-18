@@ -117,6 +117,11 @@ func (c *Conn) Close() error {
 	return c.CloseNow()
 }
 
+// CloseGracefully closes the connection at once, as Close does.
+func (c *Conn) CloseGracefully(context.Context) error {
+	return c.Close()
+}
+
 func (c *Conn) writeBatch(ctx context.Context, bufs [][]byte) (int, error) {
 	bw, err := c.BulkWriter(ctx)
 	if err != nil {

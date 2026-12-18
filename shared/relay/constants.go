@@ -1,5 +1,7 @@
 package relay
 
+import "time"
+
 const (
 	// WebSocketURLPath is the path for the websocket relay connection
 	WebSocketURLPath = "/relay"
@@ -16,6 +18,13 @@ const (
 	// (AEAD tag) = 1188.
 	QUICMaxDatagramSize = QUICInitialPacketSize - quicShortHeaderTypeSize - quicMaxConnectionIDSize -
 		quicMaxPacketNumberSize - quicDatagramFrameHeaderSize - quicAEADTagSize
+
+	// QUICMaxStreamMsgSize is the largest message the control stream carries. It
+	// is the handshake size, so every auth message the relay accepts fits.
+	QUICMaxStreamMsgSize = 8192
+
+	// GracefulCloseTimeout bounds the wait for the peer to close after the close message.
+	GracefulCloseTimeout = time.Second
 
 	quicShortHeaderTypeSize     = 1
 	quicMaxConnectionIDSize     = 20

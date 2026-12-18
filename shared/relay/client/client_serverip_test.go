@@ -15,6 +15,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/relay/server"
 	"github.com/netbirdio/netbird/shared/relay/auth/allow"
+	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 )
 
 // TestClient_ServerIPRecoversFromUnresolvableFQDN verifies that when the
@@ -227,7 +228,7 @@ func (a staticAddr) Network() string { return "tcp" }
 func (a staticAddr) String() string  { return a.s }
 
 type stubConn struct {
-	net.Conn
+	dialer.Conn
 	remote net.Addr
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -14,6 +15,9 @@ import (
 
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
+	"github.com/netbirdio/netbird/shared/relay/ctrlstream"
+	"github.com/netbirdio/netbird/shared/relay/messages"
+	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
 const (
@@ -36,26 +40,65 @@ func (a Addr) String() string {
 
 type Conn struct {
 	session *quic.Conn
-	ctx     context.Context
 
 	writeMu      sync.Mutex
 	writeTimeout time.Duration
 	writeTimer   *time.Timer
+
+	// ctrl is nil when the server did not negotiate the control stream.
+	ctrl *ctrlstream.Stream
 }
 
-func NewConn(session *quic.Conn) net.Conn {
+func NewConn(session *quic.Conn) (*Conn, error) {
 	c := &Conn{
 		session:      session,
-		ctx:          context.Background(),
 		writeTimeout: writeTimeout,
 	}
 	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
 	c.writeTimer.Stop()
-	return c
+
+	if session.ConnectionState().TLS.NegotiatedProtocol != quictls.NBalpnCtrl {
+		return c, nil
+	}
+
+	ctrl, err := ctrlstream.Open(session, nbRelay.QUICMaxStreamMsgSize, messages.MsgTypeAuthResponse)
+	if err != nil {
+		return nil, fmt.Errorf("open control stream: %w", err)
+	}
+
+	c.ctrl = ctrl
+	go c.ctrl.Run()
+	return c, nil
 }
 
-func (c *Conn) Read(b []byte) (n int, err error) {
-	dgram, err := c.session.ReceiveDatagram(c.ctx)
+func (c *Conn) Read(ctx context.Context, b []byte) (int, error) {
+	if c.ctrl == nil {
+		return c.readDatagram(ctx, b)
+	}
+
+	n, err := c.ctrl.Read(ctx, b)
+	if err != nil {
+		return 0, c.remoteCloseErrHandling(err)
+	}
+	return n, nil
+}
+
+// Write sends transport and health check messages as datagrams. With a control
+// stream every other message goes on the stream.
+func (c *Conn) Write(b []byte) (int, error) {
+	if c.ctrl == nil || messages.IsDatagramMsg(b) {
+		return c.writeDatagram(b)
+	}
+
+	n, err := c.ctrl.Write(b, c.writeTimeout)
+	if err != nil {
+		return 0, c.remoteCloseErrHandling(err)
+	}
+	return n, nil
+}
+
+func (c *Conn) readDatagram(ctx context.Context, b []byte) (n int, err error) {
+	dgram, err := c.session.ReceiveDatagram(ctx)
 	if err != nil {
 		return 0, c.remoteCloseErrHandling(err)
 	}
@@ -64,7 +107,7 @@ func (c *Conn) Read(b []byte) (n int, err error) {
 	return n, nil
 }
 
-func (c *Conn) Write(b []byte) (int, error) {
+func (c *Conn) writeDatagram(b []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
@@ -85,7 +128,8 @@ func (c *Conn) Protocol() string {
 	return Network
 }
 
-// MaxMessageSize returns the largest message a single Write carries.
+// MaxMessageSize returns the largest message a datagram carries. A message on
+// the control stream can be up to QUICMaxStreamMsgSize.
 func (c *Conn) MaxMessageSize() int {
 	return nbRelay.QUICMaxDatagramSize
 }
@@ -101,23 +145,30 @@ func (c *Conn) LocalAddr() net.Addr {
 	return Addr{addr: "unknown"}
 }
 
-func (c *Conn) SetReadDeadline(t time.Time) error {
-	return fmt.Errorf("SetReadDeadline is not implemented")
-}
-
-func (c *Conn) SetWriteDeadline(t time.Time) error {
-	return fmt.Errorf("SetWriteDeadline is not implemented")
-}
-
-func (c *Conn) SetDeadline(t time.Time) error {
-	return nil
-}
-
 func (c *Conn) Close() error {
-	return c.session.CloseWithError(0, "normal closure")
+	err := c.session.CloseWithError(0, "normal closure")
+	if c.ctrl != nil {
+		<-c.ctrl.Done()
+	}
+	return err
+}
+
+// CloseGracefully closes the connection after the server had the chance to read
+// the messages written to the control stream. Without a control stream it closes
+// at once.
+func (c *Conn) CloseGracefully(ctx context.Context) error {
+	if c.ctrl != nil {
+		c.ctrl.Finish(ctx)
+	}
+	return c.Close()
 }
 
 func (c *Conn) remoteCloseErrHandling(err error) error {
+	// The server closed the control stream.
+	if errors.Is(err, io.EOF) {
+		return netErr.ErrClosedByServer
+	}
+
 	var appErr *quic.ApplicationError
 	if errors.As(err, &appErr) && appErr.ErrorCode == 0x0 && appErr.Remote {
 		return netErr.ErrClosedByServer

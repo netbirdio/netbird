@@ -98,6 +98,10 @@ func (c *scriptedConn) Close() error {
 	return nil
 }
 
+func (c *scriptedConn) CloseGracefully(context.Context) error {
+	return c.Close()
+}
+
 func (c *scriptedConn) Protocol() string {
 	return "test"
 }
