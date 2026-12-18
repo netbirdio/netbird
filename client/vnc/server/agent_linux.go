@@ -83,7 +83,7 @@ func (m *linuxAgentManager) checkSession(ctx context.Context) {
 		m.mu.Unlock()
 		return
 	}
-	prev := m.session
+	prev, prevAgent := m.session, m.agent
 	m.mu.Unlock()
 
 	current, err := activeGraphicalSession(ctx)
@@ -95,7 +95,9 @@ func (m *linuxAgentManager) checkSession(ctx context.Context) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.aliveLocked() || !m.session.sameSession(prev) {
+	// The session may have been read while the agent was replaced; such a
+	// reading says nothing about the new agent.
+	if !m.aliveLocked() || m.agent != prevAgent || !m.session.sameSession(prev) {
 		return
 	}
 	if err == nil && current.sameSession(prev) {
@@ -349,11 +351,12 @@ func spawnAgentUnit(uid uint32, argv, env []string, token string, tracker *agent
 	// An agent unit left by a daemon that crashed would keep its portal
 	// session, and with it screen and input access, open until logout.
 	// Wait for it, so its session is gone before the new agent opens one.
+	// When they cannot be stopped, no new agent is started: the next
+	// connection retries.
 	if err := stopStaleAgentUnits(uid); err != nil {
-		log.Warnf("failed to stop stale VNC agent units of uid %d: %v", uid, err)
-	} else {
-		tracker.removeUnitsOf(uid)
+		return nil, fmt.Errorf("stop stale agent units of uid %d: %w", uid, err)
 	}
+	tracker.removeUnitsOf(uid)
 
 	unit := agentUnitName()
 	tracker.addUnit(unit, uid)

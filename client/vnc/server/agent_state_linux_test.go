@@ -235,8 +235,12 @@ func TestIsLeftoverAgentRequiresAgentCommand(t *testing.T) {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("no procfs")
 	}
-	assert.False(t, isLeftoverAgent(describeProcess(os.Getpid())), "the test binary is not an agent")
-	assert.False(t, isLeftoverAgent(sessionProcess{PID: os.Getpid()}), "a record with no start time is refused")
+	ours, err := isLeftoverAgent(describeProcess(os.Getpid()))
+	require.NoError(t, err)
+	assert.False(t, ours, "the test binary is not an agent")
+	ours, err = isLeftoverAgent(sessionProcess{PID: os.Getpid()})
+	require.NoError(t, err)
+	assert.False(t, ours, "a record with no start time is refused")
 }
 
 // Residual state cleanup also runs while the daemon is up. A record written by
@@ -381,4 +385,18 @@ func TestAgentStateCleanupSparesAForeignGroup(t *testing.T) {
 
 	proc.SID = 0
 	assert.False(t, orphanedGroupIsAgents(proc), "a record without a session is never matched")
+}
+
+// A process that is gone is not ours and is no error: its record can be
+// dropped. Only an unreadable live process keeps the record.
+func TestIsLeftoverAgentTreatsAGoneProcessAsNotOurs(t *testing.T) {
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("no procfs")
+	}
+	cmd := exec.Command("true")
+	require.NoError(t, cmd.Run())
+
+	ours, err := isLeftoverAgent(sessionProcess{PID: cmd.Process.Pid, StartTime: 1})
+	assert.NoError(t, err, "a process that is gone is not an inspection failure")
+	assert.False(t, ours, "a process that is gone is not the agent")
 }

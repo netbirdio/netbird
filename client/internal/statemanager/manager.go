@@ -425,8 +425,10 @@ func (m *Manager) cleanupSingleState(name string, rawState json.RawMessage) erro
 		return err
 	}
 	if err != nil {
-		// On cleanup error, preserve the state
+		// On cleanup error, preserve the state. A cleanup can fail part way
+		// and leave a reduced state behind, so it is written back too.
 		m.states[name] = loadedState
+		m.dirty[name] = struct{}{}
 		return fmt.Errorf("cleanup state: %w", err)
 	}
 

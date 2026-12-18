@@ -115,9 +115,10 @@ func (m *darwinAgentManager) Resolve(ctx context.Context) (string, string, uint3
 	// carry over to the replacement rather than being dropped.
 	claims := m.users
 	m.killLocked()
-	// Reap stray agents so the new token is the only accepted one.
+	// Reap stray agents so the new token is the only accepted one. When one
+	// cannot be stopped, no new agent is started: the next connection retries.
 	if err := killAllVNCAgents(); err != nil {
-		log.Warnf("failed to stop stray VNC agents: %v", err)
+		return "", "", 0, fmt.Errorf("stop stray VNC agents: %w", err)
 	}
 
 	socketDir, err := prepareAgentSocketDir(consoleUID)

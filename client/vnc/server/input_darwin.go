@@ -371,11 +371,14 @@ type MacInputInjector struct {
 }
 
 // pressedKey is how a held keysym was posted: as a key with the given
-// modifiers, or as literal text, which has no release to post.
+// modifiers, as a key of the US keycode table, which takes the modifiers held
+// at the time, or as literal text, which has no release to post.
 type pressedKey struct {
 	keycode uint16
 	flags   uint64
+	table   bool
 	literal bool
+	char    rune
 }
 
 // NewMacInputInjector creates a macOS input injector.
@@ -559,15 +562,23 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 	m.keyMu.Lock()
 	defer m.keyMu.Unlock()
 
-	if !down {
-		if p, ok := m.pressed[keysym]; ok {
+	if p, ok := m.pressed[keysym]; ok {
+		// A release, or a repeat of a held key, goes to the key the press
+		// used, even if the layout changed in between.
+		if !down {
 			delete(m.pressed, keysym)
-			if !p.literal {
-				m.postKeyEvent(src, p.keycode, false, p.flags)
-			}
-			return
 		}
-	} else if r, ok := keysymRune(keysym); ok && m.postCharDown(src, keysym, r) {
+		m.postPressed(src, p, down)
+		return
+	}
+	if !down {
+		// A release without a recorded press, such as a modifier.
+		if keycode := keysymToMacKeycode(keysym); keycode != 0xFFFF {
+			m.postMacKey(src, keycode, false)
+		}
+		return
+	}
+	if r, ok := keysymRune(keysym); ok && m.postCharDown(src, keysym, r) {
 		return
 	}
 
@@ -575,30 +586,54 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 	if keycode == 0xFFFF {
 		return
 	}
-	m.postMacKey(src, keycode, down)
+	if _, isModifier := modifierFlagFor(keycode); !isModifier {
+		m.pressed[keysym] = pressedKey{keycode: keycode, table: true}
+	}
+	m.postMacKey(src, keycode, true)
+}
+
+// postPressed posts a release or a repeat of a key recorded in m.pressed.
+// Caller holds keyMu.
+func (m *MacInputInjector) postPressed(src uintptr, p pressedKey, down bool) {
+	switch {
+	case p.literal:
+		if down {
+			m.typeUnicodeRune(src, p.char)
+		}
+	case p.table:
+		m.postMacKey(src, p.keycode, down)
+	default:
+		m.postKeyEvent(src, p.keycode, down, p.flags)
+	}
 }
 
 // postCharDown presses the key that types r on the host's layout, or types r
 // as literal text when the layout has no key for it. It reports false when the
 // press should go through the US keycode table instead: when the layout cannot
-// be read, or when Command or Control is held and the table has the key, since
-// shortcuts are matched on key positions. Caller holds keyMu.
+// be read, or when it has no key for r while Command or Control is held and
+// the table has one, since such a shortcut is matched on key position. Caller
+// holds keyMu.
 func (m *MacInputInjector) postCharDown(src uintptr, keysym uint32, r rune) bool {
 	held := m.modifiers.Load()
+	shortcut := held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0
 	keys := m.layoutKeys()
 	if k, ok := keys[r]; ok {
 		flags := (held &^ layoutModifierMask) | k.flags
+		if shortcut {
+			// A shortcut keeps every modifier the viewer holds: Command+Option+P
+			// must not lose its Option because P needs none.
+			flags = held | k.flags
+		}
 		m.pressed[keysym] = pressedKey{keycode: k.keycode, flags: flags}
 		m.postKeyEvent(src, k.keycode, true, flags)
 		return true
 	}
 	usKeycode := keysymToMacKeycode(keysym)
-	shortcut := held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0
 	if usKeycode != 0xFFFF && (keys == nil || shortcut) {
 		return false
 	}
 	if m.typeUnicodeRune(src, r) {
-		m.pressed[keysym] = pressedKey{literal: true}
+		m.pressed[keysym] = pressedKey{literal: true, char: r}
 	}
 	return true
 }

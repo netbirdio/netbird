@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -95,7 +96,13 @@ func stopLeftoverUnits(uid uint32) error {
 // longer names the recorded agent is left alone. It reports an error when the
 // agent may still be running.
 func killLeftoverAgent(desc string, proc sessionProcess) error {
-	if !isLeftoverAgent(proc) {
+	ours, err := isLeftoverAgent(proc)
+	if err != nil {
+		// Keep the record for a later retry rather than taking an unreadable
+		// process for a stopped one.
+		return err
+	}
+	if !ours {
 		if orphanedGroupIsAgents(proc) {
 			return killOrphanedGroup(desc, proc)
 		}
@@ -219,7 +226,7 @@ func signalAgent(pid int, sig syscall.Signal) error {
 // reports whether both are gone.
 func agentGone(proc sessionProcess, grace time.Duration) bool {
 	deadline := time.Now().Add(grace)
-	for isLeftoverAgent(proc) || syscall.Kill(-proc.PID, 0) == nil {
+	for agentMayRun(proc) || syscall.Kill(-proc.PID, 0) == nil {
 		if !time.Now().Before(deadline) {
 			return false
 		}
@@ -228,26 +235,51 @@ func agentGone(proc sessionProcess, grace time.Duration) bool {
 	return true
 }
 
+// agentMayRun reports whether proc may still be running: it is the agent, or
+// it could not be inspected.
+func agentMayRun(proc sessionProcess) bool {
+	ours, err := isLeftoverAgent(proc)
+	return ours || err != nil
+}
+
 // isLeftoverAgent reports whether proc's PID still names the agent it was
-// recorded for: same start time, same owner, and an agent command line.
-// Anything unreadable is reported as not ours.
-func isLeftoverAgent(proc sessionProcess) bool {
+// recorded for: same start time, same owner, and an agent command line. A
+// process that is gone, or is someone else, is reported as not ours. An error
+// means the process could not be inspected, so it may still be the agent.
+func isLeftoverAgent(proc sessionProcess) (bool, error) {
 	if proc.PID <= 0 || proc.StartTime == 0 {
-		return false
+		return false, nil
 	}
-	if start, err := processStartTime(proc.PID); err != nil || start != proc.StartTime {
-		return false
+	start, err := processStartTime(proc.PID)
+	if err != nil {
+		return false, inspectError(proc.PID, "start time", err)
 	}
-	if uid, err := processUID(proc.PID); err != nil || uid != proc.UID {
-		return false
+	if start != proc.StartTime {
+		return false, nil
+	}
+	uid, err := processUID(proc.PID)
+	if err != nil {
+		return false, inspectError(proc.PID, "owner", err)
+	}
+	if uid != proc.UID {
+		return false, nil
 	}
 	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", proc.PID))
 	if err != nil {
-		return false
+		return false, inspectError(proc.PID, "command line", err)
 	}
 	return slices.ContainsFunc(bytes.Split(cmdline, []byte{0}), func(arg []byte) bool {
 		return string(arg) == vncAgentSubcommand
-	})
+	}), nil
+}
+
+// inspectError returns nil when err says the process is gone, and err with
+// what was being read otherwise.
+func inspectError(pid int, what string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return fmt.Errorf("read %s of process %d: %w", what, pid, err)
 }
 
 func (t *agentTracker) addUnit(unit string, uid uint32) {

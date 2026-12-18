@@ -48,7 +48,9 @@ func TestProcStatParsersTolerateOddCommName(t *testing.T) {
 	// shell through a link with the awkward name.
 	link := filepath.Join(t.TempDir(), "a (b) c")
 	require.NoError(t, os.Symlink(sh, link))
-	cmd := exec.Command(link, "-c", "sleep 30")
+	// The trailing command keeps the shell from replacing itself with sleep,
+	// which would take the odd comm with it.
+	cmd := exec.Command(link, "-c", "sleep 30; :")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
