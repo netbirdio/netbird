@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"slices"
 
 	log "github.com/sirupsen/logrus"
@@ -259,9 +260,14 @@ func (v *x11View) Release() {
 	// nothing to free, crops share the poller's capturer
 }
 
+// xtestPointerRange is the part of the root window XTest can move the pointer
+// to: its coordinates are signed 16-bit.
+var xtestPointerRange = image.Rect(0, 0, math.MaxInt16+1, math.MaxInt16+1)
+
 // x11Displays builds the display list from the root size and RandR
 // monitors. Monitors that do not fit inside the root window are dropped, so
-// a crop never asks the X server for pixels outside it. With fewer than two
+// a crop never asks the X server for pixels outside it, and so are monitors
+// reaching past xtestPointerRange, where the pointer cannot follow. With fewer than two
 // usable monitors only the whole-root entry is returned, unless the root
 // is over the framebuffer limit and a single monitor is usable, which is then
 // the only entry. With two or more, the whole-root entry leads the list when
@@ -272,7 +278,7 @@ func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 	var out []Display
 	for _, m := range monitors {
 		r := image.Rect(m.x, m.y, m.x+m.w, m.y+m.h)
-		if m.name == 0 || r.Empty() || !r.In(root) {
+		if m.name == 0 || r.Empty() || !r.In(root) || !r.In(xtestPointerRange) {
 			continue
 		}
 		name := m.label

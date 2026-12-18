@@ -136,3 +136,20 @@ func TestX11ViewSizeMismatchKeepsSharedCapturer(t *testing.T) {
 	assert.Same(t, capt, p.capturer, "the shared capturer stays open")
 	assert.True(t, p.initBackoffUntil.IsZero(), "no reopen backoff")
 }
+
+// XTest moves the pointer in signed 16-bit root coordinates, so a monitor that
+// reaches past 32767 could be shown but not pointed at. It is left out.
+func TestX11DisplaysDropsMonitorsPastPointerRange(t *testing.T) {
+	monitors := []x11Monitor{
+		{name: 101, label: "A", x: 0, w: 7680, h: 4320},
+		{name: 102, label: "B", x: 7680, w: 7680, h: 4320},
+		{name: 103, label: "E", x: 30720, w: 7680, h: 4320},
+	}
+	got := x11Displays(monitors, 38400, 4320)
+
+	var ids []DisplayID
+	for _, d := range got {
+		ids = append(ids, d.ID)
+	}
+	assert.Equal(t, []DisplayID{101, 102}, ids, "only monitors the pointer can reach are offered")
+}
