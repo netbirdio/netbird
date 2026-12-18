@@ -1,6 +1,6 @@
 package wgbackend
 
-import "github.com/netbirdio/wireguard-go/conn"
+import "github.com/amnezia-vpn/amneziawg-go/v3/conn"
 
 type (
 	BatchReader    = conn.BatchReader

@@ -86,6 +86,23 @@ func (r *ActivityRecorder) record(address netip.AddrPort) {
 		return
 	}
 
+	r.updateRecord(record)
+}
+
+// RecordByKey updates LastActivity for the given peer public key using the same
+// throttling semantics as record.
+func (r *ActivityRecorder) RecordByKey(publicKey string) {
+	r.mu.RLock()
+	record, ok := r.peers[publicKey]
+	r.mu.RUnlock()
+	if !ok {
+		return
+	}
+
+	r.updateRecord(record)
+}
+
+func (r *ActivityRecorder) updateRecord(record *PeerRecord) {
 	now := int64(monotime.Now())
 	last := record.LastActivity.Load()
 	if now-last < saveFrequency {

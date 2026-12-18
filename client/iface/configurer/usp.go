@@ -1,12 +1,14 @@
 package configurer
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
 	"net"
 	"net/netip"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -26,24 +28,31 @@ type WGUSPConfigurer struct {
 	activityRecorder *bind.ActivityRecorder
 	statsCache       *statsCache
 
-	uapiListener net.Listener
+	uapiListener  net.Listener
+	amneziaConfig AmneziaConfig
 }
 
 // NewUSPConfigurer creates a userspace configurer and starts its UAPI listener.
-func NewUSPConfigurer(device *wgbackend.Device, deviceName string, activityRecorder *bind.ActivityRecorder) *WGUSPConfigurer {
-	wgCfg := NewUSPConfigurerNoUAPI(device, deviceName, activityRecorder)
+func NewUSPConfigurer(device *wgbackend.Device, deviceName string, activityRecorder *bind.ActivityRecorder, amneziaConfig AmneziaConfig) *WGUSPConfigurer {
+	wgCfg := NewUSPConfigurerNoUAPI(device, deviceName, activityRecorder, amneziaConfig)
 	wgCfg.startUAPI()
 	return wgCfg
 }
 
 // NewUSPConfigurerNoUAPI creates a userspace configurer without a UAPI listener.
-func NewUSPConfigurerNoUAPI(device *wgbackend.Device, deviceName string, activityRecorder *bind.ActivityRecorder) *WGUSPConfigurer {
+func NewUSPConfigurerNoUAPI(device *wgbackend.Device, deviceName string, activityRecorder *bind.ActivityRecorder, amneziaConfig AmneziaConfig) *WGUSPConfigurer {
 	wgCfg := &WGUSPConfigurer{
 		device:           device,
 		deviceName:       deviceName,
 		activityRecorder: activityRecorder,
+		amneziaConfig:    amneziaConfig,
 	}
 	wgCfg.statsCache = newStatsCache(statsCacheTTL, wgCfg.fetchStats)
+	if device != nil && activityRecorder != nil {
+		device.SetDataReceiveCallback(func(pubKey wgbackend.NoisePublicKey) {
+			activityRecorder.RecordByKey(wgtypes.Key(pubKey).String())
+		})
+	}
 	return wgCfg
 }
 
@@ -57,9 +66,24 @@ func (c *WGUSPConfigurer) ConfigureInterface(privateKey string, port int) error 
 	if port < 0 || port > math.MaxUint16 {
 		return fmt.Errorf("invalid listen port %d", port)
 	}
+	if c.amneziaConfig != nil && !c.amneziaConfig.IsEmpty() {
+		const maxTransportPadding = uint32(wgbackend.MaxMessageSize - wgbackend.MessageTransportSize)
+		if s4 := c.amneziaConfig.GetS4(); s4 >= maxTransportPadding {
+			return fmt.Errorf("amneziawg s4 padding (%d) exceeds available transport payload buffer (%d)", s4, maxTransportPadding)
+		}
+	}
 
 	if err := c.device.SetPrivateKey(wgbackend.NoisePrivateKey(key)); err != nil {
 		return fmt.Errorf("set private key: %w", err)
+	}
+	if c.amneziaConfig != nil && !c.amneziaConfig.IsEmpty() {
+		var sb strings.Builder
+		writeAmneziaWgSettings(&sb, c.amneziaConfig)
+		if uapi := sb.String(); uapi != "" {
+			if err := c.device.IpcSet(uapi); err != nil {
+				return fmt.Errorf("set amneziawg config: %w", err)
+			}
+		}
 	}
 	if err := c.device.SetListenPort(uint16(port)); err != nil {
 		return fmt.Errorf("set listen port %d: %w", port, err)
@@ -327,4 +351,90 @@ func getFwmark() int {
 		return int(nbnet.ControlPlaneMark)
 	}
 	return 0
+}
+
+func writeAmneziaWgSettings(sb *strings.Builder, conf AmneziaConfig) {
+	if val := conf.GetJc(); val > 0 {
+		fmt.Fprintf(sb, "jc=%d\n", val)
+		if jmin := conf.GetJmin(); jmin > 0 {
+			fmt.Fprintf(sb, "jmin=%d\n", jmin)
+		}
+		if jmax := conf.GetJmax(); jmax > 0 {
+			fmt.Fprintf(sb, "jmax=%d\n", jmax)
+		}
+	}
+	if val := conf.GetS1(); val > 0 {
+		fmt.Fprintf(sb, "s1=%d\n", val)
+	}
+	if val := conf.GetS2(); val > 0 {
+		fmt.Fprintf(sb, "s2=%d\n", val)
+	}
+	if val := conf.GetS3(); val > 0 {
+		fmt.Fprintf(sb, "s3=%d\n", val)
+	}
+	if val := conf.GetS4(); val > 0 {
+		fmt.Fprintf(sb, "s4=%d\n", val)
+	}
+
+	minVal, maxVal := conf.GetH1()
+	writeUintRange(sb, "h1", minVal, maxVal)
+	minVal, maxVal = conf.GetH2()
+	writeUintRange(sb, "h2", minVal, maxVal)
+	minVal, maxVal = conf.GetH3()
+	writeUintRange(sb, "h3", minVal, maxVal)
+	minVal, maxVal = conf.GetH4()
+	writeUintRange(sb, "h4", minVal, maxVal)
+
+	if val := conf.GetI1(); val != "" {
+		fmt.Fprintf(sb, "i1=%s\n", val)
+	}
+	if val := conf.GetI2(); val != "" {
+		fmt.Fprintf(sb, "i2=%s\n", val)
+	}
+	if val := conf.GetI3(); val != "" {
+		fmt.Fprintf(sb, "i3=%s\n", val)
+	}
+	if val := conf.GetI4(); val != "" {
+		fmt.Fprintf(sb, "i4=%s\n", val)
+	}
+	if val := conf.GetI5(); val != "" {
+		fmt.Fprintf(sb, "i5=%s\n", val)
+	}
+
+	minVal, maxVal = conf.GetRekeyAfterTime()
+	writeUintRange(sb, "rekey_after_time", minVal, maxVal)
+	minVal, maxVal = conf.GetRekeyTimeout()
+	writeUintRange(sb, "rekey_timeout", minVal, maxVal)
+	minVal, maxVal = conf.GetRejectAfterTime()
+	writeUintRange(sb, "reject_after_time", minVal, maxVal)
+	minVal, maxVal = conf.GetKeepaliveTimeout()
+	writeUintRange(sb, "keepalive_timeout", minVal, maxVal)
+	minVal, maxVal = conf.GetMaxHandshakeAttempts()
+	writeUintRange(sb, "max_handshake_attempts", minVal, maxVal)
+	minVal, maxVal = conf.GetContentPaddingAddition()
+	writeUintRange(sb, "content_padding_addition", minVal, maxVal)
+
+	if val := conf.GetHeaderProtectionKey(); val != [32]byte{} {
+		fmt.Fprintf(sb, "header_protection_key=%s\n", hex.EncodeToString(val[:]))
+	}
+	if conf.GetRandomTrailers() {
+		sb.WriteString("random_trailers=1\n")
+	}
+	if conf.GetDisableCookies() {
+		sb.WriteString("disable_cookies=1\n")
+	}
+}
+
+func writeUintRange(sb *strings.Builder, key string, minVal, maxVal uint32) {
+	if minVal == 0 && maxVal == 0 {
+		return
+	}
+	if maxVal == 0 {
+		maxVal = minVal
+	}
+	if maxVal == minVal {
+		fmt.Fprintf(sb, "%s=%d\n", key, minVal)
+		return
+	}
+	fmt.Fprintf(sb, "%s=%d-%d\n", key, minVal, maxVal)
 }

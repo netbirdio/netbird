@@ -37,6 +37,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
 	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	"github.com/netbirdio/netbird/client/internal/acl"
+	"github.com/netbirdio/netbird/client/internal/amneziawg"
 	"github.com/netbirdio/netbird/client/internal/approval"
 	"github.com/netbirdio/netbird/client/internal/certproof"
 	"github.com/netbirdio/netbird/client/internal/debug"
@@ -198,6 +199,8 @@ type EngineConfig struct {
 	// StateDir is the directory holding the state file. The sync response
 	// (network map) is serialized here on platforms that persist it to disk.
 	StateDir string
+
+	AmneziaConfig amneziawg.AmneziaConfig
 }
 
 // EngineServices holds the external service dependencies required by the Engine.
@@ -1570,6 +1573,15 @@ func (e *Engine) updateConfig(conf *mgmProto.PeerConfig) error {
 		return ErrResetConnection
 	}
 
+	nextAmneziaConfig := amneziawg.FromProtobuf(conf.GetAmneziaConfig())
+	if !e.config.AmneziaConfig.Equal(nextAmneziaConfig) {
+		log.Infof("AmneziaWG config changed, restarting client")
+		e.config.AmneziaConfig = nextAmneziaConfig
+		_ = CtxGetState(e.ctx).Wrap(ErrResetConnection)
+		e.clientCancel()
+		return ErrResetConnection
+	}
+
 	if conf.GetSshConfig() != nil {
 		if err := e.updateSSH(conf.GetSshConfig()); err != nil {
 			log.Warnf("failed handling SSH server setup: %v", err)
@@ -2449,13 +2461,14 @@ func (e *Engine) newWgIface() (*iface.WGIface, error) {
 	transportNet := e.newStdNet()
 
 	opts := iface.WGIFaceOpts{
-		IFaceName:    e.config.WgIfaceName,
-		Address:      e.config.WgAddr,
-		WGPort:       e.config.WgPort,
-		WGPrivKey:    e.config.WgPrivateKey.String(),
-		MTU:          e.config.MTU,
-		TransportNet: transportNet,
-		DisableDNS:   e.config.DisableDNS,
+		IFaceName:     e.config.WgIfaceName,
+		Address:       e.config.WgAddr,
+		WGPort:        e.config.WgPort,
+		WGPrivKey:     e.config.WgPrivateKey.String(),
+		MTU:           e.config.MTU,
+		TransportNet:  transportNet,
+		DisableDNS:    e.config.DisableDNS,
+		AmneziaConfig: e.config.AmneziaConfig,
 	}
 
 	switch runtime.GOOS {

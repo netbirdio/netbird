@@ -1,8 +1,8 @@
 package wgbackend
 
 import (
-	"github.com/netbirdio/wireguard-go/tun"
-	"github.com/netbirdio/wireguard-go/tun/netstack"
+	"github.com/amnezia-vpn/amneziawg-go/v3/tun"
+	"github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
 )
 
 type (

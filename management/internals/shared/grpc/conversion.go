@@ -18,6 +18,7 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller/cache"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
+	"github.com/netbirdio/netbird/management/server/amneziawg"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
@@ -140,6 +141,10 @@ func toPeerConfig(peer *nmdata.Peer, network *nmdata.Network, dnsName string, se
 		PqMlkemMode: types.ProtoPQMLKEMMode(peer, types.PQMLKEMMode(settings.PQMLKEMMode)),
 	}
 
+	if !amneziawg.Store.IsEmpty() {
+		peerConfig.AmneziaConfig = toAmneziaConfig(amneziawg.Store)
+	}
+
 	if peer.SupportsIPv6() && peer.IPv6.IsValid() && network.NetV6.IP != nil {
 		ones, _ := network.NetV6.Mask.Size()
 		v6Prefix := netip.PrefixFrom(peer.IPv6.Unmap(), ones)
@@ -149,6 +154,57 @@ func toPeerConfig(peer *nmdata.Peer, network *nmdata.Network, dnsName string, se
 	}
 
 	return peerConfig
+}
+
+func nonZeroPtr[T comparable](v T) *T {
+	var zero T
+	if v == zero {
+		return nil
+	}
+	return &v
+}
+
+func toAmneziaConfig(s amneziawg.StoreStruct) *proto.AmneziaConfig {
+	cfg := &proto.AmneziaConfig{
+		Jc:                        nonZeroPtr(s.Jc),
+		Jmin:                      nonZeroPtr(s.Jmin),
+		Jmax:                      nonZeroPtr(s.Jmax),
+		S1:                        nonZeroPtr(s.S1),
+		S2:                        nonZeroPtr(s.S2),
+		S3:                        nonZeroPtr(s.S3),
+		S4:                        nonZeroPtr(s.S4),
+		H1Min:                     nonZeroPtr(s.H1Min),
+		H1Max:                     nonZeroPtr(s.H1Max),
+		H2Min:                     nonZeroPtr(s.H2Min),
+		H2Max:                     nonZeroPtr(s.H2Max),
+		H3Min:                     nonZeroPtr(s.H3Min),
+		H3Max:                     nonZeroPtr(s.H3Max),
+		H4Min:                     nonZeroPtr(s.H4Min),
+		H4Max:                     nonZeroPtr(s.H4Max),
+		I1:                        nonZeroPtr(s.I1),
+		I2:                        nonZeroPtr(s.I2),
+		I3:                        nonZeroPtr(s.I3),
+		I4:                        nonZeroPtr(s.I4),
+		I5:                        nonZeroPtr(s.I5),
+		RekeyAfterTimeMin:         nonZeroPtr(s.RekeyAfterTimeMin),
+		RekeyAfterTimeMax:         nonZeroPtr(s.RekeyAfterTimeMax),
+		RekeyTimeoutMin:           nonZeroPtr(s.RekeyTimeoutMin),
+		RekeyTimeoutMax:           nonZeroPtr(s.RekeyTimeoutMax),
+		RejectAfterTimeMin:        nonZeroPtr(s.RejectAfterTimeMin),
+		RejectAfterTimeMax:        nonZeroPtr(s.RejectAfterTimeMax),
+		KeepaliveTimeoutMin:       nonZeroPtr(s.KeepaliveTimeoutMin),
+		KeepaliveTimeoutMax:       nonZeroPtr(s.KeepaliveTimeoutMax),
+		MaxHandshakeAttemptsMin:   nonZeroPtr(s.MaxHandshakeAttemptsMin),
+		MaxHandshakeAttemptsMax:   nonZeroPtr(s.MaxHandshakeAttemptsMax),
+		ContentPaddingAdditionMin: nonZeroPtr(s.ContentPaddingAdditionMin),
+		ContentPaddingAdditionMax: nonZeroPtr(s.ContentPaddingAdditionMax),
+		RandomTrailers:            nonZeroPtr(s.RandomTrailers),
+		DisableCookies:            nonZeroPtr(s.DisableCookies),
+	}
+	if len(s.HeaderProtectionKey) == 32 {
+		cfg.HeaderProtectionKey = append([]byte(nil), s.HeaderProtectionKey...)
+	}
+	return cfg
 }
 
 func ToSyncResponse(ctx context.Context, config *nbconfig.Config, httpConfig *nbconfig.HttpServerConfig, deviceFlowConfig *nbconfig.DeviceAuthorizationFlow, peer *nmdata.Peer, turnCredentials *Token, relayCredentials *Token, networkMap *types.NetworkMap, dnsName string, checks []*nmdata.PostureChecks, dnsCache *cache.DNSConfigCache, settings *nmdata.AccountSettingsInfo, extraSettings *types.ExtraSettings, peerGroups []string, dnsFwdPort int64) *proto.SyncResponse {

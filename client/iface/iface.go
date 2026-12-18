@@ -20,6 +20,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
 	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	"github.com/netbirdio/netbird/client/iface/wgproxy"
+	"github.com/netbirdio/netbird/client/internal/amneziawg"
 	"github.com/netbirdio/netbird/monotime"
 )
 
@@ -53,14 +54,15 @@ type wgProxyFactory interface {
 }
 
 type WGIFaceOpts struct {
-	IFaceName    string
-	Address      wgaddr.Address
-	WGPort       int
-	WGPrivKey    string
-	MTU          uint16
-	MobileArgs   *device.MobileIFaceArguments
-	TransportNet transport.Net
-	DisableDNS   bool
+	IFaceName     string
+	Address       wgaddr.Address
+	WGPort        int
+	WGPrivKey     string
+	MTU           uint16
+	MobileArgs    *device.MobileIFaceArguments
+	TransportNet  transport.Net
+	DisableDNS    bool
+	AmneziaConfig amneziawg.AmneziaConfig
 }
 
 // WGIface represents an interface instance

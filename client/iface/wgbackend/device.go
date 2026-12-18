@@ -1,6 +1,6 @@
 package wgbackend
 
-import "github.com/netbirdio/wireguard-go/device"
+import "github.com/amnezia-vpn/amneziawg-go/v3/device"
 
 type (
 	Device            = device.Device
@@ -12,8 +12,11 @@ type (
 )
 
 const (
-	LogLevelSilent  = device.LogLevelSilent
-	LogLevelVerbose = device.LogLevelVerbose
+	LogLevelSilent             = device.LogLevelSilent
+	LogLevelVerbose            = device.LogLevelVerbose
+	MaxMessageSize             = device.MaxMessageSize
+	MessageTransportHeaderSize = device.MessageTransportHeaderSize
+	MessageTransportSize       = device.MessageTransportSize
 )
 
 var (
