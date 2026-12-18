@@ -416,6 +416,17 @@ func (v *portalView) CursorPos() (int, int, error) {
 // DisplayID reports the monitor's PipeWire node.
 func (v *portalView) DisplayID() DisplayID { return DisplayID(v.ps.node) }
 
+// Ended implements endingView: the view's stream ended, on its own or with
+// its portal session.
+func (v *portalView) Ended() bool {
+	select {
+	case <-v.endedCh():
+		return true
+	default:
+		return false
+	}
+}
+
 // Release drops the view's claim on its stream.
 func (v *portalView) Release() {
 	if v.released {
@@ -457,4 +468,5 @@ var (
 	_ captureIntoer        = (*portalView)(nil)
 	_ cursorSource         = (*portalView)(nil)
 	_ cursorPositionSource = (*portalView)(nil)
+	_ endingView           = (*portalView)(nil)
 )

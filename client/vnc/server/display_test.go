@@ -68,7 +68,11 @@ func (f *fakeDisplayCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 type fakeDisplayView struct {
 	c  *fakeDisplayCapturer
 	id DisplayID
+	// ended stands in for a view whose capture source went away.
+	ended bool
 }
+
+func (v *fakeDisplayView) Ended() bool { return v.ended }
 
 func (v *fakeDisplayView) Width() int           { return v.c.lookup(v.id).Width }
 func (v *fakeDisplayView) Height() int          { return v.c.lookup(v.id).Height }
@@ -448,6 +452,26 @@ func TestRecheckDisplaysUpdatesPointerGeometry(t *testing.T) {
 	require.NoError(t, s.recheckDisplays())
 	sendPointer(t, s, client, 0, 0)
 	assert.Equal(t, 2560, inj.display.X, "pointer follows the moved display")
+}
+
+// A view whose source ended, such as a monitor stream of a portal session
+// that was replaced, is reopened on the same display when that display is
+// still listed: the replacement session may list it under the same ID.
+func TestRecheckDisplaysReopensAnEndedView(t *testing.T) {
+	c := twoMonitors()
+	s, _ := pipeSession(t, c, &fakePointerInjector{})
+	s.openInitialView()
+	shown := s.view.DisplayID()
+	opened, released := c.opened, c.released
+
+	s.view.(*fakeDisplayView).ended = true
+	s.lastDisplayCheck = time.Time{}
+	require.NoError(t, s.recheckDisplays())
+
+	assert.Equal(t, opened+1, c.opened, "a fresh view must be opened")
+	assert.Equal(t, released+1, c.released, "the ended view must be released")
+	assert.Equal(t, shown, s.view.DisplayID(), "the session stays on its display")
+	assert.False(t, s.view.(*fakeDisplayView).ended, "the new view is live")
 }
 
 // The display a session shows goes away: the session moves to the default

@@ -141,3 +141,21 @@ func TestPortalPointerOnDisplayUsesItsNodeAndSize(t *testing.T) {
 	assert.Equal(t, [2]float64{960, 540}, f.motions[0], "scaled to the display's logical size")
 	assert.Equal(t, []uint32{58}, f.nodes, "motion names the display's node")
 }
+
+// A view of the first monitor ends with its portal session, and the lazy
+// capturer stops handing out a session that ended, so a display recheck
+// opens the next view on the replacement session instead of the dead one.
+func TestPortalViewEndsWithItsSession(t *testing.T) {
+	c, first := newTestPortalCapturer()
+	ended := make(chan struct{})
+	c.doneOnce.Do(func() { c.done = ended })
+	v := &portalView{c: c, ps: first}
+	lazy := &LazyPortalCapturer{portal: &lazyPortal{capturer: c}}
+
+	assert.False(t, v.Ended(), "a view of a live session has not ended")
+	assert.Same(t, c, lazy.liveSession(), "a live session is handed out")
+
+	close(ended)
+	assert.True(t, v.Ended(), "the view ends with its session")
+	assert.Nil(t, lazy.liveSession(), "an ended session is not handed out")
+}

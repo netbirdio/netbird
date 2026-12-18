@@ -403,9 +403,10 @@ var (
 	_ heldInputReleaser    = (*lazySessionInjector)(nil)
 )
 
-// Displays implements displaySelector for the open session's monitors.
+// Displays implements displaySelector for the open session's monitors. A
+// session that ended has none until a new one is opened.
 func (c *LazyPortalCapturer) Displays() ([]Display, DisplayID, error) {
-	pc, _ := c.portal.current()
+	pc := c.liveSession()
 	if pc == nil {
 		return nil, 0, errNoPortalSession
 	}
@@ -415,11 +416,26 @@ func (c *LazyPortalCapturer) Displays() ([]Display, DisplayID, error) {
 // ViewDisplay implements displaySelector with a view of one of the open
 // session's monitors.
 func (c *LazyPortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
-	pc, _ := c.portal.current()
+	pc := c.liveSession()
 	if pc == nil {
 		return nil, errNoPortalSession
 	}
 	return pc.ViewDisplay(id)
+}
+
+// liveSession returns the open session, or nil when there is none or it has
+// ended, so no view is opened on a session that cannot deliver frames.
+func (c *LazyPortalCapturer) liveSession() *PortalCapturer {
+	pc, _ := c.portal.current()
+	if pc == nil {
+		return nil
+	}
+	select {
+	case <-pc.Done():
+		return nil
+	default:
+		return pc
+	}
 }
 
 // InjectPointerOnDisplay implements displayPointerInjector for the open

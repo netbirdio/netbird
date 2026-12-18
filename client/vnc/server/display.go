@@ -77,6 +77,19 @@ type displayView interface {
 	Release()
 }
 
+// endingView is implemented by views whose capture source can end under
+// them, such as a monitor stream that ends with its portal session.
+type endingView interface {
+	// Ended reports whether the view's source has ended for good.
+	Ended() bool
+}
+
+// viewEnded reports whether v's capture source has ended.
+func viewEnded(v displayView) bool {
+	e, ok := v.(endingView)
+	return ok && e.Ended()
+}
+
 // displayPointerInjector is implemented by injectors that place pointer
 // events on a given display rather than across the whole desktop.
 type displayPointerInjector interface {
@@ -344,8 +357,9 @@ func (s *session) currentDisplay(def DisplayID) DisplayID {
 // applied, at most once per displayRecheckInterval, and applies it again when
 // it changed. This catches changes that keep the framebuffer size, such as a
 // monitor added beside the shown one. When the session's display is gone, the
-// view moves to the default display. A session without a view tries to open
-// one of the default display again. Encoder goroutine only.
+// view moves to the default display; when its view ended but the display is
+// still listed, a fresh view of it is opened. A session without a view tries
+// to open one of the default display again. Encoder goroutine only.
 func (s *session) recheckDisplays() error {
 	sel, ok := s.capturer.(displaySelector)
 	if !ok {
@@ -371,6 +385,17 @@ func (s *session) recheckDisplays() error {
 			s.log.Debugf("open display %d, still capturing the whole desktop: %v", def, err)
 		} else {
 			s.log.Infof("showing display %d", def)
+		}
+	case viewEnded(s.view):
+		target := def
+		if found {
+			target = cur
+		}
+		if err := s.switchView(sel, target, displays); err != nil {
+			s.log.Warnf("display %d ended and display %d cannot be shown: %v", cur, target, err)
+		} else {
+			s.log.Infof("display %d ended, showing display %d", cur, target)
+			cur = target
 		}
 	case !found && cur != def:
 		if err := s.switchView(sel, def, displays); err != nil {
