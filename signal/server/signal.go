@@ -517,27 +517,37 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 	return s.registerPeer(stream, cancel, md)
 }
 
+// streamPeerID returns the peer ID the stream metadata names, refusing a missing or
+// malformed one.
+func (s *Server) streamPeerID(stream proto.SignalExchange_ConnectStreamServer) (string, error) {
+	id := metadata.ValueFromIncomingContext(stream.Context(), proto.HeaderId)
+	if id == nil {
+		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorMissingId)))
+		return "", status.Errorf(codes.FailedPrecondition, "missing connection header: %s", proto.HeaderId)
+	}
+	if err := validatePeerKey(id[0]); err != nil {
+		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorInvalidId)))
+		return "", err
+	}
+	return id[0], nil
+}
+
 // registerPeer registers the peer that opened stream, authenticated by the credentials in md.
 func (s *Server) registerPeer(stream proto.SignalExchange_ConnectStreamServer, cancel context.CancelFunc, md metadata.MD) (*peer.Peer, error) {
 	log.Debugf("registering new peer")
 	start := time.Now()
-	id := metadata.ValueFromIncomingContext(stream.Context(), proto.HeaderId)
-	if id == nil {
-		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorMissingId)))
-		return nil, status.Errorf(codes.FailedPrecondition, "missing connection header: %s", proto.HeaderId)
-	}
-	if err := validatePeerKey(id[0]); err != nil {
-		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorInvalidId)))
+	id, err := s.streamPeerID(stream)
+	if err != nil {
 		return nil, err
 	}
 
-	authenticated, tokenExpiry, err := s.peerAuth.authenticate(md, id[0])
+	authenticated, tokenExpiry, err := s.peerAuth.authenticate(md, id)
 	if err != nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))
 		return nil, err
 	}
 
-	p := peer.NewPeer(id[0], stream, cancel)
+	p := peer.NewPeer(id, stream, cancel)
 	p.Authenticated = authenticated
 	p.TokenExpiry = tokenExpiry
 	if err := s.registry.Register(p); err != nil {
