@@ -210,22 +210,10 @@ var (
 			SetupCloseHandler()
 
 			stopCode := <-stopCh
-			if certListener != nil {
-				_ = certListener.Close()
-				log.Infof("stopped LetsEncrypt challenge server")
-			}
-			if grpcListener != nil {
-				_ = grpcListener.Close()
-				log.Infof("stopped gRPC server")
-			}
-			if httpListener != nil {
-				_ = httpListener.Close()
-				log.Infof("stopped HTTP server")
-			}
-			if compatListener != nil {
-				_ = compatListener.Close()
-				log.Infof("stopped gRPC backward compatibility server")
-			}
+			closeListener(certListener, "LetsEncrypt challenge server")
+			closeListener(grpcListener, "gRPC server")
+			closeListener(httpListener, "HTTP server")
+			closeListener(compatListener, "gRPC backward compatibility server")
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 			defer cancel()
@@ -243,6 +231,15 @@ var (
 		},
 	}
 )
+
+// closeListener closes l, if it was started, and logs that the server named name stopped.
+func closeListener(l net.Listener, name string) {
+	if l == nil {
+		return
+	}
+	_ = l.Close()
+	log.Infof("stopped %s", name)
+}
 
 func peerAuthConfig() (server.PeerAuthConfig, error) {
 	cfg := server.PeerAuthConfig{Hostnames: peerAuthHostnames, Required: peerAuthRequired, CheckTime: peerAuthCheckTime}
