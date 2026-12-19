@@ -3,6 +3,7 @@ package certwatch
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,10 +37,27 @@ func newFileWatcher(t *testing.T, pair certwatchtest.Pair) (*Watcher, string) {
 func servedSerial(t *testing.T, w *Watcher) int64 {
 	t.Helper()
 
-	cert, err := w.GetCertificate(&tls.ClientHelloInfo{})
+	serial, err := currentSerial(w)
 	require.NoError(t, err)
-	require.NotNil(t, cert, "a certificate must always be served")
-	return cert.Leaf.SerialNumber.Int64()
+	return serial
+}
+
+// currentSerial reports the served serial without failing the test, so it is safe
+// to call from a require.Eventually condition, which runs in its own goroutine.
+func currentSerial(w *Watcher) (int64, error) {
+	cert, err := w.GetCertificate(&tls.ClientHelloInfo{})
+	if err != nil {
+		return 0, err
+	}
+	if cert == nil || cert.Leaf == nil {
+		return 0, errors.New("no certificate served")
+	}
+	return cert.Leaf.SerialNumber.Int64(), nil
+}
+
+func servesSerial(w *Watcher, want int64) bool {
+	serial, err := currentSerial(w)
+	return err == nil && serial == want
 }
 
 // startWatch runs Watch and returns once fsnotify watches the directory, so a change
@@ -154,7 +172,7 @@ func TestWatchDetectsChanges(t *testing.T) {
 	certwatchtest.WriteFiles(t, dir, ca.Issue(t, 999, notAfter(2)))
 
 	require.Eventually(t, func() bool {
-		return servedSerial(t, w) == 999
+		return servesSerial(w, 999)
 	}, 5*time.Second, 50*time.Millisecond, "watcher should detect cert change")
 }
 
@@ -173,13 +191,13 @@ func TestWatchKubernetesSecretSwap(t *testing.T) {
 	vol.Update(t, ca.Issue(t, 777, notAfter(2)))
 
 	require.Eventually(t, func() bool {
-		return servedSerial(t, w) == 777
+		return servesSerial(w, 777)
 	}, 5*time.Second, 50*time.Millisecond, "watcher should detect the ..data swap without polling")
 
 	vol.Update(t, ca.Issue(t, 778, notAfter(3)))
 
 	require.Eventually(t, func() bool {
-		return servedSerial(t, w) == 778
+		return servesSerial(w, 778)
 	}, 5*time.Second, 50*time.Millisecond, "watcher should keep detecting later swaps")
 }
 
@@ -197,7 +215,7 @@ func TestWatchRecoversFromMismatchedPair(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, certwatchtest.KeyFile), b.Key, 0o600))
 	require.Eventually(t, func() bool {
-		return servedSerial(t, w) == 2
+		return servesSerial(w, 2)
 	}, 5*time.Second, 50*time.Millisecond, "the key write should retry the reload")
 }
 
@@ -221,7 +239,7 @@ func TestPollLoopDetectsChanges(t *testing.T) {
 	certwatchtest.WriteFiles(t, dir, ca.Issue(t, 555, notAfter(2)))
 
 	require.Eventually(t, func() bool {
-		return servedSerial(t, w) == 555
+		return servesSerial(w, 555)
 	}, 5*time.Second, 50*time.Millisecond, "poll loop should detect cert change")
 }
 

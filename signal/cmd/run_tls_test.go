@@ -130,11 +130,15 @@ func TestCustomCertificateHotReload(t *testing.T) {
 		"HTTPS listener": httpsListener.Addr().String(),
 	}
 
+	// Bound the streams so a lost message fails the test instead of hanging it.
+	streamCtx, cancelStreams := context.WithTimeout(ctx, 30*time.Second)
+	t.Cleanup(cancelStreams)
+
 	streams := make(map[string]proto.SignalExchange_ConnectStreamClient)
 	keys := make(map[string]string)
 	for name, addr := range addrs {
 		keys[name] = newPeerKey(t)
-		stream, serial := connectPeer(t, ctx, ca, addr, keys[name])
+		stream, serial := connectPeer(t, streamCtx, ca, addr, keys[name])
 		require.Equal(t, int64(1), serial, "%s should serve certificate A before the swap", name)
 		streams[name] = stream
 	}
@@ -153,10 +157,10 @@ func TestCustomCertificateHotReload(t *testing.T) {
 	// A peer connecting with B reaches each peer whose stream was opened with A.
 	senderKey := newPeerKey(t)
 	for name, addr := range addrs {
-		_, serial := connectPeer(t, ctx, ca, addr, senderKey)
+		_, serial := connectPeer(t, streamCtx, ca, addr, senderKey)
 		require.Equal(t, int64(2), serial, "%s: a new connection should see certificate B", name)
 
-		_, err := dialSignal(t, ca, addr).Send(ctx, &proto.EncryptedMessage{Key: senderKey, RemoteKey: keys[name], Body: []byte(name)})
+		_, err := dialSignal(t, ca, addr).Send(streamCtx, &proto.EncryptedMessage{Key: senderKey, RemoteKey: keys[name], Body: []byte(name)})
 		require.NoError(t, err)
 
 		msg, err := streams[name].Recv()

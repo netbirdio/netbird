@@ -97,9 +97,14 @@ func TestStart_ReloadsCertificateFiles(t *testing.T) {
 	require.NotNil(t, s.certWatcher, "the certificate files must be watched")
 	certwatchtest.WaitArmed(t, s.certWatcher)
 
-	// The legacy port serves the same gRPC server with its transport credentials.
+	// An extra gRPC listener on a random port, through the same serveGRPC path, covers
+	// the transport credentials alongside the HTTP listener.
 	grpcListener, err := s.serveGRPC(ctx, s.GRPCServer(), 0)
 	require.NoError(t, err)
+
+	// Bound the streams so a lost update fails the test instead of hanging it.
+	streamCtx, cancelStreams := context.WithTimeout(ctx, 30*time.Second)
+	t.Cleanup(cancelStreams)
 
 	addrs := map[string]string{
 		"HTTP listener": fmt.Sprintf("127.0.0.1:%d", s.listener.Addr().(*net.TCPAddr).Port),
@@ -108,7 +113,7 @@ func TestStart_ReloadsCertificateFiles(t *testing.T) {
 
 	streams := make(map[string]healthpb.Health_WatchClient)
 	for name, addr := range addrs {
-		stream, serial := openHealthWatch(t, ctx, ca, addr)
+		stream, serial := openHealthWatch(t, streamCtx, ca, addr)
 		require.Equal(t, int64(1), serial, "%s should serve certificate A before the rewrite", name)
 		streams[name] = stream
 	}
@@ -121,7 +126,7 @@ func TestStart_ReloadsCertificateFiles(t *testing.T) {
 			return err == nil && serial == 2
 		}, 10*time.Second, 50*time.Millisecond, "%s should serve certificate B to new handshakes", name)
 
-		_, serial := openHealthWatch(t, ctx, ca, addr)
+		_, serial := openHealthWatch(t, streamCtx, ca, addr)
 		assert.Equal(t, int64(2), serial, "%s: a new gRPC connection should see certificate B", name)
 	}
 
