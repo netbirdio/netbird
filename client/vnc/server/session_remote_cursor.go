@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"time"
 )
 
 // handleShowRemoteCursor handles the NetBird-specific RFB message that
@@ -24,14 +25,31 @@ func (s *session) handleShowRemoteCursor() error {
 	return nil
 }
 
+const (
+	// viewerPointerGrace is how long after the viewer's own pointer event the
+	// host cursor is not drawn: the compositor reports the injected position
+	// a frame or more later, and drawing in between would show a trailing copy
+	// of the viewer's pointer.
+	viewerPointerGrace = 250 * time.Millisecond
+	// viewerPointerSlack is how far, in framebuffer pixels, the host cursor
+	// may sit from where the viewer put it and still count as the viewer's:
+	// scaled desktops round the injected position.
+	viewerPointerSlack = 3
+)
+
 // maybeCompositeCursor blends the current server cursor into img when the
-// client has enabled "show remote cursor" mode. Returns silently in every
+// client has enabled "show remote cursor" mode, or, in a session that sends
+// input, when the host user has moved the pointer away from where the viewer
+// put it. Both sides then see who moved it last. Returns silently in every
 // error path: a failed compositing must not stop the regular encode flow.
 func (s *session) maybeCompositeCursor(img *image.RGBA) {
+	if img == nil {
+		return
+	}
 	s.encMu.RLock()
-	enabled := s.showRemoteCursor
+	always := s.showRemoteCursor
 	s.encMu.RUnlock()
-	if !enabled || img == nil {
+	if !always && s.viewOnly {
 		return
 	}
 	src, ok := s.capturer.(cursorSource)
@@ -42,21 +60,59 @@ func (s *session) maybeCompositeCursor(img *image.RGBA) {
 	if !ok {
 		return
 	}
+	// The sprite comes first: some sources, X11 among them, sample the
+	// position in the same call and report none until it has run.
 	cursorImg, hotX, hotY, _, err := src.Cursor()
 	if err != nil || cursorImg == nil {
-		s.cursorWarnOnce.Do(func() {
-			s.log.Warnf("remote cursor unavailable: %v", err)
-		})
+		// A nil sprite without an error is a hidden pointer, not a failure.
+		if always && err != nil {
+			s.cursorWarnOnce.Do(func() {
+				s.log.Warnf("remote cursor unavailable: %v", err)
+			})
+		}
 		return
 	}
 	posX, posY, err := pos.CursorPos()
 	if err != nil {
-		s.cursorWarnOnce.Do(func() {
-			s.log.Warnf("remote cursor position unavailable: %v", err)
-		})
+		if always {
+			s.cursorWarnOnce.Do(func() {
+				s.log.Warnf("remote cursor position unavailable: %v", err)
+			})
+		}
+		return
+	}
+	if !always && !s.hostMovedPointer(posX, posY) {
 		return
 	}
 	compositeCursor(img, cursorImg, posX-hotX, posY-hotY)
+}
+
+// hostMovedPointer reports whether the host cursor at x, y was put there by
+// the host user rather than by this viewer's pointer events, and logs when
+// that answer changes.
+func (s *session) hostMovedPointer(x, y int) bool {
+	s.pointerMu.Lock()
+	lx, ly, at := s.lastPointerX, s.lastPointerY, s.lastPointerAt
+	s.pointerMu.Unlock()
+
+	moved := !at.IsZero() && time.Since(at) >= viewerPointerGrace &&
+		(absInt(x-lx) > viewerPointerSlack || absInt(y-ly) > viewerPointerSlack)
+	if moved != s.hostCursorDrawn {
+		s.hostCursorDrawn = moved
+		if moved {
+			s.log.Debugf("host user moved the pointer to %d,%d, drawing it", x, y)
+		} else {
+			s.log.Debugf("pointer is back with the viewer, no longer drawing the host cursor")
+		}
+	}
+	return moved
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // compositeCursor alpha-blends sprite onto frame at (dstX, dstY).

@@ -322,6 +322,7 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 		stateManager = statemanager.New(path)
 	}
 	stateManager.RegisterState(&sshconfig.ShutdownState{})
+	registerVNCStates(stateManager)
 
 	if c.updateManager != nil {
 		c.updateManager.CheckUpdateSuccess(c.ctx)

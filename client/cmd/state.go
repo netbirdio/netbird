@@ -5,6 +5,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/netbirdio/netbird/client/proto"
@@ -123,6 +124,10 @@ func stateClean(cmd *cobra.Command, args []string) error {
 		StateName: stateName,
 		All:       allFlag,
 	})
+	if st := status.Convert(err); err != nil && st.Code() == codes.Aborted && !allFlag {
+		// The daemon kept the state because something still uses it.
+		return fmt.Errorf("state %q was not cleaned: %s", stateName, st.Message())
+	}
 	if err != nil {
 		return fmt.Errorf("failed to clean state: %v", status.Convert(err).Message())
 	}

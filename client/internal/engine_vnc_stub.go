@@ -5,10 +5,13 @@ package internal
 import (
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/client/internal/statemanager"
 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
 )
 
 type vncServer interface{}
+
+func registerVNCStates(*statemanager.Manager) {}
 
 func (e *Engine) updateVNC() error { return nil }
 

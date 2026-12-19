@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"sync"
 	"unsafe"
 
@@ -378,61 +377,6 @@ func (s *Server) platformInit() {
 	privMu.Unlock()
 
 	startSASListener(s.ctx)
-}
-
-// serviceAcceptLoop runs in Session 0. It validates the source IP and
-// hands accepted connections to handleServiceConnection, which runs the
-// Noise_IK handshake before proxying to the user-session agent.
-func (s *Server) serviceAcceptLoop(ln net.Listener) {
-	if ln == nil {
-		return
-	}
-
-	sm := s.serviceAgent()
-	if sm == nil {
-		s.log.Error("service mode: no agent manager available")
-		return
-	}
-
-	log.Info("service mode, proxying connections to agent over Unix socket")
-
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if !s.retryAccept(ln, err) {
-				return
-			}
-			continue
-		}
-
-		// Track before any early-reject path so a concurrent Stop's
-		// closeActiveSessions snapshot can never miss a just-accepted
-		// socket and let it survive shutdown.
-		s.trackConn(conn)
-		if !s.tryAcquireConnSlot() {
-			s.untrackConn(conn)
-			s.log.Warnf("rejecting VNC connection from %s: %d concurrent connections in flight", conn.RemoteAddr(), maxConcurrentVNCConns)
-			_ = conn.Close()
-			continue
-		}
-		enableTCPKeepAlive(conn, s.log)
-		metered := newProxyMetricsConn(conn, s.sessionRecorder)
-		s.retrackConn(conn, metered)
-		if !s.beginHandler() {
-			s.releaseConnSlot()
-			s.untrackConn(metered)
-			// The wrapper, not the raw conn: newMetricsConn has already
-			// started a sampling goroutine that only its own Close stops.
-			_ = metered.Close()
-			continue
-		}
-		go func(c net.Conn) {
-			defer s.endHandler()
-			defer s.releaseConnSlot()
-			defer s.untrackConn(c)
-			s.handleServiceConnection(c, sm)
-		}(metered)
-	}
 }
 
 // newServiceAgentManager starts the session manager that owns the console

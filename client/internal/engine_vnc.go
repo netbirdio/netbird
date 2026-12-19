@@ -15,6 +15,7 @@ import (
 	"github.com/netbirdio/netbird/client/internal/metrics"
 	nftypes "github.com/netbirdio/netbird/client/internal/netflow/types"
 	"github.com/netbirdio/netbird/client/internal/peer"
+	"github.com/netbirdio/netbird/client/internal/statemanager"
 	"github.com/netbirdio/netbird/client/vnc"
 	vncserver "github.com/netbirdio/netbird/client/vnc/server"
 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
@@ -190,6 +191,9 @@ func (e *Engine) startVNCServer(authConfig *sshauth.Config) error {
 		// running Stop still cleans them up on the next start; otherwise they
 		// keep a display and a full desktop session alive indefinitely.
 		OnVirtualProcesses: e.persistVNCProcesses,
+		// Persist the per-session agents for the same reason: an agent that
+		// outlives the daemon keeps the desktop's screen and input grants.
+		OnAgentState: e.persistVNCAgents,
 	})
 
 	listenAddr := netip.AddrPortFrom(netbirdIP, vnc.InternalPort)
@@ -389,6 +393,14 @@ func displayPeer(info vncserver.ApprovalInfo) string {
 	return "unknown peer"
 }
 
+// registerVNCStates registers the VNC crash-recovery states with the state
+// manager the engine persists through. A state that is not registered is
+// refused by UpdateState, so its records would never reach the state file.
+func registerVNCStates(stateManager *statemanager.Manager) {
+	stateManager.RegisterState(&vncserver.ShutdownState{})
+	stateManager.RegisterState(&vncserver.AgentState{})
+}
+
 // persistVNCProcesses records the live virtual-session processes in the state
 // file. Best effort: a failure here costs crash recovery, not the session.
 func (e *Engine) persistVNCProcesses(state *vncserver.ShutdownState) {
@@ -397,6 +409,24 @@ func (e *Engine) persistVNCProcesses(state *vncserver.ShutdownState) {
 	}
 	if err := e.stateManager.UpdateState(state); err != nil {
 		log.Debugf("update VNC session state: %v", err)
+	}
+}
+
+// persistVNCAgents records the live per-session agents in the state file, and
+// drops the record once none is left. Best effort: a failure here costs crash
+// recovery, not the session.
+func (e *Engine) persistVNCAgents(state *vncserver.AgentState) {
+	if e.stateManager == nil {
+		return
+	}
+	var err error
+	if state.Empty() {
+		err = e.stateManager.DeleteState(state)
+	} else {
+		err = e.stateManager.UpdateState(state)
+	}
+	if err != nil {
+		log.Debugf("update VNC agent state: %v", err)
 	}
 }
 

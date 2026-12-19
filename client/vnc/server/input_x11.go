@@ -5,8 +5,6 @@ package server
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -32,17 +30,18 @@ type X11InputInjector struct {
 	// it was first made.
 	cookieHex string
 	// lastLiveCheck paces the liveness probe in ensureConnLocked.
-	lastLiveCheck     time.Time
-	keysymMap         map[uint32]byte
-	lastButtons       uint16
-	clipboardTool     string
-	clipboardToolName string
-	// authFile points xclip/xsel at the per-session Xauthority via XAUTHORITY env.
-	authFile string
+	lastLiveCheck time.Time
+	keysymMap     map[uint32]byte
+	lastButtons   uint16
+	// clipboard owns and reads the CLIPBOARD selection on a connection of its
+	// own, so its event loop never sees the XTest connection's traffic.
+	clipboard *x11Clipboard
 }
 
 // NewX11InputInjector connects to the X11 display and initializes XTest.
-// Empty cookieHex/authFile fall back to XAUTHORITY env lookup.
+// An empty cookieHex falls back to XAUTHORITY env lookup. authFile is the
+// file backing cookieHex; every connection authenticates with the cookie
+// itself, so it is not read.
 func NewX11InputInjector(display, cookieHex, authFile string) (*X11InputInjector, error) {
 	// Only probe for a display when the caller named none: detection writes
 	// DISPLAY and XAUTHORITY into this process's environment, which has no
@@ -66,11 +65,12 @@ func NewX11InputInjector(display, cookieHex, authFile string) (*X11InputInjector
 		screen:        &screen,
 		display:       display,
 		cookieHex:     cookieHex,
-		authFile:      authFile,
 		lastLiveCheck: time.Now(),
+		clipboard: newX11Clipboard(func() (*xgb.Conn, error) {
+			return dialX11(display, cookieHex)
+		}),
 	}
 	inj.cacheKeyboardMapping()
-	inj.resolveClipboardTool()
 
 	log.Infof("X11 input injector ready (display=%s)", display)
 	return inj, nil
@@ -85,15 +85,9 @@ const x11InjectorLiveCheck = 2 * time.Second
 // dialX11Input opens an X connection for input injection and initialises XTest
 // on it, returning the first screen.
 func dialX11Input(display, cookieHex string) (*xgb.Conn, xproto.ScreenInfo, error) {
-	var conn *xgb.Conn
-	var err error
-	if cookieHex != "" {
-		conn, err = dialXUnixWithCookie(display, cookieHex)
-	} else {
-		conn, err = xgb.NewConnDisplay(display)
-	}
+	conn, err := dialX11(display, cookieHex)
 	if err != nil {
-		return nil, xproto.ScreenInfo{}, fmt.Errorf("connect to X11 display %s: %w", display, err)
+		return nil, xproto.ScreenInfo{}, err
 	}
 
 	if err := xtest.Init(conn); err != nil {
@@ -107,6 +101,22 @@ func dialX11Input(display, cookieHex string) (*xgb.Conn, xproto.ScreenInfo, erro
 		return nil, xproto.ScreenInfo{}, fmt.Errorf("no X11 screens")
 	}
 	return conn, setup.Roots[0], nil
+}
+
+// dialX11 opens an X connection to display, authenticating with cookieHex when
+// set and through XAUTHORITY otherwise.
+func dialX11(display, cookieHex string) (*xgb.Conn, error) {
+	var conn *xgb.Conn
+	var err error
+	if cookieHex != "" {
+		conn, err = dialXUnixWithCookie(display, cookieHex)
+	} else {
+		conn, err = xgb.NewConnDisplay(display)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("connect to X11 display %s: %w", display, err)
+	}
+	return conn, nil
 }
 
 // ensureConnLocked probes the X connection at most once per
@@ -290,23 +300,10 @@ func (x *X11InputInjector) keysymToKeycode(keysym uint32) byte {
 	return x.keysymMap[keysym]
 }
 
-// SetClipboard sets the X11 clipboard using xclip or xsel.
+// SetClipboard takes ownership of the X11 CLIPBOARD selection and serves text
+// to clients that paste from it.
 func (x *X11InputInjector) SetClipboard(text string) {
-	if x.clipboardTool == "" {
-		return
-	}
-
-	var cmd *exec.Cmd
-	if x.clipboardToolName == "xclip" {
-		cmd = exec.Command(x.clipboardTool, "-selection", "clipboard")
-	} else {
-		cmd = exec.Command(x.clipboardTool, "--clipboard", "--input")
-	}
-	cmd.Env = x.clipboardEnv()
-	cmd.Stdin = strings.NewReader(text)
-	if err := cmd.Run(); err != nil {
-		log.Debugf("set clipboard via %s: %v", x.clipboardToolName, err)
-	}
+	x.clipboard.Set(text)
 }
 
 // TypeText synthesizes the given text as keystrokes via XTest. Used in
@@ -400,57 +397,17 @@ func (x *X11InputInjector) toggleCapsLockLocked() bool {
 	return true
 }
 
-func (x *X11InputInjector) resolveClipboardTool() {
-	for _, name := range []string{"xclip", "xsel"} {
-		path, err := exec.LookPath(name)
-		if err == nil {
-			x.clipboardTool = path
-			x.clipboardToolName = name
-			log.Debugf("clipboard tool resolved to %s", path)
-			return
-		}
-	}
-	log.Debugf("no clipboard tool (xclip/xsel) found, clipboard sync disabled")
-}
-
-// GetClipboard reads the X11 clipboard using xclip or xsel.
+// GetClipboard returns the text of the X11 CLIPBOARD selection, or "" when it
+// is empty or its owner offers no text.
 func (x *X11InputInjector) GetClipboard() string {
-	if x.clipboardTool == "" {
-		return ""
-	}
-
-	var cmd *exec.Cmd
-	if x.clipboardToolName == "xclip" {
-		cmd = exec.Command(x.clipboardTool, "-selection", "clipboard", "-o")
-	} else {
-		cmd = exec.Command(x.clipboardTool, "--clipboard", "--output")
-	}
-	cmd.Env = x.clipboardEnv()
-	out, err := cmd.Output()
-	if err != nil {
-		// Exit status 1 just means there is no STRING selection set yet,
-		// which is the steady state on a fresh Xvfb session, logging it
-		// every clipboard poll (2s) floods the trace stream.
-		return ""
-	}
-	return string(out)
-}
-
-func (x *X11InputInjector) clipboardEnv() []string {
-	env := []string{envDisplay + "=" + x.display}
-	switch {
-	case x.authFile != "":
-		env = append(env, envXAuthority+"="+x.authFile)
-	default:
-		if auth := os.Getenv(envXAuthority); auth != "" {
-			env = append(env, envXAuthority+"="+auth)
-		}
-	}
-	return env
+	return x.clipboard.Get()
 }
 
 // Close releases X11 resources.
 func (x *X11InputInjector) Close() {
+	x.clipboard.Close()
+	x.inputMu.Lock()
+	defer x.inputMu.Unlock()
 	x.conn.Close()
 }
 

@@ -3,6 +3,10 @@
 package server
 
 import (
+	"context"
+	"errors"
+	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -137,4 +141,102 @@ func TestDescribeActiveVT(t *testing.T) {
 	assert.Equal(t, "unknown", describeActiveVT(-1))
 	assert.Equal(t, "unknown", describeActiveVT(0))
 	assert.Equal(t, "tty7", describeActiveVT(7))
+}
+
+// TestFindXorgAuth covers picking the -auth file of the X server for one
+// display out of the process list. Another server's cookie fails the
+// connection, so only a server for the requested display may supply it.
+func TestFindXorgAuth(t *testing.T) {
+	procs := []runningProcess{
+		{pid: 1, args: []string{"/sbin/init", "splash"}},
+		{pid: 2, args: []string{"/usr/lib/xorg/Xorg", ":0", "-auth", "/run/user/1000/gdm/Xauthority", "vt2"}},
+		{pid: 3, args: []string{"/usr/bin/Xorg", "-nolisten", "tcp", "-auth", "/var/run/sddm/xauth_b", ":1", "vt7"}},
+		{pid: 4, args: []string{"/usr/bin/Xvfb", ":99", "-screen", "0", "1280x800x24"}},
+		{pid: 5, args: []string{"/usr/bin/bash", "-c", "echo :2 -auth /tmp/decoy"}},
+		{pid: 6, args: []string{"/usr/bin/xterm", "-display", ":2", "-auth", "/tmp/decoy"}},
+		{pid: 7, args: []string{"/usr/bin/Xorg", ":3", "-auth", "/home/jo doe/.serverauth 3", "vt3"}},
+	}
+
+	tests := []struct {
+		name    string
+		display string
+		want    string
+	}{
+		{name: "server on :0", display: ":0", want: "/run/user/1000/gdm/Xauthority"},
+		{name: "display after -auth", display: ":1", want: "/var/run/sddm/xauth_b"},
+		{name: "server without -auth", display: ":99", want: ""},
+		{name: "no server for the display, X clients do not count", display: ":2", want: ""},
+		{name: "display prefix does not match", display: ":10", want: ""},
+		{name: "auth path with spaces stays whole", display: ":3", want: "/home/jo doe/.serverauth 3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setProcessList(t, procs, nil)
+			assert.Equal(t, tt.want, findXorgAuth(tt.display), "auth file for %s", tt.display)
+		})
+	}
+
+	t.Run("listing error yields nothing", func(t *testing.T) {
+		setProcessList(t, procs, errors.New("boom"))
+		assert.Equal(t, "", findXorgAuth(":0"), "a failed scan must not guess")
+	})
+
+	t.Run("scan is bounded by a deadline", func(t *testing.T) {
+		var hasDeadline bool
+		orig := listProcesses
+		t.Cleanup(func() { listProcesses = orig })
+		listProcesses = func(ctx context.Context) ([]runningProcess, error) {
+			_, hasDeadline = ctx.Deadline()
+			return nil, nil
+		}
+		findXorgAuth(":0")
+		assert.True(t, hasDeadline, "process scan context must carry a deadline")
+	})
+}
+
+func setProcessList(t *testing.T, procs []runningProcess, err error) {
+	t.Helper()
+	orig := listProcesses
+	t.Cleanup(func() { listProcesses = orig })
+	listProcesses = func(context.Context) ([]runningProcess, error) {
+		return procs, err
+	}
+}
+
+// TestListProcessesWithArgs runs the real lister and expects to find the test
+// binary itself.
+func TestListProcessesWithArgs(t *testing.T) {
+	procs, err := listProcessesWithArgs(context.Background())
+	require.NoError(t, err)
+	require.NotEmpty(t, procs, "at least this process is running")
+	found := false
+	for _, p := range procs {
+		if int(p.pid) == os.Getpid() {
+			found = true
+			assert.NotEmpty(t, p.args, "own argv must be readable")
+		}
+	}
+	assert.True(t, found, "own pid must be listed")
+}
+
+// TestDetectX11FromProcUsesProcessList checks that the Linux detection reads
+// X servers from the process lister and exports the chosen display and its
+// auth file, and that a failed listing finds nothing instead of guessing.
+func TestDetectX11FromProcUsesProcessList(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the process-list detection only runs on Linux")
+	}
+	t.Setenv(envDisplay, "")
+	t.Setenv(envXAuthority, "")
+
+	setProcessList(t, []runningProcess{
+		{pid: 10, args: []string{"/usr/bin/bash", "-c", "Xorg :0"}},
+		{pid: 11, args: []string{"/usr/bin/Xvfb", ":7", "-auth", "/run/xvfb.auth"}},
+	}, nil)
+	require.Equal(t, x11Detected, detectX11FromProc(), "a lone X server must be found")
+	assert.Equal(t, ":7", os.Getenv(envDisplay), "DISPLAY comes from the listed server")
+	assert.Equal(t, "/run/xvfb.auth", os.Getenv(envXAuthority), "XAUTHORITY comes from its -auth argument")
+
+	setProcessList(t, nil, errors.New("boom"))
+	assert.Equal(t, x11NotFound, detectX11FromProc(), "a failed listing must not attach")
 }

@@ -320,6 +320,12 @@ nfpms:
       - netbird-deb-32bit
     formats:
       - deb
+    contents:
+      # Names the VNC agent in the desktop's screen sharing dialog. The agent
+      # runs as app-io.netbird.vncagent@<n>.service, so the portal looks it up
+      # under that application ID.
+      - src: release_files/io.netbird.vncagent.desktop
+        dst: /usr/share/applications/io.netbird.vncagent.desktop
     scripts:
       postinstall: "release_files/post_install.sh"
       preremove: "release_files/pre_remove.sh"
@@ -367,6 +373,8 @@ nfpms:
         # May hold the PKCS#11 token PIN (NB_TPM_PIN), so readable by root alone.
         file_info:
           mode: 0600
+      - src: release_files/io.netbird.vncagent.desktop
+        dst: /usr/share/applications/io.netbird.vncagent.desktop
     scripts:
       postinstall: "release_files/post_install.sh"
       preremove: "release_files/pre_remove.sh"

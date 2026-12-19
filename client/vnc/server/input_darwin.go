@@ -3,9 +3,8 @@
 package server
 
 import (
+	"errors"
 	"fmt"
-	"os/exec"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -340,8 +339,6 @@ type MacInputInjector struct {
 	// otherwise interleave their button transitions and click counts.
 	pointerMu   sync.Mutex
 	lastButtons uint16
-	pbcopyPath  string
-	pbpastePath string
 	// clickCount[i] / clickAt[i] track the multi-click sequence for
 	// button i (0=left, 1=right, 2=middle). macOS apps reconstruct
 	// double/triple click semantics from the kCGMouseEventClickState
@@ -365,6 +362,26 @@ type MacInputInjector struct {
 	// modifiers is the CGEventFlags state the remote client has built up with
 	// its modifier key events, stamped onto everything posted afterwards.
 	modifiers atomic.Uint64
+	// layout is the host's keyboard layout, read on the main thread. Guarded
+	// by keyMu.
+	layout hostLayout
+	// pressed records how each held keysym was posted, so its release goes to
+	// the same key with the same modifiers. Guarded by keyMu.
+	pressed map[uint32]pressedKey
+}
+
+// pressedKey is how a held keysym was posted: as a key with the given
+// modifiers, as a key of the US keycode table, which takes the modifiers held
+// at the time, or as literal text, which has no release to post.
+type pressedKey struct {
+	keycode uint16
+	flags   uint64
+	// layoutFlags are the modifiers the layout needs for this key, so a repeat
+	// can recompute flags against the modifiers held at that moment.
+	layoutFlags uint64
+	table       bool
+	literal     bool
+	char        rune
 }
 
 // NewMacInputInjector creates a macOS input injector.
@@ -373,21 +390,11 @@ func NewMacInputInjector() (*MacInputInjector, error) {
 	if !darwinInputReady {
 		return nil, fmt.Errorf("CoreGraphics not available for input injection")
 	}
-	m := &MacInputInjector{}
+	m := &MacInputInjector{pressed: make(map[uint32]pressedKey)}
 	if postEventAllowed() {
 		m.axDone.Store(true)
 	} else {
 		log.Info("input permission not granted yet, asking when input arrives")
-	}
-
-	if path, err := exec.LookPath("pbcopy"); err == nil {
-		m.pbcopyPath = path
-	}
-	if path, err := exec.LookPath("pbpaste"); err == nil {
-		m.pbpastePath = path
-	}
-	if m.pbcopyPath == "" || m.pbpastePath == "" {
-		log.Debugf("clipboard tools not found (pbcopy=%q, pbpaste=%q)", m.pbcopyPath, m.pbpastePath)
 	}
 
 	holdPreventIdleSleep()
@@ -539,12 +546,15 @@ func axProcessIsTrusted() bool {
 // is what System Settings/Preferences uses to land on the right row.
 func openPrivacyPane(pane string) {
 	url := "x-apple.systempreferences:com.apple.preference.security?" + pane
-	if err := exec.Command("open", url).Start(); err != nil {
+	if err := workspaceOpenURL(url); err != nil {
 		log.Debugf("open privacy pane %s: %v", pane, err)
 	}
 }
 
-// InjectKey simulates a key press or release.
+// InjectKey simulates a key press or release. A keysym that types a character
+// goes to the key that types that character on the host's current keyboard
+// layout, so the result does not depend on the viewer's layout. Characters
+// the layout cannot type arrive as literal text.
 func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 	m.ensureAccessibility()
 	wakeDisplay()
@@ -552,13 +562,129 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 	if src == 0 {
 		return
 	}
+	m.keyMu.Lock()
+	defer m.keyMu.Unlock()
+
+	if p, ok := m.pressed[keysym]; ok {
+		// A release, or a repeat of a held key, goes to the key the press
+		// used, even if the layout changed in between.
+		if !down {
+			delete(m.pressed, keysym)
+		} else if !p.table && !p.literal {
+			p.flags = m.keyFlags(p.layoutFlags)
+			m.pressed[keysym] = p
+		}
+		m.postPressed(src, p, down)
+		return
+	}
+	if !down {
+		// A release without a recorded press, such as a modifier.
+		if keycode := keysymToMacKeycode(keysym); keycode != 0xFFFF {
+			m.postMacKey(src, keycode, false)
+		}
+		return
+	}
+	if r, ok := keysymRune(keysym); ok && m.postCharDown(src, keysym, r) {
+		return
+	}
+
 	keycode := keysymToMacKeycode(keysym)
 	if keycode == 0xFFFF {
 		return
 	}
+	if _, isModifier := modifierFlagFor(keycode); !isModifier {
+		m.pressed[keysym] = pressedKey{keycode: keycode, table: true}
+	}
+	m.postMacKey(src, keycode, true)
+}
+
+// ReleaseAllInput releases every key the injector holds, and the modifiers the
+// viewer may have left down, so a disconnected viewer leaves no held keys or
+// stale press records for the next one.
+func (m *MacInputInjector) ReleaseAllInput() {
+	src := ensureEventSource()
+	if src == 0 {
+		return
+	}
 	m.keyMu.Lock()
 	defer m.keyMu.Unlock()
-	m.postMacKey(src, keycode, down)
+	for keysym, p := range m.pressed {
+		m.postPressed(src, p, false)
+		delete(m.pressed, keysym)
+	}
+	for _, ks := range stickyModifierKeysyms {
+		if keycode := keysymToMacKeycode(ks); keycode != 0xFFFF {
+			m.postMacKey(src, keycode, false)
+		}
+	}
+}
+
+// postPressed posts a release or a repeat of a key recorded in m.pressed.
+// Caller holds keyMu.
+func (m *MacInputInjector) postPressed(src uintptr, p pressedKey, down bool) {
+	switch {
+	case p.literal:
+		if down {
+			m.typeUnicodeRune(src, p.char)
+		}
+	case p.table:
+		m.postMacKey(src, p.keycode, down)
+	default:
+		m.postKeyEvent(src, p.keycode, down, p.flags)
+	}
+}
+
+// postCharDown presses the key that types r on the host's layout, or types r
+// as literal text when the layout has no key for it. It reports false when the
+// press should go through the US keycode table instead: when the layout cannot
+// be read, or when it has no key for r while Command or Control is held and
+// the table has one, since such a shortcut is matched on key position. Caller
+// holds keyMu.
+func (m *MacInputInjector) postCharDown(src uintptr, keysym uint32, r rune) bool {
+	held := m.modifiers.Load()
+	shortcut := held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0
+	keys := m.layoutKeys()
+	if k, ok := keys[r]; ok {
+		flags := m.keyFlags(k.flags)
+		m.pressed[keysym] = pressedKey{keycode: k.keycode, flags: flags, layoutFlags: k.flags}
+		m.postKeyEvent(src, k.keycode, true, flags)
+		return true
+	}
+	usKeycode := keysymToMacKeycode(keysym)
+	if usKeycode != 0xFFFF && (keys == nil || shortcut) {
+		return false
+	}
+	if m.typeUnicodeRune(src, r) {
+		m.pressed[keysym] = pressedKey{literal: true, char: r}
+	}
+	return true
+}
+
+// keyFlags returns the event flags for a layout key that needs layoutFlags,
+// given the modifiers the viewer holds now. A shortcut keeps every modifier the
+// viewer holds: Command+Option+P must not lose its Option because P needs none.
+func (m *MacInputInjector) keyFlags(layoutFlags uint64) uint64 {
+	held := m.modifiers.Load()
+	if held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0 {
+		return held | layoutFlags
+	}
+	return (held &^ layoutModifierMask) | layoutFlags
+}
+
+// layoutKeys returns the reverse table of the host's current keyboard layout,
+// or nil when it cannot be read. Caller holds keyMu.
+func (m *MacInputInjector) layoutKeys() map[rune]layoutKey {
+	var err error
+	if !runOnMainThread(func() { err = m.layout.refresh() }) {
+		m.layout.logRefreshError(errors.New("main thread not available for keyboard layout lookups"))
+		return nil
+	}
+	if err != nil {
+		m.layout.logRefreshError(err)
+		return nil
+	}
+	m.layout.lastErr = ""
+	return m.layout.keys
 }
 
 // InjectKeyScancode injects using the QEMU scancode, mapped via the
@@ -893,21 +1019,16 @@ func (m *MacInputInjector) postScroll(src uintptr, deltaY int32) {
 	cfRelease(r1)
 }
 
-// SetClipboard sets the macOS clipboard using pbcopy.
+// SetClipboard replaces the general pasteboard's contents with text.
 func (m *MacInputInjector) SetClipboard(text string) {
-	if m.pbcopyPath == "" {
-		return
-	}
-	cmd := exec.Command(m.pbcopyPath)
-	cmd.Stdin = strings.NewReader(text)
-	if err := cmd.Run(); err != nil {
-		log.Tracef("set clipboard via pbcopy: %v", err)
+	if err := pasteboardSetString(text); err != nil {
+		log.Debugf("set pasteboard: %v", err)
 	}
 }
 
 // TypeText synthesizes the given text as keystrokes via Core Graphics.
 // Lets a client push host clipboard content to the focused remote app
-// even when the app doesn't honor pbpaste-style clipboard sync (e.g.
+// even when the app doesn't honor pasteboard sync (e.g.
 // login screens, locked-down apps). Printable runes, non-ASCII included, are
 // attached to the events as literal text, so they arrive as written whatever
 // the host's keyboard layout. Return and Tab go out as their keys. Where the
@@ -961,17 +1082,17 @@ func (m *MacInputInjector) typeRune(src uintptr, r rune) {
 	m.postKeyEvent(src, keycode, false, flags)
 }
 
-// GetClipboard reads the macOS clipboard using pbpaste.
+// GetClipboard returns the general pasteboard's plain text, or "" when it
+// holds none. At most maxCutTextBytes are read, the most a session forwards.
 func (m *MacInputInjector) GetClipboard() string {
-	if m.pbpastePath == "" {
-		return ""
-	}
-	out, err := exec.Command(m.pbpastePath).Output()
+	text, err := pasteboardString(maxCutTextBytes)
 	if err != nil {
-		// pbpaste exits 1 when the pasteboard has no string flavour.
+		// Runs every clipboard poll, so a missing AppKit would repeat this
+		// line every two seconds.
+		log.Tracef("read pasteboard: %v", err)
 		return ""
 	}
-	return string(out)
+	return text
 }
 
 // Close releases the idle-sleep assertion held for the injector's lifetime.

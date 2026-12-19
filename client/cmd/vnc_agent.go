@@ -1,15 +1,18 @@
-//go:build windows || (darwin && !ios)
+//go:build windows || (darwin && !ios) || (linux && !android)
 
 package cmd
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -28,8 +31,8 @@ var (
 const maxAgentTokenLine = 1024
 
 func init() {
-	vncAgentCmd.Flags().StringVar(&vncAgentSocket, "socket", "", "socket the agent listens on: a Unix-domain socket path on darwin, a named pipe path on Windows (required)")
-	vncAgentCmd.Flags().Uint32Var(&vncAgentTargetUID, "target-uid", 0, "uid the agent drops privileges to before listening (darwin only; required there, and must not be 0)")
+	vncAgentCmd.Flags().StringVar(&vncAgentSocket, "socket", "", "socket the agent listens on: a Unix-domain socket path on Linux and macOS, a named pipe path on Windows (required)")
+	vncAgentCmd.Flags().Uint32Var(&vncAgentTargetUID, "target-uid", 0, "uid the agent runs as (Linux and macOS; required there, and must not be 0)")
 	// Must match agentTokenStdinFlag in client/vnc/server/agent_ipc.go.
 	vncAgentCmd.Flags().BoolVar(&vncAgentTokenStdin, "token-stdin", false, "read the per-spawn token from stdin instead of the environment")
 	rootCmd.AddCommand(vncAgentCmd)
@@ -38,7 +41,8 @@ func init() {
 // vncAgentCmd runs a VNC server inside the user's interactive session,
 // listening on a Unix-domain socket (a named pipe on Windows). The NetBird
 // service spawns it: on Windows via CreateProcessAsUser into the console
-// session, on macOS via launchctl asuser into the Aqua session.
+// session, on macOS via launchctl asuser into the Aqua session, on Linux as the
+// user of the console session.
 var vncAgentCmd = &cobra.Command{
 	Use:    "vnc-agent",
 	Short:  "Run VNC capture agent (internal, spawned by service)",
@@ -47,6 +51,11 @@ var vncAgentCmd = &cobra.Command{
 		log.SetReportCaller(true)
 		log.SetFormatter(&log.JSONFormatter{})
 		log.SetOutput(os.Stderr)
+		if lvl, err := log.ParseLevel(logLevel); err == nil {
+			log.SetLevel(lvl)
+		} else {
+			log.Warnf("vnc-agent: ignoring log level %q: %v", logLevel, err)
+		}
 
 		if vncAgentSocket == "" {
 			return fmt.Errorf("--socket is required")
@@ -87,7 +96,10 @@ var vncAgentCmd = &cobra.Command{
 			return fmt.Errorf("listen on %s: %w", vncAgentSocket, err)
 		}
 
-		ctx := cmd.Context()
+		// The daemon stops an agent with SIGTERM. Handle it so the deferred
+		// cleanups and the portal session teardown run.
+		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
+		defer stop()
 
 		srv := vncserver.New(vncserver.Config{
 			Capturer:      capturer,
@@ -102,9 +114,27 @@ var vncAgentCmd = &cobra.Command{
 		}
 		log.Infof("vnc-agent listening on %s, ready", vncAgentSocket)
 
-		<-ctx.Done()
-		log.Info("vnc-agent context cancelled, shutting down")
-		return srv.Stop()
+		// The main goroutine waits by serving the calls macOS only allows on
+		// the main thread, so it has to stay here rather than in a goroutine.
+		waitCtx, cancelWait := context.WithCancel(ctx)
+		go func() {
+			select {
+			case <-waitCtx.Done():
+			case <-captureEnded(capturer):
+				log.Info("vnc-agent capture ended, shutting down so the service starts a fresh agent")
+				cancelWait()
+			}
+		}()
+		vncserver.ServeMainThread(waitCtx)
+		cancelWait()
+		if ctx.Err() != nil {
+			log.Info("vnc-agent context cancelled, shutting down")
+		}
+		err = srv.Stop()
+		if c, ok := capturer.(interface{ Close() }); ok {
+			c.Close()
+		}
+		return err
 	},
 	SilenceUsage: true,
 }
@@ -135,4 +165,14 @@ func readAgentToken() (string, error) {
 		log.Debugf("unset NB_VNC_AGENT_TOKEN: %v", err)
 	}
 	return token, nil
+}
+
+// captureEnded returns a channel that closes when the capturer reports that it
+// can no longer capture, for backends whose session can end under the agent.
+// Others return a nil channel, which never fires.
+func captureEnded(c vncserver.ScreenCapturer) <-chan struct{} {
+	if d, ok := c.(interface{ Done() <-chan struct{} }); ok {
+		return d.Done()
+	}
+	return nil
 }

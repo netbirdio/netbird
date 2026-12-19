@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/hashicorp/go-multierror"
+	log "github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -45,35 +47,59 @@ func (s *Server) CleanState(ctx context.Context, req *proto.CleanStateRequest) (
 	statePath := s.profileManager.GetStatePath()
 
 	if req.All {
-		// Reuse existing cleanup logic for all states
-		if err := RestoreResidualState(ctx, statePath); err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to clean all states: %v", err)
-		}
-
-		// Get count of cleaned states
-		mgr := statemanager.New(statePath)
-		stateNames, err := mgr.GetSavedStateNames()
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to get state count: %v", err)
-		}
-
-		return &proto.CleanStateResponse{
-			CleanedStates: int32(len(stateNames)),
-		}, nil
+		return cleanAllStates(ctx, statePath)
 	}
 
-	// Handle single state cleanup
+	return cleanStateByName(ctx, statePath, req.StateName)
+}
+
+// cleanAllStates cleans up every saved state and reports how many are gone.
+// A state its cleanup kept because something still uses it stays in the file
+// and is not counted. When the states cannot be counted before the cleanup, it
+// still runs, and a successful run reports none cleaned.
+func cleanAllStates(ctx context.Context, statePath string) (*proto.CleanStateResponse, error) {
+	// A failed count must not stop the cleanup: some of its steps, such as
+	// flushing marked routes, do not depend on the state file.
+	before, countErr := statemanager.New(statePath).GetSavedStateNames()
+	if err := RestoreResidualState(ctx, statePath); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to clean all states: %v", err)
+	}
+	after, err := statemanager.New(statePath).GetSavedStateNames()
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to get state count: %v", err)
+	}
+	if countErr != nil {
+		log.Warnf("states cleaned, but how many is unknown: count before cleanup: %v", countErr)
+		return &proto.CleanStateResponse{}, nil
+	}
+	return &proto.CleanStateResponse{
+		CleanedStates: int32(max(len(before)-len(after), 0)), //nolint:gosec // bounded by the number of saved states
+	}, nil
+}
+
+// cleanStateByName cleans up one saved state. A state that is still in use is
+// kept and reported with codes.Aborted and the reason, not counted as cleaned.
+func cleanStateByName(ctx context.Context, statePath, name string) (*proto.CleanStateResponse, error) {
 	mgr := statemanager.New(statePath)
 	registerStates(mgr)
 
-	if err := mgr.CleanupStateByName(req.StateName); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to clean state %s: %v", req.StateName, err)
-	}
+	cleanErr := mgr.CleanupStateByName(name)
 
+	// A kept or failed state may have been reduced by its cleanup, so it is
+	// saved too.
 	if err := mgr.PersistState(ctx); err != nil {
+		if cleanErr != nil {
+			log.Warnf("clean state %s: %v", name, cleanErr)
+		}
 		return nil, status.Errorf(codes.Internal, "failed to persist state changes: %v", err)
 	}
 
+	switch {
+	case errors.Is(cleanErr, statemanager.ErrStateRetained):
+		return nil, status.Error(codes.Aborted, cleanErr.Error())
+	case cleanErr != nil:
+		return nil, status.Errorf(codes.Internal, "failed to clean state %s: %v", name, cleanErr)
+	}
 	return &proto.CleanStateResponse{
 		CleanedStates: 1,
 	}, nil
