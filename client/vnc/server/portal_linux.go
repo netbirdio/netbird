@@ -46,6 +46,8 @@ var portalKeysymCodes = sync.OnceValue(func() map[uint32]uint16 { return keymapB
 type PortalCapturer struct {
 	session *portal.Session
 	stream  *pipewire.Stream
+	// keymaps follows the host's keyboard layout for the injectors.
+	keymaps *wlKeymapSource
 
 	mu     sync.Mutex
 	rgba   []byte
@@ -107,6 +109,16 @@ type PortalInjector struct {
 	layoutKeys map[uint32][]int32
 	// layoutKeysyms enables sending character keysyms to the compositor.
 	layoutKeysyms bool
+	// keymap returns the host's keyboard layout, or nil when it is unknown.
+	keymap func() *xkbKeymap
+	// chordKeys maps a character keysym the client holds, typed through the
+	// host keymap, to the keys it went out as.
+	chordKeys map[uint32]chordPress
+	// lifts counts the presses that lifted each viewer-held modifier key.
+	lifts map[int32]int
+	// modPress counts the characters holding each modifier key this injector
+	// pressed for them.
+	modPress map[int32]int
 	// noLayoutKeysyms is set once the compositor refused a character keysym,
 	// so later characters go out by key position without lifting Shift first.
 	noLayoutKeysyms bool
@@ -153,11 +165,14 @@ func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *
 		return nil, nil, fmt.Errorf("open pipewire stream: %w", err)
 	}
 	c.stream = stream
+	c.keymaps = startWaylandKeymap()
 
 	if session.Devices()&portal.DevicePointer == 0 || session.Devices()&portal.DeviceKeyboard == 0 {
 		log.Warnf("portal: remote input was not allowed (devices %#x), the session is view-only", session.Devices())
 	}
-	return c, newPortalInjector(session), nil
+	inj := newPortalInjector(session)
+	inj.keymap = c.keymaps.keymap
+	return c, inj, nil
 }
 
 // portalDialogRequired reports whether EnvVNCRequirePortalDialog asks to keep
@@ -336,6 +351,7 @@ func (c *PortalCapturer) Done() <-chan struct{} {
 func (c *PortalCapturer) Close() {
 	c.stream.Close()
 	c.session.Close()
+	c.keymaps.Close()
 }
 
 // RFB pointer button mask bits and the Linux button codes they map to.
@@ -431,6 +447,9 @@ func (p *PortalInjector) InjectKey(keysym uint32, down bool) {
 }
 
 func (p *PortalInjector) pressKeysym(keysym uint32) {
+	if p.pressKeymapChar(keysym) {
+		return
+	}
 	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.pressLayoutChar(keysym) {
 		return
 	}
@@ -468,6 +487,9 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 }
 
 func (p *PortalInjector) releaseKeysym(keysym uint32) {
+	if p.releaseKeymapChar(keysym) {
+		return
+	}
 	if p.releaseLayoutChar(keysym) {
 		return
 	}
@@ -788,6 +810,9 @@ func (p *PortalInjector) TypeText(text string) {
 // typeKeysym presses and releases one keysym for TypeText, with Shift around
 // it when the character needs it, bypassing the held-key records.
 func (p *PortalInjector) typeKeysym(keysym uint32) {
+	if p.typeKeymapChar(keysym) {
+		return
+	}
 	code, shift, ok := keysymKey(keysym)
 	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.session.KeySym(int32(keysym), true) == nil {
 		_ = p.session.KeySym(int32(keysym), false)
@@ -863,7 +888,9 @@ func (p *PortalInjector) resumeModifiers(sm suspendedModifiers) {
 // ForSession implements sessionInputFactory: each viewer gets its own record
 // of what it holds, over the same portal session.
 func (p *PortalInjector) ForSession() InputInjector {
-	return newPortalInjector(p.session)
+	inj := newPortalInjector(p.session)
+	inj.keymap = p.keymap
+	return inj
 }
 
 // ReleaseAllInput releases every key this injector holds, including the Shift
@@ -885,7 +912,12 @@ func (p *PortalInjector) ReleaseAllInput() {
 		syms = append(syms, int32(sym))
 	}
 	p.held, p.symKeys, p.addedShift, p.layoutKeys = nil, nil, 0, nil
+	chordMods := p.takeChordModsLocked()
 	p.mu.Unlock()
+
+	for _, code := range chordMods {
+		p.sendRawCode(code, false)
+	}
 
 	for _, code := range codes {
 		p.sendRawCode(code, false)
