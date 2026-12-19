@@ -8,6 +8,7 @@ import (
 	"image"
 	"math"
 	"slices"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 
@@ -32,7 +33,15 @@ type x11Monitor struct {
 // Caller holds c.mu.
 func (c *X11Capturer) displaysLocked() []Display {
 	monitors, err := c.monitorsLocked()
-	if err != nil {
+	switch {
+	case err == nil:
+		c.lastMonitors = monitors
+	case c.randrOK && c.lastMonitors != nil:
+		// A failed query on a working RandR connection says nothing about the
+		// monitors, so the last layout stays and viewers keep their display.
+		log.Debugf("X11 monitor query failed, keeping the last layout: %v", err)
+		monitors = c.lastMonitors
+	default:
 		log.Debugf("X11 monitor list unavailable: %v", err)
 	}
 	return x11Displays(monitors, c.rootW, c.rootH)
@@ -67,7 +76,7 @@ func (c *X11Capturer) monitorsLocked() ([]x11Monitor, error) {
 	for _, m := range reply.Monitors {
 		label := ""
 		if name, err := xproto.GetAtomName(c.conn, m.Name).Reply(); err == nil {
-			label = name.Name
+			label = atomNameToUTF8(name.Name)
 		}
 		out = append(out, x11Monitor{
 			name: m.Name, label: label,
@@ -76,6 +85,19 @@ func (c *X11Capturer) monitorsLocked() ([]x11Monitor, error) {
 		})
 	}
 	return out, nil
+}
+
+// atomNameToUTF8 returns an atom name as UTF-8. X11 names are Latin-1 by
+// convention, so a name that is not valid UTF-8 is read that way.
+func atomNameToUTF8(name string) string {
+	if utf8.ValidString(name) {
+		return name
+	}
+	runes := make([]rune, len(name))
+	for i := range len(name) {
+		runes[i] = rune(name[i])
+	}
+	return string(runes)
 }
 
 // rootSizeLocked queries the root window's current size, which grows and
@@ -161,6 +183,18 @@ func (p *X11Poller) reopenOnRootResizeLocked() error {
 	return p.ensureCapturerLocked()
 }
 
+// checkRegionLocked rejects a region that lies outside the root window, as a
+// crop of a monitor that went away does after the root shrank. The error
+// belongs to the view: the shared connection is fine, and the session's
+// display recheck moves the view to a display that exists. Caller holds p.mu.
+func (p *X11Poller) checkRegionLocked(d Display) error {
+	root := image.Rect(0, 0, p.capturer.rootW, p.capturer.rootH)
+	if !image.Rect(d.X, d.Y, d.X+d.Width, d.Y+d.Height).In(root) {
+		return fmt.Errorf("x11 capture: display %d at %d,%d %dx%d is outside the %dx%d root", d.ID, d.X, d.Y, d.Width, d.Height, root.Dx(), root.Dy())
+	}
+	return nil
+}
+
 // x11View is one session's view of a single X11 display. Views share the
 // poller's capturer and crop it per capture, so they hold nothing of their
 // own.
@@ -205,7 +239,11 @@ func (v *x11View) Capture() (*image.RGBA, error) {
 	if err := p.ensureCapturerLocked(); err != nil {
 		return nil, err
 	}
-	img, err := p.capturer.CaptureRegion(v.displayLocked())
+	d := v.displayLocked()
+	if err := p.checkRegionLocked(d); err != nil {
+		return nil, err
+	}
+	img, err := p.capturer.CaptureRegion(d)
 	if err != nil {
 		p.dropCapturerLocked()
 		return nil, fmt.Errorf("x11 capture: %w", err)
@@ -221,7 +259,11 @@ func (v *x11View) CaptureInto(dst *image.RGBA) error {
 	if err := p.ensureCapturerLocked(); err != nil {
 		return err
 	}
-	err := p.capturer.CaptureRegionInto(dst, v.displayLocked())
+	d := v.displayLocked()
+	if err := p.checkRegionLocked(d); err != nil {
+		return err
+	}
+	err := p.capturer.CaptureRegionInto(dst, d)
 	switch {
 	case err == nil:
 		return nil

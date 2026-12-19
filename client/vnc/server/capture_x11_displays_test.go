@@ -170,3 +170,17 @@ func TestX11DisplaysDropsMonitorsOverTheFramebufferLimit(t *testing.T) {
 	}
 	assert.Equal(t, []DisplayID{202, 203}, ids)
 }
+
+func TestAtomNameToUTF8(t *testing.T) {
+	assert.Equal(t, "DP-1", atomNameToUTF8("DP-1"))
+	assert.Equal(t, "Écran", atomNameToUTF8("\xc9cran"), "a Latin-1 name is converted")
+	assert.Equal(t, "Écran", atomNameToUTF8("Écran"), "a UTF-8 name is kept")
+}
+
+// A crop that reaches past the shrunken root is rejected for the view alone.
+func TestCheckRegionRejectsACropOutsideTheRoot(t *testing.T) {
+	p := &X11Poller{capturer: &X11Capturer{rootW: 1920, rootH: 1080}}
+	assert.NoError(t, p.checkRegionLocked(Display{Width: 1920, Height: 1080}))
+	assert.NoError(t, p.checkRegionLocked(Display{X: 960, Width: 960, Height: 1080}))
+	assert.Error(t, p.checkRegionLocked(Display{X: 1920, Width: 1920, Height: 1080}))
+}

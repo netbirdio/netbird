@@ -50,10 +50,12 @@ type X11Capturer struct {
 	// randrOK latches whether RandR 1.5 monitor queries are available.
 	randrOK  bool
 	randrErr error
-	shmID    int
-	shmAddr  []byte
-	shmSeg   uint32
-	useSHM   bool
+	// lastMonitors is the layout the last successful RandR query returned.
+	lastMonitors []x11Monitor
+	shmID        int
+	shmAddr      []byte
+	shmSeg       uint32
+	useSHM       bool
 	// bufs double-buffers output images so the X11Poller's capture loop can
 	// overwrite one while the session is still encoding the other. Before
 	// this, a single reused buffer would race with the reader. Allocation
