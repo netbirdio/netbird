@@ -227,6 +227,9 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 	md, _ := metadata.FromIncomingContext(stream.Context())
 	var registrationProbe *proto.EncryptedMessage
 	if version > 0 {
+		if _, err := s.streamPeerID(stream); err != nil {
+			return err
+		}
 		probe, err := s.awaitRegistrationProbe(stream, md)
 		if err != nil {
 			return err

@@ -12,8 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/netbirdio/netbird/shared/signal/proto"
 )
@@ -196,6 +198,41 @@ func TestClientStreamVersion(t *testing.T) {
 			}
 			ctx := metadata.NewIncomingContext(context.Background(), md)
 			assert.Equal(t, tt.want, clientStreamVersion(ctx), "announced stream version")
+		})
+	}
+}
+
+// TestConnectStreamChecksThePeerIDBeforeTheProbe opens version 1 streams with a missing
+// or malformed peer ID and writes nothing: Signal must refuse them at once instead of
+// holding them until the registration probe times out.
+func TestConnectStreamChecksThePeerIDBeforeTheProbe(t *testing.T) {
+	tests := []struct {
+		name string
+		md   metadata.MD
+		code codes.Code
+	}{
+		{name: "missing", md: metadata.Pairs(proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion)), code: codes.FailedPrecondition},
+		{name: "malformed", md: metadata.Pairs(proto.HeaderId, "not-a-key", proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion)), code: codes.InvalidArgument},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := startProbeTestSignal(t)
+			ctx, cancel := context.WithCancel(metadata.NewOutgoingContext(context.Background(), tt.md))
+			t.Cleanup(cancel)
+			stream, err := client.ConnectStream(ctx)
+			require.NoError(t, err)
+
+			errs := make(chan error, 1)
+			go func() {
+				_, err := stream.Recv()
+				errs <- err
+			}()
+			select {
+			case err := <-errs:
+				assert.Equal(t, tt.code, status.Code(err), "the peer ID must be refused as on a stream without a version")
+			case <-time.After(registrationProbeTimeout / 2):
+				t.Fatal("a bad peer ID must be refused before the registration probe timeout")
+			}
 		})
 	}
 }
