@@ -47,6 +47,9 @@ type domainInfo struct {
 	serviceID types.ServiceID
 	state     domainState
 	err       string
+	// cert is the managed certificate serving the domain when an Issuer is
+	// configured; empty otherwise.
+	cert certName
 }
 
 type metricsRecorder interface {
@@ -79,6 +82,13 @@ type ManagerConfig struct {
 	// extracted from the certificates' SAN lists. Domains matching a
 	// wildcard are served from disk; all others go through ACME.
 	WildcardDir string
+	// Issuer, when set, obtains certificates instead of autocert (for
+	// example through DNS-01). Certificates are only ordered for domains
+	// registered with AddDomain, never on demand during a handshake.
+	Issuer Issuer
+	// IssuerWildcard makes the Issuer order one "*.parent" certificate
+	// shared by all sibling domains instead of one per domain.
+	IssuerWildcard bool
 }
 
 // Manager wraps autocert.Manager with domain tracking and cross-replica
@@ -98,6 +108,14 @@ type Manager struct {
 	certNotifier certificateNotifier
 	logger       *log.Logger
 	metrics      metricsRecorder
+
+	// issuer replaces autocert issuance when set; see ManagerConfig.Issuer.
+	issuer         Issuer
+	issuerWildcard bool
+	// certs holds the issuer-managed certificates by name, guarded by mu.
+	certs map[certName]*managedCert
+	// retryDelay returns the wait before retrying a failed issuance.
+	retryDelay func(failures int) time.Duration
 }
 
 // NewManager creates a new ACME certificate manager.
@@ -112,6 +130,11 @@ func NewManager(cfg ManagerConfig, notifier certificateNotifier, logger *log.Log
 		certNotifier: notifier,
 		logger:       logger,
 		metrics:      metrics,
+
+		issuer:         cfg.Issuer,
+		issuerWildcard: cfg.IssuerWildcard,
+		certs:          make(map[certName]*managedCert),
+		retryDelay:     issueRetryDelay,
 	}
 
 	if cfg.WildcardDir != "" {
@@ -136,9 +159,16 @@ func NewManager(cfg ManagerConfig, notifier certificateNotifier, logger *log.Log
 		}
 	}
 
+	hostPolicy := mgr.hostPolicy
+	if mgr.issuer != nil {
+		// autocert stays constructed for its certificate cache, but must
+		// never order anything itself.
+		hostPolicy = denyAllHosts
+	}
+
 	mgr.Manager = &autocert.Manager{
 		Prompt:                 autocert.AcceptTOS,
-		HostPolicy:             mgr.hostPolicy,
+		HostPolicy:             hostPolicy,
 		Cache:                  autocert.DirCache(cfg.CertDir),
 		ExternalAccountBinding: eab,
 		Client: &acme.Client{
@@ -300,6 +330,9 @@ func (mgr *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate
 	if e := mgr.findWildcardEntry(hello.ServerName); e != nil {
 		return e.watcher.GetCertificate(hello)
 	}
+	if mgr.issuer != nil {
+		return mgr.managedCertificate(hello.ServerName)
+	}
 	cert, err := mgr.Manager.GetCertificate(hello)
 	if err != nil || cert.Leaf == nil || len(cert.Leaf.DNSNames) == 0 || time.Now().Before(cert.Leaf.NotAfter) {
 		return cert, err
@@ -336,6 +369,7 @@ func (mgr *Manager) AddDomain(d domain.Domain, accountID types.AccountID, servic
 	name := d.PunycodeString()
 	if e := mgr.findWildcardEntry(name); e != nil {
 		mgr.mu.Lock()
+		mgr.detachDomainLocked(d)
 		mgr.domains[d] = &domainInfo{
 			accountID: accountID,
 			serviceID: serviceID,
@@ -344,6 +378,11 @@ func (mgr *Manager) AddDomain(d domain.Domain, accountID types.AccountID, servic
 		mgr.mu.Unlock()
 		mgr.logger.Debugf("domain %q matches wildcard %q, using static certificate", name, e.pattern)
 		return true
+	}
+
+	if mgr.issuer != nil {
+		mgr.addIssuedDomain(d, accountID, serviceID)
+		return false
 	}
 
 	mgr.mu.Lock()
@@ -513,6 +552,11 @@ func (mgr *Manager) WatchExpiry(ctx context.Context) {
 }
 
 func (mgr *Manager) checkExpiry(ctx context.Context, now time.Time) {
+	if mgr.issuer != nil {
+		mgr.checkManagedCerts(ctx, now)
+		return
+	}
+
 	mgr.mu.RLock()
 	domains := make([]domain.Domain, 0, len(mgr.domains))
 	for d, info := range mgr.domains {
@@ -559,6 +603,12 @@ func (mgr *Manager) recordAndNotify(ctx context.Context, d domain.Domain, name s
 	if elapsed > 0 && mgr.metrics != nil {
 		mgr.metrics.RecordCertificateIssuance(elapsed)
 	}
+	mgr.markReadyAndNotify(ctx, d, name, cert, elapsed)
+}
+
+// markReadyAndNotify marks the domain ready, logs cert details, and notifies
+// the cert notifier.
+func (mgr *Manager) markReadyAndNotify(ctx context.Context, d domain.Domain, name string, cert *tls.Certificate, elapsed time.Duration) {
 	mgr.setDomainState(d, domainReady, "")
 	now := time.Now()
 	if cert != nil && cert.Leaf != nil {
@@ -695,6 +745,7 @@ func (c *dummyConn) SetWriteDeadline(t time.Time) error { return nil }
 func (mgr *Manager) RemoveDomain(d domain.Domain) {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
+	mgr.detachDomainLocked(d)
 	delete(mgr.domains, d)
 }
 
