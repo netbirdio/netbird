@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"slices"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -19,6 +20,15 @@ import (
 type resolvdConfigurator struct {
 	*fileConfigurator
 	wgInterface string
+
+	// mu serializes the apply, restore and reconcile paths, which all touch
+	// the embedded file configurator and the fields below.
+	mu            sync.Mutex
+	lastConfig    HostDNSConfig
+	stateManager  *statemanager.Manager
+	watcherOff    bool
+	reconcileStop chan struct{}
+	reconcileDone chan struct{}
 }
 
 // newDefaultHostManager returns the manager used when no system DNS manager
@@ -37,20 +47,78 @@ func (r *resolvdConfigurator) string() string {
 }
 
 func (r *resolvdConfigurator) applyDNSConfig(config HostDNSConfig, stateManager *statemanager.Manager) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if err := r.fileConfigurator.applyDNSConfig(config, stateManager); err != nil {
 		return err
 	}
+	r.lastConfig, r.stateManager = config, stateManager
 
 	// resolvd rebuilds resolv.conf after every write and orders nameservers by
 	// its own proposals, so the repair watcher would fight it one rewrite per
 	// second whenever the proposal is not in place. resolvd restores the file
 	// after outside writes itself, so the watcher only stays on without it.
+	r.watcherOff = false
 	if resolvdRunning() {
 		r.fileConfigurator.repair.stopWatchFileChanges()
+		r.watcherOff = true
 	}
 
+	r.startReconciler()
 	r.proposeWithRetry(config.ServerIP)
 	return nil
+}
+
+// startReconciler launches the resolvd lifecycle watch once. The caller holds mu.
+func (r *resolvdConfigurator) startReconciler() {
+	if r.reconcileStop != nil {
+		return
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	r.reconcileStop, r.reconcileDone = stop, done
+	go r.reconcileLoop(stop, done)
+}
+
+// reconcileLoop hands the resolv.conf watcher back and forth as resolvd stops
+// or starts after the apply: without resolvd nothing restores the file after a
+// clobber, and with it the watcher would fight its rebuilds. A config change
+// does not reach here since the server skips re-applies on an unchanged hash.
+func (r *resolvdConfigurator) reconcileLoop(stop, done chan struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			r.reconcile()
+		}
+	}
+}
+
+func (r *resolvdConfigurator) reconcile() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reconcileStop == nil {
+		return
+	}
+
+	running := resolvdRunning()
+	switch {
+	case running && !r.watcherOff:
+		r.fileConfigurator.repair.stopWatchFileChanges()
+		r.watcherOff = true
+		r.proposeWithRetry(r.lastConfig.ServerIP)
+	case !running && r.watcherOff:
+		// The re-apply rewrites the file and restarts the watcher.
+		if err := r.fileConfigurator.applyDNSConfig(r.lastConfig, r.stateManager); err != nil {
+			log.Warnf("failed to reapply dns config after resolvd stopped: %v", err)
+			return
+		}
+		r.watcherOff = false
+	}
 }
 
 func resolvdRunning() bool {
@@ -76,6 +144,15 @@ func (r *resolvdConfigurator) proposeWithRetry(ip netip.Addr) {
 }
 
 func (r *resolvdConfigurator) restoreHostDNS() error {
+	r.mu.Lock()
+	stop, done := r.reconcileStop, r.reconcileDone
+	r.reconcileStop, r.reconcileDone = nil, nil
+	r.mu.Unlock()
+	if stop != nil {
+		close(stop)
+		<-done
+	}
+
 	if err := r.withdraw(); err != nil {
 		log.Warnf("failed to withdraw nameserver proposal from resolvd: %v", err)
 	}
