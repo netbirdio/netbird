@@ -83,6 +83,7 @@ type cursorState struct {
 // portalInput is the part of a portal session the injector drives.
 type portalInput interface {
 	Stream() portal.Stream
+	Streams() []portal.Stream
 	Devices() uint32
 	PointerMotionAbsoluteOn(node uint32, x, y float64) error
 	PointerButton(button int32, down bool) error
@@ -508,8 +509,17 @@ func (p *PortalInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW
 	if d.Width > 0 && d.Height > 0 {
 		w, h = d.Width, d.Height
 	}
-	if err := p.session.PointerMotionAbsoluteOn(uint32(d.ID), float64(x*w)/float64(serverW), float64(y*h)/float64(serverH)); err != nil {
-		log.Tracef("portal pointer: %v", err)
+	// A node this session did not grant belongs to another portal session, whose
+	// view the viewer still holds. Its input is dropped until the viewer has a
+	// view of this session.
+	if !portalHasStream(p.session.Streams(), uint32(d.ID)) {
+		log.Tracef("portal pointer: node %d is not a stream of this session", d.ID)
+		return
+	}
+	x, y = clampToFrame(x, y, serverW, serverH)
+	motionErr := p.session.PointerMotionAbsoluteOn(uint32(d.ID), float64(x*w)/float64(serverW), float64(y*h)/float64(serverH))
+	if motionErr != nil {
+		log.Tracef("portal pointer: %v", motionErr)
 	}
 
 	p.mu.Lock()
@@ -520,6 +530,10 @@ func (p *PortalInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW
 	for _, b := range portalButtons {
 		pressed, was := buttonMask&b.bit != 0, prev&b.bit != 0
 		if pressed != was {
+			if pressed && motionErr != nil {
+				// A press must land where the pointer was moved to.
+				continue
+			}
 			if err := p.session.PointerButton(b.code, pressed); err != nil {
 				log.Tracef("portal button: %v", err)
 			}

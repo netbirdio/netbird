@@ -17,6 +17,7 @@ import (
 
 type fakePortal struct {
 	stream  portal.Stream
+	streams []portal.Stream
 	devices uint32
 	motions [][2]float64
 	nodes   []uint32
@@ -27,7 +28,13 @@ type fakePortal struct {
 }
 
 func (f *fakePortal) Stream() portal.Stream { return f.stream }
-func (f *fakePortal) Devices() uint32       { return f.devices }
+func (f *fakePortal) Streams() []portal.Stream {
+	if f.streams != nil {
+		return f.streams
+	}
+	return []portal.Stream{f.stream}
+}
+func (f *fakePortal) Devices() uint32 { return f.devices }
 func (f *fakePortal) PointerMotionAbsoluteOn(node uint32, x, y float64) error {
 	f.motions = append(f.motions, [2]float64{x, y})
 	f.nodes = append(f.nodes, node)
