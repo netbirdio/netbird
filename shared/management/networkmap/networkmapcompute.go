@@ -1,6 +1,8 @@
 package networkmap
 
 import (
+	"context"
+
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/types"
 )
@@ -152,6 +154,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			continue
 		}
 
+		shipResource := false
 		addSourcePeers := false
 
 		networkRoutingPeers, routerExists := nmd.Routers[resource.NetworkID]
@@ -195,7 +198,8 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 					components.PostureFailedPeers[pname][peer.ID] = struct{}{}
 					continue
 				}
-				addSourcePeers = true
+
+				shipResource = true
 			}
 
 			for _, rule := range policy.Rules {
@@ -220,7 +224,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 			components.ResourcePoliciesMap[resource.ID] = policies
 		}
 
-		if addSourcePeers {
+		if addSourcePeers || shipResource {
 			components.RoutersMap[resource.NetworkID] = networkRoutingPeers
 			for peerIDKey := range networkRoutingPeers {
 				p := nmd.Peers[peerIDKey]
@@ -248,6 +252,14 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 	nmd.collectPostureFailedPeers(components, sourceFailures)
 
 	return components
+}
+
+func (nmd *NetworkMapData) GetPeerNetworkMap(ctx context.Context, peerID string, peersCustomZone nmdata.CustomZone) *types.NetworkMap {
+	components := nmd.GetPeerNetworkMapComponents(peerID, peersCustomZone)
+	if components.IsEmpty() {
+		return &types.NetworkMap{Network: components.Network}
+	}
+	return types.CalculateNetworkMapFromComponents(ctx, components)
 }
 
 func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(

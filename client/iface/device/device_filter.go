@@ -49,6 +49,9 @@ type FilteredDevice struct {
 
 	filter  PacketFilter
 	capture atomic.Pointer[PacketCapture]
+	// inboundTap sees every inbound packet before the filter and consumes the
+	// ones it returns true for.
+	inboundTap atomic.Pointer[func(packet []byte) bool]
 	// panicHandler is invoked after a panic in the underlying device is
 	// recovered in Read or Write.
 	panicHandler atomic.Pointer[func()]
@@ -133,18 +136,23 @@ func (d *FilteredDevice) Write(bufs [][]byte, offset int) (int, error) {
 	filter := d.filter
 	d.mutex.RUnlock()
 
-	if filter == nil {
+	tap := d.inboundTap.Load()
+	if filter == nil && tap == nil {
 		return d.deviceWrite(bufs, offset)
 	}
 
 	filteredBufs := make([][]byte, 0, len(bufs))
 	dropped := 0
 	for _, buf := range bufs {
-		if filter.FilterInbound(buf[offset:], len(buf)) {
+		if tap != nil && (*tap)(buf[offset:]) {
 			dropped++
-		} else {
-			filteredBufs = append(filteredBufs, buf)
+			continue
 		}
+		if filter != nil && filter.FilterInbound(buf[offset:], len(buf)) {
+			dropped++
+			continue
+		}
+		filteredBufs = append(filteredBufs, buf)
 	}
 
 	n, err := d.deviceWrite(filteredBufs, offset)
@@ -211,6 +219,17 @@ func (d *FilteredDevice) SetFilter(filter PacketFilter) {
 	d.mutex.Lock()
 	d.filter = filter
 	d.mutex.Unlock()
+}
+
+// SetInboundTap registers a function that sees every inbound packet before the filter.
+// A packet it returns true for is consumed and not written to the host. The packet
+// buffer is only valid for the duration of the call. Pass nil to remove the tap.
+func (d *FilteredDevice) SetInboundTap(tap func(packet []byte) bool) {
+	if tap == nil {
+		d.inboundTap.Store(nil)
+		return
+	}
+	d.inboundTap.Store(&tap)
 }
 
 // setSelfAddr enables looping back packets destined to addr's overlay addresses.
