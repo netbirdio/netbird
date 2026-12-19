@@ -153,3 +153,20 @@ func TestX11DisplaysDropsMonitorsPastPointerRange(t *testing.T) {
 	}
 	assert.Equal(t, []DisplayID{101, 102}, ids, "only monitors the pointer can reach are offered")
 }
+
+// A monitor over the framebuffer limit cannot be opened, so it is never the
+// default nor offered.
+func TestX11DisplaysDropsMonitorsOverTheFramebufferLimit(t *testing.T) {
+	monitors := []x11Monitor{
+		{name: 201, label: "Huge", primary: true, w: maxFramebufferDim + 1, h: 1080},
+		{name: 202, label: "A", x: maxFramebufferDim + 1, w: 1920, h: 1080},
+		{name: 203, label: "B", x: maxFramebufferDim + 1 + 1920, w: 1920, h: 1080},
+	}
+	got := x11Displays(monitors, maxFramebufferDim+1+3840, 1080)
+
+	var ids []DisplayID
+	for _, d := range got {
+		ids = append(ids, d.ID)
+	}
+	assert.Equal(t, []DisplayID{202, 203}, ids)
+}

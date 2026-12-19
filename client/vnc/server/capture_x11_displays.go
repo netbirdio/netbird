@@ -267,7 +267,8 @@ var xtestPointerRange = image.Rect(0, 0, math.MaxInt16+1, math.MaxInt16+1)
 // x11Displays builds the display list from the root size and RandR
 // monitors. Monitors that do not fit inside the root window are dropped, so
 // a crop never asks the X server for pixels outside it, and so are monitors
-// reaching past xtestPointerRange, where the pointer cannot follow. With fewer than two
+// reaching past xtestPointerRange, where the pointer cannot follow, or over
+// the framebuffer limit, which no session could open. With fewer than two
 // usable monitors only the whole-root entry is returned, unless the root
 // is over the framebuffer limit and a single monitor is usable, which is then
 // the only entry. With two or more, the whole-root entry leads the list when
@@ -278,7 +279,8 @@ func x11Displays(monitors []x11Monitor, rootW, rootH int) []Display {
 	var out []Display
 	for _, m := range monitors {
 		r := image.Rect(m.x, m.y, m.x+m.w, m.y+m.h)
-		if m.name == 0 || r.Empty() || !r.In(root) || !r.In(xtestPointerRange) {
+		if m.name == 0 || r.Empty() || !r.In(root) || !r.In(xtestPointerRange) ||
+			m.w > maxFramebufferDim || m.h > maxFramebufferDim {
 			continue
 		}
 		name := m.label
