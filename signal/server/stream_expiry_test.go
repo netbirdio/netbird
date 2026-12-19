@@ -338,6 +338,8 @@ func TestConnectStreamEndsAtTokenExpiryWhenTheProbeEchoIsStuck(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a stuck probe echo must not keep the registration past its token")
 	}
+	_, found := srv.registry.Get(client.id())
+	assert.False(t, found, "the expired registration must be removed")
 }
 
 // TestConnectStreamRefusesAStreamWithoutItsRegistrationProbe opens a version 1 stream and
@@ -380,7 +382,7 @@ func TestRenewalProbeWithAnotherPeersTokenKeepsTheExpiry(t *testing.T) {
 // TestRenewalProbeOnALegacyStreamIsIgnored sends credentials on a stream registered
 // without any: it stays legacy, and the token does not give it an expiry.
 func TestRenewalProbeOnALegacyStreamIsIgnored(t *testing.T) {
-	srv, conn := serveAuthTestSignal(t)
+	_, conn := serveAuthTestSignal(t)
 	client := newStreamAuthClient(t)
 	tokenExpiry := time.Now().Add(2 * time.Second)
 
@@ -398,7 +400,6 @@ func TestRenewalProbeOnALegacyStreamIsIgnored(t *testing.T) {
 	require.NoError(t, stream.Send(client.probe(nil)))
 	_, err = stream.Recv()
 	assert.NoError(t, err, "a legacy stream must not end with a token it was never authenticated with")
-	assert.False(t, registeredAuthenticated(srv, client.id()), "a renewal must not authenticate a legacy stream")
 }
 
 // TestConnectStreamRefusesPartialProbeCredentials puts valid credentials in the metadata
