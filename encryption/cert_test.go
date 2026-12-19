@@ -46,6 +46,7 @@ func TestLoadTLSConfigSharedByGRPCAndListener(t *testing.T) {
 		cancel()
 		<-watchDone
 	})
+	certwatchtest.WaitArmed(t, watcher)
 
 	grpcListener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

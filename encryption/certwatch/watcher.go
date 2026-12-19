@@ -40,6 +40,9 @@ type Watcher struct {
 	cert     atomic.Pointer[tls.Certificate]
 	reloadMu sync.Mutex
 
+	armed     chan struct{}
+	armedOnce sync.Once
+
 	pollInterval time.Duration
 	logger       *log.Logger
 }
@@ -57,6 +60,7 @@ func NewWatcher(certPath, keyPath string, logger *log.Logger) (*Watcher, error) 
 		keyPath:      keyPath,
 		pollInterval: defaultPollInterval,
 		logger:       logger,
+		armed:        make(chan struct{}),
 	}
 
 	cert, err := w.load()
@@ -78,6 +82,16 @@ func (w *Watcher) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, erro
 // Leaf returns the parsed leaf certificate currently served.
 func (w *Watcher) Leaf() *x509.Certificate {
 	return w.cert.Load().Leaf
+}
+
+// Armed returns a channel that is closed once Watch observes the files, through
+// fsnotify or polling. A change made before that may only be seen by a later poll.
+func (w *Watcher) Armed() <-chan struct{} {
+	return w.armed
+}
+
+func (w *Watcher) markArmed() {
+	w.armedOnce.Do(func() { close(w.armed) })
 }
 
 // Watch starts watching for certificate file changes. It blocks until
@@ -116,6 +130,7 @@ func (w *Watcher) Watch(ctx context.Context) {
 	}
 
 	w.logger.Infof("watching certificate files in %s", certDir)
+	w.markArmed()
 	w.fsnotifyLoop(ctx, watcher)
 }
 
@@ -181,6 +196,7 @@ func (w *Watcher) isReloadEvent(event fsnotify.Event, certBase, keyBase string) 
 func (w *Watcher) pollLoop(ctx context.Context) {
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
+	w.markArmed()
 
 	for {
 		select {

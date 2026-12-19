@@ -106,6 +106,7 @@ func TestCustomCertificateHotReload(t *testing.T) {
 	stopCertWatcher, err := startCertWatcher(ctx, certWatcher, meter)
 	require.NoError(t, err)
 	t.Cleanup(stopCertWatcher)
+	certwatchtest.WaitArmed(t, certWatcher)
 
 	srv, err := server.NewServer(ctx, meter)
 	require.NoError(t, err)

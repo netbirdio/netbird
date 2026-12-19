@@ -94,6 +94,8 @@ func TestStart_ReloadsCertificateFiles(t *testing.T) {
 
 	require.NoError(t, s.Start(ctx))
 	t.Cleanup(func() { assert.NoError(t, s.Stop()) })
+	require.NotNil(t, s.certWatcher, "the certificate files must be watched")
+	certwatchtest.WaitArmed(t, s.certWatcher)
 
 	// The legacy port serves the same gRPC server with its transport credentials.
 	grpcListener, err := s.serveGRPC(ctx, s.GRPCServer(), 0)

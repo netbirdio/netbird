@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -103,6 +104,23 @@ func (ca *CA) ClientConfig() *tls.Config {
 	return &tls.Config{RootCAs: ca.pool, ServerName: "localhost", NextProtos: []string{"h2"}}
 }
 
+// Armer is the part of certwatch.Watcher that WaitArmed needs; taking it keeps
+// this package importable from certwatch's own tests.
+type Armer interface {
+	Armed() <-chan struct{}
+}
+
+// WaitArmed fails the test unless w observes its files within a few seconds, so a
+// change made after it cannot slip in before the watch exists.
+func WaitArmed(t testing.TB, w Armer) {
+	t.Helper()
+	select {
+	case <-w.Armed():
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the certificate watcher should start observing its files")
+	}
+}
+
 // ServedSerial makes a new TLS handshake with addr and returns the serial number
 // of the certificate the server presented.
 func (ca *CA) ServedSerial(addr string) (int64, error) {
@@ -132,16 +150,18 @@ type SecretVolume struct {
 	gen int
 }
 
-// NewSecretVolume creates the volume holding pair. It skips the test where the
-// platform does not allow creating symlinks.
+// NewSecretVolume creates the volume holding pair. On Windows it skips the test
+// when the account may not create symlinks; elsewhere a failure fails the test.
 func NewSecretVolume(t testing.TB, pair Pair) *SecretVolume {
 	t.Helper()
 
 	v := &SecretVolume{Dir: t.TempDir()}
 	target := v.writeGeneration(t, pair)
-	if err := os.Symlink(target, filepath.Join(v.Dir, dataLink)); err != nil {
+	err := os.Symlink(target, filepath.Join(v.Dir, dataLink))
+	if err != nil && runtime.GOOS == "windows" {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
+	require.NoError(t, err)
 	for _, name := range []string{CertFile, KeyFile} {
 		require.NoError(t, os.Symlink(filepath.Join(dataLink, name), filepath.Join(v.Dir, name)))
 	}

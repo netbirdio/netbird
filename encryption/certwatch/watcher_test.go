@@ -43,8 +43,9 @@ func servedSerial(t *testing.T, w *Watcher) int64 {
 }
 
 // startWatch runs Watch and returns once fsnotify watches the directory, so a change
-// made right after it cannot slip in before the watch exists.
-func startWatch(t *testing.T, w *Watcher, poll time.Duration) {
+// made right after it cannot slip in before the watch exists. The returned hook
+// records what the watcher logs.
+func startWatch(t *testing.T, w *Watcher, poll time.Duration) *logtest.Hook {
 	t.Helper()
 
 	logger, hook := logtest.NewNullLogger()
@@ -61,14 +62,18 @@ func startWatch(t *testing.T, w *Watcher, poll time.Duration) {
 		<-done
 	})
 
-	require.Eventually(t, func() bool {
-		for _, entry := range hook.AllEntries() {
-			if strings.HasPrefix(entry.Message, "watching certificate files") {
-				return true
-			}
+	certwatchtest.WaitArmed(t, w)
+	require.True(t, logged(hook, "watching certificate files"), "fsnotify should watch the certificate directory")
+	return hook
+}
+
+func logged(hook *logtest.Hook, prefix string) bool {
+	for _, entry := range hook.AllEntries() {
+		if strings.HasPrefix(entry.Message, prefix) {
+			return true
 		}
-		return false
-	}, 5*time.Second, 10*time.Millisecond, "fsnotify should watch the certificate directory")
+	}
+	return false
 }
 
 func TestNewWatcher(t *testing.T) {
@@ -182,11 +187,12 @@ func TestWatchRecoversFromMismatchedPair(t *testing.T) {
 	ca := certwatchtest.NewCA(t)
 	b := ca.Issue(t, 2, notAfter(2))
 	w, dir := newFileWatcher(t, ca.Issue(t, 1, notAfter(1)))
-	startWatch(t, w, noPoll)
+	hook := startWatch(t, w, noPoll)
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, certwatchtest.CertFile), b.Cert, 0o600))
-	// Let the debounced reload run against the half-written pair.
-	time.Sleep(3 * debounceDelay)
+	require.Eventually(t, func() bool {
+		return logged(hook, "reload certificate, keeping the current one")
+	}, 5*time.Second, 10*time.Millisecond, "the certificate write should trigger a reload that fails")
 	assert.Equal(t, int64(1), servedSerial(t, w), "a mismatched pair must keep the old certificate")
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, certwatchtest.KeyFile), b.Key, 0o600))
@@ -210,6 +216,7 @@ func TestPollLoopDetectsChanges(t *testing.T) {
 		cancel()
 		<-done
 	})
+	certwatchtest.WaitArmed(t, w)
 
 	certwatchtest.WriteFiles(t, dir, ca.Issue(t, 555, notAfter(2)))
 
