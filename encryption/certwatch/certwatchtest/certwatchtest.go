@@ -143,8 +143,8 @@ func WriteFiles(t testing.TB, dir string, pair Pair) {
 
 // SecretVolume lays out a directory like a Kubernetes secret volume: tls.crt and
 // tls.key are symlinks through ..data, which points at a timestamped directory.
-// Update swaps ..data with an atomic rename the way the kubelet does, so the
-// visible files never change themselves.
+// Update repoints ..data the way the kubelet does, with an atomic rename or, on
+// Windows, a remove and a new symlink, so the visible files never change themselves.
 type SecretVolume struct {
 	Dir string
 	gen int
