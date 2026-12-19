@@ -178,7 +178,7 @@ func (v *SecretVolume) KeyPath() string {
 	return filepath.Join(v.Dir, KeyFile)
 }
 
-// Update publishes pair by pointing ..data at a new directory with one rename,
+// Update publishes pair by pointing ..data at a new directory, as kubelet does,
 // then removes the previous directory.
 func (v *SecretVolume) Update(t testing.TB, pair Pair) {
 	t.Helper()
@@ -188,10 +188,25 @@ func (v *SecretVolume) Update(t testing.TB, pair Pair) {
 	require.NoError(t, err)
 
 	target := v.writeGeneration(t, pair)
-	tmpLink := filepath.Join(v.Dir, dataLink+"_tmp")
+	swapDataLink(t, link, target)
+	require.NoError(t, os.RemoveAll(filepath.Join(v.Dir, previous)))
+}
+
+// swapDataLink points link at target the way kubelet's atomic writer does: a rename
+// over the old link, or on Windows, which refuses to rename a directory symlink over
+// another, a remove followed by a new symlink.
+func swapDataLink(t testing.TB, link, target string) {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		require.NoError(t, os.Remove(link))
+		require.NoError(t, os.Symlink(target, link))
+		return
+	}
+
+	tmpLink := link + "_tmp"
 	require.NoError(t, os.Symlink(target, tmpLink))
 	require.NoError(t, os.Rename(tmpLink, link))
-	require.NoError(t, os.RemoveAll(filepath.Join(v.Dir, previous)))
 }
 
 // writeGeneration writes pair into a new hidden timestamped directory and
