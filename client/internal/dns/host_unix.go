@@ -1,4 +1,4 @@
-//go:build (linux && !android) || freebsd
+//go:build (linux && !android) || freebsd || openbsd
 
 package dns
 
@@ -70,7 +70,7 @@ func newHostManagerFromType(wgInterface string, osManager osManagerType) (restor
 	case resolvConfManager:
 		return newResolvConfConfigurator(wgInterface)
 	default:
-		return newFileConfigurator()
+		return newDefaultHostManager(wgInterface)
 	}
 }
 

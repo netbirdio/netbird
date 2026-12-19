@@ -272,9 +272,9 @@ func (r *SysOps) buildRouteMessage(action int, prefix netip.Prefix, nexthop Next
 		}
 	} else if nexthop.Intf != nil {
 		msg.Index = nexthop.Intf.Index
-		addrs[unix.RTAX_GATEWAY] = &route.LinkAddr{
-			Index: nexthop.Intf.Index,
-			Name:  nexthop.Intf.Name,
+		addrs[unix.RTAX_GATEWAY], err = interfaceGateway(nexthop.Intf, prefix.Addr().Is6())
+		if err != nil {
+			return nil, fmt.Errorf("build gateway for interface %s: %w", nexthop.Intf.Name, err)
 		}
 	}
 
@@ -303,7 +303,7 @@ func addrToRouteAddr(addr netip.Addr) (route.Addr, error) {
 		}
 		zone = iface.Index
 	}
-	return &route.Inet6Addr{IP: addr.As16(), ZoneID: zone}, nil
+	return inet6AddrWithZone(addr.As16(), zone), nil
 }
 
 func prefixToRouteNetmask(prefix netip.Prefix) (route.Addr, error) {
