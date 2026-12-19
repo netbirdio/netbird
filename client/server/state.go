@@ -88,6 +88,9 @@ func cleanStateByName(ctx context.Context, statePath, name string) (*proto.Clean
 	// A kept or failed state may have been reduced by its cleanup, so it is
 	// saved too.
 	if err := mgr.PersistState(ctx); err != nil {
+		if cleanErr != nil {
+			log.Warnf("clean state %s: %v", name, cleanErr)
+		}
 		return nil, status.Errorf(codes.Internal, "failed to persist state changes: %v", err)
 	}
 
