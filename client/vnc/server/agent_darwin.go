@@ -76,7 +76,7 @@ func (m *darwinAgentManager) watchConsoleUser(ctx context.Context) {
 			}
 			if err != nil || uid != m.uid {
 				prev := m.uid
-				m.killLocked()
+				_ = m.killLocked() // failure already logged
 				m.mu.Unlock()
 				if err != nil {
 					log.Infof("console user gone (was uid=%d): %v; agent stopped", prev, err)
@@ -114,11 +114,16 @@ func (m *darwinAgentManager) Resolve(ctx context.Context) (string, string, uint3
 	// Connections already holding this agent still owe a Release, so their claims
 	// carry over to the replacement rather than being dropped.
 	claims := m.users
-	m.killLocked()
-	// Reap stray agents so the new token is the only accepted one. When one
+	// Reap every agent so the new token is the only accepted one. When one
 	// cannot be stopped, no new agent is started: the next connection retries.
-	if err := killAllVNCAgents(); err != nil {
-		return "", "", 0, fmt.Errorf("stop stray VNC agents: %w", err)
+	wasRunning := m.running
+	if err := m.killLocked(); err != nil {
+		return "", "", 0, fmt.Errorf("stop VNC agents: %w", err)
+	}
+	if !wasRunning {
+		if err := killAllVNCAgents(); err != nil {
+			return "", "", 0, fmt.Errorf("stop stray VNC agents: %w", err)
+		}
 	}
 
 	socketDir, err := prepareAgentSocketDir(consoleUID)
@@ -139,7 +144,7 @@ func (m *darwinAgentManager) Resolve(ctx context.Context) (string, string, uint3
 	}
 	m.tracker.setSpawned(true)
 	if err := waitForAgent(ctx, socketPath, 5*time.Second); err != nil {
-		m.stopAgentsLocked()
+		_ = m.stopAgentsLocked()
 		return "", "", 0, fmt.Errorf("agent did not start listening: %w", err)
 	}
 	m.authToken = token
@@ -163,7 +168,7 @@ func (m *darwinAgentManager) Release() {
 	if m.users > 0 || !m.running {
 		return
 	}
-	m.killLocked()
+	_ = m.killLocked()
 	log.Info("last VNC connection closed; agent stopped, a fresh one starts on the next connection")
 }
 
@@ -171,14 +176,16 @@ func (m *darwinAgentManager) Release() {
 func (m *darwinAgentManager) stop() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.killLocked()
+	_ = m.killLocked()
 }
 
-func (m *darwinAgentManager) killLocked() {
+// killLocked stops the spawned agent and forgets it. The returned error says
+// the agents could not be confirmed stopped; the manager is reset regardless.
+func (m *darwinAgentManager) killLocked() error {
 	if !m.running {
-		return
+		return nil
 	}
-	m.stopAgentsLocked()
+	err := m.stopAgentsLocked()
 	if m.socketPath != "" {
 		if err := os.Remove(m.socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Debugf("remove agent socket %s: %v", m.socketPath, err)
@@ -188,17 +195,19 @@ func (m *darwinAgentManager) killLocked() {
 	m.authToken = ""
 	m.socketPath = ""
 	m.uid = 0
+	return err
 }
 
 // stopAgentsLocked stops every agent and clears the crash-recovery record once
 // they are known to be gone. A stop that cannot be confirmed keeps the record,
 // so the next daemon start retries it.
-func (m *darwinAgentManager) stopAgentsLocked() {
+func (m *darwinAgentManager) stopAgentsLocked() error {
 	if err := killAllVNCAgents(); err != nil {
 		log.Warnf("failed to stop VNC agent, keeping its record: %v", err)
-		return
+		return err
 	}
 	m.tracker.setSpawned(false)
+	return nil
 }
 
 // consoleUserID returns the uid of the user currently sitting at the

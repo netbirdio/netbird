@@ -516,6 +516,8 @@ func (m *Manager) PerformCleanup() error {
 		return nil
 	}
 
+	m.keepSavedStates(rawStates)
+
 	var merr *multierror.Error
 
 	// Process each state in the file

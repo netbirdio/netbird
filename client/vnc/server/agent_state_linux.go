@@ -116,6 +116,16 @@ func killLeftoverAgent(desc string, proc sessionProcess) error {
 	if agentGone(proc, cleanupGracePeriod) {
 		return nil
 	}
+	// Re-check before escalating: a process that can no longer be inspected may
+	// be gone and its pid reused, so keep the record for a later retry.
+	if ours, err := isLeftoverAgent(proc); err != nil {
+		return err
+	} else if !ours {
+		if orphanedGroupIsAgents(proc) {
+			return killOrphanedGroup(desc, proc)
+		}
+		return nil
+	}
 	if err := signalAgent(proc.PID, syscall.SIGKILL); err != nil {
 		return fmt.Errorf("SIGKILL: %w", err)
 	}
