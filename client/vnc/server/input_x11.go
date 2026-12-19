@@ -32,7 +32,12 @@ type X11InputInjector struct {
 	// lastLiveCheck paces the liveness probe in ensureConnLocked.
 	lastLiveCheck time.Time
 	keysymMap     map[uint32]byte
-	lastButtons   uint16
+	// keysymsPerKeycode is the width of the server's keymap rows, which a
+	// dynamic binding has to match.
+	keysymsPerKeycode int
+	// dyn binds spare keycodes to keysyms the server's keymap lacks.
+	dyn         *dynamicKeys
+	lastButtons uint16
 	// clipboard owns and reads the CLIPBOARD selection on a connection of its
 	// own, so its event loop never sees the XTest connection's traffic.
 	clipboard *x11Clipboard
@@ -160,11 +165,69 @@ func (x *X11InputInjector) InjectKey(keysym uint32, down bool) {
 
 // injectKeyLocked is InjectKey with inputMu already held.
 func (x *X11InputInjector) injectKeyLocked(keysym uint32, down bool) {
-	keycode := x.keysymToKeycode(keysym)
+	var keycode byte
+	if down {
+		keycode = x.keycodeForLocked(keysym)
+	} else {
+		keycode = x.heldKeycodeLocked(keysym)
+	}
 	if keycode == 0 {
 		return
 	}
+	x.dyn.setHeld(keycode, down)
 	x.fakeKeyEvent(keycode, down)
+}
+
+// heldKeycodeLocked returns the keycode a release of keysym goes to: the one
+// the keymap has for it, or the spare keycode bound to it. Caller holds inputMu.
+func (x *X11InputInjector) heldKeycodeLocked(keysym uint32) byte {
+	if keycode := x.keysymToKeycode(keysym); keycode != 0 {
+		return keycode
+	}
+	keycode, _ := x.dyn.lookup(keysym)
+	return keycode
+}
+
+// keycodeForLocked returns the keycode that types keysym. A keysym the server's
+// keymap lacks, such as a character of another layout, is bound to a spare
+// keycode first, so the character is typed whatever the host layout is. The
+// binding stays until the keycode is recycled for another keysym: a client
+// reads the keymap when it sees the change, and undoing it right after the
+// press could leave the client looking the key up in the old map. Returns 0
+// when the keysym cannot be typed. Caller holds inputMu.
+func (x *X11InputInjector) keycodeForLocked(keysym uint32) byte {
+	if keycode := x.keysymToKeycode(keysym); keycode != 0 {
+		return keycode
+	}
+	if !typeableKeysym(keysym) {
+		return 0
+	}
+	if keycode, ok := x.dyn.lookup(keysym); ok {
+		return keycode
+	}
+	keycode, ok := x.dyn.assign(keysym)
+	if !ok {
+		log.Debugf("X11 input: no spare keycode to type keysym %#x", keysym)
+		return 0
+	}
+	row := make([]xproto.Keysym, x.keysymsPerKeycode)
+	for i := range row {
+		row[i] = xproto.Keysym(keysym)
+	}
+	cookie := xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(keycode), byte(x.keysymsPerKeycode), row)
+	if err := cookie.Check(); err != nil {
+		log.Debugf("X11 input: bind keycode %d to keysym %#x: %v", keycode, keysym, err)
+		x.dyn.unbind(keycode)
+		return 0
+	}
+	// The server reports the change to this connection too; nothing reads
+	// those events, so drop them.
+	for {
+		if ev, _ := x.conn.PollForEvent(); ev == nil {
+			break
+		}
+	}
+	return keycode
 }
 
 // InjectKeyScancode injects using the QEMU scancode by translating to a
@@ -275,11 +338,26 @@ func (x *X11InputInjector) cacheKeyboardMapping() {
 	if err != nil {
 		log.Debugf("cache keyboard mapping: %v", err)
 		x.keysymMap = make(map[uint32]byte)
+		x.dyn = newDynamicKeys(nil)
 		return
 	}
 
 	m := make(map[uint32]byte, int(maxKeycode-minKeycode+1)*int(reply.KeysymsPerKeycode))
 	keysymsPerKeycode := int(reply.KeysymsPerKeycode)
+	var spare []byte
+	for i := int(maxKeycode); i >= int(minKeycode); i-- {
+		offset := (i - int(minKeycode)) * keysymsPerKeycode
+		used := false
+		for j := 0; j < keysymsPerKeycode; j++ {
+			if reply.Keysyms[offset+j] != 0 {
+				used = true
+				break
+			}
+		}
+		if !used && len(spare) < maxDynamicKeycodes {
+			spare = append(spare, byte(i))
+		}
+	}
 	for i := int(minKeycode); i <= int(maxKeycode); i++ {
 		offset := (i - int(minKeycode)) * keysymsPerKeycode
 		for j := 0; j < keysymsPerKeycode; j++ {
@@ -292,6 +370,8 @@ func (x *X11InputInjector) cacheKeyboardMapping() {
 		}
 	}
 	x.keysymMap = m
+	x.keysymsPerKeycode = keysymsPerKeycode
+	x.dyn = newDynamicKeys(spare)
 }
 
 // keysymToKeycode looks up a cached keysym-to-keycode mapping.
@@ -312,9 +392,8 @@ func (x *X11InputInjector) SetClipboard(text string) {
 // XSelection, or a kiosk app), so stuffing the X clipboard and relying on
 // Ctrl+V would not reach the input.
 //
-// Limitation: only ASCII printable characters are typed. Non-ASCII runes
-// are skipped: a paste workflow for them needs Wayland-aware text input
-// or layout introspection that this path does not implement.
+// A character the host layout lacks is typed through a spare keycode bound to
+// it, as InjectKey does.
 func (x *X11InputInjector) TypeText(text string) {
 	x.inputMu.Lock()
 	x.ensureConnLocked()
@@ -337,7 +416,10 @@ func (x *X11InputInjector) TypeText(text string) {
 		count++
 		keysym, shift, ok := keysymForASCIIRune(r)
 		if !ok {
-			continue
+			if r < 0xa0 || r == 0x7f {
+				continue
+			}
+			keysym, shift = unicodeKeysym(r), false
 		}
 		x.typeRune(keysym, shift)
 	}
@@ -351,7 +433,7 @@ func (x *X11InputInjector) typeRune(keysym uint32, shift bool) {
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
 
-	keycode := x.keysymToKeycode(keysym)
+	keycode := x.keycodeForLocked(keysym)
 	if keycode == 0 {
 		return
 	}
