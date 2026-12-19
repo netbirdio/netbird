@@ -7,6 +7,9 @@ on:
     branches:
       - main
       - "release-*"
+      # Temporary: publishes test images for the proxy ACME DNS-01 work.
+      # Remove before this branch is proposed for merge.
+      - "work/pensive-keller-tbkw19"
   pull_request:
 
 env:
@@ -362,7 +365,7 @@ jobs:
         id: tag_and_push_images
         if: |
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-')))
+          (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-') || github.ref == 'refs/heads/work/pensive-keller-tbkw19'))
         run: |
           set -euo pipefail
 
