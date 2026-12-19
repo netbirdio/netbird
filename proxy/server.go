@@ -426,12 +426,14 @@ func (s *Server) Start(ctx context.Context) error {
 	s.crowdsecRegistry = crowdsec.NewRegistry(s.CrowdSecAPIURL, s.CrowdSecAPIKey, log.NewEntry(s.Logger))
 	s.crowdsecServices = make(map[types.ServiceID]bool)
 
-	go s.newManagementMappingWorker(runCtx, s.mgmtClient)
-
+	// The certificate manager must exist before the first mapping arrives:
+	// a mapping handled while it is still nil never registers its domain.
 	tlsConfig, err := s.configureTLS(runCtx)
 	if err != nil {
 		return err
 	}
+
+	go s.newManagementMappingWorker(runCtx, s.mgmtClient)
 
 	s.initReverseProxy()
 
