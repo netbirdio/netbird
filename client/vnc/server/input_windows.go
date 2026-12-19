@@ -148,6 +148,10 @@ type windowsInputState struct {
 	prevButtonMask uint16
 	ctrlDown       bool
 	altDown        bool
+	shiftDown      bool
+	// chars records the character keys held, so a release goes to the key the
+	// press used and undoes the modifiers changed for it.
+	chars map[uint32]charPress
 
 	// queueMu guards the enqueue-side bookkeeping, written on the caller's
 	// goroutine. lastQueuedButtonMask is the most recent buttonMask submitted
@@ -359,6 +363,8 @@ func (w *WindowsInputInjector) injectPointer(st *windowsInputState, buttonMask u
 // modifier state for the SAS Ctrl+Alt+Del shortcut.
 func (st *windowsInputState) doInjectKeyScancode(scancode, keysym uint32, down bool) {
 	switch keysym {
+	case 0xffe1, 0xffe2:
+		st.shiftDown = down
 	case 0xffe3, 0xffe4:
 		st.ctrlDown = down
 	case 0xffe9, 0xffea:
@@ -378,8 +384,17 @@ func (st *windowsInputState) doInjectKeyScancode(scancode, keysym uint32, down b
 	sendKeyInput(0, qemuScancodeLowByte(scancode), flags)
 }
 
+// charPress is how a character key was pressed: its virtual key and the
+// modifier events that restore the viewer's modifiers once it is released.
+type charPress struct {
+	vk    uint16
+	after []modKey
+}
+
 func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 	switch keysym {
+	case 0xffe1, 0xffe2:
+		st.shiftDown = down
 	case 0xffe3, 0xffe4:
 		st.ctrlDown = down
 	case 0xffe9, 0xffea:
@@ -391,6 +406,9 @@ func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 		return
 	}
 
+	if keysym >= 0x20 && keysym <= 0x7e && st.injectChar(keysym, down) {
+		return
+	}
 	vk, _, extended := keysym2VK(keysym)
 	if vk == 0 {
 		st.typeKeysymUnicode(keysym, down)
@@ -404,6 +422,86 @@ func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 		flags |= keyeventfExtendedKey
 	}
 	sendKeyInput(vk, 0, flags)
+}
+
+// heldModifiers returns the viewer's held Shift, Ctrl and Alt as vkMod bits.
+func (st *windowsInputState) heldModifiers() byte {
+	var held byte
+	if st.shiftDown {
+		held |= vkModShift
+	}
+	if st.ctrlDown {
+		held |= vkModCtrl
+	}
+	if st.altDown {
+		held |= vkModAlt
+	}
+	return held
+}
+
+// injectChar presses or releases the key that types a printable ASCII
+// character on the host's active layout, with the modifiers that layout needs
+// for it instead of the ones the viewer holds for its own layout. It reports
+// false when the layout has no key for the character, or for a release with no
+// press behind it, and the caller handles the keysym itself.
+func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
+	if !down {
+		return st.releaseChar(keysym)
+	}
+	if press, held := st.chars[keysym]; held {
+		sendKeyInput(press.vk, 0, 0)
+		return true
+	}
+	r, _, _ := procVkKeyScanA.Call(uintptr(keysym))
+	if int16(r) == -1 {
+		return false
+	}
+	vk, need := uint16(r&0xff), byte(r>>8)&(vkModShift|vkModCtrl|vkModAlt)
+	before, after := planModifiers(need, st.heldModifiers())
+	for _, m := range before {
+		sendModifier(m)
+	}
+	sendKeyInput(vk, 0, 0)
+	if st.chars == nil {
+		st.chars = make(map[uint32]charPress)
+	}
+	st.chars[keysym] = charPress{vk: vk, after: after}
+	return true
+}
+
+// releaseChar ends a press made by injectChar. A viewer can release a
+// character under another keysym than it pressed it with, such as 'A' pressed
+// under Shift and 'a' released once Shift is up, so a release falls back to
+// the press of the same virtual key.
+func (st *windowsInputState) releaseChar(keysym uint32) bool {
+	press, ok := st.chars[keysym]
+	if ok {
+		delete(st.chars, keysym)
+	} else if r, _, _ := procVkKeyScanA.Call(uintptr(keysym)); int16(r) != -1 {
+		for sym, p := range st.chars {
+			if p.vk == uint16(r&0xff) {
+				press, ok = p, true
+				delete(st.chars, sym)
+				break
+			}
+		}
+	}
+	if !ok {
+		return false
+	}
+	sendKeyInput(press.vk, 0, keyeventfKeyUp)
+	for _, m := range press.after {
+		sendModifier(m)
+	}
+	return true
+}
+
+func sendModifier(m modKey) {
+	var flags uint32
+	if !m.down {
+		flags = keyeventfKeyUp
+	}
+	sendKeyInput(m.vk, 0, flags)
 }
 
 // typeKeysymUnicode types the character of a keysym the active layout has no

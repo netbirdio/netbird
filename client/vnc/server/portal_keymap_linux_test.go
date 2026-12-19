@@ -1,0 +1,209 @@
+//go:build linux && !android
+
+package server
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func keymapInjector(t *testing.T, layout string) (*PortalInjector, *fakePortal) {
+	t.Helper()
+	km := loadKeymap(t, layout)
+	f := &fakePortal{}
+	return &PortalInjector{session: f, keymap: func() *xkbKeymap { return km }}, f
+}
+
+// On a German host a US viewer's z goes to the key the host calls z.
+func TestPortalKeymapCharUsesTheHostLayout(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKey('z', true)
+	p.InjectKey('z', false)
+	p.InjectKey('y', true)
+	p.InjectKey('y', false)
+
+	assert.Equal(t, [][2]int32{{kcY, 1}, {kcY, 0}, {kcZ, 1}, {kcZ, 0}}, f.codes)
+	assert.Empty(t, f.syms)
+}
+
+// @ is AltGr+q on the German host, and the viewer's Shift, pressed for its own
+// layout, is lifted and put back.
+func TestPortalKeymapCharPressesHostModifiersAndLiftsViewerShift(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKey(0xffe1, true) // Shift_L
+	p.InjectKey('@', true)
+	p.InjectKey('@', false)
+	p.InjectKey(0xffe1, false)
+
+	assert.Equal(t, [][2]int32{
+		{kcLeftShift, 1},
+		{kcLeftShift, 0}, // lifted: @ needs AltGr, not Shift
+		{kcRightAlt, 1},
+		{kcQ, 1},
+		{kcQ, 0},
+		{kcRightAlt, 0},
+		{kcLeftShift, 1}, // the viewer still holds Shift
+		{kcLeftShift, 0},
+	}, f.codes)
+}
+
+// Shift the viewer holds stays down when the character needs it too.
+func TestPortalKeymapCharKeepsViewerShiftItNeeds(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey(0xffe1, true)
+	p.InjectKey('A', true)
+	p.InjectKey('A', false)
+
+	assert.Equal(t, [][2]int32{{kcLeftShift, 1}, {kcA, 1}, {kcA, 0}}, f.codes)
+}
+
+// Without Shift held, one the character needs is pressed for it and released
+// with it.
+func TestPortalKeymapCharAddsShiftItNeeds(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey('A', true)
+	p.InjectKey('A', false)
+
+	assert.Equal(t, [][2]int32{{kcLeftShift, 1}, {kcA, 1}, {kcA, 0}, {kcLeftShift, 0}}, f.codes)
+}
+
+// A viewer's AltGr is lifted for a character the host types without it.
+func TestPortalKeymapCharLiftsViewerAltGr(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKeyScancode(0xe038, 0xfe03, true) // AltGr, as the viewer holds it
+	p.InjectKey('a', true)
+	p.InjectKey('a', false)
+	p.InjectKeyScancode(0xe038, 0xfe03, false)
+
+	assert.Equal(t, [][2]int32{
+		{kcRightAlt, 1}, {kcRightAlt, 0}, {kcA, 1}, {kcA, 0}, {kcRightAlt, 1}, {kcRightAlt, 0},
+	}, f.codes)
+}
+
+// ^ is a dead key on the German layout: the dead key then Space types the
+// character itself.
+func TestPortalKeymapDeadKeyCharIsFollowedBySpace(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKey('^', true)
+	p.InjectKey('^', true) // auto-repeat
+	p.InjectKey('^', false)
+
+	assert.Equal(t, [][2]int32{{41, 1}, {41, 0}, {kcSpace, 1}, {kcSpace, 0}}, f.codes)
+}
+
+// ` is Shift+dead_acute on the German layout.
+func TestPortalKeymapDeadKeyWithShift(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKey('`', true)
+	p.InjectKey('`', false)
+
+	assert.Equal(t, [][2]int32{
+		{kcLeftShift, 1}, {13, 1}, {13, 0}, {kcLeftShift, 0}, {kcSpace, 1}, {kcSpace, 0},
+	}, f.codes)
+}
+
+// A held key is not sent again, and a release under the other case ends it.
+func TestPortalKeymapCharRepeatAndOtherCaseRelease(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey('A', true)
+	p.InjectKey('A', true)
+	p.InjectKey('a', false)
+
+	assert.Equal(t, [][2]int32{{kcLeftShift, 1}, {kcA, 1}, {kcA, 0}, {kcLeftShift, 0}}, f.codes)
+	assert.Empty(t, p.chordKeys)
+}
+
+// Pressing the other case of a held letter ends the held one first.
+func TestPortalKeymapCharOtherCaseEndsTheHeldLetter(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey('K', true)
+	p.InjectKey('k', true)
+	p.InjectKey('k', false)
+
+	assert.Equal(t, [][2]int32{
+		{kcLeftShift, 1}, {37, 1}, {37, 0}, {kcLeftShift, 0}, {37, 1}, {37, 0},
+	}, f.codes)
+}
+
+// A character the layout cannot type goes the way it did before.
+func TestPortalKeymapFallsBackForUnknownCharacters(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey('€', true)
+	p.InjectKey('€', false)
+
+	assert.Equal(t, [][2]int32{{0x20ac, 1}, {0x20ac, 0}}, f.syms)
+}
+
+func TestPortalKeymapReleaseAllInputLetsGoOfCharacterAndModifiers(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKey('@', true)
+	p.ReleaseAllInput()
+
+	assert.Equal(t, [][2]int32{{kcRightAlt, 1}, {kcQ, 1}}, f.codes[:2])
+	released := map[int32]bool{}
+	for _, c := range f.codes[2:] {
+		require.Equal(t, int32(0), c[1])
+		released[c[0]] = true
+	}
+	assert.True(t, released[kcQ] && released[kcRightAlt], "both keys are released")
+	assert.Empty(t, p.chordKeys)
+}
+
+func TestPortalKeymapTypeText(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKey(0xffe3, true) // Control held by the viewer, as for Ctrl+V
+	p.TypeText("z@^")
+	p.InjectKey(0xffe3, false)
+
+	assert.Equal(t, [][2]int32{
+		{29, 1}, {29, 0}, // Control lifted for the text
+		{kcY, 1}, {kcY, 0},
+		{kcRightAlt, 1}, {kcQ, 1}, {kcQ, 0}, {kcRightAlt, 0},
+		{41, 1}, {41, 0}, {kcSpace, 1}, {kcSpace, 0},
+		{29, 1}, {29, 0},
+	}, f.codes)
+}
+
+// Without a keymap, characters go the old way.
+func TestPortalKeymapAbsentKeepsKeyPositions(t *testing.T) {
+	f := &fakePortal{}
+	p := &PortalInjector{session: f, keymap: func() *xkbKeymap { return nil }}
+
+	p.InjectKey('z', true)
+	p.InjectKey('z', false)
+
+	assert.Equal(t, [][2]int32{{kcZ, 1}, {kcZ, 0}}, f.codes)
+}
+
+// Two characters held together share the modifier, which is released with the
+// last of them.
+func TestPortalKeymapOverlappingCharactersShareAModifier(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKey('@', true)
+	p.InjectKey('[', true)
+	p.InjectKey('@', false)
+	p.InjectKey('[', false)
+
+	var altGr []int32
+	for _, c := range f.codes {
+		if c[0] == kcRightAlt {
+			altGr = append(altGr, c[1])
+		}
+	}
+	assert.Equal(t, []int32{1, 0}, altGr)
+}
