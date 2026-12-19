@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"unicode/utf16"
 	"unsafe"
 
 	log "github.com/sirupsen/logrus"
@@ -392,6 +393,7 @@ func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 
 	vk, _, extended := keysym2VK(keysym)
 	if vk == 0 {
+		st.typeKeysymUnicode(keysym, down)
 		return
 	}
 	var flags uint32
@@ -402,6 +404,24 @@ func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 		flags |= keyeventfExtendedKey
 	}
 	sendKeyInput(vk, 0, flags)
+}
+
+// typeKeysymUnicode types the character of a keysym the active layout has no
+// key for, as Unicode input, so it arrives whatever the host layout is. A
+// keysym that names no character, such as a function key, is ignored. The
+// character goes in on the press; the release has nothing to lift.
+func (st *windowsInputState) typeKeysymUnicode(keysym uint32, down bool) {
+	if !down {
+		return
+	}
+	r, ok := keysymRune(keysym)
+	if !ok {
+		return
+	}
+	for _, c := range utf16.Encode([]rune{r}) {
+		sendKeyInput(0, c, keyeventfUnicode)
+		sendKeyInput(0, c, keyeventfUnicode|keyeventfKeyUp)
+	}
 }
 
 // signalSAS signals the SAS named event. A listener in Session 0

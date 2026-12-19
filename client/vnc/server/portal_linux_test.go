@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"image"
 	"testing"
 	"time"
@@ -26,6 +27,9 @@ type fakePortal struct {
 	scrolls   []int32
 	codes     [][2]int32
 	syms      [][2]int32
+	// layoutKeysyms makes the fake take printable ASCII keysyms, as a
+	// compositor that resolves them through its layout does.
+	layoutKeysyms bool
 }
 
 func (f *fakePortal) Stream() portal.Stream { return f.stream }
@@ -51,6 +55,11 @@ func (f *fakePortal) KeyCode(c int32, down bool) error {
 	return nil
 }
 func (f *fakePortal) KeySym(s int32, down bool) error {
+	if s >= 0x20 && s <= 0x7e && !f.layoutKeysyms {
+		// A compositor that refuses character keysyms: the injector falls
+		// back to key positions.
+		return errors.New("keysyms not supported")
+	}
 	f.syms = append(f.syms, [2]int32{s, btoi(down)})
 	return nil
 }
@@ -513,4 +522,141 @@ func TestPortalSessionsOwnTheirInput(t *testing.T) {
 	a.InjectKeyScancode(0x1d, 0xffe3, true)
 	b.InjectKeyScancode(0x1d, 0xffe3, false)
 	assert.Equal(t, [][2]int32{{29, 1}}, f.codes, "b's release of a key it never pressed is dropped")
+}
+
+// A printable character goes to the compositor as a keysym, which finds the key
+// in the host's layout, so the character is right whatever layout the viewer
+// has. The viewer's Shift is lifted around it and put back after.
+func TestPortalLayoutCharGoesAsKeysymWithoutViewerShift(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey(0xffe1, true) // Shift_L, as noVNC sends it for '@'
+	p.InjectKey('@', true)
+	p.InjectKey('@', false)
+	p.InjectKey(0xffe1, false)
+
+	assert.Equal(t, [][2]int32{{'@', 1}, {'@', 0}}, f.syms, "the character is sent as a keysym")
+	assert.Equal(t, [][2]int32{
+		{keyLeftShift, 1}, // the viewer's Shift
+		{keyLeftShift, 0}, // lifted for the character
+		{keyLeftShift, 1}, // the viewer still holds it, so it is pressed again
+		{keyLeftShift, 0}, // the viewer's release
+	}, f.codes, "Shift is lifted around the character and restored while the viewer holds it")
+}
+
+// The viewer releases Shift before the character: nothing is pressed again.
+func TestPortalLayoutCharDoesNotRestoreAReleasedShift(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey(0xffe1, true)
+	p.InjectKey('K', true)
+	p.InjectKey(0xffe1, false)
+	p.InjectKey('K', false)
+
+	pressed := 0
+	for _, c := range f.codes {
+		if c[0] == keyLeftShift && c[1] == 1 {
+			pressed++
+		}
+	}
+	assert.Equal(t, 1, pressed, "Shift is pressed only by the viewer")
+	assert.Equal(t, [][2]int32{{'K', 1}, {'K', 0}}, f.syms)
+}
+
+// A held key repeats in the compositor, so a repeated press is not sent again.
+func TestPortalLayoutCharRepeatIsNotResent(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey('x', true)
+	p.InjectKey('x', true)
+	p.InjectKey('x', true)
+	p.InjectKey('x', false)
+
+	assert.Equal(t, [][2]int32{{'x', 1}, {'x', 0}}, f.syms)
+}
+
+// Pressing the other case of a held letter ends the held one first, so a
+// release that never comes cannot leave a key down.
+func TestPortalLayoutCharOtherCaseEndsTheHeldLetter(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey('K', true)
+	p.InjectKey('k', true)
+	p.InjectKey('k', false)
+
+	assert.Equal(t, [][2]int32{{'K', 1}, {'K', 0}, {'k', 1}, {'k', 0}}, f.syms)
+}
+
+// A release under the other case ends the press, as when 'A' is pressed under
+// Shift and 'a' is released once Shift is up.
+func TestPortalLayoutCharReleasedUnderOtherCase(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey('A', true)
+	p.InjectKey('a', false)
+
+	assert.Equal(t, [][2]int32{{'A', 1}, {'A', 0}}, f.syms)
+}
+
+func TestPortalLayoutCharsAreReleasedWithTheViewer(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey('q', true)
+	p.ReleaseAllInput()
+
+	assert.Equal(t, [][2]int32{{'q', 1}, {'q', 0}}, f.syms)
+}
+
+func TestPortalTypeTextUsesTheLayout(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.TypeText("a@")
+
+	assert.Equal(t, [][2]int32{{'a', 1}, {'a', 0}, {'@', 1}, {'@', 0}}, f.syms)
+}
+
+// Without Shift held, a Shift the compositor added for the character is
+// released after it.
+func TestPortalLayoutCharReleasesAnyShiftTheCompositorAdded(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey('A', true)
+	p.InjectKey('A', false)
+
+	assert.Equal(t, [][2]int32{{keyLeftShift, 0}, {keyRightShift, 0}}, f.codes)
+}
+
+// A compositor that refuses character keysyms is asked once, then characters
+// go out by key position.
+func TestPortalFallsBackToKeyPositionsWhenKeysymsAreRefused(t *testing.T) {
+	f := &fakePortal{}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey('a', true)
+	p.InjectKey('a', false)
+	p.InjectKey('b', true)
+	p.InjectKey('b', false)
+
+	assert.Equal(t, [][2]int32{{30, 1}, {30, 0}, {48, 1}, {48, 0}}, f.codes)
+	assert.True(t, p.noLayoutKeysyms)
+}
+
+// Where the compositor does not add modifiers, characters go by key position.
+func TestPortalCharactersGoByPositionOnOtherDesktops(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f}
+
+	p.InjectKey('a', true)
+	p.InjectKey('a', false)
+
+	assert.Equal(t, [][2]int32{{30, 1}, {30, 0}}, f.codes)
+	assert.Empty(t, f.syms)
 }
