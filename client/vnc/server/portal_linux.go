@@ -60,10 +60,12 @@ type PortalCapturer struct {
 	// closed is set by Close, so a stream still opening closes instead of
 	// being installed.
 	closed bool
-	// gone holds the nodes of monitors other than the first whose stream
-	// ended on its own, as when the monitor is unplugged. The portal hands
-	// out no replacement, so they leave the display list for good.
-	gone map[uint32]struct{}
+	// gone holds the nodes of monitors other than the first that failed to
+	// open again after their stream ended, as when the monitor is unplugged.
+	// The portal hands out no replacement, so they leave the display list for
+	// good. openFailures counts the failed opens in a row per node.
+	gone         map[uint32]struct{}
+	openFailures map[uint32]int
 	// streamEnded is closed when the first monitor's stream fails.
 	streamEnded     chan struct{}
 	streamEndedOnce sync.Once

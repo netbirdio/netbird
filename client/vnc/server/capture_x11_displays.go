@@ -183,12 +183,24 @@ func (p *X11Poller) reopenOnRootResizeLocked() error {
 	return p.ensureCapturerLocked()
 }
 
-// checkRegionLocked rejects a region that lies outside the root window, as a
+// checkRegionLocked rejects a region that lies outside the live root window, as a
 // crop of a monitor that went away does after the root shrank. The error
 // belongs to the view: the shared connection is fine, and the session's
 // display recheck moves the view to a display that exists. Caller holds p.mu.
 func (p *X11Poller) checkRegionLocked(d Display) error {
-	root := image.Rect(0, 0, p.capturer.rootW, p.capturer.rootH)
+	c := p.capturer
+	rootW, rootH := c.rootW, c.rootH
+	if c.conn != nil {
+		// The cached size is from the last layout refresh, and a capture can
+		// run before the next one after a monitor went away.
+		c.mu.Lock()
+		w, h, err := c.rootSizeLocked()
+		c.mu.Unlock()
+		if err == nil {
+			rootW, rootH = w, h
+		}
+	}
+	root := image.Rect(0, 0, rootW, rootH)
 	if !image.Rect(d.X, d.Y, d.X+d.Width, d.Y+d.Height).In(root) {
 		return fmt.Errorf("x11 capture: display %d at %d,%d %dx%d is outside the %dx%d root", d.ID, d.X, d.Y, d.Width, d.Height, root.Dx(), root.Dy())
 	}

@@ -60,10 +60,11 @@ func TestPortalViewsReadTheirOwnStream(t *testing.T) {
 	assert.Equal(t, []byte{1, 2, 3, 0xff}, img.Pix, "the first view keeps the first monitor's pixels")
 }
 
-// A monitor other than the first whose stream ends, as when it is
-// unplugged, leaves the display list, is not handed to new viewers, and
-// stops serving its last frame. It stays gone after its last view closes.
-func TestPortalEndedStreamIsDropped(t *testing.T) {
+// A monitor other than the first whose stream ends stops serving its last
+// frame. The end does not prove the monitor is gone, so it stays listed and the
+// next selection opens a new stream; a monitor that cannot be reopened twice in
+// a row leaves the list.
+func TestPortalEndedStreamIsReopenedAndGoneAfterRepeatedFailures(t *testing.T) {
 	c, _ := newTestPortalCapturer()
 	second := newPortalStream(2)
 	done := make(chan struct{})
@@ -79,40 +80,31 @@ func TestPortalEndedStreamIsDropped(t *testing.T) {
 	require.NoError(t, err, "a live stream serves its frame")
 
 	close(done)
-	assert.Equal(t, []portal.Stream{{NodeID: 1}}, c.liveStreams(granted()), "the ended monitor leaves the list")
+	assert.Len(t, c.liveStreams(granted()), 2, "an ended stream does not remove the monitor")
 	_, err = view.Capture()
 	assert.Error(t, err, "the last frame of an ended stream is not served")
+
 	ps, ok, err := c.claimStream(2)
 	assert.False(t, ok, "an ended stream is not handed out")
-	assert.Nil(t, ps, "no stream for an ended monitor")
-	assert.Error(t, err, "claiming an ended stream fails")
+	assert.Nil(t, ps)
+	assert.NoError(t, err, "the monitor can be opened again")
+	assert.NotContains(t, c.streams, uint32(2), "the ended stream is dropped")
 
-	view.Release()
-	assert.NotContains(t, c.streams, uint32(2), "the last view closes the ended stream")
-	assert.Equal(t, []portal.Stream{{NodeID: 1}}, c.liveStreams(granted()), "the monitor stays off the list")
+	c.noteOpenFailure(2)
+	assert.Len(t, c.liveStreams(granted()), 2, "one failed open is not enough")
+	c.noteOpenFailure(2)
+	assert.Equal(t, []portal.Stream{{NodeID: 1}}, c.liveStreams(granted()), "repeated failures drop the monitor")
 	_, _, err = c.claimStream(2)
-	assert.Error(t, err, "the monitor is not reopened")
+	assert.Error(t, err, "a dropped monitor is not reopened")
 }
 
-// A stream whose connection failed before it delivered a frame says nothing
-// about the monitor, so the monitor stays listed and can be tried again.
-func TestPortalStreamEndedBeforeAFrameDoesNotRemoveTheMonitor(t *testing.T) {
+func TestPortalSuccessfulOpenClearsTheFailureCount(t *testing.T) {
 	c, _ := newTestPortalCapturer()
-	second := newPortalStream(2)
-	done := make(chan struct{})
-	second.done = done
-	second.views = 1
-	c.streams[2] = second
-	close(done)
+	c.noteOpenFailure(2)
+	c.clearOpenFailures(2)
+	c.noteOpenFailure(2)
 	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
-
-	(&portalView{c: c, ps: second}).Release()
-
-	assert.NotContains(t, c.streams, uint32(2), "the failed stream is closed with its last view")
-	assert.Len(t, c.liveStreams(granted), 2, "the monitor stays on the list")
-	_, ok, err := c.claimStream(2)
-	assert.False(t, ok)
-	assert.NoError(t, err, "the monitor can be opened again")
+	assert.Len(t, c.liveStreams(granted), 2, "failures that are not in a row do not add up")
 }
 
 // A stream's views share one termination waiter, however often viewers

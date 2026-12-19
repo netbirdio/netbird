@@ -218,8 +218,10 @@ func (c *PortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 	if node != c.first {
 		if err := ps.waitFirstFrame(func() <-chan struct{} { return c.endedFor(ps) }); err != nil {
 			c.releaseStream(ps)
+			c.noteOpenFailure(node)
 			return nil, fmt.Errorf("monitor %d: %w", node, err)
 		}
+		c.clearOpenFailures(node)
 	}
 	return &portalView{c: c, ps: ps}, nil
 }
@@ -268,22 +270,33 @@ func (c *PortalCapturer) acquireStream(node uint32) (*portalStream, error) {
 // stream is open for it. A stream that ended is not handed out again.
 func (c *PortalCapturer) claimStream(node uint32) (ps *portalStream, ok bool, err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
+		c.mu.Unlock()
 		return nil, false, errors.New("portal capturer closed")
 	}
 	if _, gone := c.gone[node]; gone {
+		c.mu.Unlock()
 		return nil, false, fmt.Errorf("the stream of monitor %d ended", node)
 	}
 	ps = c.streams[node]
 	if ps == nil {
+		c.mu.Unlock()
 		return nil, false, nil
 	}
 	if c.endedOnItsOwnLocked(ps) {
-		c.markGoneLocked(node)
-		return nil, false, fmt.Errorf("the stream of monitor %d ended", node)
+		// The end proves nothing about the monitor: a PipeWire connection can
+		// drop while the portal still grants the node. The entry goes, so the
+		// next open starts a stream, and a monitor that is really gone fails
+		// that open.
+		delete(c.streams, node)
+		c.mu.Unlock()
+		if ps.stream != nil {
+			ps.stream.Close()
+		}
+		return nil, false, nil
 	}
 	ps.views++
+	c.mu.Unlock()
 	return ps, true, nil
 }
 
@@ -293,9 +306,6 @@ func (c *PortalCapturer) releaseStream(ps *portalStream) {
 	c.mu.Lock()
 	ps.views--
 	closeIt := ps.views <= 0 && ps.node != c.first
-	if closeIt && c.endedOnItsOwnLocked(ps) {
-		c.markGoneLocked(ps.node)
-	}
 	if closeIt && c.streams[ps.node] == ps {
 		delete(c.streams, ps.node)
 	}
@@ -323,6 +333,32 @@ func (c *PortalCapturer) endedOnItsOwnLocked(ps *portalStream) bool {
 	}
 }
 
+// openFailuresBeforeGone is how many opens of a monitor in a row may fail
+// before its first frame until the monitor leaves the list. One failure can be
+// a dropped connection; the portal still grants the node.
+const openFailuresBeforeGone = 2
+
+// noteOpenFailure counts a failed open of node and drops the monitor once
+// openFailuresBeforeGone opens in a row failed.
+func (c *PortalCapturer) noteOpenFailure(node uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.openFailures == nil {
+		c.openFailures = make(map[uint32]int)
+	}
+	c.openFailures[node]++
+	if c.openFailures[node] >= openFailuresBeforeGone {
+		c.markGoneLocked(node)
+	}
+}
+
+// clearOpenFailures forgets the failed opens of node after one succeeded.
+func (c *PortalCapturer) clearOpenFailures(node uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.openFailures, node)
+}
+
 // markGoneLocked records that the monitor of node can no longer be
 // captured. Caller holds c.mu.
 func (c *PortalCapturer) markGoneLocked(node uint32) {
@@ -333,19 +369,14 @@ func (c *PortalCapturer) markGoneLocked(node uint32) {
 		c.gone = make(map[uint32]struct{})
 	}
 	c.gone[node] = struct{}{}
-	log.Infof("portal: the stream of node %d ended, dropping the monitor", node)
+	log.Infof("portal: node %d did not open again, dropping the monitor", node)
 }
 
-// liveStreams returns the granted streams without the monitors whose stream
-// ended.
+// liveStreams returns the granted streams without the monitors that failed to
+// open again.
 func (c *PortalCapturer) liveStreams(streams []portal.Stream) []portal.Stream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, ps := range c.streams {
-		if c.endedOnItsOwnLocked(ps) {
-			c.markGoneLocked(ps.node)
-		}
-	}
 	return slices.DeleteFunc(streams, func(st portal.Stream) bool {
 		_, gone := c.gone[st.NodeID]
 		return gone
