@@ -1,7 +1,6 @@
 package client
 
 import (
-	"net"
 	"os"
 	"testing"
 	"time"
@@ -10,12 +9,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
 )
 
 // closeTrackingConn records whether Close was called; only Close is exercised.
 type closeTrackingConn struct {
-	net.Conn
+	dialer.Conn
 	closed bool
 }
 

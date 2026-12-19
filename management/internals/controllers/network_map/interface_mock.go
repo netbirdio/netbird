@@ -15,6 +15,7 @@ import (
 
 	peer "github.com/netbirdio/netbird/management/server/peer"
 	types "github.com/netbirdio/netbird/management/server/types"
+	networkmap "github.com/netbirdio/netbird/shared/management/networkmap"
 	nmdata "github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -144,6 +145,24 @@ func (m *MockController) GetValidatedPeerWithMap(ctx context.Context, isRequires
 func (mr *MockControllerMockRecorder) GetValidatedPeerWithMap(ctx, isRequiresApproval, accountID, peerID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetValidatedPeerWithMap", reflect.TypeOf((*MockController)(nil).GetValidatedPeerWithMap), ctx, isRequiresApproval, accountID, peerID)
+}
+
+// GetValidatedPeerWithNetworkMapData mocks base method.
+func (m *MockController) GetValidatedPeerWithNetworkMapData(ctx context.Context, isRequiresApproval bool, accountID string, arg3 *peer.Peer) (*peer.Peer, *networkmap.NetworkMapData, []*nmdata.PostureChecks, int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetValidatedPeerWithNetworkMapData", ctx, isRequiresApproval, accountID, arg3)
+	ret0, _ := ret[0].(*peer.Peer)
+	ret1, _ := ret[1].(*networkmap.NetworkMapData)
+	ret2, _ := ret[2].([]*nmdata.PostureChecks)
+	ret3, _ := ret[3].(int64)
+	ret4, _ := ret[4].(error)
+	return ret0, ret1, ret2, ret3, ret4
+}
+
+// GetValidatedPeerWithNetworkMapData indicates an expected call of GetValidatedPeerWithNetworkMapData.
+func (mr *MockControllerMockRecorder) GetValidatedPeerWithNetworkMapData(ctx, isRequiresApproval, accountID, arg3 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetValidatedPeerWithNetworkMapData", reflect.TypeOf((*MockController)(nil).GetValidatedPeerWithNetworkMapData), ctx, isRequiresApproval, accountID, arg3)
 }
 
 // OnPeerConnected mocks base method.
