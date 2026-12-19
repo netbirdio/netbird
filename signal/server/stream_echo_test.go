@@ -153,3 +153,38 @@ func TestStreamReaderNeverPublishesInvalidPeerKeys(t *testing.T) {
 		})
 	}
 }
+
+// TestDeliveryDropsPeerAuthCredentials writes a message to another peer carrying peer
+// auth credentials, on the stream and through Send: the destination must not get them.
+func TestDeliveryDropsPeerAuthCredentials(t *testing.T) {
+	creds := map[string][]byte{"x-netbird-peer-token": []byte("token")}
+	t.Run("stream", func(t *testing.T) {
+		peerA, peerB := testPeerKey(t), testPeerKey(t)
+		srv, err := NewServer(context.Background(), otel.Meter(""))
+		require.NoError(t, err)
+		target := &scriptedStream{}
+		require.NoError(t, srv.registry.Register(peer.NewPeer(peerB, target, func() {})))
+		sender := peer.NewPeer(peerA, &scriptedStream{queued: []*proto.EncryptedMessage{
+			{Key: peerA, RemoteKey: peerB, Body: []byte("offer"), PeerAuth: creds},
+		}}, func() {})
+		require.NoError(t, srv.registry.Register(sender))
+
+		runReader(t, srv, sender)
+
+		require.Len(t, target.sent, 1, "the message must be delivered")
+		assert.Empty(t, target.sent[0].GetPeerAuth(), "the destination must not receive the sender's credentials")
+	})
+	t.Run("send", func(t *testing.T) {
+		peerA, peerB := testPeerKey(t), testPeerKey(t)
+		srv, err := NewServer(context.Background(), otel.Meter(""))
+		require.NoError(t, err)
+		target := &scriptedStream{}
+		require.NoError(t, srv.registry.Register(peer.NewPeer(peerB, target, func() {})))
+
+		_, err = srv.Send(context.Background(), &proto.EncryptedMessage{Key: peerA, RemoteKey: peerB, Body: []byte("offer"), PeerAuth: creds})
+		require.NoError(t, err)
+
+		require.Len(t, target.sent, 1, "the message must be delivered")
+		assert.Empty(t, target.sent[0].GetPeerAuth(), "the destination must not receive the sender's credentials")
+	})
+}

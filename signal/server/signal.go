@@ -182,8 +182,10 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 }
 
 // deliver routes an authorized msg to its destination: the local stream when the
-// peer is registered here, the dispatcher otherwise.
+// peer is registered here, the dispatcher otherwise. Peer auth credentials are meant
+// for this Signal only and never travel on.
 func (s *Server) deliver(ctx context.Context, msg *proto.EncryptedMessage) (*proto.EncryptedMessage, error) {
+	msg.PeerAuth = nil
 	if _, found := s.registry.Get(msg.RemoteKey); found {
 		s.recordReceived(ctx, msg, labelRouteLocal)
 		s.recordSendResult(ctx, labelRouteLocal, s.forwardMessageToPeer(ctx, msg))
