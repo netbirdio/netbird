@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode"
 
+	"github.com/godbus/dbus/v5"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/client/vnc/pipewire"
@@ -99,6 +101,15 @@ type PortalInjector struct {
 	// Shift is kept apart from a Shift the client holds, so it is pressed for
 	// the first such keysym and released with the last.
 	addedShift int
+	// layoutKeys maps a character keysym the client holds, sent to the
+	// compositor as a keysym, to the Shift key codes the client held when it
+	// was pressed and this injector lifted.
+	layoutKeys map[uint32][]int32
+	// layoutKeysyms enables sending character keysyms to the compositor.
+	layoutKeysyms bool
+	// noLayoutKeysyms is set once the compositor refused a character keysym,
+	// so later characters go out by key position without lifting Shift first.
+	noLayoutKeysyms bool
 }
 
 // symPress is how a keysym press was sent: its key code and whether Shift
@@ -345,7 +356,40 @@ const (
 )
 
 func newPortalInjector(session portalInput) *PortalInjector {
-	return &PortalInjector{session: session}
+	return &PortalInjector{session: session, layoutKeysyms: desktopAddsKeysymModifiers()}
+}
+
+// gnomeShellOwner reports whether GNOME Shell is on the session bus. A variable
+// so tests can replace it.
+var gnomeShellOwner = func() bool {
+	conn, err := dbus.SessionBus()
+	if err != nil {
+		return false
+	}
+	var owned bool
+	if err := conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, "org.gnome.Shell").Store(&owned); err != nil {
+		return false
+	}
+	return owned
+}
+
+var (
+	desktopKeysymsOnce sync.Once
+	desktopKeysyms     bool
+)
+
+// desktopAddsKeysymModifiers reports whether the desktop's compositor presses
+// the modifiers a character keysym needs, as GNOME's does. KWin finds the key
+// for a keysym but leaves the modifiers to the client, so there characters
+// keep going out by key position, which is right on a US layout. The answer
+// comes from the session bus rather than the environment, which the agent
+// does not inherit.
+func desktopAddsKeysymModifiers() bool {
+	desktopKeysymsOnce.Do(func() {
+		desktopKeysyms = gnomeShellOwner()
+		log.Debugf("portal: compositor adds keysym modifiers: %v", desktopKeysyms)
+	})
+	return desktopKeysyms
 }
 
 // InputAllowed implements inputGate: the user allowed both keyboard and
@@ -387,6 +431,9 @@ func (p *PortalInjector) InjectKey(keysym uint32, down bool) {
 }
 
 func (p *PortalInjector) pressKeysym(keysym uint32) {
+	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.pressLayoutChar(keysym) {
+		return
+	}
 	code, shift, ok := keysymKey(keysym)
 	if !ok {
 		p.track(heldKey{code: int32(keysym), isSym: true}, true)
@@ -421,6 +468,9 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 }
 
 func (p *PortalInjector) releaseKeysym(keysym uint32) {
+	if p.releaseLayoutChar(keysym) {
+		return
+	}
 	p.mu.Lock()
 	sp, ok := p.takeSymPressLocked(keysym)
 	releaseShift := ok && p.endSymPressLocked(sp)
@@ -439,6 +489,126 @@ func (p *PortalInjector) releaseKeysym(keysym uint32) {
 	if code, ok := portalKeysymCodes()[keysym]; ok {
 		p.sendCode(int32(code), false)
 	}
+}
+
+// usesLayoutKeysyms reports whether character keysyms go to the compositor.
+func (p *PortalInjector) usesLayoutKeysyms() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.layoutKeysyms && !p.noLayoutKeysyms
+}
+
+// isLayoutKeysym reports whether keysym is a printable ASCII character, which
+// the compositor types through the keyboard layout of the desktop.
+func isLayoutKeysym(keysym uint32) bool {
+	return keysym >= 0x20 && keysym <= 0x7e
+}
+
+// pressLayoutChar sends a character keysym to the compositor, which finds the
+// key and modifiers for it in the layout the desktop uses, so the character
+// comes out right whatever layout the viewer has. The viewer's Shift is lifted
+// for the press, since the viewer pressed it for its own layout and the
+// compositor adds the Shift the character needs. It reports false when the
+// compositor does not take keysyms, so the key goes out by position instead.
+func (p *PortalInjector) pressLayoutChar(keysym uint32) bool {
+	p.mu.Lock()
+	var lifted []int32
+	_, repeat := p.layoutKeys[keysym]
+	var sameKey []uint32
+	if !repeat {
+		for _, code := range []int32{keyLeftShift, keyRightShift} {
+			if _, held := p.held[heldKey{code: code}]; held {
+				lifted = append(lifted, code)
+			}
+		}
+		// The other case of a held letter is the same key. Its release may
+		// never come, as when 'K' is pressed under Shift and 'k' follows once
+		// Shift is up, so it ends here.
+		for sym := range p.layoutKeys {
+			if unicode.ToLower(rune(sym)) == unicode.ToLower(rune(keysym)) {
+				sameKey = append(sameKey, sym)
+			}
+		}
+	}
+	p.mu.Unlock()
+	for _, sym := range sameKey {
+		p.releaseLayoutChar(sym)
+	}
+	if repeat {
+		// A held key repeats in the compositor. Pressing it again would add
+		// a Shift press per repeat that the one release never undoes.
+		return true
+	}
+
+	for _, code := range lifted {
+		p.sendRawCode(code, false)
+	}
+	if err := p.session.KeySym(int32(keysym), true); err != nil {
+		log.Infof("portal: the compositor does not take character keysyms (%v), typing by key position", err)
+		p.mu.Lock()
+		p.noLayoutKeysyms = true
+		p.mu.Unlock()
+		for _, code := range lifted {
+			p.sendRawCode(code, true)
+		}
+		return false
+	}
+	p.mu.Lock()
+	if p.layoutKeys == nil {
+		p.layoutKeys = make(map[uint32][]int32)
+	}
+	p.layoutKeys[keysym] = lifted
+	p.mu.Unlock()
+	return true
+}
+
+// releaseLayoutChar ends a press made by pressLayoutChar. A viewer can release
+// a character under another keysym than it pressed it with, such as 'A'
+// pressed and 'a' released once Shift is up, so a release falls back to the
+// press of the same letter in the other case. It reports whether keysym was
+// such a press.
+func (p *PortalInjector) releaseLayoutChar(keysym uint32) bool {
+	p.mu.Lock()
+	sym, lifted, ok := p.takeLayoutPressLocked(keysym)
+	var restore []int32
+	for _, code := range lifted {
+		if _, held := p.held[heldKey{code: code}]; held {
+			restore = append(restore, code)
+		}
+	}
+	clientShift := p.clientHoldsShiftLocked()
+	p.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if err := p.session.KeySym(int32(sym), false); err != nil {
+		log.Tracef("portal key: %v", err)
+	}
+	if !clientShift {
+		// Some compositors leave the Shift they added for a character held.
+		p.sendRawCode(keyLeftShift, false)
+		p.sendRawCode(keyRightShift, false)
+	}
+	for _, code := range restore {
+		p.sendRawCode(code, true)
+	}
+	return true
+}
+
+// takeLayoutPressLocked removes and returns the press that a release of
+// keysym ends.
+func (p *PortalInjector) takeLayoutPressLocked(keysym uint32) (uint32, []int32, bool) {
+	if lifted, ok := p.layoutKeys[keysym]; ok {
+		delete(p.layoutKeys, keysym)
+		return keysym, lifted, true
+	}
+	for sym, lifted := range p.layoutKeys {
+		if unicode.ToLower(rune(sym)) == unicode.ToLower(rune(keysym)) {
+			delete(p.layoutKeys, sym)
+			return sym, lifted, true
+		}
+	}
+	return 0, nil, false
 }
 
 // takeSymPressLocked removes and returns the press a keysym release ends. A
@@ -619,6 +789,12 @@ func (p *PortalInjector) TypeText(text string) {
 // it when the character needs it, bypassing the held-key records.
 func (p *PortalInjector) typeKeysym(keysym uint32) {
 	code, shift, ok := keysymKey(keysym)
+	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.session.KeySym(int32(keysym), true) == nil {
+		_ = p.session.KeySym(int32(keysym), false)
+		p.sendRawCode(keyLeftShift, false)
+		p.sendRawCode(keyRightShift, false)
+		return
+	}
 	if !ok {
 		for _, down := range []bool{true, false} {
 			if err := p.session.KeySym(int32(keysym), down); err != nil {
@@ -705,7 +881,10 @@ func (p *PortalInjector) ReleaseAllInput() {
 	}
 	_, clientLeft := p.held[heldKey{code: keyLeftShift}]
 	rawShift := p.addedShift > 0 && !clientLeft
-	p.held, p.symKeys, p.addedShift = nil, nil, 0
+	for sym := range p.layoutKeys {
+		syms = append(syms, int32(sym))
+	}
+	p.held, p.symKeys, p.addedShift, p.layoutKeys = nil, nil, 0, nil
 	p.mu.Unlock()
 
 	for _, code := range codes {
