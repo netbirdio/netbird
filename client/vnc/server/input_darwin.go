@@ -376,9 +376,12 @@ type MacInputInjector struct {
 type pressedKey struct {
 	keycode uint16
 	flags   uint64
-	table   bool
-	literal bool
-	char    rune
+	// layoutFlags are the modifiers the layout needs for this key, so a repeat
+	// can recompute flags against the modifiers held at that moment.
+	layoutFlags uint64
+	table       bool
+	literal     bool
+	char        rune
 }
 
 // NewMacInputInjector creates a macOS input injector.
@@ -567,6 +570,9 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 		// used, even if the layout changed in between.
 		if !down {
 			delete(m.pressed, keysym)
+		} else if !p.table && !p.literal {
+			p.flags = m.keyFlags(p.layoutFlags)
+			m.pressed[keysym] = p
 		}
 		m.postPressed(src, p, down)
 		return
@@ -590,6 +596,27 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 		m.pressed[keysym] = pressedKey{keycode: keycode, table: true}
 	}
 	m.postMacKey(src, keycode, true)
+}
+
+// ReleaseAllInput releases every key the injector holds, and the modifiers the
+// viewer may have left down, so a disconnected viewer leaves no held keys or
+// stale press records for the next one.
+func (m *MacInputInjector) ReleaseAllInput() {
+	src := ensureEventSource()
+	if src == 0 {
+		return
+	}
+	m.keyMu.Lock()
+	defer m.keyMu.Unlock()
+	for keysym, p := range m.pressed {
+		m.postPressed(src, p, false)
+		delete(m.pressed, keysym)
+	}
+	for _, ks := range stickyModifierKeysyms {
+		if keycode := keysymToMacKeycode(ks); keycode != 0xFFFF {
+			m.postMacKey(src, keycode, false)
+		}
+	}
 }
 
 // postPressed posts a release or a repeat of a key recorded in m.pressed.
@@ -618,13 +645,8 @@ func (m *MacInputInjector) postCharDown(src uintptr, keysym uint32, r rune) bool
 	shortcut := held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0
 	keys := m.layoutKeys()
 	if k, ok := keys[r]; ok {
-		flags := (held &^ layoutModifierMask) | k.flags
-		if shortcut {
-			// A shortcut keeps every modifier the viewer holds: Command+Option+P
-			// must not lose its Option because P needs none.
-			flags = held | k.flags
-		}
-		m.pressed[keysym] = pressedKey{keycode: k.keycode, flags: flags}
+		flags := m.keyFlags(k.flags)
+		m.pressed[keysym] = pressedKey{keycode: k.keycode, flags: flags, layoutFlags: k.flags}
 		m.postKeyEvent(src, k.keycode, true, flags)
 		return true
 	}
@@ -636,6 +658,17 @@ func (m *MacInputInjector) postCharDown(src uintptr, keysym uint32, r rune) bool
 		m.pressed[keysym] = pressedKey{literal: true, char: r}
 	}
 	return true
+}
+
+// keyFlags returns the event flags for a layout key that needs layoutFlags,
+// given the modifiers the viewer holds now. A shortcut keeps every modifier the
+// viewer holds: Command+Option+P must not lose its Option because P needs none.
+func (m *MacInputInjector) keyFlags(layoutFlags uint64) uint64 {
+	held := m.modifiers.Load()
+	if held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0 {
+		return held | layoutFlags
+	}
+	return (held &^ layoutModifierMask) | layoutFlags
 }
 
 // layoutKeys returns the reverse table of the host's current keyboard layout,
