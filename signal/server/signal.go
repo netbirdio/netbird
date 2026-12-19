@@ -261,12 +261,10 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 
 	renewed := make(chan time.Time, 1)
 	if registrationProbe != nil {
-		if err := s.echoProbe(p, registrationProbe); err != nil {
-			return err
-		}
 		// The reader runs apart: Recv does not return on a re-registration takeover,
-		// which only cancels ctx. It ends with the stream once this handler returns.
-		go s.readStream(p, renewed)
+		// which only cancels ctx, and an echo blocked by flow control must not keep
+		// this handler from the token expiry. It ends with the stream.
+		go s.readStream(p, registrationProbe, renewed)
 	}
 	tokenExpired, stopExpiry := streamExpiry(p, version)
 	defer func() { stopExpiry() }()
@@ -405,9 +403,15 @@ func clientStreamVersion(ctx context.Context) int {
 // readStream handles what the client writes on its stream. Its own probes are
 // echoed at once, so the receive watchdog tests the stream both ways up to this
 // Signal instance and never waits behind a delivery. Every other message is queued
-// for delivery, in order per destination. It returns when the stream ends, on any
-// read error including EOF, once the queued messages were delivered.
-func (s *Server) readStream(p *peer.Peer, renewed chan time.Time) {
+// for delivery, in order per destination. It echoes registrationProbe first, when set.
+// It returns when the stream ends, on any read error including EOF, once the queued
+// messages were delivered.
+func (s *Server) readStream(p *peer.Peer, registrationProbe *proto.EncryptedMessage, renewed chan time.Time) {
+	if registrationProbe != nil {
+		if err := s.echoProbe(p, registrationProbe); err != nil {
+			return
+		}
+	}
 	tokenExpiry := p.TokenExpiry
 	deliveries := newStreamDeliveries(p.Stream.Context(), s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
 		if _, err := s.deliver(ctx, msg); err != nil {

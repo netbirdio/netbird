@@ -111,7 +111,7 @@ func runReader(t *testing.T, srv *Server, p *peer.Peer) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
-		srv.readStream(p, make(chan time.Time, 1))
+		srv.readStream(p, nil, make(chan time.Time, 1))
 		close(done)
 	}()
 	select {

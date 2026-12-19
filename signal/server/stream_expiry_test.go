@@ -284,3 +284,58 @@ func recvErrors(stream proto.SignalExchange_ConnectStreamClient) <-chan error {
 	}()
 	return errs
 }
+
+// stalledStream is a client that wrote its registration probe and stopped reading: every
+// Send blocks until the stream ends, as a write does once the flow control window is full.
+type stalledStream struct {
+	proto.SignalExchange_ConnectStreamServer
+	ctx   context.Context
+	probe chan *proto.EncryptedMessage
+}
+
+func newStalledStream(t *testing.T, id string, probe *proto.EncryptedMessage) *stalledStream {
+	t.Helper()
+	md := metadata.Pairs(proto.HeaderId, id, proto.HeaderStreamVersion, strconv.Itoa(proto.StreamVersion))
+	ctx, cancel := context.WithCancel(metadata.NewIncomingContext(context.Background(), md))
+	t.Cleanup(cancel)
+	s := &stalledStream{ctx: ctx, probe: make(chan *proto.EncryptedMessage, 1)}
+	s.probe <- probe
+	return s
+}
+
+func (s *stalledStream) Context() context.Context { return s.ctx }
+
+func (s *stalledStream) SendHeader(metadata.MD) error { return nil }
+
+func (s *stalledStream) Recv() (*proto.EncryptedMessage, error) {
+	select {
+	case msg := <-s.probe:
+		return msg, nil
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	}
+}
+
+func (s *stalledStream) Send(*proto.EncryptedMessage) error {
+	<-s.ctx.Done()
+	return s.ctx.Err()
+}
+
+// TestConnectStreamEndsAtTokenExpiryWhenTheProbeEchoIsStuck registers a stream whose
+// client never reads, so the echo of its registration probe cannot be written. The
+// registration must still end when its token expires.
+func TestConnectStreamEndsAtTokenExpiryWhenTheProbeEchoIsStuck(t *testing.T) {
+	srv := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t)})
+	client := newStreamAuthClient(t)
+	stream := newStalledStream(t, client.id(), client.probe(client.credentials(t, time.Now().Add(2*time.Second))))
+
+	done := make(chan error, 1)
+	go func() { done <- srv.ConnectStream(stream) }()
+
+	select {
+	case err := <-done:
+		assert.Equal(t, codes.Unauthenticated, status.Code(err), "the stream must end as unauthenticated")
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stuck probe echo must not keep the registration past its token")
+	}
+}
