@@ -339,3 +339,78 @@ func TestConnectStreamEndsAtTokenExpiryWhenTheProbeEchoIsStuck(t *testing.T) {
 		t.Fatal("a stuck probe echo must not keep the registration past its token")
 	}
 }
+
+// TestConnectStreamRefusesAStreamWithoutItsRegistrationProbe opens a version 1 stream and
+// writes nothing: Signal must give up on it after the probe timeout, without registering it.
+func TestConnectStreamRefusesAStreamWithoutItsRegistrationProbe(t *testing.T) {
+	srv, conn := serveAuthTestSignal(t)
+	client := newStreamAuthClient(t)
+	stream := client.connect(t, conn, nil)
+
+	select {
+	case err := <-recvErrors(stream):
+		assert.Equal(t, codes.DeadlineExceeded, status.Code(err), "a stream without its probe must time out")
+	case <-time.After(registrationProbeTimeout + 5*time.Second):
+		t.Fatal("a stream without its probe must not be held past the probe timeout")
+	}
+	_, found := srv.registry.Get(client.id())
+	assert.False(t, found, "a stream without its probe must not be registered")
+}
+
+// TestRenewalProbeWithAnotherPeersTokenKeepsTheExpiry renews with credentials that verify
+// but belong to another peer: the stream must still close at its first expiry.
+func TestRenewalProbeWithAnotherPeersTokenKeepsTheExpiry(t *testing.T) {
+	_, conn := serveAuthTestSignal(t)
+	client := newStreamAuthClient(t)
+	other := newStreamAuthClient(t)
+
+	stream := client.open(t, conn, nil, client.credentials(t, time.Now().Add(5*time.Second)))
+	_, err := stream.Header()
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(client.probe(other.credentials(t, time.Now().Add(time.Hour)))))
+
+	select {
+	case err := <-recvErrors(stream):
+		assert.Equal(t, codes.Unauthenticated, status.Code(err), "another peer's token must not renew the stream")
+	case <-time.After(15 * time.Second):
+		t.Fatal("the stream must end at its first token expiry")
+	}
+}
+
+// TestRenewalProbeOnALegacyStreamIsIgnored sends credentials on a stream registered
+// without any: it stays legacy, and the token does not give it an expiry.
+func TestRenewalProbeOnALegacyStreamIsIgnored(t *testing.T) {
+	srv, conn := serveAuthTestSignal(t)
+	client := newStreamAuthClient(t)
+	tokenExpiry := time.Now().Add(2 * time.Second)
+
+	stream := client.open(t, conn, nil, nil)
+	_, err := stream.Header()
+	require.NoError(t, err)
+	_, err = stream.Recv()
+	require.NoError(t, err, "the registration probe must be echoed")
+	require.NoError(t, stream.Send(client.probe(client.credentials(t, tokenExpiry))))
+	_, err = stream.Recv()
+	require.NoError(t, err, "the renewal probe must be echoed")
+
+	// Wait on the clock, not on a fixed sleep: the ignored token must be past its expiry.
+	require.Eventually(t, func() bool { return time.Now().After(tokenExpiry.Add(500 * time.Millisecond)) }, 10*time.Second, 50*time.Millisecond)
+	require.NoError(t, stream.Send(client.probe(nil)))
+	_, err = stream.Recv()
+	assert.NoError(t, err, "a legacy stream must not end with a token it was never authenticated with")
+	assert.False(t, registeredAuthenticated(srv, client.id()), "a renewal must not authenticate a legacy stream")
+}
+
+// TestConnectStreamRefusesPartialProbeCredentials puts valid credentials in the metadata
+// and only a token in the probe: the probe replaces the metadata credentials as a whole,
+// so the stream is refused rather than authenticated from a mix of both.
+func TestConnectStreamRefusesPartialProbeCredentials(t *testing.T) {
+	_, conn := serveAuthTestSignal(t)
+	client := newStreamAuthClient(t)
+	header := client.credentials(t, time.Now().Add(time.Hour))
+	partial := map[string][]byte{peerauth.MetadataToken: header[peerauth.MetadataToken]}
+
+	stream := client.open(t, conn, header, partial)
+	_, err := stream.Recv()
+	assert.Equal(t, codes.Unauthenticated, status.Code(err), "partial probe credentials must refuse the stream")
+}
