@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -942,4 +943,22 @@ func TestCapDisplaysKeepsTheCurrentDisplay(t *testing.T) {
 	require.Len(t, past, maxAdvertisedDisplays)
 	assert.Equal(t, DisplayID(maxAdvertisedDisplays+3), past[len(past)-1].ID, "a current display past the cap takes the last slot")
 	assert.Equal(t, DisplayID(1), past[0].ID)
+}
+
+// Only the DesktopSize encoding is sent, so a client that offers just the
+// extended form cannot be switched to a display of another size.
+func TestCanResizeToNeedsDesktopSize(t *testing.T) {
+	s := &session{serverW: 1920, serverH: 1080}
+	assert.True(t, s.canResizeTo(1920, 1080), "same size needs no resize")
+	assert.False(t, s.canResizeTo(1280, 1024))
+	s.clientSupportsExtendedDesktopSize = true
+	assert.False(t, s.canResizeTo(1280, 1024), "the extended form is not sent")
+	s.clientSupportsDesktopSize = true
+	assert.True(t, s.canResizeTo(1280, 1024))
+}
+
+func TestEncodeDisplayListBodyNamesAreUTF8(t *testing.T) {
+	got := encodeDisplayListBody([]Display{{ID: 1, Name: "bad\xc9name", Width: 1, Height: 1}}, 1)
+	assert.True(t, utf8.Valid(got[len(got)-len("badname")-8:]), "a short invalid name is repaired")
+	assert.Contains(t, string(got), "badname")
 }

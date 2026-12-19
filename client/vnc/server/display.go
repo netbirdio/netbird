@@ -229,14 +229,15 @@ func (s *session) frameSource() ScreenCapturer {
 }
 
 // canResizeTo reports whether the framebuffer can become w by h: it already is,
-// or the client negotiated a resize encoding and learns of the change.
+// or the client negotiated the DesktopSize encoding, the only resize
+// notification the server sends, and learns of the change.
 func (s *session) canResizeTo(w, h int) bool {
 	s.encMu.RLock()
 	defer s.encMu.RUnlock()
 	if w == s.serverW && h == s.serverH {
 		return true
 	}
-	return s.clientSupportsDesktopSize || s.clientSupportsExtendedDesktopSize
+	return s.clientSupportsDesktopSize
 }
 
 // switchView opens a view of display id and replaces the session's view
@@ -530,8 +531,9 @@ func encodeDisplayListBody(displays []Display, cur DisplayID) []byte {
 	for _, d := range displays {
 		name := d.Name
 		if len(name) > maxDisplayNameLen {
-			name = strings.ToValidUTF8(name[:maxDisplayNameLen], "")
+			name = name[:maxDisplayNameLen]
 		}
+		name = strings.ToValidUTF8(name, "")
 		var flags byte
 		if d.Primary {
 			flags |= displayFlagPrimary
