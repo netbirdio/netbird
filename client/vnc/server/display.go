@@ -228,12 +228,29 @@ func (s *session) frameSource() ScreenCapturer {
 	return s.capturer
 }
 
+// canResizeTo reports whether the framebuffer can become w by h: it already is,
+// or the client negotiated a resize encoding and learns of the change.
+func (s *session) canResizeTo(w, h int) bool {
+	s.encMu.RLock()
+	defer s.encMu.RUnlock()
+	if w == s.serverW && h == s.serverH {
+		return true
+	}
+	return s.clientSupportsDesktopSize || s.clientSupportsExtendedDesktopSize
+}
+
 // switchView opens a view of display id and replaces the session's view
-// with it. Encoder goroutine only.
-func (s *session) switchView(sel displaySelector, id DisplayID, displays []Display) error {
+// with it. With keepSize, a view whose size differs from the framebuffer is
+// refused when the client cannot be told about a size change. Encoder
+// goroutine only.
+func (s *session) switchView(sel displaySelector, id DisplayID, displays []Display, keepSize bool) error {
 	view, err := openView(sel, id)
 	if err != nil {
 		return err
+	}
+	if keepSize && !s.canResizeTo(view.Width(), view.Height()) {
+		view.Release()
+		return fmt.Errorf("display is %dx%d and the client did not negotiate a resize", view.Width(), view.Height())
 	}
 	old := s.view
 	s.setView(view, displays)
@@ -271,7 +288,7 @@ func (s *session) applyPendingDisplay() error {
 		s.logSelectError(id, err)
 		return nil
 	}
-	if err := s.switchView(sel, id, displays); err != nil {
+	if err := s.switchView(sel, id, displays, true); err != nil {
 		s.logSelectError(id, err)
 		return nil
 	}
@@ -381,7 +398,7 @@ func (s *session) recheckDisplays() error {
 	cur := s.currentDisplay(def)
 	switch _, found := findDisplay(displays, cur); {
 	case s.view == nil:
-		if err := s.switchView(sel, def, displays); err != nil {
+		if err := s.switchView(sel, def, displays, false); err != nil {
 			s.log.Debugf("open display %d, still capturing the whole desktop: %v", def, err)
 		} else {
 			s.log.Infof("showing display %d", def)
@@ -391,14 +408,14 @@ func (s *session) recheckDisplays() error {
 		if found {
 			target = cur
 		}
-		if err := s.switchView(sel, target, displays); err != nil {
+		if err := s.switchView(sel, target, displays, false); err != nil {
 			s.log.Warnf("display %d ended and display %d cannot be shown: %v", cur, target, err)
 		} else {
 			s.log.Infof("display %d ended, showing display %d", cur, target)
 			cur = target
 		}
 	case !found && cur != def:
-		if err := s.switchView(sel, def, displays); err != nil {
+		if err := s.switchView(sel, def, displays, false); err != nil {
 			s.log.Warnf("display %d is gone and display %d cannot be shown: %v", cur, def, err)
 		} else {
 			s.log.Infof("display %d is gone, showing display %d", cur, def)
@@ -483,12 +500,27 @@ func (s *session) applyDisplays(displays []Display, cur DisplayID) error {
 	return err
 }
 
+// capDisplays limits displays to maxAdvertisedDisplays, keeping the order. A
+// current display past the cap takes the last slot, so the viewer can always
+// resolve the selection it is told about.
+func capDisplays(displays []Display, cur DisplayID) []Display {
+	if len(displays) <= maxAdvertisedDisplays {
+		return displays
+	}
+	capped := slices.Clone(displays[:maxAdvertisedDisplays])
+	if slices.ContainsFunc(capped, func(d Display) bool { return d.ID == cur }) {
+		return capped
+	}
+	if i := slices.IndexFunc(displays, func(d Display) bool { return d.ID == cur }); i >= 0 {
+		capped[maxAdvertisedDisplays-1] = displays[i]
+	}
+	return capped
+}
+
 // encodeDisplayListBody builds the pseudo-rect carrying the display list.
 // See pseudoEncNetbirdDisplayList for the layout.
 func encodeDisplayListBody(displays []Display, cur DisplayID) []byte {
-	if len(displays) > maxAdvertisedDisplays {
-		displays = displays[:maxAdvertisedDisplays]
-	}
+	displays = capDisplays(displays, cur)
 	buf := make([]byte, 12, 12+8+len(displays)*32)
 	enc := int32(pseudoEncNetbirdDisplayList)
 	binary.BigEndian.PutUint32(buf[8:12], uint32(enc))
@@ -545,12 +577,20 @@ func pickDisplay(displays []Display, want DisplayID) (Display, bool) {
 // mapPointerToDisplay converts a framebuffer position into desktop
 // coordinates for a framebuffer that shows display d.
 func mapPointerToDisplay(px, py, serverW, serverH int, d Display) (int, int) {
+	px, py = clampToFrame(px, py, serverW, serverH)
 	return d.X + px*d.Width/serverW, d.Y + py*d.Height/serverH
+}
+
+// clampToFrame keeps a pointer position inside a w by h framebuffer, so a
+// position on the far edge cannot map onto the neighbouring display.
+func clampToFrame(px, py, w, h int) (int, int) {
+	return max(0, min(px, w-1)), max(0, min(py, h-1))
 }
 
 // mapPointerToDisplayF is mapPointerToDisplay without rounding, for
 // platforms that take fractional desktop coordinates.
 func mapPointerToDisplayF(px, py, serverW, serverH int, d Display) (float64, float64) {
+	px, py = clampToFrame(px, py, serverW, serverH)
 	return float64(d.X) + float64(px)*float64(d.Width)/float64(serverW),
 		float64(d.Y) + float64(py)*float64(d.Height)/float64(serverH)
 }

@@ -164,6 +164,8 @@ func pipeSession(t *testing.T, c ScreenCapturer, inj InputInjector) (*session, n
 		client.Close()
 	})
 	s := &session{conn: server, capturer: c, injector: inj, log: log.WithField("test", t.Name())}
+	// Sessions negotiate a resize unless a test says otherwise, as viewers do.
+	s.clientSupportsDesktopSize = true
 	return s, client
 }
 
@@ -245,6 +247,25 @@ func TestSelectDisplaySwitchesSessionView(t *testing.T) {
 
 	sendPointer(t, s, client, 0, 0)
 	assert.Equal(t, 1920, inj.display.X, "pointer lands on the selected display")
+}
+
+// A client that negotiated no resize encoding keeps its framebuffer size, so a
+// switch to a display of another size is refused and the view stays.
+func TestSelectDisplayRefusedWithoutResizeSupport(t *testing.T) {
+	c := twoMonitors()
+	s, client := pipeSession(t, c, &fakePointerInjector{})
+	s.clientSupportsDesktopSize = false
+	s.openInitialView()
+	s.encMu.Lock()
+	s.serverW, s.serverH = s.view.Width(), s.view.Height()
+	s.encMu.Unlock()
+
+	writeSelect(client, 9)
+	require.NoError(t, s.handleSelectDisplay())
+	require.NoError(t, s.applyPendingDisplay())
+
+	assert.Equal(t, DisplayID(7), s.view.DisplayID(), "the view must stay on a display that changes the size")
+	assert.Equal(t, 1, c.released, "only the refused new view is released")
 }
 
 // Two viewers of one desktop pick different displays: each keeps its own
@@ -526,7 +547,9 @@ func TestMapPointerToDisplay(t *testing.T) {
 		{"whole root 1:1", 100, 50, 3200, 1080, Display{Width: 3200, Height: 1080}, 100, 50},
 		{"origin of right monitor", 0, 0, 1280, 1024, right, 1920, 0},
 		{"far corner of right monitor", 1279, 1023, 1280, 1024, right, 3199, 1023},
-		{"client framebuffer scaled", 640, 512, 640, 512, right, 3200, 1024},
+		{"client framebuffer scaled", 639, 511, 640, 512, right, 3198, 1022},
+		{"past the far edge stays on the display", 1280, 1024, 1280, 1024, right, 3199, 1023},
+		{"before the origin stays on the display", -5, -5, 1280, 1024, right, 1920, 0},
 		{"negative origin", 10, 10, 100, 100, Display{X: -100, Y: -50, Width: 100, Height: 100}, -90, -40},
 	}
 	for _, tc := range tests {
@@ -903,4 +926,20 @@ func TestBlockedPointerDropsWheelSteps(t *testing.T) {
 
 	sendPointerMask(t, s, client, 0x08, 100, 200)
 	assert.Equal(t, 2, inj.events, "a wheel step alone is dropped")
+}
+
+func TestCapDisplaysKeepsTheCurrentDisplay(t *testing.T) {
+	var all []Display
+	for i := 1; i <= maxAdvertisedDisplays+5; i++ {
+		all = append(all, Display{ID: DisplayID(i)})
+	}
+
+	within := capDisplays(all, 3)
+	require.Len(t, within, maxAdvertisedDisplays)
+	assert.Equal(t, DisplayID(maxAdvertisedDisplays), within[len(within)-1].ID, "order is kept when the current display fits")
+
+	past := capDisplays(all, DisplayID(maxAdvertisedDisplays+3))
+	require.Len(t, past, maxAdvertisedDisplays)
+	assert.Equal(t, DisplayID(maxAdvertisedDisplays+3), past[len(past)-1].ID, "a current display past the cap takes the last slot")
+	assert.Equal(t, DisplayID(1), past[0].ID)
 }
