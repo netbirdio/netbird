@@ -16,15 +16,16 @@ import (
 )
 
 type fakePortal struct {
-	stream  portal.Stream
-	streams []portal.Stream
-	devices uint32
-	motions [][2]float64
-	nodes   []uint32
-	buttons [][2]int32
-	scrolls []int32
-	codes   [][2]int32
-	syms    [][2]int32
+	stream    portal.Stream
+	streams   []portal.Stream
+	motionErr error
+	devices   uint32
+	motions   [][2]float64
+	nodes     []uint32
+	buttons   [][2]int32
+	scrolls   []int32
+	codes     [][2]int32
+	syms      [][2]int32
 }
 
 func (f *fakePortal) Stream() portal.Stream { return f.stream }
@@ -38,7 +39,7 @@ func (f *fakePortal) Devices() uint32 { return f.devices }
 func (f *fakePortal) PointerMotionAbsoluteOn(node uint32, x, y float64) error {
 	f.motions = append(f.motions, [2]float64{x, y})
 	f.nodes = append(f.nodes, node)
-	return nil
+	return f.motionErr
 }
 func (f *fakePortal) PointerButton(b int32, down bool) error {
 	f.buttons = append(f.buttons, [2]int32{b, btoi(down)})

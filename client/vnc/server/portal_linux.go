@@ -524,16 +524,17 @@ func (p *PortalInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW
 
 	p.mu.Lock()
 	prev := p.buttons
+	if motionErr != nil {
+		// A press must land where the pointer was moved to, so it is neither
+		// sent nor remembered as held. Releases still go out.
+		buttonMask &= prev
+	}
 	p.buttons = buttonMask
 	p.mu.Unlock()
 
 	for _, b := range portalButtons {
 		pressed, was := buttonMask&b.bit != 0, prev&b.bit != 0
 		if pressed != was {
-			if pressed && motionErr != nil {
-				// A press must land where the pointer was moved to.
-				continue
-			}
 			if err := p.session.PointerButton(b.code, pressed); err != nil {
 				log.Tracef("portal button: %v", err)
 			}

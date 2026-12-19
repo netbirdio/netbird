@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"image"
 	"testing"
 	"time"
@@ -192,4 +193,19 @@ func TestPortalViewEndsWithItsSession(t *testing.T) {
 	close(ended)
 	assert.True(t, v.Ended(), "the view ends with its session")
 	assert.Nil(t, lazy.liveSession(), "an ended session is not handed out")
+}
+
+// A press whose motion failed is not sent and not remembered as held, so the
+// next event with the button still down delivers the press.
+func TestPortalPressAfterFailedMotionIsDeliveredLater(t *testing.T) {
+	f := &fakePortal{stream: portal.Stream{NodeID: 57, Width: 100, Height: 100}, motionErr: errors.New("no motion")}
+	p := &PortalInjector{session: f}
+	d := Display{ID: 57, Width: 100, Height: 100}
+
+	p.InjectPointerOnDisplay(1, 10, 10, 100, 100, d)
+	assert.Empty(t, f.buttons, "a press whose motion failed is not sent")
+
+	f.motionErr = nil
+	p.InjectPointerOnDisplay(1, 11, 10, 100, 100, d)
+	assert.Equal(t, [][2]int32{{int32(portalButtons[0].code), 1}}, f.buttons, "the press goes out once motion works")
 }

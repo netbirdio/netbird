@@ -365,8 +365,8 @@ func (c *PortalCapturer) endedFor(ps *portalStream) <-chan struct{} {
 	return ps.ended
 }
 
-// checkLive returns an error once the stream of ps, a monitor other than the
-// first, or the portal session ended, so its last frame is not served as if the monitor were still
+// checkLive returns an error once the stream of ps or the portal session
+// ended, so its last frame is not served as if the monitor were still
 // there.
 func (c *PortalCapturer) checkLive(ps *portalStream) error {
 	c.mu.Lock()
@@ -375,12 +375,21 @@ func (c *PortalCapturer) checkLive(ps *portalStream) error {
 	if ended {
 		return ps.endedError()
 	}
-	if ps.node != c.first && c.session != nil {
+	if c.session == nil {
+		return nil
+	}
+	if ps.node == c.first {
 		select {
-		case <-c.session.Closed():
+		case <-c.Done():
 			return ps.endedError()
 		default:
 		}
+		return nil
+	}
+	select {
+	case <-c.session.Closed():
+		return ps.endedError()
+	default:
 	}
 	return nil
 }
