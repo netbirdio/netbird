@@ -124,6 +124,16 @@ func (ps *portalStream) cursorPos() (int, int, error) {
 	return ps.cursor.x, ps.cursor.y, nil
 }
 
+// hasFrame reports whether the stream delivered a frame.
+func (ps *portalStream) hasFrame() bool {
+	select {
+	case <-ps.ready:
+		return true
+	default:
+		return false
+	}
+}
+
 // waitFirstFrame waits for the stream's first frame, or until the channel
 // ended returns closes. ended is only called when there is no frame yet.
 func (ps *portalStream) waitFirstFrame(ended func() <-chan struct{}) error {
@@ -217,6 +227,10 @@ func (c *PortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 // acquireStream adds a view to the stream of node, opening the stream when
 // none is open.
 func (c *PortalCapturer) acquireStream(node uint32) (*portalStream, error) {
+	// An open stream is joined without waiting behind another monitor's open.
+	if ps, ok, err := c.claimStream(node); ok || err != nil {
+		return ps, err
+	}
 	c.openMu.Lock()
 	defer c.openMu.Unlock()
 	if ps, ok, err := c.claimStream(node); ok || err != nil {
@@ -294,9 +308,11 @@ func (c *PortalCapturer) releaseStream(ps *portalStream) {
 
 // endedOnItsOwnLocked reports whether the stream of ps, a monitor other than
 // the first, ended while still in use. The first monitor's stream ending
-// ends the capturer instead. Caller holds c.mu.
+// ends the capturer instead. A stream that ended before its first frame is
+// not taken for a removed monitor: its connection may have failed while the
+// monitor is still there, so the monitor stays selectable. Caller holds c.mu.
 func (c *PortalCapturer) endedOnItsOwnLocked(ps *portalStream) bool {
-	if ps.node == c.first || ps.done == nil {
+	if ps.node == c.first || ps.done == nil || !ps.hasFrame() {
 		return false
 	}
 	select {
@@ -350,7 +366,7 @@ func (c *PortalCapturer) endedFor(ps *portalStream) <-chan struct{} {
 }
 
 // checkLive returns an error once the stream of ps, a monitor other than the
-// first, ended, so its last frame is not served as if the monitor were still
+// first, or the portal session ended, so its last frame is not served as if the monitor were still
 // there.
 func (c *PortalCapturer) checkLive(ps *portalStream) error {
 	c.mu.Lock()
@@ -358,6 +374,13 @@ func (c *PortalCapturer) checkLive(ps *portalStream) error {
 	c.mu.Unlock()
 	if ended {
 		return ps.endedError()
+	}
+	if ps.node != c.first && c.session != nil {
+		select {
+		case <-c.session.Closed():
+			return ps.endedError()
+		default:
+		}
 	}
 	return nil
 }

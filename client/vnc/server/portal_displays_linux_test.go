@@ -93,6 +93,27 @@ func TestPortalEndedStreamIsDropped(t *testing.T) {
 	assert.Error(t, err, "the monitor is not reopened")
 }
 
+// A stream whose connection failed before it delivered a frame says nothing
+// about the monitor, so the monitor stays listed and can be tried again.
+func TestPortalStreamEndedBeforeAFrameDoesNotRemoveTheMonitor(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	second := newPortalStream(2)
+	done := make(chan struct{})
+	second.done = done
+	second.views = 1
+	c.streams[2] = second
+	close(done)
+	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
+
+	(&portalView{c: c, ps: second}).Release()
+
+	assert.NotContains(t, c.streams, uint32(2), "the failed stream is closed with its last view")
+	assert.Len(t, c.liveStreams(granted), 2, "the monitor stays on the list")
+	_, ok, err := c.claimStream(2)
+	assert.False(t, ok)
+	assert.NoError(t, err, "the monitor can be opened again")
+}
+
 // A stream's views share one termination waiter, however often viewers
 // switch to it.
 func TestPortalViewsShareTheEndedChannel(t *testing.T) {
@@ -134,12 +155,25 @@ func TestPortalReleaseClosesOnlyUnviewedExtraStreams(t *testing.T) {
 }
 
 func TestPortalPointerOnDisplayUsesItsNodeAndSize(t *testing.T) {
-	f := &fakePortal{stream: portal.Stream{NodeID: 57, Width: 1280, Height: 800}}
+	f := &fakePortal{
+		stream:  portal.Stream{NodeID: 57, Width: 1280, Height: 800},
+		streams: []portal.Stream{{NodeID: 57}, {NodeID: 58}},
+	}
 	p := &PortalInjector{session: f}
 	p.InjectPointerOnDisplay(0, 480, 270, 960, 540, Display{ID: 58, Width: 1920, Height: 1080})
 	require.Len(t, f.motions, 1)
 	assert.Equal(t, [2]float64{960, 540}, f.motions[0], "scaled to the display's logical size")
 	assert.Equal(t, []uint32{58}, f.nodes, "motion names the display's node")
+}
+
+// A viewer still holding a view of a replaced portal session sends the node of
+// that session. Its motion and buttons are dropped, not applied to this one.
+func TestPortalPointerDropsANodeOfAnotherSession(t *testing.T) {
+	f := &fakePortal{stream: portal.Stream{NodeID: 57, Width: 1280, Height: 800}}
+	p := &PortalInjector{session: f}
+	p.InjectPointerOnDisplay(1, 10, 10, 960, 540, Display{ID: 58, Width: 1920, Height: 1080})
+	assert.Empty(t, f.motions, "no motion to a node this session did not grant")
+	assert.Empty(t, f.buttons, "no button press either")
 }
 
 // A view of the first monitor ends with its portal session, and the lazy
