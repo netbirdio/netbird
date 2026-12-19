@@ -382,4 +382,4 @@ tool (
 	go.uber.org/mock/mockgen
 )
 
-replace github.com/kardianos/service => github.com/netbirdio/service v0.0.0-20261215090125-64aee32fef95
+replace github.com/kardianos/service => github.com/netbirdio/service v0.0.0-20261217185134-5a7fe7e4ea2e
