@@ -144,12 +144,15 @@ func (c *x11Clipboard) Set(text string) {
 	c.owned, c.ownedText = true, text
 	c.ownGen++
 	gen := c.ownGen
-	c.mu.Unlock()
-
 	// ICCCM asks for the timestamp of the triggering event rather than
 	// CurrentTime, but the text arrives from the VNC client with no X event
-	// behind it. Ownership is confirmed below instead.
+	// behind it. Ownership is confirmed below instead. The request is queued
+	// under mu together with the new generation, so a SelectionClear check that
+	// reads this generation asks the server after the request, on the same
+	// connection, and sees it.
 	xproto.SetSelectionOwner(conn, win, sel, xproto.TimeCurrentTime)
+	c.mu.Unlock()
+
 	reply, err := xproto.GetSelectionOwner(conn, sel).Reply()
 	if err == nil && reply.Owner == win {
 		return
