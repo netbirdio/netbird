@@ -175,7 +175,7 @@ func TestDeletedStateStaysDeletedAcrossSingleStateOperations(t *testing.T) {
 	assert.Empty(t, names, "the deleted state must not be written back")
 }
 
-// failingState drops its stale part in Cleanup and then fails, as a cleanup
+// failingState drops its done part in Cleanup and then fails, as a cleanup
 // that got part way does.
 type failingState struct {
 	Done  []string `json:"done,omitempty"`
@@ -205,4 +205,23 @@ func TestFailedCleanupKeepsTheReducedState(t *testing.T) {
 	require.NoError(t, reloaded.LoadState(&failingState{}))
 	assert.Equal(t, &failingState{Stale: []string{"b"}}, reloaded.GetState(&failingState{}),
 		"the part already cleaned must not come back")
+}
+
+// A record that cannot be decoded is written back as it was when another
+// state's cleanup fails and the reduced state is saved.
+func TestFailedCleanupKeepsAnUndecodableRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	const corrupt = `{"value":["not","a","string"]}`
+	require.NoError(t, os.WriteFile(path,
+		[]byte(`{"failing_state":{"done":["a"],"stale":["b"]},"test_state":`+corrupt+`}`), 0o600))
+
+	m := New(path)
+	m.RegisterState(&failingState{})
+	m.RegisterState(&testState{})
+	require.Error(t, m.PerformCleanup())
+	require.NoError(t, m.PersistState(context.Background()))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"test_state":`+corrupt, "the undecodable record must survive")
 }
