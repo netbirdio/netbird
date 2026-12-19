@@ -399,10 +399,23 @@ func (c *DesktopCapturer) Cursor() (*image.RGBA, int, int, uint64, error) {
 	return snap.img, snap.hotX, snap.hotY, snap.serial, nil
 }
 
-// CursorPos returns the cursor screen position observed by the worker on
-// its last sample. Errors out if the worker hasn't yet captured a frame
-// or the most recent sample failed.
+// CursorPos returns the cursor position in the primary monitor's frame as
+// observed by the worker on its last sample. Errors out if the worker hasn't
+// yet captured a frame or the most recent sample failed.
 func (c *DesktopCapturer) CursorPos() (int, int, error) {
+	c.mu.Lock()
+	f, ok := c.monitors[c.primary]
+	c.mu.Unlock()
+	if !ok {
+		f = monitorFrame{w: c.Width(), h: c.Height()}
+		f.disp = Display{Width: f.w, Height: f.h}
+	}
+	return c.cursorPosOn(f)
+}
+
+// cursorPosOn returns the cursor position in the frame of monitor f, from
+// the virtual-screen position the worker sampled last.
+func (c *DesktopCapturer) cursorPosOn(f monitorFrame) (int, int, error) {
 	snap := c.cursorState.load()
 	if snap == nil {
 		return 0, 0, fmt.Errorf("cursor position not sampled yet")
@@ -413,5 +426,6 @@ func (c *DesktopCapturer) CursorPos() (int, int, error) {
 	if !snap.hasPos {
 		return 0, 0, fmt.Errorf("cursor position unavailable")
 	}
-	return snap.posX, snap.posY, nil
+	x, y := mapDesktopToFrame(snap.posX, snap.posY, f.w, f.h, f.disp)
+	return x, y, nil
 }

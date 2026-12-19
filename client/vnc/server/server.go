@@ -1236,9 +1236,14 @@ func (s *Server) serveInProcess(conn net.Conn, header *connectionHeader, connLog
 	// Validate framebuffer dimensions BEFORE registering the active
 	// session: keeps a misbehaving capturer from briefly showing up in
 	// ActiveSessions output and ensures the rest of the pipeline only
-	// ever runs against an in-range frame.
-	w, h := capturer.Width(), capturer.Height()
+	// ever runs against an in-range frame. The size is that of the display
+	// the session starts on, so a desktop wider than the limit is still
+	// served one monitor at a time.
+	view, displays, w, h := initialView(capturer, connLog)
 	if w <= 0 || h <= 0 || w > maxFramebufferDim || h > maxFramebufferDim {
+		if view != nil {
+			view.Release()
+		}
 		rejectConnection(conn, codeMessage(RejectCodeCapturerError, fmt.Sprintf("framebuffer dimensions out of range: %dx%d", w, h)))
 		connLog.Warnf("VNC connection rejected: framebuffer %dx%d outside [1, %d]", w, h, maxFramebufferDim)
 		return false
@@ -1275,6 +1280,9 @@ func (s *Server) serveInProcess(conn net.Conn, header *connectionHeader, connLog
 		serverH:  h,
 		log:      connLog,
 		viewOnly: viewOnly || !injectorAcceptsInput(injector, connLog),
+	}
+	if view != nil {
+		sess.setView(view, displays)
 	}
 	sess.serve()
 	return true

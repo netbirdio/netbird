@@ -153,7 +153,7 @@ func (x *X11Capturer) Cursor() (*image.RGBA, int, int, uint64, error) {
 	return cur.Cursor()
 }
 
-// CursorPos on X11Capturer returns the screen position from the most
+// CursorPos on X11Capturer returns the root window position from the most
 // recent successful Cursor() call. Sessions call Cursor() once per encode
 // cycle, so this stays current without a second X round-trip.
 func (x *X11Capturer) CursorPos() (int, int, error) {

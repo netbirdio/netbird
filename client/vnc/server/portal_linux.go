@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -43,21 +42,32 @@ var portalKeysymCodes = sync.OnceValue(func() map[uint32]uint16 { return keymapB
 // is kept and served for as long as the screen stays still.
 type PortalCapturer struct {
 	session *portal.Session
-	stream  *pipewire.Stream
+	// first is the node of the first granted monitor. Its stream opens with
+	// the session, backs the capturer's own methods and stays open until
+	// Close.
+	first uint32
 
-	mu     sync.Mutex
-	rgba   []byte
-	width  int
-	height int
-	ready  chan struct{}
-	once   sync.Once
+	// openMu serialises opening streams, so two viewers asking for the same
+	// monitor share one stream.
+	openMu sync.Mutex
+
+	mu sync.Mutex
+	// streams holds the open stream of each monitor someone views, keyed by
+	// PipeWire node.
+	streams map[uint32]*portalStream
+	// closed is set by Close, so a stream still opening closes instead of
+	// being installed.
+	closed bool
+	// gone holds the nodes of monitors other than the first whose stream
+	// ended on its own, as when the monitor is unplugged. The portal hands
+	// out no replacement, so they leave the display list for good.
+	gone map[uint32]struct{}
+	// streamEnded is closed when the first monitor's stream fails.
+	streamEnded     chan struct{}
+	streamEndedOnce sync.Once
 
 	doneOnce sync.Once
 	done     <-chan struct{}
-
-	// cursor is the pointer the compositor last reported, kept apart from the
-	// picture so the session can send it as a sprite or draw it in.
-	cursor cursorState
 }
 
 // cursorState is the latest pointer reported next to the stream.
@@ -73,8 +83,9 @@ type cursorState struct {
 // portalInput is the part of a portal session the injector drives.
 type portalInput interface {
 	Stream() portal.Stream
+	Streams() []portal.Stream
 	Devices() uint32
-	PointerMotionAbsolute(x, y float64) error
+	PointerMotionAbsoluteOn(node uint32, x, y float64) error
 	PointerButton(button int32, down bool) error
 	PointerScroll(steps int32) error
 	KeyCode(code int32, down bool) error
@@ -135,13 +146,21 @@ func NewPortalBackend(ctx context.Context, tokenPath string) (*PortalCapturer, *
 		return nil, nil, fmt.Errorf("start portal session: %w", err)
 	}
 
-	c := &PortalCapturer{session: session, ready: make(chan struct{})}
-	stream, err := pipewire.Open(session.TakePipeWireFD(), session.Stream().NodeID, c.onFrame)
+	first := session.Stream().NodeID
+	ps := newPortalStream(first)
+	stream, err := pipewire.Open(session.TakePipeWireFD(), first, ps.onFrame)
 	if err != nil {
 		session.Close()
 		return nil, nil, fmt.Errorf("open pipewire stream: %w", err)
 	}
-	c.stream = stream
+	ps.stream = stream
+	c := &PortalCapturer{
+		session:     session,
+		first:       first,
+		streams:     map[uint32]*portalStream{first: ps},
+		streamEnded: make(chan struct{}),
+	}
+	go c.watchFirstStream(stream)
 
 	if session.Devices()&portal.DevicePointer == 0 || session.Devices()&portal.DeviceKeyboard == 0 {
 		log.Warnf("portal: remote input was not allowed (devices %#x), the session is view-only", session.Devices())
@@ -164,64 +183,10 @@ func portalDialogRequired() bool {
 	return required
 }
 
-func (c *PortalCapturer) onFrame(f pipewire.Frame) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.updateCursorLocked(f.Cursor)
-	if f.Data == nil {
-		return
-	}
-	if f.Width != c.width || f.Height != c.height || len(c.rgba) != f.Width*f.Height*4 {
-		c.width, c.height = f.Width, f.Height
-		c.rgba = make([]byte, f.Width*f.Height*4)
-	}
-	convertFrame(c.rgba, f)
-	c.once.Do(func() { close(c.ready) })
-}
-
-// updateCursorLocked folds a frame's cursor report into the kept state. A frame
-// without one means the compositor reports no pointer. A report without a new
-// bitmap keeps the sprite already held for the same shape.
-func (c *PortalCapturer) updateCursorLocked(rep *pipewire.Cursor) {
-	if rep == nil {
-		c.cursor.visible = false
-		return
-	}
-	if !c.cursor.reported {
-		c.cursor.reported = true
-		log.Debugf("portal: first cursor report: id %d at %d,%d, bitmap %v", rep.ID, rep.X, rep.Y, rep.Sprite != nil)
-	}
-	c.cursor.visible = true
-	c.cursor.x, c.cursor.y = rep.X, rep.Y
-	// A compositor sends a bitmap only when the shape changes, and may keep
-	// the same id across shapes, so every bitmap is a new shape. The hotspot
-	// belongs to the shape: Mutter zeroes it in position-only reports.
-	if rep.Sprite != nil {
-		c.cursor.hotX, c.cursor.hotY = rep.HotX, rep.HotY
-		if c.cursor.sprite == nil {
-			log.Debugf("portal: first cursor sprite %dx%d", rep.Sprite.Rect.Dx(), rep.Sprite.Rect.Dy())
-		}
-		c.cursor.sprite = rep.Sprite
-		c.cursor.serial++
-	}
-}
-
-// Cursor implements cursorSource. A hidden pointer is a nil sprite, not an
-// error: the session counts errors towards giving up on the source for good.
-func (c *PortalCapturer) Cursor() (*image.RGBA, int, int, uint64, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.cursor.visible {
-		return nil, 0, 0, 0, nil
-	}
-	return c.cursor.sprite, c.cursor.hotX, c.cursor.hotY, c.cursor.serial, nil
-}
-
-// CursorPos implements cursorPositionSource.
-func (c *PortalCapturer) CursorPos() (int, int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.cursor.x, c.cursor.y, nil
+// watchFirstStream closes streamEnded when the first monitor's stream ends.
+func (c *PortalCapturer) watchFirstStream(st *pipewire.Stream) {
+	<-st.Done()
+	c.streamEndedOnce.Do(func() { close(c.streamEnded) })
 }
 
 // convertFrame writes f into dst as tightly packed opaque RGBA.
@@ -242,88 +207,74 @@ func convertFrame(dst []byte, f pipewire.Frame) {
 	}
 }
 
-func (c *PortalCapturer) waitFirstFrame() error {
-	select {
-	case <-c.ready:
-		return nil
-	default:
+// primary returns the first monitor's stream, which the capturer's own
+// methods read.
+func (c *PortalCapturer) primary() *portalStream {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ps := c.streams[c.first]; ps != nil {
+		return ps
 	}
-
-	timer := time.NewTimer(firstFrameWait)
-	defer timer.Stop()
-	select {
-	case <-c.ready:
-		return nil
-	case <-c.Done():
-		return c.endedError()
-	case <-timer.C:
-		return errors.New("no frame from the compositor yet")
-	}
+	// Closed: a stream that never delivers, so callers see the session end.
+	return newPortalStream(c.first)
 }
 
-func (c *PortalCapturer) endedError() error {
-	if err := c.stream.Err(); err != nil {
-		return fmt.Errorf("screen capture ended: %w", err)
-	}
-	return errors.New("screen sharing session ended")
-}
-
-// Width returns the captured width in pixels, or 0 before the first frame.
+// Width returns the first monitor's width in pixels, or 0 before its first
+// frame.
 func (c *PortalCapturer) Width() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.width
+	w, _ := c.primary().size()
+	return w
 }
 
-// Height returns the captured height in pixels, or 0 before the first frame.
+// Height returns the first monitor's height in pixels, or 0 before its
+// first frame.
 func (c *PortalCapturer) Height() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.height
+	_, h := c.primary().size()
+	return h
 }
 
-// Capture returns a copy of the latest frame.
+// Capture returns a copy of the first monitor's latest frame.
 func (c *PortalCapturer) Capture() (*image.RGBA, error) {
-	if err := c.waitFirstFrame(); err != nil {
-		return nil, err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	img := image.NewRGBA(image.Rect(0, 0, c.width, c.height))
-	copy(img.Pix, c.rgba)
-	return img, nil
+	return c.primary().capture(c.Done)
 }
 
-// CaptureInto copies the latest frame into dst, which must match its size.
+// CaptureInto copies the first monitor's latest frame into dst, which must
+// match its size.
 func (c *PortalCapturer) CaptureInto(dst *image.RGBA) error {
-	if err := c.waitFirstFrame(); err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	b := dst.Bounds()
-	if b.Dx() != c.width || b.Dy() != c.height {
-		return fmt.Errorf("destination is %dx%d, frame is %dx%d", b.Dx(), b.Dy(), c.width, c.height)
-	}
-	rowLen := c.width * 4
-	for y := 0; y < c.height; y++ {
-		copy(dst.Pix[y*dst.Stride:y*dst.Stride+rowLen], c.rgba[y*rowLen:(y+1)*rowLen])
-	}
-	return nil
+	return c.primary().captureInto(dst, c.Done)
 }
 
-// Done is closed when capture has ended: the stream failed or the portal
-// closed the session. Every call returns the same channel.
+// Cursor implements cursorSource for the first monitor.
+func (c *PortalCapturer) Cursor() (*image.RGBA, int, int, uint64, error) {
+	return c.primary().cursorSprite()
+}
+
+// CursorPos implements cursorPositionSource for the first monitor.
+func (c *PortalCapturer) CursorPos() (int, int, error) {
+	return c.primary().cursorPos()
+}
+
+// Done is closed when capture has ended: the first monitor's stream failed
+// or the portal closed the session. Every call returns the same channel.
 func (c *PortalCapturer) Done() <-chan struct{} {
 	c.doneOnce.Do(func() {
-		c.done = firstClosed(c.stream.Done(), c.session.Closed())
+		c.done = firstClosed(c.streamEnded, c.session.Closed())
 	})
 	return c.done
 }
 
 // Close stops capture and ends the portal session.
 func (c *PortalCapturer) Close() {
-	c.stream.Close()
+	c.mu.Lock()
+	c.closed = true
+	streams := c.streams
+	c.streams = nil
+	c.mu.Unlock()
+	for _, ps := range streams {
+		if ps.stream != nil {
+			ps.stream.Close()
+		}
+	}
 	c.session.Close()
 }
 
@@ -537,24 +488,47 @@ func (p *PortalInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
 	p.sendCode(int32(code), down)
 }
 
-// InjectPointer moves the pointer and applies the change in the RFB button
-// mask since the previous call.
+// InjectPointer moves the pointer on the first granted monitor and applies
+// the change in the RFB button mask since the previous call.
 func (p *PortalInjector) InjectPointer(buttonMask uint16, x, y, serverW, serverH int) {
+	st := p.session.Stream()
+	p.InjectPointerOnDisplay(buttonMask, x, y, serverW, serverH,
+		Display{ID: DisplayID(st.NodeID), Width: st.Width, Height: st.Height})
+}
+
+// InjectPointerOnDisplay moves the pointer on the monitor stream d, whose ID
+// is its PipeWire node, and applies the change in the RFB button mask since
+// the previous call.
+func (p *PortalInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW, serverH int, d Display) {
 	if serverW <= 0 || serverH <= 0 {
 		return
 	}
 	// Pointer coordinates are in the stream's logical size, which can differ
 	// from the pixel size when the desktop is scaled.
 	w, h := serverW, serverH
-	if st := p.session.Stream(); st.Width > 0 && st.Height > 0 {
-		w, h = st.Width, st.Height
+	if d.Width > 0 && d.Height > 0 {
+		w, h = d.Width, d.Height
 	}
-	if err := p.session.PointerMotionAbsolute(float64(x*w)/float64(serverW), float64(y*h)/float64(serverH)); err != nil {
-		log.Tracef("portal pointer: %v", err)
+	// A node this session did not grant belongs to another portal session, whose
+	// view the viewer still holds. Its input is dropped until the viewer has a
+	// view of this session.
+	if !portalHasStream(p.session.Streams(), uint32(d.ID)) {
+		log.Tracef("portal pointer: node %d is not a stream of this session", d.ID)
+		return
+	}
+	x, y = clampToFrame(x, y, serverW, serverH)
+	motionErr := p.session.PointerMotionAbsoluteOn(uint32(d.ID), float64(x*w)/float64(serverW), float64(y*h)/float64(serverH))
+	if motionErr != nil {
+		log.Tracef("portal pointer: %v", motionErr)
 	}
 
 	p.mu.Lock()
 	prev := p.buttons
+	if motionErr != nil {
+		// A press must land where the pointer was moved to, so it is neither
+		// sent nor remembered as held. Releases still go out.
+		buttonMask &= prev
+	}
 	p.buttons = buttonMask
 	p.mu.Unlock()
 

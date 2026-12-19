@@ -96,6 +96,7 @@ type session struct {
 	clientSupportsExtendedDesktopSize bool
 	clientSupportsQEMUKey             bool
 	clientSupportsExtClipboard        bool
+	clientSupportsDisplayList         bool
 	clientSupportsCursor              bool
 	// clientSupportsExtMouseButtons is set when the client advertises the
 	// ExtendedMouseButtons pseudo-encoding (-316). Once the server emits
@@ -109,6 +110,52 @@ type session struct {
 	// session because the client only needs to see it once.
 	extMouseAckSent bool
 	extClipCapsSent bool
+	// displayListSent is set once the display list went out after the
+	// client opted in. Later lists follow switches and resizes.
+	displayListSent bool
+	// displayMu guards the display fields below. The message loop (select,
+	// SetEncodings) and the encoder (switch, resize, periodic recheck) both
+	// use them.
+	displayMu sync.Mutex
+	// appliedDisplays and appliedDisplay are the layout and selection last
+	// applied to pointer input, and sent to the client when it opted in.
+	// appliedViewOpen records whether a view was open at the time.
+	appliedDisplays []Display
+	appliedDisplay  DisplayID
+	appliedViewOpen bool
+	// displayApplyMu serializes reading the display layout and applying it,
+	// so the message loop's SetEncodings and the encoder's switches and
+	// rechecks cannot apply an older list over a newer one.
+	displayApplyMu sync.Mutex
+	// displayID is the display the session's view shows, valid while
+	// viewOpen is set. pendingDisplay is a switch the client asked for,
+	// waiting for the encoder while hasPendingDisplay is set.
+	displayID         DisplayID
+	viewOpen          bool
+	pendingDisplay    DisplayID
+	hasPendingDisplay bool
+	// pendingDisplayGen counts switch requests, so the encoder clears only
+	// the request it handled and keeps a newer one for the same display.
+	pendingDisplayGen uint64
+	// displayListPending is set when a list could not be built for lack
+	// of a display layout, so the next recheck applies one even when the
+	// layout looks unchanged.
+	displayListPending bool
+	// view is the session's capturer for its display, nil when the capturer
+	// has no display selection. Owned by the encoder goroutine once it runs.
+	view displayView
+	// advertisedDisplays is set once a list went out, so a later drop to
+	// one display still reaches the client.
+	advertisedDisplays bool
+	// lastDisplayCheck is when the encoder last compared the capturer's
+	// layout with appliedDisplays. Encoder goroutine only.
+	lastDisplayCheck time.Time
+	// lastDisplaySelect is when the client's last honoured display switch
+	// request arrived. Message loop only.
+	lastDisplaySelect time.Time
+	// selectErrorLogged is set once a failed switch was logged at Warn.
+	// Encoder goroutine only.
+	selectErrorLogged bool
 	// lastCursorSerial is the serial of the cursor sprite last emitted.
 	// The encoder re-queries the source each cycle and only emits when
 	// the serial changes.
@@ -179,6 +226,20 @@ type session struct {
 	lastPointerX  int
 	lastPointerY  int
 	lastPointerAt time.Time
+	// pointer is where pointer input lands, in the platform's desktop
+	// coordinates. Guarded by pointerMu.
+	pointer pointerTarget
+	// lastPointerTarget and lastPointerW/H are the target and framebuffer
+	// size the last injected event used, so the release on disconnect lands
+	// where the client last pointed even after a display switch. Set once
+	// hasLastPointer is. Guarded by pointerMu.
+	lastPointerTarget pointerTarget
+	lastPointerW      int
+	lastPointerH      int
+	hasLastPointer    bool
+	// lastPointerMask is the button mask the last injected event carried.
+	// Guarded by pointerMu.
+	lastPointerMask uint16
 
 	// hostCursorDrawn records whether the encoder last drew the host cursor
 	// because the host user moved it. Only the encoder goroutine uses it.
@@ -207,6 +268,10 @@ func (s *session) serve() {
 	s.clientJPEGQuality = -1
 	s.clientZlibLevel = -1
 	s.encodeCh = make(chan fbRequest, 1)
+
+	// The initial view, opened by the caller, is released last, after the
+	// encoder that uses it has stopped.
+	defer s.closeView()
 
 	if err := s.handshake(); err != nil {
 		s.log.Warnf("RFB handshake: %v", err)
@@ -385,6 +450,8 @@ func (s *session) messageLoop() error {
 			err = s.handleTypeText()
 		case clientNetbirdShowRemoteCursor:
 			err = s.handleShowRemoteCursor()
+		case clientNetbirdSelectDisplay:
+			err = s.handleSelectDisplay()
 		default:
 			return fmt.Errorf("unknown client message type: %d", msgType[0])
 		}
@@ -430,7 +497,7 @@ func (s *session) handleSetEncodings() error {
 		return err
 	}
 
-	encs, sendExtClipCaps, sendExtMouseAck := s.applyEncodings(buf, int(numEnc))
+	encs, sendExtClipCaps, sendExtMouseAck, sendDisplays := s.applyEncodings(buf, int(numEnc))
 	if len(encs) > 0 {
 		s.log.Debugf("client supports encodings: %s", strings.Join(encs, ", "))
 	}
@@ -444,13 +511,18 @@ func (s *session) handleSetEncodings() error {
 			return fmt.Errorf("send ext mouse ack: %w", err)
 		}
 	}
+	if sendDisplays {
+		if err := s.sendDisplayList(); err != nil {
+			return fmt.Errorf("send display list: %w", err)
+		}
+	}
 	return nil
 }
 
 // applyEncodings parses the SetEncodings body, updates capability flags,
 // rebuilds the tight state if quality/level changed, and reports which
 // one-shot acknowledgements still need to be sent.
-func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendExtClipCaps, sendExtMouseAck bool) {
+func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendExtClipCaps, sendExtMouseAck, sendDisplays bool) {
 	s.encMu.Lock()
 	defer s.encMu.Unlock()
 	// Per RFC 6143 §7.5.3 each SetEncodings replaces the previous list, so
@@ -472,7 +544,16 @@ func (s *session) applyEncodings(buf []byte, numEnc int) (names []string, sendEx
 	if sendExtMouseAck {
 		s.extMouseAckSent = true
 	}
-	return names, sendExtClipCaps, sendExtMouseAck
+	// A client that drops the display list and asks for it again must get
+	// the current one: the layout may have changed while it was not told.
+	if !s.clientSupportsDisplayList {
+		s.displayListSent = false
+	}
+	sendDisplays = s.clientSupportsDisplayList && !s.displayListSent
+	if sendDisplays {
+		s.displayListSent = true
+	}
+	return names, sendExtClipCaps, sendExtMouseAck, sendDisplays
 }
 
 // refreshTightStateLocked reallocates s.tight when the requested quality
@@ -511,6 +592,7 @@ func (s *session) resetEncodingCaps() {
 	s.clientSupportsExtendedDesktopSize = false
 	s.clientSupportsQEMUKey = false
 	s.clientSupportsExtClipboard = false
+	s.clientSupportsDisplayList = false
 	s.clientSupportsCursor = false
 	// The client may drop Cursor and ask for it again later, and must then get
 	// the current sprite: left as it is, the marker says the sprite was already
@@ -557,6 +639,9 @@ func (s *session) applyEncoding(enc int32) string {
 	case pseudoEncCursor:
 		s.clientSupportsCursor = true
 		return "cursor"
+	case pseudoEncNetbirdDisplayList:
+		s.clientSupportsDisplayList = true
+		return "nb-display-list"
 	case pseudoEncExtendedMouseButtons:
 		s.clientSupportsExtMouseButtons = true
 		return "ext-mouse-buttons"
@@ -673,16 +758,48 @@ func (s *session) handlePointerEvent() error {
 	if s.viewOnly {
 		return nil
 	}
-	s.pointerMu.Lock()
-	s.lastPointerX = x
-	s.lastPointerY = y
-	s.lastPointerAt = time.Now()
-	s.pointerMu.Unlock()
 	s.encMu.RLock()
 	w, h := s.serverW, s.serverH
 	s.encMu.RUnlock()
-	s.injector.InjectPointer(mask, x, y, w, h)
+	s.pointerMu.Lock()
+	t := s.pointer
+	if t.blocked {
+		s.releaseBlockedLocked(mask)
+		return nil
+	}
+	s.lastPointerX = x
+	s.lastPointerY = y
+	s.lastPointerAt = time.Now()
+	s.lastPointerTarget = t
+	s.lastPointerW, s.lastPointerH = w, h
+	s.hasLastPointer = true
+	s.lastPointerMask = mask
+	s.pointerMu.Unlock()
+	s.injectPointer(mask, x, y, w, h, t)
 	return nil
+}
+
+// rfbWheelButtons are the RFB pointer mask bits for wheel up, down, left
+// and right. Injectors emit a scroll step whenever one is set, so they carry
+// no held state.
+const rfbWheelButtons uint16 = 0x08 | 0x10 | 0x20 | 0x40
+
+// releaseBlockedLocked handles a pointer event while pointer input is
+// blocked: buttons the event releases are released where the last event
+// was placed, while motion, wheel steps and new presses are dropped. Called
+// with pointerMu held; unlocks it.
+func (s *session) releaseBlockedLocked(mask uint16) {
+	last := s.lastPointerMask &^ rfbWheelButtons
+	held := last & mask
+	if !s.hasLastPointer || held == last {
+		s.pointerMu.Unlock()
+		return
+	}
+	s.lastPointerMask = held
+	x, y := s.lastPointerX, s.lastPointerY
+	t, w, h := s.lastPointerTarget, s.lastPointerW, s.lastPointerH
+	s.pointerMu.Unlock()
+	s.injectPointer(held, x, y, w, h, t)
 }
 
 // stickyModifierKeysyms are the X11 keysyms we send "up" events for on
@@ -710,8 +827,10 @@ type heldInputReleaser interface {
 
 // releaseStickyInput synthesizes key-up for modifier keysyms and a
 // zero-button PointerEvent so the host doesn't end up with stuck input
-// when the client disconnects mid-press. Mouse coordinates are reused
-// from the last PointerEvent so we don't warp the cursor.
+// when the client disconnects mid-press. The pointer event replays the last
+// PointerEvent's position, display and framebuffer size so we don't warp the
+// cursor; without an earlier PointerEvent no button can be held and none is
+// sent.
 func (s *session) releaseStickyInput() {
 	if s.viewOnly {
 		return
@@ -725,9 +844,11 @@ func (s *session) releaseStickyInput() {
 	}
 	s.pointerMu.Lock()
 	x, y := s.lastPointerX, s.lastPointerY
+	t, w, h := s.lastPointerTarget, s.lastPointerW, s.lastPointerH
+	has := s.hasLastPointer
 	s.pointerMu.Unlock()
-	s.encMu.RLock()
-	w, h := s.serverW, s.serverH
-	s.encMu.RUnlock()
-	s.injector.InjectPointer(0, x, y, w, h)
+	if !has {
+		return
+	}
+	s.injectPointer(0, x, y, w, h, t)
 }

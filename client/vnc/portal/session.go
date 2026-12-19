@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -92,7 +93,10 @@ type Session struct {
 	pathMu sync.Mutex
 	path   dbus.ObjectPath
 
+	// stream is the first granted monitor and streams every granted one.
+	// Both are set once during Start.
 	stream         Stream
+	streams        []Stream
 	cursorMetadata bool
 	devices        uint32
 	clipboard      bool
@@ -214,17 +218,19 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("portal start response: %w", err)
 	}
-	s.stream, s.devices, s.clipboard = start.stream, start.devices, start.clipboardEnabled
+	s.streams, s.devices, s.clipboard = start.streams, start.devices, start.clipboardEnabled
+	s.stream = start.streams[0]
 	if err := saveToken(opts.TokenPath, start.restoreToken); err != nil {
 		log.Warnf("portal: could not save the restore token, the next start will ask again: %v", err)
 	}
 
-	var fd dbus.UnixFD
-	if err := s.obj.CallWithContext(ctx, ifaceScreen+"OpenPipeWireRemote", 0, s.sessionPath(), map[string]dbus.Variant{}).Store(&fd); err != nil {
-		return fmt.Errorf("open pipewire remote: %w", err)
+	fd, err := s.OpenPipeWireFD(ctx)
+	if err != nil {
+		return err
 	}
-	s.fd = int(fd)
-	log.Infof("portal: session ready, node %d, devices %#x, clipboard %v", s.stream.NodeID, s.devices, s.clipboard)
+	s.fd = fd
+	log.Infof("portal: session ready, %d stream(s), node %d, devices %#x, clipboard %v",
+		len(s.streams), s.stream.NodeID, s.devices, s.clipboard)
 	return nil
 }
 
@@ -294,7 +300,9 @@ func (s *Session) selectScreen(ctx context.Context, screenOnly bool, saved strin
 	log.Debugf("portal: cursor mode %d", mode)
 	_, err := s.request(ctx, ifaceScreen+"SelectSources", func(o map[string]dbus.Variant) []any {
 		o["types"] = dbus.MakeVariant(sourceMonitor)
-		o["multiple"] = dbus.MakeVariant(false)
+		// Every monitor under one consent, so the viewer can switch between
+		// them without another dialog.
+		o["multiple"] = dbus.MakeVariant(true)
 		o["cursor_mode"] = dbus.MakeVariant(mode)
 		if screenOnly {
 			withRestoreToken(o, saved)
@@ -484,8 +492,21 @@ func (s *Session) markClosed() {
 	s.closeOnce.Do(func() { close(s.closed) })
 }
 
-// Stream returns the monitor stream the session grants.
+// Stream returns the first monitor stream the session grants.
 func (s *Session) Stream() Stream { return s.stream }
+
+// Streams returns every monitor stream the session grants.
+func (s *Session) Streams() []Stream { return slices.Clone(s.streams) }
+
+// OpenPipeWireFD asks the portal for a new PipeWire socket scoped to the
+// session's streams. The caller owns the descriptor.
+func (s *Session) OpenPipeWireFD(ctx context.Context) (int, error) {
+	var fd dbus.UnixFD
+	if err := s.obj.CallWithContext(ctx, ifaceScreen+"OpenPipeWireRemote", 0, s.sessionPath(), map[string]dbus.Variant{}).Store(&fd); err != nil {
+		return -1, fmt.Errorf("open pipewire remote: %w", err)
+	}
+	return int(fd), nil
+}
 
 // Devices returns the device types the user allowed.
 func (s *Session) Devices() uint32 { return s.devices }
@@ -562,9 +583,16 @@ func (s *Session) markStalled() {
 	s.stalledUntil = time.Now().Add(notifyWait)
 }
 
-// PointerMotionAbsolute moves the pointer to x, y in the stream's coordinates.
+// PointerMotionAbsolute moves the pointer to x, y in the first stream's
+// coordinates.
 func (s *Session) PointerMotionAbsolute(x, y float64) error {
-	return s.notify(DevicePointer, "NotifyPointerMotionAbsolute", s.stream.NodeID, x, y)
+	return s.PointerMotionAbsoluteOn(s.stream.NodeID, x, y)
+}
+
+// PointerMotionAbsoluteOn moves the pointer to x, y in the coordinates of the
+// stream with the given node.
+func (s *Session) PointerMotionAbsoluteOn(node uint32, x, y float64) error {
+	return s.notify(DevicePointer, "NotifyPointerMotionAbsolute", node, x, y)
 }
 
 // PointerButton presses or releases a Linux input event button code.

@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"math"
@@ -38,14 +39,23 @@ const (
 
 // X11Capturer captures the screen from an X11 display using the MIT-SHM extension.
 type X11Capturer struct {
-	mu      sync.Mutex
-	conn    *xgb.Conn
-	screen  *xproto.ScreenInfo
-	w, h    int
-	shmID   int
-	shmAddr []byte
-	shmSeg  uint32
-	useSHM  bool
+	mu     sync.Mutex
+	conn   *xgb.Conn
+	screen *xproto.ScreenInfo
+	w, h   int
+	// rootW/rootH are the root window size. ox/oy and w/h are the region
+	// the next capture reads, set per call: the whole root or one monitor.
+	rootW, rootH int
+	ox, oy       int
+	// randrOK latches whether RandR 1.5 monitor queries are available.
+	randrOK  bool
+	randrErr error
+	// lastMonitors is the layout the last successful RandR query returned.
+	lastMonitors []x11Monitor
+	shmID        int
+	shmAddr      []byte
+	shmSeg       uint32
+	useSHM       bool
 	// bufs double-buffers output images so the X11Poller's capture loop can
 	// overwrite one while the session is still encoding the other. Before
 	// this, a single reused buffer would race with the reader. Allocation
@@ -453,6 +463,7 @@ func NewX11Capturer(display, cookieHex string) (*X11Capturer, error) {
 		w:      int(screen.WidthInPixels),
 		h:      int(screen.HeightInPixels),
 	}
+	c.rootW, c.rootH = c.w, c.h
 
 	if err := c.initSHM(); err != nil {
 		log.Debugf("X11 SHM not available, using slow GetImage: %v", err)
@@ -522,17 +533,30 @@ func checkRootVisualMasks(screen *xproto.ScreenInfo) error {
 // On platforms without SysV SHM (FreeBSD), a stub returns an error and
 // the capturer falls back to GetImage.
 
-// Width returns the screen width.
-func (c *X11Capturer) Width() int { return c.w }
+// Width returns the root window width.
+func (c *X11Capturer) Width() int { return c.rootW }
 
-// Height returns the screen height.
-func (c *X11Capturer) Height() int { return c.h }
+// Height returns the root window height.
+func (c *X11Capturer) Height() int { return c.rootH }
 
 // Capture returns the current screen as an RGBA image.
 func (c *X11Capturer) Capture() (*image.RGBA, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.setRegionLocked(Display{Width: c.rootW, Height: c.rootH})
+	return c.captureLocked()
+}
 
+// CaptureRegion returns display d, which must lie inside the root window.
+func (c *X11Capturer) CaptureRegion(d Display) (*image.RGBA, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.setRegionLocked(d)
+	return c.captureLocked()
+}
+
+// captureLocked captures the current region. Caller holds c.mu.
+func (c *X11Capturer) captureLocked() (*image.RGBA, error) {
 	if c.useSHM {
 		return c.captureSHM()
 	}
@@ -546,9 +570,29 @@ func (c *X11Capturer) Capture() (*image.RGBA, error) {
 func (c *X11Capturer) CaptureInto(dst *image.RGBA) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.setRegionLocked(Display{Width: c.rootW, Height: c.rootH})
+	return c.captureIntoLocked(dst)
+}
+
+// CaptureRegionInto fills dst with display d, which must lie inside the root
+// window.
+func (c *X11Capturer) CaptureRegionInto(dst *image.RGBA, d Display) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.setRegionLocked(d)
+	return c.captureIntoLocked(dst)
+}
+
+// errDstSizeMismatch is returned by CaptureInto and CaptureRegionInto when
+// dst does not have the region's size. Nothing reached the X server, so the
+// connection is still good.
+var errDstSizeMismatch = errors.New("dst size mismatch")
+
+// captureIntoLocked fills dst with the current region. Caller holds c.mu.
+func (c *X11Capturer) captureIntoLocked(dst *image.RGBA) error {
 	if dst.Rect.Dx() != c.w || dst.Rect.Dy() != c.h {
-		return fmt.Errorf("dst size mismatch: dst=%dx%d capturer=%dx%d",
-			dst.Rect.Dx(), dst.Rect.Dy(), c.w, c.h)
+		return fmt.Errorf("%w: dst=%dx%d capturer=%dx%d",
+			errDstSizeMismatch, dst.Rect.Dx(), dst.Rect.Dy(), c.w, c.h)
 	}
 	if c.useSHM {
 		return c.captureSHMInto(dst)
@@ -559,7 +603,7 @@ func (c *X11Capturer) CaptureInto(dst *image.RGBA) error {
 func (c *X11Capturer) captureGetImageInto(dst *image.RGBA) error {
 	cookie := xproto.GetImage(c.conn, xproto.ImageFormatZPixmap,
 		xproto.Drawable(c.screen.Root),
-		0, 0, uint16(c.w), uint16(c.h), 0xFFFFFFFF)
+		int16(c.ox), int16(c.oy), uint16(c.w), uint16(c.h), 0xFFFFFFFF)
 	reply, err := cookie.Reply()
 	if err != nil {
 		return fmt.Errorf("GetImage: %w", err)
@@ -577,7 +621,7 @@ func (c *X11Capturer) captureGetImageInto(dst *image.RGBA) error {
 func (c *X11Capturer) captureGetImage() (*image.RGBA, error) {
 	cookie := xproto.GetImage(c.conn, xproto.ImageFormatZPixmap,
 		xproto.Drawable(c.screen.Root),
-		0, 0, uint16(c.w), uint16(c.h), 0xFFFFFFFF)
+		int16(c.ox), int16(c.oy), uint16(c.w), uint16(c.h), 0xFFFFFFFF)
 
 	reply, err := cookie.Reply()
 	if err != nil {
@@ -641,6 +685,9 @@ type X11Poller struct {
 	initBackoffUntil time.Time
 
 	clients atomic.Int32
+	// layout is the display list of the open capturer, refreshed when it
+	// opens and on every Displays call.
+	layout  []Display
 	display string
 	// cookieHex authenticates the X11 connection; empty falls back to XAUTHORITY env.
 	cookieHex string
@@ -808,5 +855,15 @@ func (p *X11Poller) ensureCapturerLocked() error {
 	}
 	p.capturer = c
 	p.w, p.h = c.Width(), c.Height()
+	p.refreshLayoutLocked()
 	return nil
+}
+
+// dropCapturerLocked closes the capturer after a failed capture so the next
+// call re-inits; the X connection may have died (e.g. Xorg restart). Caller
+// holds p.mu.
+func (p *X11Poller) dropCapturerLocked() {
+	p.capturer.Close()
+	p.capturer = nil
+	p.initBackoffUntil = time.Now().Add(initRetryBackoff)
 }
