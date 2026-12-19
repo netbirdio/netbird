@@ -155,7 +155,8 @@ func TestStreamReaderNeverPublishesInvalidPeerKeys(t *testing.T) {
 }
 
 // TestDeliveryDropsPeerAuthCredentials writes a message to another peer carrying peer
-// auth credentials, on the stream and through Send: the destination must not get them.
+// auth credentials, on the stream, through Send and from another Signal instance: the
+// destination must not get them.
 func TestDeliveryDropsPeerAuthCredentials(t *testing.T) {
 	creds := map[string][]byte{"x-netbird-peer-token": []byte("token")}
 	t.Run("stream", func(t *testing.T) {
@@ -187,4 +188,35 @@ func TestDeliveryDropsPeerAuthCredentials(t *testing.T) {
 		require.Len(t, target.sent, 1, "the message must be delivered")
 		assert.Empty(t, target.sent[0].GetPeerAuth(), "the destination must not receive the sender's credentials")
 	})
+	t.Run("from another Signal instance", func(t *testing.T) {
+		peerA, peerB := testPeerKey(t), testPeerKey(t)
+		srv, err := NewServer(context.Background(), otel.Meter(""))
+		require.NoError(t, err)
+		d := &listeningDispatcher{}
+		srv.dispatcher = d
+		target := newSyncStream()
+		target.ctx = metadata.NewIncomingContext(context.Background(), metadata.Pairs(proto.HeaderId, peerB))
+		_, err = srv.RegisterPeer(target, func() {})
+		require.NoError(t, err)
+		require.NotNil(t, d.onMessage, "registration must subscribe to messages for the peer")
+
+		d.onMessage(context.Background(), &proto.EncryptedMessage{Key: peerA, RemoteKey: peerB, Body: []byte("offer"), PeerAuth: creds})
+
+		target.mu.Lock()
+		defer target.mu.Unlock()
+		require.Len(t, target.sent, 1, "the message must be delivered")
+		assert.Empty(t, target.sent[0].GetPeerAuth(), "the destination must not receive the sender's credentials")
+	})
+}
+
+// listeningDispatcher keeps the callback a registration subscribes, so a test can play
+// a message arriving from another Signal instance.
+type listeningDispatcher struct {
+	fakeDispatcher
+	onMessage func(context.Context, *proto.EncryptedMessage)
+}
+
+func (d *listeningDispatcher) ListenForMessages(_ context.Context, _ string, onMessage func(context.Context, *proto.EncryptedMessage)) error {
+	d.onMessage = onMessage
+	return nil
 }

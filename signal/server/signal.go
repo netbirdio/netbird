@@ -589,6 +589,8 @@ func (s *Server) DeregisterPeer(p *peer.Peer) {
 // forwardMessageToPeer writes msg to its destination stream on this node and
 // returns labelResultDelivered or the failure type.
 func (s *Server) forwardMessageToPeer(ctx context.Context, msg *proto.EncryptedMessage) string {
+	// A message from another Signal instance did not pass through deliver.
+	msg.PeerAuth = nil
 	log.Tracef("forwarding a new message from peer [%s] to peer [%s]", msg.Key, msg.RemoteKey)
 	getRegistrationStart := time.Now()
 
