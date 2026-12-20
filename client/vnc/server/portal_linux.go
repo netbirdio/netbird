@@ -68,6 +68,11 @@ type PortalCapturer struct {
 	// good. openFailures counts the failed opens in a row per node.
 	gone         map[uint32]struct{}
 	openFailures map[uint32]int
+	// streamSeq numbers the streams opened, and openedSeq holds the number of
+	// the newest stream per node that delivered a frame, so a failure report
+	// that arrives after a newer open succeeded is ignored.
+	streamSeq uint64
+	openedSeq map[uint32]uint64
 	// streamEnded is closed when the first monitor's stream fails.
 	streamEnded     chan struct{}
 	streamEndedOnce sync.Once

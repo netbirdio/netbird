@@ -28,6 +28,10 @@ const portalOpenTimeout = 10 * time.Second
 // is kept and served for as long as the screen stays still.
 type portalStream struct {
 	node uint32
+	// seq orders the streams opened by a capturer and failed marks that its
+	// failed open has been counted, both guarded by the capturer's mu.
+	seq    uint64
+	failed bool
 	// stream is nil only in tests. views counts the open views of the
 	// monitor; both are guarded by the capturer's mu.
 	stream *pipewire.Stream
@@ -211,17 +215,26 @@ func (c *PortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 	if !portalHasStream(c.liveStreams(c.session.Streams()), node) {
 		return nil, errUnknownDisplay
 	}
+	return c.viewMonitor(node)
+}
+
+// viewMonitor opens a view of the granted monitor node, counting the opens
+// that fail before the monitor delivered a frame.
+func (c *PortalCapturer) viewMonitor(node uint32) (displayView, error) {
 	ps, err := c.acquireStream(node)
 	if err != nil {
+		if node != c.first && c.countsAsOpenFailure(node, err) {
+			c.noteOpenError(node)
+		}
 		return nil, err
 	}
 	if node != c.first {
 		if err := ps.waitFirstFrame(func() <-chan struct{} { return c.endedFor(ps) }); err != nil {
 			c.releaseStream(ps)
-			c.noteOpenFailure(node)
+			c.noteOpenFailure(ps)
 			return nil, fmt.Errorf("monitor %d: %w", node, err)
 		}
-		c.clearOpenFailures(node)
+		c.clearOpenFailures(ps)
 	}
 	return &portalView{c: c, ps: ps}, nil
 }
@@ -260,6 +273,8 @@ func (c *PortalCapturer) acquireStream(node uint32) (*portalStream, error) {
 		return nil, errors.New("portal capturer closed")
 	}
 	ps.views = 1
+	c.streamSeq++
+	ps.seq = c.streamSeq
 	c.streams[node] = ps
 	c.mu.Unlock()
 	log.Infof("portal: capturing node %d", node)
@@ -338,11 +353,29 @@ func (c *PortalCapturer) endedOnItsOwnLocked(ps *portalStream) bool {
 // a dropped connection; the portal still grants the node.
 const openFailuresBeforeGone = 2
 
-// noteOpenFailure counts a failed open of node and drops the monitor once
-// openFailuresBeforeGone opens in a row failed.
-func (c *PortalCapturer) noteOpenFailure(node uint32) {
+// noteOpenFailure counts the failed open of the stream ps, once however many
+// viewers waited on it, and drops the monitor once openFailuresBeforeGone
+// opens in a row failed. A report from a stream that a newer, successful open
+// has replaced is ignored.
+func (c *PortalCapturer) noteOpenFailure(ps *portalStream) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ps.failed || ps.seq < c.openedSeq[ps.node] {
+		return
+	}
+	ps.failed = true
+	c.countOpenFailureLocked(ps.node)
+}
+
+// noteOpenError counts a failure to start a stream for node, before any
+// stream exists.
+func (c *PortalCapturer) noteOpenError(node uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.countOpenFailureLocked(node)
+}
+
+func (c *PortalCapturer) countOpenFailureLocked(node uint32) {
 	if c.openFailures == nil {
 		c.openFailures = make(map[uint32]int)
 	}
@@ -352,11 +385,42 @@ func (c *PortalCapturer) noteOpenFailure(node uint32) {
 	}
 }
 
-// clearOpenFailures forgets the failed opens of node after one succeeded.
-func (c *PortalCapturer) clearOpenFailures(node uint32) {
+// countsAsOpenFailure reports whether err from acquiring a stream says
+// something about the monitor, as opposed to the capturer or the portal
+// session having closed.
+func (c *PortalCapturer) countsAsOpenFailure(node uint32, err error) bool {
+	if err == nil {
+		return false
+	}
+	c.mu.Lock()
+	closed := c.closed
+	_, gone := c.gone[node]
+	c.mu.Unlock()
+	if closed || gone {
+		return false
+	}
+	if c.session != nil {
+		select {
+		case <-c.session.Closed():
+			return false
+		default:
+		}
+	}
+	return !errors.Is(err, errUnknownDisplay)
+}
+
+// clearOpenFailures forgets the failed opens of the node of ps after its open
+// succeeded.
+func (c *PortalCapturer) clearOpenFailures(ps *portalStream) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.openFailures, node)
+	if c.openedSeq == nil {
+		c.openedSeq = make(map[uint32]uint64)
+	}
+	if ps.seq > c.openedSeq[ps.node] {
+		c.openedSeq[ps.node] = ps.seq
+	}
+	delete(c.openFailures, ps.node)
 }
 
 // markGoneLocked records that the monitor of node can no longer be

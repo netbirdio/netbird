@@ -8,6 +8,7 @@ import (
 	"image"
 	"math"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
@@ -180,8 +181,13 @@ func (p *X11Poller) reopenOnRootResizeLocked() error {
 	c.Close()
 	p.capturer = nil
 	p.lastFrame = nil
+	p.liveRootAt = time.Time{}
 	return p.ensureCapturerLocked()
 }
+
+// x11RootCheckInterval is the longest the live root size is reused by the
+// region check.
+const x11RootCheckInterval = 250 * time.Millisecond
 
 // checkRegionLocked rejects a region that lies outside the live root window, as a
 // crop of a monitor that went away does after the root shrank. The error
@@ -192,12 +198,18 @@ func (p *X11Poller) checkRegionLocked(d Display) error {
 	rootW, rootH := c.rootW, c.rootH
 	if c.conn != nil {
 		// The cached size is from the last layout refresh, and a capture can
-		// run before the next one after a monitor went away.
-		c.mu.Lock()
-		w, h, err := c.rootSizeLocked()
-		c.mu.Unlock()
-		if err == nil {
-			rootW, rootH = w, h
+		// run before the next one after a monitor went away. The live size is
+		// asked for at most once per x11RootCheckInterval.
+		if time.Since(p.liveRootAt) >= x11RootCheckInterval {
+			c.mu.Lock()
+			w, h, err := c.rootSizeLocked()
+			c.mu.Unlock()
+			if err == nil {
+				p.liveRootW, p.liveRootH, p.liveRootAt = w, h, time.Now()
+			}
+		}
+		if !p.liveRootAt.IsZero() {
+			rootW, rootH = p.liveRootW, p.liveRootH
 		}
 	}
 	root := image.Rect(0, 0, rootW, rootH)

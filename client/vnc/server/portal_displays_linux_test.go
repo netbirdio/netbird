@@ -90,21 +90,68 @@ func TestPortalEndedStreamIsReopenedAndGoneAfterRepeatedFailures(t *testing.T) {
 	assert.NoError(t, err, "the monitor can be opened again")
 	assert.NotContains(t, c.streams, uint32(2), "the ended stream is dropped")
 
-	c.noteOpenFailure(2)
+	first, again := newPortalStream(2), newPortalStream(2)
+	first.seq, again.seq = 1, 2
+	c.noteOpenFailure(first)
 	assert.Len(t, c.liveStreams(granted()), 2, "one failed open is not enough")
-	c.noteOpenFailure(2)
+	c.noteOpenFailure(again)
 	assert.Equal(t, []portal.Stream{{NodeID: 1}}, c.liveStreams(granted()), "repeated failures drop the monitor")
 	_, _, err = c.claimStream(2)
 	assert.Error(t, err, "a dropped monitor is not reopened")
 }
 
+// A monitor whose open fails and then succeeds is not dropped by a later
+// failure, which counts from zero again.
 func TestPortalSuccessfulOpenClearsTheFailureCount(t *testing.T) {
 	c, _ := newTestPortalCapturer()
-	c.noteOpenFailure(2)
-	c.clearOpenFailures(2)
-	c.noteOpenFailure(2)
 	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
+	failed := newPortalStream(2)
+	failed.seq = 1
+	c.noteOpenFailure(failed)
+
+	// The next viewer joins a live stream of the monitor, which has a frame.
+	live := newPortalStream(2)
+	live.views = 1
+	live.seq = 2
+	c.streams[2] = live
+	live.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: make([]byte, 4)})
+	view, err := c.viewMonitor(2)
+	require.NoError(t, err, "the live stream opens")
+	require.NotNil(t, view)
+
+	later := newPortalStream(2)
+	later.seq = 3
+	c.noteOpenFailure(later)
 	assert.Len(t, c.liveStreams(granted), 2, "failures that are not in a row do not add up")
+}
+
+// Two viewers waiting on one stream that fails count as one failed open, so
+// the monitor stays selectable.
+func TestPortalFailedStreamCountsOnceForAllViewers(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
+	shared := newPortalStream(2)
+	shared.seq = 1
+
+	c.noteOpenFailure(shared)
+	c.noteOpenFailure(shared)
+
+	assert.Len(t, c.liveStreams(granted), 2, "one failed stream is one failure")
+}
+
+// A failure reported after a newer stream of the monitor delivered a frame
+// belongs to the old stream and does not count.
+func TestPortalLateFailureOfSupersededStreamIsIgnored(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
+	old, newer := newPortalStream(2), newPortalStream(2)
+	old.seq, newer.seq = 1, 2
+
+	c.clearOpenFailures(newer)
+	c.noteOpenFailure(old)
+
+	assert.Len(t, c.liveStreams(granted), 2)
+	assert.Zero(t, c.openFailures[2], "the late failure of the old stream is not counted")
 }
 
 // A stream's views share one termination waiter, however often viewers

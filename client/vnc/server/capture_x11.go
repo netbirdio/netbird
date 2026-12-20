@@ -680,6 +680,11 @@ type X11Poller struct {
 	lastFrame *image.RGBA
 	lastAt    time.Time
 
+	// liveRootW, liveRootH and liveRootAt cache the root size queried for the
+	// region check, so a frame does not cost a round trip.
+	liveRootW, liveRootH int
+	liveRootAt           time.Time
+
 	// initBackoffUntil throttles capturer re-init when the X server is
 	// unavailable or flapping.
 	initBackoffUntil time.Time
