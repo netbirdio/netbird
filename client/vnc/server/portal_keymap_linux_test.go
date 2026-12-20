@@ -207,3 +207,49 @@ func TestPortalKeymapOverlappingCharactersShareAModifier(t *testing.T) {
 	}
 	assert.Equal(t, []int32{1, 0}, altGr)
 }
+
+// A character the host layout has no key for is typed through Unicode entry:
+// Ctrl+Shift+U, the hex digits and Space, each on the key the host layout has
+// for it, and the viewer's own modifiers stay out of it.
+func TestPortalUnicodeEntryTypesACharacterTheLayoutLacks(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+	p.unicodeEntry = true
+	km := p.hostKeymap()
+	key := func(r rune) int32 {
+		chord, ok := km.lookup(uint32(r))
+		require.True(t, ok, "the host layout types %q", r)
+		return chord.code
+	}
+
+	p.InjectKey(0xffe1, true) // the viewer's Shift for its own layout
+	p.InjectKey(0xe4, true)   // a with diaeresis, which a US layout lacks
+	p.InjectKey(0xe4, false)
+	p.InjectKey(0xffe1, false)
+
+	assert.Equal(t, [][2]int32{
+		{kcLeftShift, 1},
+		{kcLeftShift, 0}, // lifted for the entry
+		{keyLeftCtrl, 1},
+		{keyLeftShift, 1},
+		{key('u'), 1},
+		{key('u'), 0},
+		{keyLeftShift, 0},
+		{keyLeftCtrl, 0},
+		{key('e'), 1}, {key('e'), 0},
+		{key('4'), 1}, {key('4'), 0},
+		{kcSpace, 1}, {kcSpace, 0},
+		{kcLeftShift, 1}, // the viewer still holds Shift
+		{kcLeftShift, 0},
+	}, f.codes)
+	assert.Empty(t, f.syms)
+}
+
+func TestPortalUnicodeEntryIsOffByDefault(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey(0xe4, true)
+	p.InjectKey(0xe4, false)
+
+	assert.Empty(t, f.codes, "nothing is typed through the entry keys")
+	assert.Equal(t, [][2]int32{{0xe4, 1}, {0xe4, 0}}, f.syms, "the keysym goes to the compositor as before")
+}
