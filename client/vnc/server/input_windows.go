@@ -447,6 +447,12 @@ func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
 		sendModifier(m)
 	}
 	sendKeyInput(vk, 0, 0)
+	if isDeadKey(vk, need) {
+		// A viewer types the character itself, not an accent waiting for the
+		// next letter, so a space settles the dead key into its own character.
+		sendKeyInput(vkSpace, 0, 0)
+		sendKeyInput(vkSpace, 0, keyeventfKeyUp)
+	}
 	if st.chars == nil {
 		st.chars = make(map[uint32]charPress)
 	}
