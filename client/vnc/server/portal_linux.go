@@ -109,6 +109,9 @@ type PortalInjector struct {
 	layoutKeys map[uint32][]int32
 	// layoutKeysyms enables sending character keysyms to the compositor.
 	layoutKeysyms bool
+	// unicodeEntry enables typing characters the host layout lacks through
+	// the toolkit's Unicode entry.
+	unicodeEntry bool
 	// keymap returns the host's keyboard layout, or nil when it is unknown.
 	keymap func() *xkbKeymap
 	// chordKeys maps a character keysym the client holds, typed through the
@@ -372,7 +375,7 @@ const (
 )
 
 func newPortalInjector(session portalInput) *PortalInjector {
-	return &PortalInjector{session: session, layoutKeysyms: desktopAddsKeysymModifiers()}
+	return &PortalInjector{session: session, layoutKeysyms: desktopAddsKeysymModifiers(), unicodeEntry: unicodeEntryEnabled()}
 }
 
 // gnomeShellOwner reports whether GNOME Shell is on the session bus. A variable
@@ -451,6 +454,9 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 		return
 	}
 	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.pressLayoutChar(keysym) {
+		return
+	}
+	if p.pressUnicodeEntry(keysym) {
 		return
 	}
 	code, shift, ok := keysymKey(keysym)
@@ -811,6 +817,9 @@ func (p *PortalInjector) TypeText(text string) {
 // it when the character needs it, bypassing the held-key records.
 func (p *PortalInjector) typeKeysym(keysym uint32) {
 	if p.typeKeymapChar(keysym) {
+		return
+	}
+	if p.enterUnicodeKeysym(keysym) {
 		return
 	}
 	code, shift, ok := keysymKey(keysym)
