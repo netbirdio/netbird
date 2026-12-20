@@ -14,10 +14,19 @@ import (
 )
 
 var (
-	procOpenEventW = kernel32.NewProc("OpenEventW")
-	procSendInput  = user32.NewProc("SendInput")
-	procVkKeyScanA = user32.NewProc("VkKeyScanA")
+	procOpenEventW  = kernel32.NewProc("OpenEventW")
+	procSendInput   = user32.NewProc("SendInput")
+	procVkKeyScanA  = user32.NewProc("VkKeyScanA")
+	procGetKeyState = user32.NewProc("GetKeyState")
 )
+
+const vkCapital = 0x14
+
+// capsLockOn reports whether the host has Caps Lock toggled on.
+func capsLockOn() bool {
+	r, _, _ := procGetKeyState.Call(vkCapital)
+	return r&1 != 0
+}
 
 const eventModifyState = 0x0002
 
@@ -459,6 +468,12 @@ func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
 		return false
 	}
 	vk, need := uint16(r&0xff), byte(r>>8)&(vkModShift|vkModCtrl|vkModAlt)
+	// VkKeyScanA lists the Shift state with Caps Lock off, and Caps Lock
+	// inverts it for letters, except in a shortcut where Shift must not appear.
+	if need&(vkModCtrl|vkModAlt) == 0 && st.heldModifiers()&(vkModCtrl|vkModAlt) == 0 &&
+		capsInvertsShift(keysym, capsLockOn()) {
+		need ^= vkModShift
+	}
 	before, after := planModifiers(need, st.heldModifiers())
 	for _, m := range before {
 		sendModifier(m)
