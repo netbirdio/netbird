@@ -169,6 +169,22 @@ func TestPortalLateFailureOfStreamWithFrameIsIgnored(t *testing.T) {
 	assert.Zero(t, c.openFailures[2], "the late report is not counted")
 }
 
+// A start-up error that reaches the counter after another viewer's open of the
+// same monitor delivered a frame must not count against the working monitor.
+func TestPortalLateOpenErrorAfterSuccessfulOpenIsIgnored(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
+	startSeq := c.streamSeq
+	opened := newPortalStream(2)
+	opened.seq = startSeq + 1
+	c.clearOpenFailures(opened)
+
+	c.noteOpenError(2, startSeq)
+
+	assert.Len(t, c.liveStreams(granted), 2, "the monitor stays listed")
+	assert.Zero(t, c.openFailures[2], "the late error is not counted")
+}
+
 // A stream's views share one termination waiter, however often viewers
 // switch to it.
 func TestPortalViewsShareTheEndedChannel(t *testing.T) {

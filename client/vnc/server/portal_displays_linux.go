@@ -221,10 +221,13 @@ func (c *PortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
 // viewMonitor opens a view of the granted monitor node, counting the opens
 // that fail before the monitor delivered a frame.
 func (c *PortalCapturer) viewMonitor(node uint32) (displayView, error) {
+	c.mu.Lock()
+	startSeq := c.streamSeq
+	c.mu.Unlock()
 	ps, err := c.acquireStream(node)
 	if err != nil {
 		if node != c.first && c.countsAsOpenFailure(node, err) {
-			c.noteOpenError(node)
+			c.noteOpenError(node, startSeq)
 		}
 		return nil, err
 	}
@@ -368,10 +371,15 @@ func (c *PortalCapturer) noteOpenFailure(ps *portalStream) {
 }
 
 // noteOpenError counts a failure to start a stream for node, before any
-// stream exists.
-func (c *PortalCapturer) noteOpenError(node uint32) {
+// stream exists. startSeq is the stream count when the attempt began.
+func (c *PortalCapturer) noteOpenError(node uint32, startSeq uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A stream of this node that delivered a frame after the attempt began
+	// shows the monitor works, so the late error says nothing about it.
+	if c.openedSeq[node] > startSeq {
+		return
+	}
 	c.countOpenFailureLocked(node)
 }
 
