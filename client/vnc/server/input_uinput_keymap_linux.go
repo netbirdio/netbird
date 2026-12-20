@@ -49,6 +49,9 @@ type consoleKey struct {
 	code  uint16
 	shift bool
 	altGr bool
+	// dead is set for a character only a dead key gives: the key is tapped
+	// and then Space, which turns the accent into its own character.
+	dead bool
 }
 
 // readConsoleKeymap reads the active console keymap and returns, for every
@@ -78,12 +81,22 @@ func readConsoleKeymap(tty string) (map[rune]consoleKey, error) {
 	}
 
 	out := make(map[rune]consoleKey)
+	dead := make(map[rune]consoleKey)
 	for _, tab := range tables {
 		for code := 1; code < 256; code++ {
 			e := kbEntry{table: tab.table, index: uint8(code)}
 			if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), kdgkbent, uintptr(unsafe.Pointer(&e))); errno != 0 {
 				if tab.table == kNormTab && code == 1 {
 					return nil, fmt.Errorf("KDGKBENT on %s: %w", tty, errno)
+				}
+				continue
+			}
+			key := tab.key
+			key.code = uint16(code)
+			if r, ok := consoleDeadRune(e.value); ok {
+				key.dead = true
+				if _, taken := dead[r]; !taken {
+					dead[r] = key
 				}
 				continue
 			}
@@ -94,8 +107,12 @@ func readConsoleKeymap(tty string) (map[rune]consoleKey, error) {
 			if _, taken := out[r]; taken {
 				continue
 			}
-			key := tab.key
-			key.code = uint16(code)
+			out[r] = key
+		}
+	}
+	// A character a key gives directly beats one behind a dead key.
+	for r, key := range dead {
+		if _, direct := out[r]; !direct {
 			out[r] = key
 		}
 	}
@@ -121,6 +138,21 @@ func consoleKeymapRune(v uint16) (rune, bool) {
 		return 0, false
 	}
 	return r, r >= 0x20 && r != 0x7f
+}
+
+// ktDead is KT_DEAD (linux/keyboard.h). Its values 0 to 5 are the grave,
+// acute, circumflex, tilde, diaeresis and cedilla accents.
+const ktDead = 4
+
+// consoleDeadRune decodes a dead key entry into the character the accent
+// gives when Space follows it, as the kernel's compose table has it.
+func consoleDeadRune(v uint16) (rune, bool) {
+	if v>>8 != ktDead {
+		return 0, false
+	}
+	spacing := map[uint16]rune{0: '`', 1: '\'', 2: '^', 3: '~', 4: '"', 5: ','}
+	r, ok := spacing[v&0xff]
+	return r, ok
 }
 
 // keymapCodes returns the key codes a console keymap uses, so the uinput device

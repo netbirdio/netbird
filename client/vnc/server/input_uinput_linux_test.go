@@ -3,11 +3,14 @@
 package server
 
 import (
+	"io"
+	"os"
 	"sort"
 	"testing"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // The kernel rejects a write whose length is not exactly sizeof(struct
@@ -45,4 +48,118 @@ func TestUInputKeymapAdvertisesEveryMappedScancode(t *testing.T) {
 	}
 	sort.Ints(missing)
 	assert.Empty(t, missing, "KEY_ codes reachable through qemuToLinuxKey but never advertised to uinput")
+}
+
+// consoleInjector returns an injector that writes its events to a pipe, with
+// a console keymap in which '<' is key 86 unshifted and '>' is key 86 shifted,
+// as on a US console.
+func consoleInjector(t *testing.T) (*UInputInjector, func() [][2]int32) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	u := &UInputInjector{
+		fd: int(w.Fd()),
+		keysymToKey: map[uint32]uint16{
+			0xffe1: keyLeftShift, 0xffe3: keyLeftCtrl, 0xfe03: keyRightAlt,
+		},
+		console: map[rune]consoleKey{
+			'<': {code: 86},
+			'>': {code: 86, shift: true},
+			'@': {code: 16, altGr: true},
+			'q': {code: 16},
+		},
+	}
+	read := func() [][2]int32 {
+		_ = w.Close()
+		var out [][2]int32
+		buf := make([]byte, unsafe.Sizeof(inputEvent{}))
+		for {
+			if _, err := io.ReadFull(r, buf); err != nil {
+				return out
+			}
+			ev := *(*inputEvent)(unsafe.Pointer(&buf[0]))
+			if ev.Type == evKey {
+				out = append(out, [2]int32{int32(ev.Code), ev.Value})
+			}
+		}
+	}
+	return u, read
+}
+
+// A US viewer types '<' with its Shift held. The console layout has '<' on
+// the plain key, so the viewer's Shift is lifted for it and put back after.
+func TestUInputCharLiftsViewerShiftTheConsoleLayoutDoesNotNeed(t *testing.T) {
+	u, read := consoleInjector(t)
+
+	u.InjectKey(0xffe1, true)
+	u.InjectKey('<', true)
+	u.InjectKey('<', false)
+	u.InjectKey(0xffe1, false)
+
+	assert.Equal(t, [][2]int32{
+		{keyLeftShift, 1},
+		{keyLeftShift, 0}, // lifted: '<' needs no Shift here
+		{86, 1},
+		{86, 0},
+		{keyLeftShift, 1}, // the viewer still holds it
+		{keyLeftShift, 0},
+	}, read())
+}
+
+// '@' is AltGr+Q on this console layout whatever the viewer holds.
+func TestUInputCharPressesAltGrTheConsoleLayoutNeeds(t *testing.T) {
+	u, read := consoleInjector(t)
+
+	u.InjectKey('@', true)
+	u.InjectKey('@', false)
+
+	assert.Equal(t, [][2]int32{
+		{keyRightAlt, 1},
+		{16, 1},
+		{16, 0},
+		{keyRightAlt, 0},
+	}, read())
+}
+
+// Control held makes the key part of a shortcut, which is passed through.
+func TestUInputCharPassesShortcutsThrough(t *testing.T) {
+	u, read := consoleInjector(t)
+	u.keysymToKey['q'] = 16
+
+	u.InjectKey(0xffe3, true)
+	u.InjectKey('q', true)
+	u.InjectKey('q', false)
+	u.InjectKey(0xffe3, false)
+
+	assert.Equal(t, [][2]int32{{keyLeftCtrl, 1}, {16, 1}, {16, 0}, {keyLeftCtrl, 0}}, read())
+}
+
+// A character only a dead key gives is typed whole on the press: the accent
+// key, then Space, with the viewer's own Shift kept out of it.
+func TestUInputCharTypesDeadKeyCharacterWithSpace(t *testing.T) {
+	u, read := consoleInjector(t)
+	u.console['^'] = consoleKey{code: 41, dead: true}
+
+	u.InjectKey(0xffe1, true) // a US viewer's Shift for ^
+	u.InjectKey('^', true)
+	u.InjectKey('^', false)
+	u.InjectKey(0xffe1, false)
+
+	assert.Equal(t, [][2]int32{
+		{keyLeftShift, 1},
+		{keyLeftShift, 0},
+		{41, 1}, {41, 0},
+		{keySpace, 1}, {keySpace, 0},
+		{keyLeftShift, 1}, // restored after the character is complete
+		{keyLeftShift, 0},
+	}, read())
+}
+
+func TestConsoleDeadRune(t *testing.T) {
+	r, ok := consoleDeadRune(0x0402)
+	assert.True(t, ok)
+	assert.Equal(t, '^', r, "dead circumflex")
+	_, ok = consoleDeadRune(0x0006)
+	assert.False(t, ok, "not a dead key entry")
 }

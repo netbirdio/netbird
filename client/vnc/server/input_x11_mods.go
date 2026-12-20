@@ -4,27 +4,11 @@ package server
 
 import "math/bits"
 
-// modSet is a set of the modifiers that select a level of a key: Shift and
-// the third level (AltGr).
-type modSet uint8
-
-const (
-	modShift modSet = 1 << iota
-	modLevel3
-)
-
 // keyLoc is the key that types a keysym on the server's layout and the
 // modifiers that reach it.
 type keyLoc struct {
 	code byte
 	need modSet
-}
-
-// planKeyMods returns the modifiers to release and to press so that exactly
-// need is in effect. The viewer chose the modifiers it holds for its own
-// layout, so they are replaced by the ones the host layout needs.
-func planKeyMods(need, held modSet) (lift, press modSet) {
-	return held &^ need, need &^ held
 }
 
 // keyLocations finds, for every keysym of the server's keymap, the key and
