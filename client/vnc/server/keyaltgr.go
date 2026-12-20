@@ -39,6 +39,10 @@ func (f *altGrFilter) filter(now time.Time, keysym uint32, down bool) []keyEvent
 	switch keysym {
 	case keysymControlL:
 		if down {
+			if f.fakeCtrl {
+				// A repeat of the Control_L that is already withdrawn.
+				return nil
+			}
 			f.ctrlDown, f.ctrlAt = true, now
 			return []keyEvent{ev}
 		}
@@ -49,7 +53,10 @@ func (f *altGrFilter) filter(now time.Time, keysym uint32, down bool) []keyEvent
 		}
 	case keysymAltR:
 		switch {
-		case down && f.altGr:
+		case down && (f.altGr || f.fakeCtrl):
+			// A repeat, or a second AltGr press while the viewer still holds
+			// the Control_L of the first.
+			f.altGr = true
 			return []keyEvent{{keysymAltGr, true}}
 		case down && f.ctrlDown && !f.fakeCtrl && now.Sub(f.ctrlAt) <= fakeCtrlWindow:
 			f.fakeCtrl, f.altGr = true, true

@@ -584,7 +584,7 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 		}
 		return
 	}
-	if r, ok := keysymRune(keysym); ok && m.postCharDown(src, keysym, r) {
+	if r, ok := keysymRune(keysym); ok && isTypeableRune(r) && m.postCharDown(src, keysym, r) {
 		return
 	}
 

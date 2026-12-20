@@ -130,7 +130,6 @@ xkb_keycodes "evdev+aliases(qwerty)" {
     <RWIN> = 134;
     <COMP> = 135;
     <STOP> = 136;
-    <AGAI> = 137;
     <PROP> = 138;
     <UNDO> = 139;
     <FRNT> = 140;
@@ -286,7 +285,6 @@ xkb_keycodes "evdev+aliases(qwerty)" {
     alias <I134> = <RWIN>;
     alias <I135> = <COMP>;
     alias <I136> = <STOP>;
-    alias <I137> = <AGAI>;
     alias <I138> = <PROP>;
     alias <I139> = <UNDO>;
     alias <I140> = <FRNT>;
@@ -1551,7 +1549,6 @@ xkb_symbols "pc+us(intl)+inet(evdev)" {
     key <RWIN> {         [         Super_R ] };
     key <COMP> {         [            Menu ] };
     key <STOP> {         [          Cancel ] };
-    key <AGAI> {         [            Redo ] };
     key <PROP> {         [        SunProps ] };
     key <UNDO> {         [            Undo ] };
     key <FRNT> {         [        SunFront ] };

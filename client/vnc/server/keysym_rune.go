@@ -4,10 +4,16 @@ package server
 // not a control character and not one of the private-use code points macOS
 // layouts give function and navigation keys.
 func isTypeableRune(r rune) bool {
+	return isValidRune(r) && (r < 0xe000 || r > 0xf8ff)
+}
+
+// isValidRune reports whether r is a character that can be typed: not a
+// control character, not a surrogate half and inside the Unicode range.
+func isValidRune(r rune) bool {
 	if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
 		return false
 	}
-	return r < 0xe000 || r > 0xf8ff
+	return (r < 0xd800 || r > 0xdfff) && r <= 0x10ffff
 }
 
 // keysymRune returns the character an X11 keysym types, for the Latin-1
@@ -22,7 +28,7 @@ func keysymRune(keysym uint32) (rune, bool) {
 		return rune(keysym), true
 	case keysym >= 0x01000100 && keysym <= 0x0110ffff:
 		r := rune(keysym - 0x01000000)
-		return r, isTypeableRune(r)
+		return r, isValidRune(r)
 	}
 	return 0, false
 }

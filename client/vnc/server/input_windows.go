@@ -149,6 +149,9 @@ type windowsInputState struct {
 	ctrlDown       bool
 	altDown        bool
 	shiftDown      bool
+	// shiftL and shiftR say which Shift keys the viewer holds, so a Shift that
+	// was lifted for a character comes back as the side that is still held.
+	shiftL, shiftR bool
 	// chars records the character keys held, so a release goes to the key the
 	// press used and undoes the modifiers changed for it.
 	chars map[uint32]charPress
@@ -364,7 +367,7 @@ func (w *WindowsInputInjector) injectPointer(st *windowsInputState, buttonMask u
 func (st *windowsInputState) doInjectKeyScancode(scancode, keysym uint32, down bool) {
 	switch keysym {
 	case 0xffe1, 0xffe2:
-		st.shiftDown = down
+		st.setShift(keysym, down)
 	case 0xffe3, 0xffe4:
 		st.ctrlDown = down
 	case 0xffe9, 0xffea:
@@ -389,12 +392,15 @@ func (st *windowsInputState) doInjectKeyScancode(scancode, keysym uint32, down b
 type charPress struct {
 	vk    uint16
 	after []modKey
+	// dead is set when the key was a dead key settled with a space, which a
+	// repeat must not press again.
+	dead bool
 }
 
 func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 	switch keysym {
 	case 0xffe1, 0xffe2:
-		st.shiftDown = down
+		st.setShift(keysym, down)
 	case 0xffe3, 0xffe4:
 		st.ctrlDown = down
 	case 0xffe9, 0xffea:
@@ -425,6 +431,15 @@ func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 }
 
 // heldModifiers returns the viewer's held Shift, Ctrl and Alt as vkMod bits.
+func (st *windowsInputState) setShift(keysym uint32, down bool) {
+	if keysym == 0xffe1 {
+		st.shiftL = down
+	} else {
+		st.shiftR = down
+	}
+	st.shiftDown = st.shiftL || st.shiftR
+}
+
 func (st *windowsInputState) heldModifiers() byte {
 	var held byte
 	if st.shiftDown {
@@ -449,7 +464,9 @@ func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
 		return st.releaseChar(keysym)
 	}
 	if press, held := st.chars[keysym]; held {
-		sendKeyInput(press.vk, 0, 0)
+		if !press.dead {
+			sendKeyInput(press.vk, 0, 0)
+		}
 		return true
 	}
 	r, _, _ := procVkKeyScanA.Call(uintptr(keysym))
@@ -462,7 +479,10 @@ func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
 		sendModifier(m)
 	}
 	sendKeyInput(vk, 0, 0)
-	if isDeadKey(vk, need) {
+	// With Ctrl or Alt held the key is part of a shortcut and no dead key
+	// is involved.
+	dead := st.heldModifiers()&(vkModCtrl|vkModAlt) == 0 && isDeadKey(vk, need)
+	if dead {
 		// A viewer types the character itself, not an accent waiting for the
 		// next letter, so a space settles the dead key into its own character.
 		sendKeyInput(vkSpace, 0, 0)
@@ -471,7 +491,7 @@ func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
 	if st.chars == nil {
 		st.chars = make(map[uint32]charPress)
 	}
-	st.chars[keysym] = charPress{vk: vk, after: after}
+	st.chars[keysym] = charPress{vk: vk, after: after, dead: dead}
 	return true
 }
 
@@ -497,9 +517,25 @@ func (st *windowsInputState) releaseChar(keysym uint32) bool {
 	}
 	sendKeyInput(press.vk, 0, keyeventfKeyUp)
 	for _, m := range press.after {
-		sendModifier(m)
+		st.restoreModifier(m)
 	}
 	return true
+}
+
+// restoreModifier sends the event that puts back a modifier lifted for a
+// character, as long as the viewer still holds it, and as the side it holds.
+// A release is always sent.
+func (st *windowsInputState) restoreModifier(m modKey) {
+	if m.down && (m.vk == vkLShift || m.vk == vkRShift) {
+		switch {
+		case st.shiftL:
+			sendModifier(modKey{vkLShift, true})
+		case st.shiftR:
+			sendModifier(modKey{vkRShift, true})
+		}
+		return
+	}
+	sendModifier(m)
 }
 
 func sendModifier(m modKey) {
@@ -522,8 +558,13 @@ func (st *windowsInputState) typeKeysymUnicode(keysym uint32, down bool) {
 	if !ok {
 		return
 	}
-	for _, c := range utf16.Encode([]rune{r}) {
+	// A character outside the basic plane is a surrogate pair, and the pair
+	// has to go in before either half is released.
+	units := utf16.Encode([]rune{r})
+	for _, c := range units {
 		sendKeyInput(0, c, keyeventfUnicode)
+	}
+	for _, c := range units {
 		sendKeyInput(0, c, keyeventfUnicode|keyeventfKeyUp)
 	}
 }

@@ -505,8 +505,10 @@ func agentEnvironment(sess logindSession, u *user.User, waylandDisplay string) [
 	if waylandDisplay != "" {
 		env = append(env, "WAYLAND_DISPLAY="+waylandDisplay)
 	}
-	if v, ok := os.LookupEnv(EnvVNCRequirePortalDialog); ok {
-		env = append(env, EnvVNCRequirePortalDialog+"="+v)
+	for _, name := range []string{EnvVNCRequirePortalDialog, envDisableUnicodeEntry} {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
 	}
 	return env
 }

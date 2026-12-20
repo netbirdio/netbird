@@ -20,7 +20,9 @@ func TestKeysymRuneNamesCharactersOnly(t *testing.T) {
 		{0xff0d, 0, false}, // Return
 		{0xffe1, 0, false}, // Shift_L
 		{0x7f, 0, false},
-		{0x01000000 + 0xe000, 0, false}, // private use
+		{0x01000000 + 0xe000, 0xe000, true}, // private use is a character on hosts that type it as text
+		{0x01000000 + 0xd800, 0, false},     // surrogate half
+		{0x01110000, 0, false},              // beyond Unicode
 	}
 	for _, c := range cases {
 		got, ok := keysymRune(c.keysym)
@@ -29,4 +31,13 @@ func TestKeysymRuneNamesCharactersOnly(t *testing.T) {
 			assert.Equal(t, c.want, got, "%#x", c.keysym)
 		}
 	}
+}
+
+// The macOS layout table leaves out the private-use code points that macOS
+// gives to function keys, which the shared keysym decoder keeps.
+func TestIsTypeableRuneExcludesPrivateUse(t *testing.T) {
+	assert.True(t, isTypeableRune('a'))
+	assert.False(t, isTypeableRune(0xf700), "macOS function key code point")
+	assert.False(t, isTypeableRune(0xd800), "surrogate half")
+	assert.False(t, isTypeableRune(0x7f), "delete")
 }

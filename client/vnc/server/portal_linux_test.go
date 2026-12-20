@@ -16,6 +16,13 @@ import (
 	"github.com/netbirdio/netbird/client/vnc/portal"
 )
 
+// The tests build injectors through newPortalInjector, which asks the session
+// bus whether GNOME Shell runs. They must not depend on the machine running
+// them, so no desktop is reported.
+func init() {
+	gnomeShellOwner = func() bool { return false }
+}
+
 type fakePortal struct {
 	stream    portal.Stream
 	streams   []portal.Stream

@@ -403,6 +403,10 @@ func (x *X11InputInjector) cacheKeyboardMapping() {
 	}
 	x.keysymMap = m
 	x.keysymsPerKeycode = keysymsPerKeycode
+	// Held keys and character presses belonged to the previous server.
+	x.down = make(map[byte]bool)
+	x.viewerHeld = nil
+	x.chars = nil
 	x.dyn = newDynamicKeys(spare)
 	keysyms := make([]uint32, len(reply.Keysyms))
 	for i, ks := range reply.Keysyms {
@@ -533,6 +537,7 @@ func (x *X11InputInjector) Close() {
 	x.clipboard.Close()
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
+	x.releaseDynamicKeysLocked()
 	x.conn.Close()
 }
 
