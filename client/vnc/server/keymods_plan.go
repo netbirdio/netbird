@@ -1,3 +1,5 @@
+//go:build (linux && !android) || freebsd
+
 package server
 
 // modSet is a set of the modifiers that select a level of a key: Shift and

@@ -171,12 +171,18 @@ func (x *X11InputInjector) pressChar(keysym uint32) bool {
 			x.releaseChar(sym)
 		}
 	}
+	need := loc.need
+	// A letter's level is the one with Caps Lock off, and Caps Lock turns
+	// Shift into its opposite for it.
+	if capsInvertsShift(keysym, x.capsLockOn()) {
+		need ^= modShift
+	}
 	for _, m := range []modSet{modShift, modLevel3} {
-		if loc.need&m != 0 && x.firstKeyOf(m) == 0 {
+		if need&m != 0 && x.firstKeyOf(m) == 0 {
 			return false
 		}
 	}
-	lift, press := planKeyMods(loc.need, x.heldMods())
+	lift, press := planKeyMods(need, x.heldMods())
 	cp := x11CharPress{code: loc.code}
 	cp.lifted = x.downKeysOf(lift)
 	for _, c := range cp.lifted {

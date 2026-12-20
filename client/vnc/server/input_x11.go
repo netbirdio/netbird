@@ -514,6 +514,13 @@ func (x *X11InputInjector) clearCapsLockLocked() bool {
 	return x.toggleCapsLockLocked()
 }
 
+// capsLockOn reports whether the server has Caps Lock engaged. Caller must hold
+// inputMu.
+func (x *X11InputInjector) capsLockOn() bool {
+	reply, err := xproto.QueryPointer(x.conn, x.root).Reply()
+	return err == nil && reply.Mask&xLockMask != 0
+}
+
 // toggleCapsLockLocked presses and releases Caps Lock, reporting whether the
 // keymap has one to press. Caller must hold inputMu.
 func (x *X11InputInjector) toggleCapsLockLocked() bool {
