@@ -79,7 +79,12 @@ type UInputInjector struct {
 	keysymToKey map[uint32]uint16
 	// console is the active console keymap, rune to the key that types it, or
 	// nil when it could not be read and the US table is all there is.
-	console     map[rune]consoleKey
+	console map[rune]consoleKey
+	// down holds the keys down on the console, viewerHeld the ones the viewer
+	// holds, and chars the characters pressed through the console keymap.
+	down        map[uint16]bool
+	viewerHeld  map[uint16]bool
+	chars       map[uint32]uinputCharPress
 	prevButtons uint16
 	screenW     int
 	screenH     int
@@ -231,11 +236,18 @@ func (u *UInputInjector) sync() {
 func (u *UInputInjector) InjectKey(keysym uint32, down bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if down && u.pressChar(keysym) {
+		return
+	}
+	if !down && u.releaseChar(keysym) {
+		return
+	}
 	code, ok := u.keysymToKey[keysym]
 	if !ok {
 		return
 	}
-	u.emitKeyCode(code, down)
+	u.trackViewerKey(code, down)
+	u.emitKey(code, down)
 }
 
 // InjectKeyScancode injects a press or release using the QEMU scancode.
@@ -251,7 +263,8 @@ func (u *UInputInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.emitKeyCode(uint16(code), down)
+	u.trackViewerKey(uint16(code), down)
+	u.emitKey(uint16(code), down)
 }
 
 // emitKeyCode emits one key down/up event plus a sync. Caller holds u.mu.
