@@ -959,6 +959,15 @@ func TestCanResizeToNeedsDesktopSize(t *testing.T) {
 
 func TestEncodeDisplayListBodyNamesAreUTF8(t *testing.T) {
 	got := encodeDisplayListBody([]Display{{ID: 1, Name: "bad\xc9name", Width: 1, Height: 1}}, 1)
-	assert.True(t, utf8.Valid(got[len(got)-len("badname")-8:]), "a short invalid name is repaired")
-	assert.Contains(t, string(got), "badname")
+	assert.True(t, utf8.Valid(got[len(got)-len("badÉname")-8:]), "a short invalid name is repaired")
+	assert.Contains(t, string(got), "badÉname", "the stray byte is read as Latin-1")
+}
+
+func TestDisplayNameUTF8(t *testing.T) {
+	assert.Equal(t, "Écran", displayNameUTF8("\xc9cran"), "a Latin-1 name is converted, not stripped")
+	assert.Equal(t, "Écran", displayNameUTF8("Écran"), "a UTF-8 name is kept")
+	long := strings.Repeat("é", 200)
+	got := displayNameUTF8(long)
+	assert.LessOrEqual(t, len(got), maxDisplayNameLen, "a long name is cut to the wire limit")
+	assert.True(t, utf8.ValidString(got), "the cut does not split a character")
 }

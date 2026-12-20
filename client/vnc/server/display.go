@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -518,6 +519,23 @@ func capDisplays(displays []Display, cur DisplayID) []Display {
 	return capped
 }
 
+// displayNameUTF8 returns name as UTF-8 within maxDisplayNameLen bytes. A name
+// that is not valid UTF-8, such as a Latin-1 X11 atom name, is read as Latin-1.
+func displayNameUTF8(name string) string {
+	if !utf8.ValidString(name) {
+		runes := make([]rune, 0, len(name))
+		for i := 0; i < len(name); i++ {
+			runes = append(runes, rune(name[i]))
+		}
+		name = string(runes)
+	}
+	if len(name) <= maxDisplayNameLen {
+		return name
+	}
+	name = name[:maxDisplayNameLen]
+	return strings.ToValidUTF8(name, "")
+}
+
 // encodeDisplayListBody builds the pseudo-rect carrying the display list.
 // See pseudoEncNetbirdDisplayList for the layout.
 func encodeDisplayListBody(displays []Display, cur DisplayID) []byte {
@@ -529,11 +547,7 @@ func encodeDisplayListBody(displays []Display, cur DisplayID) []byte {
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(displays)))
 	buf = binary.BigEndian.AppendUint16(buf, 0)
 	for _, d := range displays {
-		name := d.Name
-		if len(name) > maxDisplayNameLen {
-			name = name[:maxDisplayNameLen]
-		}
-		name = strings.ToValidUTF8(name, "")
+		name := displayNameUTF8(d.Name)
 		var flags byte
 		if d.Primary {
 			flags |= displayFlagPrimary
