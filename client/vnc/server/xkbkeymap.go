@@ -540,7 +540,7 @@ func (r *xkbRaw) build() (*xkbKeymap, error) {
 
 	type cand struct {
 		chord keyChord
-		rank  [3]int
+		rank  [4]int
 	}
 	best := make(map[uint32]cand)
 	bestDead := make(map[uint32]cand)
@@ -564,6 +564,13 @@ func (r *xkbRaw) build() (*xkbKeymap, error) {
 		if typ == nil {
 			continue
 		}
+		// Keys past the main block (media, vendor and mouse-button codes) are
+		// a last resort: a viewer character is typed on a regular key when one
+		// carries it, even behind AltGr.
+		exotic := 0
+		if code > 255 {
+			exotic = 1
+		}
 		keypad := 0
 		if strings.HasPrefix(key.name, "KP") {
 			keypad = 1
@@ -576,7 +583,7 @@ func (r *xkbRaw) build() (*xkbKeymap, error) {
 			for _, mask := range r.levelMasks(typ, lvl+1, rs, km) {
 				c := cand{
 					chord: keyChord{code: code, mods: mask, dead: dead},
-					rank:  [3]int{bits.OnesCount8(mask), keypad, int(code)},
+					rank:  [4]int{exotic, bits.OnesCount8(mask), keypad, int(code)},
 				}
 				if dead {
 					for _, ch := range deadChars(sym, spacing) {
@@ -617,7 +624,7 @@ func deadChars(sym, spacing uint32) []uint32 {
 	return out
 }
 
-func lessRank(a, b [3]int) bool {
+func lessRank(a, b [4]int) bool {
 	for i := range a {
 		if a[i] != b[i] {
 			return a[i] < b[i]
