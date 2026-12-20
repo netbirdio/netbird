@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"math/bits"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,29 +99,18 @@ func lexXKB(src string) []xkbToken {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			i++
 		case c == '#' || (c == '/' && i+1 < len(src) && src[i+1] == '/'):
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
+			i = skipXKBComment(src, i)
 		case c == '"':
-			j := i + 1
-			for j < len(src) && src[j] != '"' {
-				if src[j] == '\\' {
-					j++
-				}
-				j++
-			}
-			if j > len(src) {
-				j = len(src)
-			}
-			toks = append(toks, xkbToken{'s', src[i+1 : j]})
-			i = j + 1
+			var tok xkbToken
+			tok, i = lexXKBString(src, i)
+			toks = append(toks, tok)
 		case c == '<':
-			j := strings.IndexByte(src[i:], '>')
-			if j < 0 {
+			tok, next, ok := lexXKBKeyName(src, i)
+			if !ok {
 				return toks
 			}
-			toks = append(toks, xkbToken{'k', src[i+1 : i+j]})
-			i += j + 1
+			toks = append(toks, tok)
+			i = next
 		case isXKBWordByte(c):
 			j := i
 			for j < len(src) && isXKBWordByte(src[j]) {
@@ -134,6 +124,39 @@ func lexXKB(src string) []xkbToken {
 		}
 	}
 	return toks
+}
+
+// skipXKBComment returns the index of the line end that closes the comment
+// starting at src[i].
+func skipXKBComment(src string, i int) int {
+	for i < len(src) && src[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+// lexXKBString reads the quoted string starting at src[i] and returns it with
+// the index after the closing quote. An unterminated string runs to the end.
+func lexXKBString(src string, i int) (xkbToken, int) {
+	j := i + 1
+	for j < len(src) && src[j] != '"' {
+		if src[j] == '\\' {
+			j++
+		}
+		j++
+	}
+	j = min(j, len(src))
+	return xkbToken{'s', src[i+1 : j]}, j + 1
+}
+
+// lexXKBKeyName reads the <name> starting at src[i] and returns it with the
+// index after the closing bracket. ok is false when the bracket never closes.
+func lexXKBKeyName(src string, i int) (tok xkbToken, next int, ok bool) {
+	j := strings.IndexByte(src[i:], '>')
+	if j < 0 {
+		return xkbToken{}, 0, false
+	}
+	return xkbToken{'k', src[i+1 : i+j]}, i + j + 1, true
 }
 
 func isXKBWordByte(c byte) bool {
@@ -538,69 +561,16 @@ func (r *xkbRaw) build() (*xkbKeymap, error) {
 		keyMod: make(map[int32]uint8),
 	}
 
-	type cand struct {
-		chord keyChord
-		rank  [4]int
-	}
-	best := make(map[uint32]cand)
-	bestDead := make(map[uint32]cand)
-	offer := func(target map[uint32]cand, ch uint32, c cand) {
-		if ch == 0 {
-			return
-		}
-		if old, ok := target[ch]; !ok || lessRank(c.rank, old.rank) {
-			target[ch] = c
-		}
-	}
+	picker := newChordPicker()
 	for _, key := range r.keys {
-		code, ok := codeOf(key.name)
-		if !ok || len(key.syms) == 0 {
-			continue
-		}
-		typ := r.types[key.typeName]
-		if typ == nil {
-			typ = r.types[autoTypeName(key.syms)]
-		}
-		if typ == nil {
-			continue
-		}
-		// Keys past the main block (media, vendor and mouse-button codes) are
-		// a last resort: a viewer character is typed on a regular key when one
-		// carries it, even behind AltGr.
-		exotic := 0
-		if code > 255 {
-			exotic = 1
-		}
-		keypad := 0
-		if strings.HasPrefix(key.name, "KP") {
-			keypad = 1
-		}
-		for lvl, symName := range key.syms {
-			sym, spacing, dead := keysymFromName(symName)
-			if sym == 0 {
-				continue
-			}
-			for _, mask := range r.levelMasks(typ, lvl+1, rs, km) {
-				c := cand{
-					chord: keyChord{code: code, mods: mask, dead: dead},
-					rank:  [4]int{exotic, bits.OnesCount8(mask), keypad, int(code)},
-				}
-				if dead {
-					for _, ch := range deadChars(sym, spacing) {
-						offer(bestDead, ch, c)
-					}
-					continue
-				}
-				offer(best, sym, c)
-			}
-		}
+		r.offerKeyChords(picker, km, rs, key, codeOf)
 	}
-	for sym, c := range best {
+	for sym, c := range picker.best {
 		km.keys[sym] = c.chord
 	}
 	space, ok := km.keys[' ']
 	if ok {
-		for sym, c := range bestDead {
+		for sym, c := range picker.dead {
 			if _, direct := km.keys[sym]; direct {
 				continue
 			}
@@ -613,6 +583,80 @@ func (r *xkbRaw) build() (*xkbKeymap, error) {
 		return nil, fmt.Errorf("keymap has no typeable characters")
 	}
 	return km, nil
+}
+
+// chordCand is a way to type a character and how much it costs.
+type chordCand struct {
+	chord keyChord
+	rank  [4]int
+}
+
+// chordPicker keeps the cheapest way to type each character, apart from the
+// characters only a dead key gives.
+type chordPicker struct {
+	best map[uint32]chordCand
+	dead map[uint32]chordCand
+}
+
+func newChordPicker() *chordPicker {
+	return &chordPicker{best: make(map[uint32]chordCand), dead: make(map[uint32]chordCand)}
+}
+
+func (p *chordPicker) offer(dead bool, ch uint32, c chordCand) {
+	if ch == 0 {
+		return
+	}
+	target := p.best
+	if dead {
+		target = p.dead
+	}
+	if old, ok := target[ch]; !ok || lessRank(c.rank, old.rank) {
+		target[ch] = c
+	}
+}
+
+// offerKeyChords offers every character of key to picker, on each level the
+// key's type reaches it. Keys past the main block (media, vendor and
+// mouse-button codes) are a last resort, so a viewer character is typed on a
+// regular key when one carries it, even behind AltGr.
+func (r *xkbRaw) offerKeyChords(picker *chordPicker, km *xkbKeymap, rs resolver, key *xkbKeyDef, codeOf func(string) (int32, bool)) {
+	code, ok := codeOf(key.name)
+	if !ok || len(key.syms) == 0 {
+		return
+	}
+	typ := r.types[key.typeName]
+	if typ == nil {
+		typ = r.types[autoTypeName(key.syms)]
+	}
+	if typ == nil {
+		return
+	}
+	exotic, keypad := 0, 0
+	if code > 255 {
+		exotic = 1
+	}
+	if strings.HasPrefix(key.name, "KP") {
+		keypad = 1
+	}
+	for lvl, symName := range key.syms {
+		sym, spacing, dead := keysymFromName(symName)
+		if sym == 0 {
+			continue
+		}
+		for _, mask := range r.levelMasks(typ, lvl+1, rs, km) {
+			c := chordCand{
+				chord: keyChord{code: code, mods: mask, dead: dead},
+				rank:  [4]int{exotic, bits.OnesCount8(mask), keypad, int(code)},
+			}
+			if !dead {
+				picker.offer(false, sym, c)
+				continue
+			}
+			for _, ch := range deadChars(sym, spacing) {
+				picker.offer(true, ch, c)
+			}
+		}
+	}
 }
 
 // deadChars lists the characters a dead key produces when followed by Space.
@@ -786,39 +830,42 @@ func (r *xkbRaw) levelMasks(t *xkbType, lvl int, rs resolver, km *xkbKeymap) []u
 
 // autoTypeName names the type a key gets when its block gives none.
 func autoTypeName(syms []string) string {
-	isKeypad := false
-	for _, s := range syms {
-		sym, ok := parseKeysymName(s)
-		if strings.HasPrefix(s, "KP_") || (ok && sym >= 0xff80 && sym <= 0xffbd) {
-			isKeypad = true
-		}
-	}
-	lowerUpper := func(a, b string) bool {
-		ra, _ := keysymRune2(a)
-		rb, _ := keysymRune2(b)
-		return unicode.IsLower(ra) && unicode.IsUpper(rb)
-	}
-	switch {
-	case len(syms) <= 1:
+	isKeypad := slices.ContainsFunc(syms, isKeypadKeysymName)
+	switch len(syms) {
+	case 0, 1:
 		return "ONE_LEVEL"
-	case len(syms) == 2:
-		switch {
-		case lowerUpper(syms[0], syms[1]):
-			return "ALPHABETIC"
-		case isKeypad:
-			return "KEYPAD"
-		}
-		return "TWO_LEVEL"
+	case 2:
+		return pickTypeName(lowerUpperPair(syms[0], syms[1]), isKeypad, "ALPHABETIC", "KEYPAD", "TWO_LEVEL")
 	}
-	switch {
-	case lowerUpper(syms[0], syms[1]) && len(syms) == 4 && lowerUpper(syms[2], syms[3]):
+	if len(syms) == 4 && lowerUpperPair(syms[0], syms[1]) && lowerUpperPair(syms[2], syms[3]) {
 		return "FOUR_LEVEL_ALPHABETIC"
-	case lowerUpper(syms[0], syms[1]):
-		return "FOUR_LEVEL_SEMIALPHABETIC"
-	case isKeypad:
-		return "FOUR_LEVEL_KEYPAD"
 	}
-	return "FOUR_LEVEL"
+	return pickTypeName(lowerUpperPair(syms[0], syms[1]), isKeypad, "FOUR_LEVEL_SEMIALPHABETIC", "FOUR_LEVEL_KEYPAD", "FOUR_LEVEL")
+}
+
+// pickTypeName returns alpha when the first two symbols are a lower and upper
+// case pair, else keypad for a keypad key, else other.
+func pickTypeName(isAlpha, isKeypad bool, alpha, keypad, other string) string {
+	switch {
+	case isAlpha:
+		return alpha
+	case isKeypad:
+		return keypad
+	}
+	return other
+}
+
+func isKeypadKeysymName(name string) bool {
+	sym, ok := parseKeysymName(name)
+	return strings.HasPrefix(name, "KP_") || (ok && sym >= 0xff80 && sym <= 0xffbd)
+}
+
+// lowerUpperPair reports whether a and b name a lower case and an upper case
+// letter.
+func lowerUpperPair(a, b string) bool {
+	ra, _ := keysymRune2(a)
+	rb, _ := keysymRune2(b)
+	return unicode.IsLower(ra) && unicode.IsUpper(rb)
 }
 
 func keysymRune2(name string) (rune, bool) {

@@ -35,36 +35,46 @@ type altGrFilter struct {
 
 // filter returns the key events to apply for one received key event.
 func (f *altGrFilter) filter(now time.Time, keysym uint32, down bool) []keyEvent {
-	ev := keyEvent{keysym, down}
 	switch keysym {
 	case keysymControlL:
-		if down {
-			if f.fakeCtrl {
-				// A repeat of the Control_L that is already withdrawn.
-				return nil
-			}
-			f.ctrlDown, f.ctrlAt = true, now
-			return []keyEvent{ev}
-		}
-		f.ctrlDown = false
+		return f.filterControl(now, down)
+	case keysymAltR:
+		return f.filterAltR(now, down)
+	}
+	return []keyEvent{{keysym, down}}
+}
+
+func (f *altGrFilter) filterControl(now time.Time, down bool) []keyEvent {
+	ev := keyEvent{keysymControlL, down}
+	if down {
 		if f.fakeCtrl {
-			f.fakeCtrl = false
+			// A repeat of the Control_L that is already withdrawn.
 			return nil
 		}
-	case keysymAltR:
-		switch {
-		case down && (f.altGr || f.fakeCtrl):
-			// A repeat, or a second AltGr press while the viewer still holds
-			// the Control_L of the first.
-			f.altGr = true
-			return []keyEvent{{keysymAltGr, true}}
-		case down && f.ctrlDown && !f.fakeCtrl && now.Sub(f.ctrlAt) <= fakeCtrlWindow:
-			f.fakeCtrl, f.altGr = true, true
-			return []keyEvent{{keysymControlL, false}, {keysymAltGr, true}}
-		case !down && f.altGr:
-			f.altGr = false
-			return []keyEvent{{keysymAltGr, false}}
-		}
+		f.ctrlDown, f.ctrlAt = true, now
+		return []keyEvent{ev}
+	}
+	f.ctrlDown = false
+	if f.fakeCtrl {
+		f.fakeCtrl = false
+		return nil
 	}
 	return []keyEvent{ev}
+}
+
+func (f *altGrFilter) filterAltR(now time.Time, down bool) []keyEvent {
+	switch {
+	case down && (f.altGr || f.fakeCtrl):
+		// A repeat, or a second AltGr press while the viewer still holds the
+		// Control_L of the first.
+		f.altGr = true
+		return []keyEvent{{keysymAltGr, true}}
+	case down && f.ctrlDown && now.Sub(f.ctrlAt) <= fakeCtrlWindow:
+		f.fakeCtrl, f.altGr = true, true
+		return []keyEvent{{keysymControlL, false}, {keysymAltGr, true}}
+	case !down && f.altGr:
+		f.altGr = false
+		return []keyEvent{{keysymAltGr, false}}
+	}
+	return []keyEvent{{keysymAltR, down}}
 }
