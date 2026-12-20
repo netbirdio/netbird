@@ -154,6 +154,21 @@ func TestPortalLateFailureOfSupersededStreamIsIgnored(t *testing.T) {
 	assert.Zero(t, c.openFailures[2], "the late failure of the old stream is not counted")
 }
 
+// A waiter whose timeout report runs after another waiter's open delivered the
+// stream's first frame must not count a failure against the working stream.
+func TestPortalLateFailureOfStreamWithFrameIsIgnored(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
+	ps := newPortalStream(2)
+	ps.seq = 1
+	close(ps.ready)
+
+	c.noteOpenFailure(ps)
+
+	assert.Len(t, c.liveStreams(granted), 2, "a stream with a frame keeps its monitor")
+	assert.Zero(t, c.openFailures[2], "the late report is not counted")
+}
+
 // A stream's views share one termination waiter, however often viewers
 // switch to it.
 func TestPortalViewsShareTheEndedChannel(t *testing.T) {

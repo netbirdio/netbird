@@ -860,6 +860,8 @@ func (p *X11Poller) ensureCapturerLocked() error {
 	}
 	p.capturer = c
 	p.w, p.h = c.Width(), c.Height()
+	// The cached live root size belongs to the connection it was read from.
+	p.liveRootAt = time.Time{}
 	p.refreshLayoutLocked()
 	return nil
 }

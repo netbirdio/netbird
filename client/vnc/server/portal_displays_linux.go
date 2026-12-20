@@ -360,7 +360,7 @@ const openFailuresBeforeGone = 2
 func (c *PortalCapturer) noteOpenFailure(ps *portalStream) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ps.failed || ps.seq < c.openedSeq[ps.node] {
+	if ps.failed || ps.seq < c.openedSeq[ps.node] || ps.hasFrame() {
 		return
 	}
 	ps.failed = true
