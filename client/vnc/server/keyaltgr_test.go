@@ -52,3 +52,30 @@ func TestAltGrFilterAltRAloneIsUnchanged(t *testing.T) {
 	assert.Equal(t, []keyEvent{{keysymAltR, true}}, f.filter(now, keysymAltR, true))
 	assert.Equal(t, []keyEvent{{keysymAltR, false}}, f.filter(now, keysymAltR, false))
 }
+
+// A Control_L repeat while it stands in for AltGr must not press Control on
+// the host again, since its release is swallowed.
+func TestAltGrFilterIgnoresControlRepeatWhileFolded(t *testing.T) {
+	var f altGrFilter
+	now := time.Now()
+	f.filter(now, keysymControlL, true)
+	f.filter(now, keysymAltR, true)
+
+	assert.Empty(t, f.filter(now.Add(500*time.Millisecond), keysymControlL, true), "repeat of the folded Control_L")
+	assert.Empty(t, f.filter(now.Add(time.Second), keysymControlL, false))
+	assert.Equal(t, []keyEvent{{keysymAltGr, false}}, f.filter(now.Add(time.Second), keysymAltR, false))
+}
+
+// With Control_L still held, a second AltGr tap is AltGr again.
+func TestAltGrFilterSecondTapUnderHeldControl(t *testing.T) {
+	var f altGrFilter
+	now := time.Now()
+	f.filter(now, keysymControlL, true)
+	f.filter(now, keysymAltR, true)
+	assert.Equal(t, []keyEvent{{keysymAltGr, false}}, f.filter(now.Add(time.Second), keysymAltR, false))
+
+	assert.Equal(t, []keyEvent{{keysymAltGr, true}}, f.filter(now.Add(2*time.Second), keysymAltR, true),
+		"the second press is AltGr, not a raw Alt_R")
+	assert.Equal(t, []keyEvent{{keysymAltGr, false}}, f.filter(now.Add(3*time.Second), keysymAltR, false))
+	assert.Empty(t, f.filter(now.Add(4*time.Second), keysymControlL, false))
+}
