@@ -253,3 +253,25 @@ func TestPortalUnicodeEntryIsOffByDefault(t *testing.T) {
 	assert.Empty(t, f.codes, "nothing is typed through the entry keys")
 	assert.Equal(t, [][2]int32{{0xe4, 1}, {0xe4, 0}}, f.syms, "the keysym goes to the compositor as before")
 }
+
+// Shift that this injector holds for a character that is still down must not
+// reach the next character, which does not need it.
+func TestPortalKeymapCharDoesNotInheritShiftHeldForAnotherCharacter(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey('A', true) // the host adds Shift for it
+	p.InjectKey('b', true) // needs no Shift
+	p.InjectKey('b', false)
+	p.InjectKey('A', false)
+
+	assert.Equal(t, [][2]int32{
+		{kcLeftShift, 1},
+		{kcA, 1},
+		{kcLeftShift, 0}, // lifted for b
+		{48, 1},          // b
+		{48, 0},
+		{kcLeftShift, 1}, // put back for A, which is still down
+		{kcA, 0},
+		{kcLeftShift, 0},
+	}, f.codes)
+}

@@ -103,6 +103,20 @@ func (p *PortalInjector) planChord(km *xkbKeymap, chord keyChord) (lifted, mods 
 			lifted = append(lifted, k.code)
 		}
 	}
+	// Modifier keys this injector holds for another character count too: a
+	// held 'A' keeps its Shift down, which a following 'b' must not inherit.
+	for code, n := range p.modPress {
+		if n <= 0 || slices.Contains(lifted, code) {
+			continue
+		}
+		switch bit := km.modOfKey(code); {
+		case bit == 0:
+		case bit&chord.mods != 0:
+			have |= bit
+		default:
+			lifted = append(lifted, code)
+		}
+	}
 	p.mu.Unlock()
 	slices.Sort(lifted)
 	return lifted, modKeysFor(km, chord.mods&^have)
@@ -148,6 +162,7 @@ func (p *PortalInjector) restoreKeys(codes []int32) {
 			delete(p.lifts, code)
 		}
 		_, held := p.held[heldKey{code: code}]
+		held = held || p.modPress[code] > 0
 		p.mu.Unlock()
 		if last && held {
 			p.sendRawCode(code, true)
