@@ -63,6 +63,9 @@ type session struct {
 	conn     net.Conn
 	capturer ScreenCapturer
 	injector InputInjector
+	// altGr folds a Windows viewer's Control_L and Alt_R pair into AltGr. Only
+	// the message loop touches it.
+	altGr altGrFilter
 	// serverW and serverH are the current framebuffer dimensions. The
 	// encoder goroutine updates them on resize while the message loop reads
 	// them for pointer scaling, so both accesses are guarded by encMu.
@@ -705,7 +708,9 @@ func (s *session) handleKeyEvent() error {
 	}
 	down := data[0] == 1
 	keysym := binary.BigEndian.Uint32(data[3:7])
-	s.injector.InjectKey(keysym, down)
+	for _, ev := range s.altGr.filter(time.Now(), keysym, down) {
+		s.injector.InjectKey(ev.keysym, ev.down)
+	}
 	return nil
 }
 

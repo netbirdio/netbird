@@ -32,6 +32,17 @@ type X11InputInjector struct {
 	// lastLiveCheck paces the liveness probe in ensureConnLocked.
 	lastLiveCheck time.Time
 	keysymMap     map[uint32]byte
+	// locs, shiftKeys, level3Keys and shortcutKeys describe the keymap for
+	// typing characters with the modifiers the host layout needs.
+	locs         map[uint32]keyLoc
+	shiftKeys    []byte
+	level3Keys   []byte
+	shortcutKeys []byte
+	// down holds the keys down on the host, viewerHeld the ones the viewer
+	// holds, and chars the characters pressed through the host layout.
+	down       map[byte]bool
+	viewerHeld map[byte]bool
+	chars      map[uint32]x11CharPress
 	// keysymsPerKeycode is the width of the server's keymap rows, which a
 	// dynamic binding has to match.
 	keysymsPerKeycode int
@@ -71,6 +82,7 @@ func NewX11InputInjector(display, cookieHex, authFile string) (*X11InputInjector
 		display:       display,
 		cookieHex:     cookieHex,
 		lastLiveCheck: time.Now(),
+		down:          make(map[byte]bool),
 		clipboard: newX11Clipboard(func() (*xgb.Conn, error) {
 			return dialX11(display, cookieHex)
 		}),
@@ -165,6 +177,12 @@ func (x *X11InputInjector) InjectKey(keysym uint32, down bool) {
 
 // injectKeyLocked is InjectKey with inputMu already held.
 func (x *X11InputInjector) injectKeyLocked(keysym uint32, down bool) {
+	if down && x.pressChar(keysym) {
+		return
+	}
+	if !down && x.releaseChar(keysym) {
+		return
+	}
 	var keycode byte
 	if down {
 		keycode = x.keycodeForLocked(keysym)
@@ -174,8 +192,15 @@ func (x *X11InputInjector) injectKeyLocked(keysym uint32, down bool) {
 	if keycode == 0 {
 		return
 	}
-	x.dyn.setHeld(keycode, down)
-	x.fakeKeyEvent(keycode, down)
+	if x.viewerHeld == nil {
+		x.viewerHeld = make(map[byte]bool)
+	}
+	if down {
+		x.viewerHeld[keycode] = true
+	} else {
+		delete(x.viewerHeld, keycode)
+	}
+	x.fakeKey(keycode, down)
 }
 
 // heldKeycodeLocked returns the keycode a release of keysym goes to: the one
@@ -379,6 +404,17 @@ func (x *X11InputInjector) cacheKeyboardMapping() {
 	x.keysymMap = m
 	x.keysymsPerKeycode = keysymsPerKeycode
 	x.dyn = newDynamicKeys(spare)
+	keysyms := make([]uint32, len(reply.Keysyms))
+	for i, ks := range reply.Keysyms {
+		keysyms[i] = uint32(ks)
+	}
+	x.locs = keyLocations(byte(minKeycode), keysymsPerKeycode, keysyms)
+	x.shiftKeys = x.modKeycodes(0xffe1, 0xffe2)
+	x.level3Keys = x.modKeycodes(0xfe03, 0xff7e)
+	x.shortcutKeys = x.modKeycodes(0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffe7, 0xffe8, 0xffeb, 0xffec)
+	if x.down == nil {
+		x.down = make(map[byte]bool)
+	}
 }
 
 // keysymToKeycode looks up a cached keysym-to-keycode mapping.
