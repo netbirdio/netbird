@@ -83,31 +83,8 @@ func readConsoleKeymap(tty string) (map[rune]consoleKey, error) {
 	out := make(map[rune]consoleKey)
 	dead := make(map[rune]consoleKey)
 	for _, tab := range tables {
-		for code := 1; code < 256; code++ {
-			e := kbEntry{table: tab.table, index: uint8(code)}
-			if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), kdgkbent, uintptr(unsafe.Pointer(&e))); errno != 0 {
-				if tab.table == kNormTab && code == 1 {
-					return nil, fmt.Errorf("KDGKBENT on %s: %w", tty, errno)
-				}
-				continue
-			}
-			key := tab.key
-			key.code = uint16(code)
-			if r, ok := consoleDeadRune(e.value); ok {
-				key.dead = true
-				if _, taken := dead[r]; !taken {
-					dead[r] = key
-				}
-				continue
-			}
-			r, ok := consoleKeymapRune(e.value)
-			if !ok {
-				continue
-			}
-			if _, taken := out[r]; taken {
-				continue
-			}
-			out[r] = key
+		if err := addConsoleTable(fd, tty, tab.table, tab.key, out, dead); err != nil {
+			return nil, err
 		}
 	}
 	// A character a key gives directly beats one behind a dead key.
@@ -120,6 +97,38 @@ func readConsoleKeymap(tty string) (map[rune]consoleKey, error) {
 		return nil, errors.New("console keymap has no printable entries")
 	}
 	return out, nil
+}
+
+// addConsoleTable reads one keymap table and records, in out and dead, the
+// characters it adds that an earlier table did not already give. base carries
+// the modifiers the table stands for.
+func addConsoleTable(fd int, tty string, table uint8, base consoleKey, out, dead map[rune]consoleKey) error {
+	for code := 1; code < 256; code++ {
+		e := kbEntry{table: table, index: uint8(code)}
+		if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), kdgkbent, uintptr(unsafe.Pointer(&e))); errno != 0 {
+			if table == kNormTab && code == 1 {
+				return fmt.Errorf("KDGKBENT on %s: %w", tty, errno)
+			}
+			continue
+		}
+		key := base
+		key.code = uint16(code)
+		if r, ok := consoleDeadRune(e.value); ok {
+			key.dead = true
+			if _, taken := dead[r]; !taken {
+				dead[r] = key
+			}
+			continue
+		}
+		r, ok := consoleKeymapRune(e.value)
+		if !ok {
+			continue
+		}
+		if _, taken := out[r]; !taken {
+			out[r] = key
+		}
+	}
+	return nil
 }
 
 // consoleKeymapRune decodes a KDGKBENT value into the character it types.
