@@ -507,8 +507,13 @@ func (st *windowsInputState) typeKeysymUnicode(keysym uint32, down bool) {
 	if !ok {
 		return
 	}
-	for _, c := range utf16.Encode([]rune{r}) {
+	// A character outside the basic plane is a surrogate pair, and the pair
+	// has to go in before either half is released.
+	units := utf16.Encode([]rune{r})
+	for _, c := range units {
 		sendKeyInput(0, c, keyeventfUnicode)
+	}
+	for _, c := range units {
 		sendKeyInput(0, c, keyeventfUnicode|keyeventfKeyUp)
 	}
 }
