@@ -116,13 +116,13 @@ func (x *X11InputInjector) shortcutHeld() bool {
 	return false
 }
 
-// viewerDownKeysOf returns the keys of mods that the viewer holds and that
-// are down on the host.
-func (x *X11InputInjector) viewerDownKeysOf(mods modSet) []byte {
+// downKeysOf returns the keys of mods that are down on the host, whoever
+// pressed them.
+func (x *X11InputInjector) downKeysOf(mods modSet) []byte {
 	var out []byte
 	collect := func(keys []byte) {
 		for _, c := range keys {
-			if x.viewerHeld[c] && x.down[c] {
+			if x.down[c] {
 				out = append(out, c)
 			}
 		}
@@ -179,6 +179,14 @@ func (x *X11InputInjector) pressChar(keysym uint32) bool {
 	if x.shortcutHeld() {
 		return false
 	}
+	// The other case of a held letter is the same key, whose release may
+	// never come, as when 'K' is pressed under Shift and 'k' follows once
+	// Shift is up. It ends here.
+	for sym, p := range x.chars {
+		if p.code == loc.code {
+			x.releaseChar(sym)
+		}
+	}
 	for _, m := range []modSet{modShift, modLevel3} {
 		if loc.need&m != 0 && x.firstKeyOf(m) == 0 {
 			return false
@@ -186,7 +194,7 @@ func (x *X11InputInjector) pressChar(keysym uint32) bool {
 	}
 	lift, press := planKeyMods(loc.need, x.heldMods())
 	cp := x11CharPress{code: loc.code}
-	cp.lifted = x.viewerDownKeysOf(lift)
+	cp.lifted = x.downKeysOf(lift)
 	for _, c := range cp.lifted {
 		x.fakeKey(c, false)
 	}

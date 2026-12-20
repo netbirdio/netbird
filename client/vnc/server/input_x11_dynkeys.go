@@ -2,6 +2,12 @@
 
 package server
 
+import (
+	log "github.com/sirupsen/logrus"
+
+	"github.com/jezek/xgb/xproto"
+)
+
 // maxDynamicKeycodes bounds the spare keycodes the injector binds to keysyms
 // the server's keymap lacks.
 const maxDynamicKeycodes = 8
@@ -93,4 +99,23 @@ func unicodeKeysym(r rune) uint32 {
 		return uint32(r)
 	}
 	return 0x01000000 + uint32(r)
+}
+
+// releaseDynamicKeysLocked empties the spare keycodes this injector bound, so
+// the next injector finds them free. The binding changes the server's global
+// keymap, which closing the connection does not undo. Caller holds inputMu.
+func (x *X11InputInjector) releaseDynamicKeysLocked() {
+	if x.dyn == nil || x.keysymsPerKeycode == 0 {
+		return
+	}
+	empty := make([]xproto.Keysym, x.keysymsPerKeycode)
+	for keycode := range x.dyn.owner {
+		if x.down[keycode] {
+			x.fakeKeyEvent(keycode, false)
+		}
+		if err := xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(keycode), byte(x.keysymsPerKeycode), empty).Check(); err != nil {
+			log.Debugf("X11 input: release keycode %d: %v", keycode, err)
+		}
+		x.dyn.unbind(keycode)
+	}
 }
