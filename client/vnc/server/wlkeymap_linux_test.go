@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -215,4 +216,55 @@ func TestNilKeymapSourceIsSafe(t *testing.T) {
 	var s *wlKeymapSource
 	assert.Nil(t, s.keymap())
 	s.Close()
+}
+
+// keymapFD returns a descriptor for a keymap file and the size to announce.
+func keymapFD(t *testing.T, layout string) (fd int, size uint32) {
+	t.Helper()
+	path := filepath.Join("testdata", layout+".xkb")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	f, err := os.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+	dup, err := unix.Dup(int(f.Fd()))
+	require.NoError(t, err)
+	return dup, uint32(len(data))
+}
+
+func keymapArgs(format, size uint32) []byte {
+	return binary.NativeEndian.AppendUint32(binary.NativeEndian.AppendUint32(nil, format), size)
+}
+
+func descriptorClosed(fd int) bool {
+	_, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	return errors.Is(err, unix.EBADF)
+}
+
+// A keymap event too short to read still has its descriptor closed.
+func TestWaylandKeymapEventClosesDescriptorOnShortBody(t *testing.T) {
+	fd, _ := keymapFD(t, "us")
+	c := &wlClient{src: &wlKeymapSource{}, fds: []int{fd}}
+
+	c.onKeymap([]byte{1, 0, 0})
+
+	assert.True(t, descriptorClosed(fd), "the descriptor is not leaked")
+	assert.Nil(t, c.src.current.Load())
+}
+
+// A format the client cannot read means the compositor no longer advertises
+// the layout it had before, so the cached one must not stay in use.
+func TestWaylandNoKeymapClearsTheCachedLayout(t *testing.T) {
+	c := &wlClient{src: &wlKeymapSource{}}
+	fd, size := keymapFD(t, "de")
+	c.fds = []int{fd}
+	c.onKeymap(keymapArgs(wlKeymapFormatV1, size))
+	require.NotNil(t, c.src.current.Load(), "the German layout is loaded")
+
+	fd, _ = keymapFD(t, "de")
+	c.fds = []int{fd}
+	c.onKeymap(keymapArgs(0, 0)) // no_keymap
+
+	assert.Nil(t, c.src.current.Load(), "the stale layout is dropped")
+	assert.True(t, descriptorClosed(fd), "the descriptor is closed")
 }

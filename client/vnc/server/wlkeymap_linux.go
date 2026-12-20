@@ -311,16 +311,23 @@ func (c *wlClient) onSync() error {
 
 func (c *wlClient) onKeymap(args []byte) {
 	fd, ok := c.popFD()
-	if !ok || len(args) < 8 {
+	if !ok {
 		log.Debugf("portal: keymap event without a descriptor")
+		return
+	}
+	f := os.NewFile(uintptr(fd), "wl-keymap")
+	defer f.Close()
+	if len(args) < 8 {
+		log.Debugf("portal: keymap event too short")
 		return
 	}
 	format := binary.NativeEndian.Uint32(args[0:4])
 	size := binary.NativeEndian.Uint32(args[4:8])
-	f := os.NewFile(uintptr(fd), "wl-keymap")
-	defer f.Close()
 	if format != wlKeymapFormatV1 {
+		// The compositor no longer advertises a layout this client can
+		// read, so the one it had before is stale.
 		log.Debugf("portal: compositor keymap format %d is not xkb_v1", format)
+		c.src.current.Store(nil)
 		return
 	}
 	km, err := readKeymap(f, size)

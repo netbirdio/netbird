@@ -453,10 +453,10 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 	if p.pressKeymapChar(keysym) {
 		return
 	}
-	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.pressLayoutChar(keysym) {
+	if p.pressUnicodeEntry(keysym) {
 		return
 	}
-	if p.pressUnicodeEntry(keysym) {
+	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.pressLayoutChar(keysym) {
 		return
 	}
 	code, shift, ok := keysymKey(keysym)

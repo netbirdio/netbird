@@ -49,6 +49,15 @@ func TestAgentEnvironmentPassesPortalDialogSetting(t *testing.T) {
 		"the agent decides about the consent dialog, so it needs the daemon's setting")
 }
 
+func TestAgentEnvironmentPassesUnicodeEntrySetting(t *testing.T) {
+	t.Setenv(envDisableUnicodeEntry, "true")
+	sess := logindSession{ID: "c2", UID: 1000, Type: "wayland"}
+	u := &user.User{Uid: "1000", Username: "alice", HomeDir: "/home/alice"}
+
+	assert.Contains(t, agentEnvironment(sess, u, "wayland-0"), envDisableUnicodeEntry+"=true",
+		"the agent types the characters, so it needs the daemon's setting")
+}
+
 func TestAgentEnvironmentOmitsWaylandDisplayWhenAbsent(t *testing.T) {
 	sess := logindSession{ID: "c2", UID: 1000, Type: "x11"}
 	u := &user.User{Uid: "1000", Username: "alice", HomeDir: "/home/alice"}
