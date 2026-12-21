@@ -128,6 +128,7 @@ func TestRenewalProbeWithBadCredentialsKeepsTheExpiry(t *testing.T) {
 	bad := client.credentials(t, time.Now().Add(time.Hour))
 	bad[peerauth.MetadataSignature] = make([]byte, ed25519.SignatureSize)
 	require.NoError(t, stream.Send(client.probe(bad)))
+	requireProbeEchoes(t, stream, 2, "a failed renewal must leave the stream open until its first expiry")
 
 	select {
 	case err := <-recvErrors(stream):
@@ -370,6 +371,7 @@ func TestRenewalProbeWithAnotherPeersTokenKeepsTheExpiry(t *testing.T) {
 	_, err := stream.Header()
 	require.NoError(t, err)
 	require.NoError(t, stream.Send(client.probe(other.credentials(t, time.Now().Add(time.Hour)))))
+	requireProbeEchoes(t, stream, 2, "a rejected renewal must leave the stream open until its first expiry")
 
 	select {
 	case err := <-recvErrors(stream):
@@ -414,4 +416,15 @@ func TestConnectStreamRefusesPartialProbeCredentials(t *testing.T) {
 	stream := client.open(t, conn, header, partial)
 	_, err := stream.Recv()
 	assert.Equal(t, codes.Unauthenticated, status.Code(err), "partial probe credentials must refuse the stream")
+}
+
+// requireProbeEchoes reads the echoes of the registration probe and the probes sent after
+// it, so a test fails if the stream closes before they all come back.
+func requireProbeEchoes(t *testing.T, stream proto.SignalExchange_ConnectStreamClient, n int, msg string) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		echo, err := stream.Recv()
+		require.NoError(t, err, msg)
+		assert.Empty(t, echo.GetPeerAuth(), "an echo must not carry the credentials back")
+	}
 }
