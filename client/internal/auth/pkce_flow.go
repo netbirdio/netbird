@@ -208,7 +208,9 @@ func (p *PKCEAuthorizationFlow) SetLoginHint(hint string) {
 //
 // DisablePromptLogin still wins: it is set for IdPs that break on prompt=login,
 // where retrying with it would replace a wrong-account login with one that
-// cannot complete at all.
+// cannot complete at all. SelectAccount wins too: the retry shows the account
+// picker, which lets the user choose another account but may not ask them to
+// sign in again.
 func (p *PKCEAuthorizationFlow) ForceAccountPrompt() {
 	p.forceAccountPrompt = true
 }

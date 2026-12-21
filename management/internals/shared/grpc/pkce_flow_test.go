@@ -137,17 +137,19 @@ func TestApplyAccountLoginSettings(t *testing.T) {
 		name     string
 		enabled  bool
 		peerKey  string
+		initial  bool
 		expected bool
 	}{
 		{name: "registered peer of an account with the setting on", enabled: true, peerKey: registeredPeer, expected: true},
-		{name: "registered peer of an account with the setting off", enabled: false, peerKey: registeredPeer, expected: false},
-		{name: "unregistered peer keeps the default", enabled: true, peerKey: unknownPeer, expected: false},
+		{name: "registered peer of an account with the setting off", enabled: false, peerKey: registeredPeer, initial: true, expected: false},
+		// The flow starts with SelectAccount set so that leaving it untouched is visible.
+		{name: "unregistered peer leaves the flow untouched", enabled: false, peerKey: unknownPeer, initial: true, expected: true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			setSelectAccount(t, tc.enabled)
-			flow := &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{}}
+			flow := &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{SelectAccount: tc.initial}}
 
 			srv.applyAccountLoginSettings(ctx, tc.peerKey, flow)
 
@@ -155,9 +157,12 @@ func TestApplyAccountLoginSettings(t *testing.T) {
 		})
 	}
 
+	setSelectAccount(t, true)
+	noConfig := &proto.PKCEAuthorizationFlow{}
 	assert.NotPanics(t, func() {
-		srv.applyAccountLoginSettings(ctx, registeredPeer, &proto.PKCEAuthorizationFlow{})
-	}, "a flow without a provider config must be left alone")
+		srv.applyAccountLoginSettings(ctx, registeredPeer, noConfig)
+	}, "a flow without a provider config must not panic")
+	assert.Nil(t, noConfig.GetProviderConfig(), "a flow without a provider config must be left alone")
 }
 
 // A peer that is not registered yet is the expected case and must stay quiet. A store
