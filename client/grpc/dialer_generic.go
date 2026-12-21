@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 
 	nbnet "github.com/netbirdio/netbird/client/net"
+	"github.com/netbirdio/netbird/client/net/connectproxy"
 	"github.com/netbirdio/netbird/client/netevents/sweep"
 )
 
@@ -42,16 +43,20 @@ func WithSweeper(sweeper Sweeper) grpc.DialOption {
 }
 
 func dialContext(ctx context.Context, addr string) (net.Conn, error) {
+	return connectproxy.DialContext(ctx, dialDirect, "tcp", addr)
+}
+
+func dialDirect(ctx context.Context, network, addr string) (net.Conn, error) {
 	// The custom dialer requires root permissions which are not required for
 	// use cases run as non-root. The effective UID is read directly: a passwd
 	// lookup fails without cgo for a UID that has no entry, as on OpenShift.
 	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		log.Debug("Not running as root, using standard dialer")
 		dialer := &net.Dialer{}
-		return dialer.DialContext(ctx, "tcp", addr)
+		return dialer.DialContext(ctx, network, addr)
 	}
 
-	conn, err := nbnet.NewDialer().DialContext(ctx, "tcp", addr)
+	conn, err := nbnet.NewDialer().DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, fmt.Errorf("nbnet.NewDialer().DialContext: %w", err)
 	}

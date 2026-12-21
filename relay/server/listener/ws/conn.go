@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -24,13 +25,19 @@ type Conn struct {
 
 	closed   bool
 	closedMu sync.Mutex
+
+	writeMu    sync.Mutex
+	writeTimer *time.Timer
 }
 
 func NewConn(wsConn *websocket.Conn, rAddr *net.TCPAddr) *Conn {
-	return &Conn{
+	c := &Conn{
 		Conn:  wsConn,
 		rAddr: rAddr,
 	}
+	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
+	c.writeTimer.Stop()
+	return c
 }
 
 func (c *Conn) Read(ctx context.Context, b []byte) (n int, err error) {
@@ -55,10 +62,14 @@ func (c *Conn) Read(ctx context.Context, b []byte) (n int, err error) {
 // It does not block until fill the internal buffer.
 // If the buffer filled up, wait until the buffer is drained or timeout.
 func (c *Conn) Write(ctx context.Context, b []byte) (int, error) {
-	ctx, ctxCancel := context.WithTimeout(ctx, writeTimeout)
-	defer ctxCancel()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 
+	c.writeTimer.Reset(writeTimeout)
 	err := c.Conn.Write(ctx, websocket.MessageBinary, b)
+	if !c.writeTimer.Stop() && err != nil {
+		err = fmt.Errorf("write timed out after %s: %w", writeTimeout, os.ErrDeadlineExceeded)
+	}
 	return len(b), err
 }
 
@@ -83,6 +94,11 @@ func (c *Conn) Close() error {
 	return c.CloseNow()
 }
 
+// CloseGracefully closes the connection at once, as Close does.
+func (c *Conn) CloseGracefully(context.Context) error {
+	return c.Close()
+}
+
 func (c *Conn) isClosed() bool {
 	c.closedMu.Lock()
 	defer c.closedMu.Unlock()
@@ -102,4 +118,10 @@ func (c *Conn) ioErrHandling(err error) error {
 		return net.ErrClosed
 	}
 	return err
+}
+
+func (c *Conn) closeOnWriteTimeout() {
+	if err := c.Close(); err != nil {
+		log.Debugf("failed to close websocket after a write timeout: %v", err)
+	}
 }

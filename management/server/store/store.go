@@ -94,6 +94,8 @@ type Store interface {
 	SaveUsers(ctx context.Context, users []*types.User) error
 	SaveUser(ctx context.Context, user *types.User) error
 	SaveUserLastLogin(ctx context.Context, accountID, userID string, lastLogin time.Time) error
+	GetUsersMissingEmailOrName(ctx context.Context) ([]*types.User, error)
+	FillUserEmailAndName(ctx context.Context, accountID, userID, email, name string) error
 	DeleteUser(ctx context.Context, accountID, userID string) error
 	GetTokenIDByHashedToken(ctx context.Context, secret string) (string, error)
 	DeleteHashedPAT2TokenIDIndex(hashedToken string) error
@@ -163,6 +165,7 @@ type Store interface {
 	GetAccountPeersPaginated(ctx context.Context, lockStrength LockingStrength, accountID string, pagination PaginationState, filters PeerFilters, sorting PeerSorting) ([]*nbpeer.Peer, int, error)
 	GetUserPeers(ctx context.Context, lockStrength LockingStrength, accountID, userID string) ([]*nbpeer.Peer, error)
 	GetPeerByID(ctx context.Context, lockStrength LockingStrength, accountID string, peerID string) (*nbpeer.Peer, error)
+	GetPeerExitNodeID(ctx context.Context, lockStrength LockingStrength, accountID, peerID string) (string, error)
 	GetPeersByIDs(ctx context.Context, lockStrength LockingStrength, accountID string, peerIDs []string) (map[string]*nbpeer.Peer, error)
 	GetPeersByGroupIDs(ctx context.Context, accountID string, groupIDs []string) ([]*nbpeer.Peer, error)
 	GetPeerIDsByGroups(ctx context.Context, accountID string, groupIDs []string) ([]string, error)
@@ -268,6 +271,7 @@ type Store interface {
 
 	GetNetworkRoutersByNetID(ctx context.Context, lockStrength LockingStrength, accountID, netID string) ([]*routerTypes.NetworkRouter, error)
 	GetNetworkRoutersByAccountID(ctx context.Context, lockStrength LockingStrength, accountID string) ([]*routerTypes.NetworkRouter, error)
+	GetExitNodeRoutingPeers(ctx context.Context, lockStrength LockingStrength, accountID string) (map[string][]string, error)
 	GetNetworkRouterByID(ctx context.Context, lockStrength LockingStrength, accountID, routerID string) (*routerTypes.NetworkRouter, error)
 	CreateNetworkRouter(ctx context.Context, router *routerTypes.NetworkRouter) error
 	UpdateNetworkRouter(ctx context.Context, router *routerTypes.NetworkRouter) error
@@ -494,11 +498,11 @@ func LookupPostgresDSN() (string, bool) {
 
 var supportedEngines = []types.Engine{types.SqliteStoreEngine, types.PostgresStoreEngine}
 
-func getStoreEngineFromEnv() types.Engine {
+func GetStoreEngineFromEnv() types.Engine {
 	// NETBIRD_STORE_ENGINE supposed to be used in tests. Otherwise, rely on the config file.
 	kind, ok := os.LookupEnv("NETBIRD_STORE_ENGINE")
 	if !ok {
-		return ""
+		return types.SqliteStoreEngine
 	}
 
 	value := types.Engine(strings.ToLower(kind))
@@ -515,10 +519,8 @@ func getStoreEngineFromEnv() types.Engine {
 // Additionally, it handles the migration from a JSON store file to SQLite if applicable.
 func getStoreEngine(ctx context.Context, dataDir string, kind types.Engine) types.Engine {
 	if kind == "" {
-		kind = getStoreEngineFromEnv()
-		if kind == "" {
-			kind = types.SqliteStoreEngine
-
+		kind = GetStoreEngineFromEnv()
+		if kind == types.SqliteStoreEngine {
 			// Migrate if it is the first run with a JSON file existing and no SQLite file present
 			jsonStoreFile := filepath.Join(dataDir, storeFileName)
 			sqliteStoreFile := filepath.Join(dataDir, db.SqliteFileName)
@@ -737,11 +739,8 @@ func getMigrationsPostAuto(ctx context.Context) []migrationFunc {
 
 // NewTestStoreFromSQL is only used in tests. It will create a test database base of the store engine set in env.
 // Optionally it can load a SQL file to the database. If the filename is empty it will return an empty database
-func NewTestStoreFromSQL(ctx context.Context, filename string, dataDir string) (Store, func(), error) {
-	kind := getStoreEngineFromEnv()
-	if kind == "" {
-		kind = types.SqliteStoreEngine
-	}
+func NewTestStoreFromSQL(ctx context.Context, filename string, dataDir string) (*SqlStore, func(), error) {
+	kind := GetStoreEngineFromEnv()
 
 	conn, err := db.OpenSqliteFile(ctx, dataDir, db.SqliteFileName)
 	if err != nil {
@@ -768,7 +767,7 @@ func NewTestStoreFromSQL(ctx context.Context, filename string, dataDir string) (
 		return nil, nil, fmt.Errorf("failed to add all group to account: %v", err)
 	}
 
-	var sqlStore Store
+	var sqlStore *SqlStore
 	var cleanup func()
 
 	maxRetries := 2
@@ -787,10 +786,7 @@ func NewTestStoreFromSQL(ctx context.Context, filename string, dataDir string) (
 
 // NewTestStore creates a test store and optionally loads SQL after migrating its schema.
 func NewTestStore(ctx context.Context, filename string, dataDir string) (Store, func(), error) {
-	kind := getStoreEngineFromEnv()
-	if kind == "" {
-		kind = types.SqliteStoreEngine
-	}
+	kind := GetStoreEngineFromEnv()
 
 	var sqlStore *SqlStore
 	var cleanup func()
