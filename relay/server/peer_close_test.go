@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/relay/metrics"
 	"github.com/netbirdio/netbird/shared/relay/auth/allow"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
@@ -44,9 +45,9 @@ func TestPeer_CloseDoesNotWaitForStalledWrite(t *testing.T) {
 	conn := newStalledWriteConn()
 	t.Cleanup(func() { _ = conn.Close() })
 	peerID := messages.HashID("stalled")
-	peer := NewPeer(relay.metrics, peerID, messages.CurrentProtocolVersion, conn, relay.store, relay.notifier)
+	peer := NewPeer(relay.metrics, metrics.NewPeerActivity(), peerID, messages.CurrentProtocolVersion, conn, relay.store, relay.notifier)
 
-	transport, err := messages.MarshalTransportMsg(peerID, []byte("payload"))
+	transport, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, peerID, []byte("payload"))
 	require.NoError(t, err)
 	writeErr := make(chan error, 1)
 	go func() {
@@ -81,7 +82,7 @@ func TestRelay_ReconnectDoesNotStallOnOldConnectionWrite(t *testing.T) {
 	oldConn.waitFrames(t, 1)
 
 	sender, _ := acceptPeer(t, relay, "sender")
-	transport, err := messages.MarshalTransportMsg(targetID, []byte("payload"))
+	transport, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, targetID, []byte("payload"))
 	require.NoError(t, err)
 	sender.deliver(t, transport)
 	require.True(t, signaled(oldConn.entered), "the forwarded frame must stall on the old connection")
@@ -130,4 +131,54 @@ func signaled(signal <-chan struct{}) bool {
 	case <-time.After(testWaitTimeout):
 		return false
 	}
+}
+
+// gracefulConn records what the peer had done when it asked for a graceful close.
+type gracefulConn struct {
+	*scriptedConn
+
+	mu            sync.Mutex
+	called        bool
+	framesAtClose [][]byte
+	closedEarly   bool
+}
+
+func (c *gracefulConn) CloseGracefully(context.Context) error {
+	frames := c.frames()
+
+	// A real connection waits here for the client. Anything that closes the
+	// connection in the meantime cuts that wait short.
+	closedEarly := false
+	select {
+	case <-c.closed:
+		closedEarly = true
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	c.mu.Lock()
+	c.called = true
+	c.framesAtClose = frames
+	c.closedEarly = closedEarly
+	c.mu.Unlock()
+	return c.scriptedConn.Close()
+}
+
+func TestPeer_CloseGracefullyLetsConnDeliverCloseMessage(t *testing.T) {
+	relay := newTestRelay(t, &allow.Auth{})
+	conn := &gracefulConn{scriptedConn: newScriptedConn()}
+	conn.deliver(t, authFrame(t, "alice"))
+	relay.Accept(conn)
+	conn.waitFrames(t, 1)
+
+	stored, ok := relay.store.Peer(messages.HashID("alice"))
+	require.True(t, ok, "the peer must be in the store")
+	stored.(*Peer).CloseGracefully(context.Background())
+
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	require.True(t, conn.called, "the connection must be asked to close gracefully")
+	require.Len(t, conn.framesAtClose, 2, "the auth response and the close message must be written first")
+	assert.Equal(t, messages.MarshalCloseMsg(), conn.framesAtClose[1], "the close message must be the last message")
+	assert.False(t, conn.closedEarly, "nothing may close the connection while it waits for the client")
+	assert.True(t, conn.isClosed(), "the connection must be closed afterwards")
 }

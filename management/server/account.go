@@ -51,7 +51,6 @@ import (
 	"github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/auth"
 	nbdomain "github.com/netbirdio/netbird/shared/management/domain"
-	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
 
@@ -384,6 +383,13 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 			return err
 		}
 
+		if oldSettings.PQMLKEMMode == "" {
+			oldSettings.PQMLKEMMode = types.PQMLKEMModeOff
+		}
+		if newSettings.PQMLKEMMode == "" {
+			newSettings.PQMLKEMMode = oldSettings.PQMLKEMMode
+		}
+
 		if err = am.validateSettingsUpdate(ctx, transaction, newSettings, oldSettings, userID, accountID); err != nil {
 			return err
 		}
@@ -433,7 +439,8 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 			oldSettings.AutoUpdateAlways != newSettings.AutoUpdateAlways ||
 			oldSettings.PeerLoginExpirationEnabled != newSettings.PeerLoginExpirationEnabled ||
 			oldSettings.PeerLoginExpiration != newSettings.PeerLoginExpiration ||
-			oldSettings.MetricsPushEnabled != newSettings.MetricsPushEnabled {
+			oldSettings.MetricsPushEnabled != newSettings.MetricsPushEnabled ||
+			oldSettings.PQMLKEMMode != newSettings.PQMLKEMMode {
 			// Session deadline is derived from LastLogin + PeerLoginExpiration
 			// on every Login/Sync response. Without a fan-out push, connected
 			// peers keep the deadline they received at login time and only see
@@ -498,7 +505,9 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 	am.handleAutoUpdateAlwaysSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handlePeerExposeSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handleMetricsPushSettings(ctx, oldSettings, newSettings, userID, accountID)
+	am.handlePQMLKEMModeSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handlePeerHostnameCollisionSettings(ctx, oldSettings, newSettings, userID, accountID)
+	am.handlePeerLoginSelectAccountSettings(ctx, oldSettings, newSettings, userID, accountID)
 	if err = am.handleInactivityExpirationSettings(ctx, oldSettings, newSettings, userID, accountID); err != nil {
 		return nil, err
 	}
@@ -626,6 +635,10 @@ func (am *DefaultAccountManager) validateSettingsUpdate(ctx context.Context, tra
 		return err
 	}
 
+	if !newSettings.PQMLKEMMode.IsValid() {
+		return status.Errorf(status.InvalidArgument, "invalid ML-KEM mode %q", newSettings.PQMLKEMMode)
+	}
+
 	return am.integratedPeerValidator.ValidateExtraSettings(ctx, newSettings.Extra, oldSettings.Extra, userID, accountID)
 }
 
@@ -684,6 +697,13 @@ func (am *DefaultAccountManager) handleMetricsPushSettings(ctx context.Context, 
 	}
 }
 
+func (am *DefaultAccountManager) handlePQMLKEMModeSettings(ctx context.Context, oldSettings, newSettings *types.Settings, userID, accountID string) {
+	if oldSettings.PQMLKEMMode != newSettings.PQMLKEMMode {
+		meta := map[string]any{"old_mode": oldSettings.PQMLKEMMode, "new_mode": newSettings.PQMLKEMMode}
+		am.StoreEvent(ctx, userID, accountID, accountID, activity.AccountPQMLKEMModeUpdated, meta)
+	}
+}
+
 func (am *DefaultAccountManager) handlePeerHostnameCollisionSettings(ctx context.Context, oldSettings, newSettings *types.Settings, userID, accountID string) {
 	if oldSettings.PeerHostnameCollisionRejected != newSettings.PeerHostnameCollisionRejected {
 		if newSettings.PeerHostnameCollisionRejected {
@@ -692,6 +712,17 @@ func (am *DefaultAccountManager) handlePeerHostnameCollisionSettings(ctx context
 			am.StoreEvent(ctx, userID, accountID, accountID, activity.AccountPeerHostnameCollisionRejectionDisabled, nil)
 		}
 	}
+}
+
+func (am *DefaultAccountManager) handlePeerLoginSelectAccountSettings(ctx context.Context, oldSettings, newSettings *types.Settings, userID, accountID string) {
+	if oldSettings.PeerLoginSelectAccountEnabled == newSettings.PeerLoginSelectAccountEnabled {
+		return
+	}
+	event := activity.AccountPeerLoginSelectAccountDisabled
+	if newSettings.PeerLoginSelectAccountEnabled {
+		event = activity.AccountPeerLoginSelectAccountEnabled
+	}
+	am.StoreEvent(ctx, userID, accountID, accountID, event, nil)
 }
 
 func (am *DefaultAccountManager) handlePeerLoginExpirationSettings(ctx context.Context, oldSettings, newSettings *types.Settings, userID, accountID string) {
@@ -1265,7 +1296,7 @@ func (am *DefaultAccountManager) loadAccount(ctx context.Context, accountID any)
 		ctx = context.Background()
 	}
 
-	// nolint:staticcheck
+	//nolint:staticcheck
 	ctx = context.WithValue(ctx, nbcontext.AccountIDKey, accountID)
 
 	accountUsers, err := am.Store.GetAccountUsers(ctx, store.LockingStrengthNone, accountIDString)
@@ -2141,24 +2172,6 @@ func domainIsUpToDate(domain string, domainCategory string, userAuth auth.UserAu
 	return domainCategory == types.PrivateCategory || userAuth.DomainCategory != types.PrivateCategory || domain != userAuth.Domain
 }
 
-// SyncAndMarkPeer is the per-Sync entry point: it refreshes the peer's
-// network map and then marks the peer connected with a session token
-// derived from syncTime (the moment the gRPC stream opened). Any
-// concurrent stream that started earlier loses the optimistic-lock race
-// in MarkPeerConnected and bails without writing.
-func (am *DefaultAccountManager) SyncAndMarkPeer(ctx context.Context, accountID string, peerPubKey string, meta nbpeer.PeerSystemMeta, realIP net.IP, syncTime time.Time, settings *types.Settings) (*nbpeer.Peer, *types.NetworkMap, []*nmdata.PostureChecks, int64, error) {
-	peer, netMap, postureChecks, dnsfwdPort, err := am.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerPubKey, Meta: meta, RealIP: realIP, Settings: settings}, accountID)
-	if err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("error syncing peer: %w", err)
-	}
-
-	if err := am.markPeerConnected(ctx, peerPubKey, accountID, syncTime.UnixNano(), netMap, settings); err != nil {
-		log.WithContext(ctx).Warnf("failed marking peer as connected %s %v", peerPubKey, err)
-	}
-
-	return peer, netMap, postureChecks, dnsfwdPort, nil
-}
-
 // OnPeerDisconnected is invoked when a sync stream ends. It releases the
 // peer's connection only when the stored session matches the nanosecond
 // token derived from streamStartTime — i.e. only when this is the stream
@@ -2223,7 +2236,7 @@ func (am *DefaultAccountManager) onPeerValidationChanged(ctx context.Context, ac
 	if len(peerIDs) == 0 {
 		return
 	}
-	affected := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, peerIDs)
+	affected := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(peerIDs)
 	if len(affected) == 0 {
 		// Resolution failed or found nothing; the changed peers' own maps still differ.
 		affected = peerIDs
@@ -2880,7 +2893,7 @@ func (am *DefaultAccountManager) UpdatePeerIP(ctx context.Context, accountID, us
 			return err
 		}
 		changedPeerIDs := []string{peerID}
-		affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 		err = am.networkMapController.OnPeersUpdated(ctx, peer.AccountID, changedPeerIDs, affectedPeerIDs)
 		if err != nil {
 			return fmt.Errorf("notify network map controller of peer update: %w", err)
@@ -2990,7 +3003,7 @@ func (am *DefaultAccountManager) UpdatePeerIPv6(ctx context.Context, accountID, 
 
 	if updateNetworkMap {
 		changedPeerIDs := []string{peerID}
-		affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, changedPeerIDs)
+		affectedPeerIDs := affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(changedPeerIDs)
 		if err := am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
 			return fmt.Errorf("notify network map controller: %w", err)
 		}

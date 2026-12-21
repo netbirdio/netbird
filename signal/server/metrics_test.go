@@ -33,11 +33,7 @@ func TestSendMetrics(t *testing.T) {
 	s, err := NewServer(context.Background(), provider.Meter("test"))
 	require.NoError(t, err)
 
-	const (
-		localPeer  = "local-peer"
-		brokenPeer = "broken-peer"
-		remotePeer = "remote-peer"
-	)
+	localPeer, brokenPeer, remotePeer := testPeerKey(t), testPeerKey(t), testPeerKey(t)
 	require.NoError(t, s.registry.Register(peer.NewPeer(localPeer, &concurrencyCheckStream{ctx: context.Background()}, func() {})))
 	require.NoError(t, s.registry.Register(peer.NewPeer(brokenPeer, &brokenStream{}, func() {})))
 
@@ -87,13 +83,14 @@ func TestRegisterPeerMetrics(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	_, err = s.RegisterPeer(streamFor("peer"), cancel)
+	_, err = s.RegisterPeer(streamFor(testPeerKey(t)), cancel)
 	require.NoError(t, err)
 
-	newer := peer.NewPeer("newer", streamFor("newer"), func() {})
+	newerKey := testPeerKey(t)
+	newer := peer.NewPeer(newerKey, streamFor(newerKey), func() {})
 	newer.StreamID = math.MaxInt64
 	require.NoError(t, s.registry.Register(newer))
-	_, err = s.RegisterPeer(streamFor("newer"), func() {})
+	_, err = s.RegisterPeer(streamFor(newerKey), func() {})
 	require.ErrorIs(t, err, peer.ErrPeerAlreadyRegistered)
 
 	rm := metricstest.Collect(t, reader)

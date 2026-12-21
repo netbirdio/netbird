@@ -31,6 +31,7 @@
 package dns
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -38,7 +39,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,8 +63,10 @@ var currentMTU uint16 = iface.DefaultMTU
 
 // nonRetryableEDECodes lists EDE info codes (RFC 8914) for which a SERVFAIL
 // from one upstream means another upstream would return the same answer:
-// DNSSEC validation outcomes and policy-based blocks. Transient errors
-// (network, cached, not ready) are not included.
+// DNSSEC validation outcomes and policy blocks on the name. Transient errors
+// (network, cached, not ready) are not included. Prohibited is left out: it
+// refuses the client, not the name (RFC 8914 section 4.19), so another
+// upstream may still answer.
 var nonRetryableEDECodes = map[uint16]struct{}{
 	dns.ExtendedErrorCodeUnsupportedDNSKEYAlgorithm: {},
 	dns.ExtendedErrorCodeUnsupportedDSDigestType:    {},
@@ -76,7 +81,6 @@ var nonRetryableEDECodes = map[uint16]struct{}{
 	dns.ExtendedErrorCodeBlocked:                    {},
 	dns.ExtendedErrorCodeCensored:                   {},
 	dns.ExtendedErrorCodeFiltered:                   {},
-	dns.ExtendedErrorCodeProhibited:                 {},
 }
 
 // privateClientIface is the subset of the WireGuard interface needed by GetClientPrivate.
@@ -111,6 +115,12 @@ const (
 	protoTCP = "tcp"
 )
 
+// envKeepUpstreamOrder, when set to true, stops moving a failed upstream to the
+// end of its group, so every query starts with the first upstream of the group.
+// The reordering assumes the upstreams of a group are backups of each other
+// that know the same names. Set it when they are not.
+const envKeepUpstreamOrder = "NB_DNS_KEEP_UPSTREAM_ORDER"
+
 type dnsProtocolKey struct{}
 
 type upstreamProtocolKey struct{}
@@ -132,9 +142,11 @@ type UpstreamResolver interface {
 
 // upstreamRace is an ordered list of upstreams derived from one configured
 // nameserver group. Order matters: the first upstream is tried first, the
-// second only on failure, and so on. Multiple upstreamRace values coexist
-// inside one resolver when overlapping nameserver groups target the same
-// domain; those races run in parallel and the first valid answer wins.
+// second only on failure, and so on. An upstream that proves bad while
+// another one answers is tried last from then on. Multiple upstreamRace
+// values coexist inside one resolver when overlapping nameserver groups
+// target the same domain; those races run in parallel and the first valid
+// answer wins.
 type upstreamRace []netip.AddrPort
 
 // UpstreamHealth is the last query-path outcome for a single upstream,
@@ -156,6 +168,11 @@ type upstreamResolverBase struct {
 	healthMu sync.RWMutex
 	health   map[netip.AddrPort]*UpstreamHealth
 
+	demotedMu  sync.Mutex
+	demoted    map[netip.AddrPort]uint64
+	demotedSeq uint64
+	keepOrder  bool
+
 	statusRecorder *peer.Status
 	// selectedRoutes returns the current set of client routes the admin
 	// has enabled. Called lazily from the query hot path when an upstream
@@ -166,6 +183,7 @@ type upstreamResolverBase struct {
 type upstreamFailure struct {
 	upstream netip.AddrPort
 	reason   string
+	demote   bool
 }
 
 type raceResult struct {
@@ -214,7 +232,7 @@ func setUpstreamProtocol(ctx context.Context, protocol string) {
 	}
 }
 
-func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d domain.Domain) *upstreamResolverBase {
+func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d domain.Domain, keepOrder bool) *upstreamResolverBase {
 	ctx, cancel := context.WithCancel(ctx)
 
 	return &upstreamResolverBase{
@@ -223,6 +241,7 @@ func newUpstreamResolverBase(ctx context.Context, statusRecorder *peer.Status, d
 		domain:          d,
 		upstreamTimeout: UpstreamTimeout,
 		statusRecorder:  statusRecorder,
+		keepOrder:       keepOrder,
 	}
 }
 
@@ -381,7 +400,7 @@ func (u *upstreamResolverBase) raceAll(ctx context.Context, w dns.ResponseWriter
 
 func (u *upstreamResolverBase) tryRace(ctx context.Context, r *dns.Msg, group upstreamRace) raceResult {
 	if len(group) > 1 {
-		return u.tryRaceStaggered(ctx, r, group)
+		return u.tryRaceStaggered(ctx, r, u.raceOrder(group))
 	}
 
 	var failures []upstreamFailure
@@ -447,6 +466,7 @@ func (u *upstreamResolverBase) tryRaceStaggered(ctx context.Context, r *dns.Msg,
 			answered[a.idx] = true
 			if a.failure == nil {
 				failures = append(failures, u.unansweredFailures(group, started, answered, stagger)...)
+				u.demoteFailed(failures)
 				a.res.failures = failures
 				return a.res
 			}
@@ -470,9 +490,43 @@ func (u *upstreamResolverBase) unansweredFailures(group upstreamRace, started []
 			continue
 		}
 		reason := fmt.Sprintf("no reply after %v", elapsed.Truncate(time.Millisecond))
-		failures = append(failures, upstreamFailure{upstream: group[idx], reason: reason})
+		failures = append(failures, upstreamFailure{upstream: group[idx], reason: reason, demote: true})
 	}
 	return failures
+}
+
+func (u *upstreamResolverBase) raceOrder(group upstreamRace) upstreamRace {
+	u.demotedMu.Lock()
+	defer u.demotedMu.Unlock()
+
+	if len(u.demoted) == 0 {
+		return group
+	}
+	order := slices.Clone(group)
+	slices.SortStableFunc(order, func(a, b netip.AddrPort) int {
+		return cmp.Compare(u.demoted[a], u.demoted[b])
+	})
+	return order
+}
+
+func (u *upstreamResolverBase) demoteFailed(failures []upstreamFailure) {
+	if u.keepOrder {
+		return
+	}
+
+	u.demotedMu.Lock()
+	defer u.demotedMu.Unlock()
+
+	for _, failure := range failures {
+		if !failure.demote || failure.upstream.Addr().IsLoopback() {
+			continue
+		}
+		if u.demoted == nil {
+			u.demoted = make(map[netip.AddrPort]uint64)
+		}
+		u.demotedSeq++
+		u.demoted[failure.upstream] = u.demotedSeq
+	}
 }
 
 func (u *upstreamResolverBase) queryUpstream(parentCtx context.Context, r *dns.Msg, upstream netip.AddrPort, timeout time.Duration) (raceResult, *upstreamFailure) {
@@ -509,7 +563,7 @@ func (u *upstreamResolverBase) queryUpstream(parentCtx context.Context, r *dns.M
 
 	if rm == nil || !rm.Response {
 		u.markUpstreamFail(upstream, "no response")
-		return raceResult{}, &upstreamFailure{upstream: upstream, reason: "no response"}
+		return raceResult{}, &upstreamFailure{upstream: upstream, reason: "no response", demote: true}
 	}
 
 	// A valid response means the upstream is reachable, whatever the Rcode.
@@ -531,7 +585,8 @@ func (u *upstreamResolverBase) queryUpstream(parentCtx context.Context, r *dns.M
 			return raceResult{msg: rm, upstream: upstream, protocol: proto, ede: edeName(code)}, nil
 		}
 		reason := dns.RcodeToString[rm.Rcode]
-		return raceResult{}, &upstreamFailure{upstream: upstream, reason: reason}
+		prohibited := hasEDECode(rm, dns.ExtendedErrorCodeProhibited)
+		return raceResult{}, &upstreamFailure{upstream: upstream, reason: reason, demote: prohibited}
 	}
 
 	if !hadEdns {
@@ -594,7 +649,7 @@ func upstreamUDPSize() uint16 {
 
 func (u *upstreamResolverBase) handleUpstreamError(err error, upstream netip.AddrPort, startTime time.Time) *upstreamFailure {
 	if !errors.Is(err, context.DeadlineExceeded) && !isTimeout(err) {
-		return &upstreamFailure{upstream: upstream, reason: err.Error()}
+		return &upstreamFailure{upstream: upstream, reason: err.Error(), demote: true}
 	}
 
 	elapsed := time.Since(startTime)
@@ -602,7 +657,7 @@ func (u *upstreamResolverBase) handleUpstreamError(err error, upstream netip.Add
 	if peerInfo := u.debugUpstreamTimeout(upstream); peerInfo != "" {
 		reason += " " + peerInfo
 	}
-	return &upstreamFailure{upstream: upstream, reason: reason}
+	return &upstreamFailure{upstream: upstream, reason: reason, demote: true}
 }
 
 func (u *upstreamResolverBase) debugUpstreamTimeout(upstream netip.AddrPort) string {
@@ -954,4 +1009,28 @@ func haMapContains(hm route.HAMap, ip netip.Addr) (matched, haveDynamic bool) {
 		}
 	}
 	return false, haveDynamic
+}
+
+func hasEDECode(rm *dns.Msg, code uint16) bool {
+	opt := rm.IsEdns0()
+	if opt == nil {
+		return false
+	}
+	return slices.ContainsFunc(opt.Option, func(o dns.EDNS0) bool {
+		ede, ok := o.(*dns.EDNS0_EDE)
+		return ok && ede.InfoCode == code
+	})
+}
+
+func keepUpstreamOrderFromEnv() bool {
+	val := os.Getenv(envKeepUpstreamOrder)
+	if val == "" {
+		return false
+	}
+	keep, err := strconv.ParseBool(val)
+	if err != nil {
+		log.Warnf("failed to parse %s: %v", envKeepUpstreamOrder, err)
+		return false
+	}
+	return keep
 }
