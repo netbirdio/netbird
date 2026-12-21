@@ -258,6 +258,11 @@ func parseIssuedCert(keyPEM, chainPEM []byte, cn certName) (*tls.Certificate, er
 	if !certCovers(leaf, cn) {
 		return nil, fmt.Errorf("issued certificate for %q lists %v", cn, leaf.DNSNames)
 	}
+	// NotBefore is not checked: a CA that does not backdate, plus clock skew,
+	// would fail a good certificate and cost another order.
+	if time.Now().After(leaf.NotAfter) {
+		return nil, fmt.Errorf("issued certificate for %q expired at %s", cn, leaf.NotAfter)
+	}
 	cert.Leaf = leaf
 	return &cert, nil
 }

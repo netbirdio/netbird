@@ -51,6 +51,8 @@ type fakeIssuer struct {
 	calls map[string]int
 	// failWith, when set, is returned by every Obtain.
 	failWith error
+	// notAfter, when set, is the expiry of every certificate Obtain mints.
+	notAfter time.Time
 	// gate, when set, blocks Obtain until it is closed or ctx ends.
 	gate chan struct{}
 	// entered receives a value each time Obtain starts.
@@ -99,7 +101,7 @@ func (f *fakeIssuer) Obtain(ctx context.Context, names []string) ([]byte, []byte
 	for _, n := range names {
 		f.calls[n]++
 	}
-	failWith, gate := f.failWith, f.gate
+	failWith, gate, notAfter := f.failWith, f.gate, f.notAfter
 	f.mu.Unlock()
 	select {
 	case f.entered <- names[0]:
@@ -115,6 +117,9 @@ func (f *fakeIssuer) Obtain(ctx context.Context, names []string) ([]byte, []byte
 	}
 	if failWith != nil {
 		return nil, nil, failWith
+	}
+	if !notAfter.IsZero() {
+		return f.mint(names, notAfter.Add(-24*time.Hour), notAfter)
 	}
 	return f.mint(names, time.Now().Add(-time.Minute), time.Now().Add(90*24*time.Hour))
 }
@@ -171,6 +176,12 @@ func (f *fakeIssuer) setFail(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failWith = err
+}
+
+func (f *fakeIssuer) setNotAfter(notAfter time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notAfter = notAfter
 }
 
 func (f *fakeIssuer) setGate(gate chan struct{}) {
@@ -427,10 +438,17 @@ func TestIssuer_ForeignCertificateServedUntilReplaced(t *testing.T) {
 		"the old certificate must be served while the replacement is in flight")
 	close(gate)
 
+	// The condition runs off the test goroutine, so it must not call require.
 	require.Eventually(t, func() bool {
-		return second.served(t, "switch.example.com").SerialNumber.Cmp(old.SerialNumber) != 0
+		cert, err := second.mgr.GetCertificate(&tls.ClientHelloInfo{ServerName: "switch.example.com"})
+		if err != nil || cert.Leaf == nil {
+			return false
+		}
+		return cert.Leaf.SerialNumber.Cmp(old.SerialNumber) != 0
 	}, 10*time.Second, 10*time.Millisecond, "the replacement must be served")
 	second.waitIdle(t)
+	assert.NotEqual(t, old.SerialNumber, second.served(t, "switch.example.com").SerialNumber,
+		"the replacement must stay served once issuance is idle")
 	assert.Equal(t, 1, issuer.totalCalls(), "exactly one replacement order")
 	authority, recorded := recordedAuthorityOnDisk(t, certDir, "switch.example.com")
 	assert.True(t, recorded, "the replacement must be recorded")
@@ -651,6 +669,39 @@ func TestIssuer_FailureIsRetried(t *testing.T) {
 	require.GreaterOrEqual(t, len(delays), 2)
 	assert.Equal(t, 1, delays[0], "the first retry uses the first backoff step")
 	assert.Equal(t, 2, delays[1], "consecutive failures advance the backoff")
+}
+
+func TestIssuer_ExpiredCertificateIsRefused(t *testing.T) {
+	env := newIssuerTestEnv(t, false)
+	env.issuer.setNotAfter(time.Now().Add(-time.Hour))
+
+	env.add(t, "expired.example.com")
+	// A second order shows the expired certificate failed the issuance and a
+	// retry was scheduled.
+	require.Eventually(t, func() bool {
+		return env.issuer.callsFor("expired.example.com") >= 2
+	}, 10*time.Second, 10*time.Millisecond, "an issuance with an expired certificate must be retried")
+	require.Eventually(t, func() bool {
+		_, failed := env.mgr.FailedDomains()["expired.example.com"]
+		return failed
+	}, 10*time.Second, 10*time.Millisecond, "the domain must be marked failed")
+
+	assert.Contains(t, env.mgr.FailedDomains()["expired.example.com"], "expired at",
+		"the failure must say the certificate expired")
+	assert.NotContains(t, env.mgr.ReadyDomains(), "expired.example.com",
+		"an expired certificate must not make the domain ready")
+	_, err := env.mgr.GetCertificate(&tls.ClientHelloInfo{ServerName: "expired.example.com"})
+	assert.Error(t, err, "an expired certificate must not be served")
+	assert.NoFileExists(t, filepath.Join(env.certDir, "expired.example.com"),
+		"an expired certificate must not be stored")
+	_, recorded := recordedAuthorityOnDisk(t, env.certDir, "expired.example.com")
+	assert.False(t, recorded, "an expired certificate must not get an issuer record")
+
+	// A valid certificate on a later retry recovers the domain.
+	env.issuer.setNotAfter(time.Time{})
+	env.waitReady(t, "expired.example.com")
+	assert.True(t, env.served(t, "expired.example.com").NotAfter.After(time.Now()),
+		"the valid certificate must be served")
 }
 
 func TestIssueRetryDelay(t *testing.T) {
