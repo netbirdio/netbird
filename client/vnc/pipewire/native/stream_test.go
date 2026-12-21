@@ -1354,3 +1354,23 @@ func TestStreamConcurrentCloseWaitsForCleanup(t *testing.T) {
 		t.Error("Close returned before the stream finished closing")
 	}
 }
+
+// A node the server destroys without reporting an error ends the stream, or the
+// last frame would stay up for good.
+func TestStreamEndsWhenTheServerRemovesItsNode(t *testing.T) {
+	st, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	var m Msg
+	m.PushStruct()
+	m.Int(int32(ns.nodeProxy))
+	m.Pop()
+	ns.send(coreProxyID, coreEventRemoveID, &m)
+
+	select {
+	case <-st.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream stayed open after its node was removed")
+	}
+	assert.ErrorIs(t, st.Err(), errNodeRemoved)
+}

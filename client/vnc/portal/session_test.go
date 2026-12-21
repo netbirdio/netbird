@@ -259,3 +259,92 @@ func TestPressDuringResendSupersedesTheRelease(t *testing.T) {
 	}
 	assert.Empty(t, bus.answered(), "a release superseded during the resend must not be sent")
 }
+
+// refusingBus fails every method call, as a portal lacking the interface does.
+type refusingBus struct{ dbus.BusObject }
+
+func (refusingBus) CallWithContext(ctx context.Context, method string, _ dbus.Flags, _ ...any) *dbus.Call {
+	if err := ctx.Err(); err != nil {
+		return &dbus.Call{Method: method, Err: err}
+	}
+	return &dbus.Call{Method: method, Err: dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownMethod"}}
+}
+
+// A portal without the clipboard interface still shares screen and input. Only
+// an ended context stops the session setup.
+func TestRequestClipboardRefusalIsNotFatal(t *testing.T) {
+	s := &Session{obj: refusingBus{}}
+	assert.NoError(t, s.requestClipboard(context.Background()), "no clipboard portal must not end the session")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.ErrorIs(t, s.requestClipboard(ctx), context.Canceled)
+}
+
+// The pre-authorization is removed again, also when the context that set it up
+// has ended by then.
+func TestPreAuthorizationIsRevoked(t *testing.T) {
+	store := &recordingStore{}
+	ctx, cancel := context.WithCancel(context.Background())
+	revoke := preAuthorize(ctx, store, "app", true)
+	cancel()
+	revoke()
+	assert.Equal(t, []string{ifacePermissionStore + "SetPermission", ifacePermissionStore + "DeletePermission"}, store.calls)
+}
+
+// recordingStore records the calls made with a live context.
+type recordingStore struct {
+	dbus.BusObject
+	calls []string
+}
+
+func (r *recordingStore) CallWithContext(ctx context.Context, method string, _ dbus.Flags, _ ...any) *dbus.Call {
+	if err := ctx.Err(); err != nil {
+		return &dbus.Call{Method: method, Err: err}
+	}
+	r.calls = append(r.calls, method)
+	return &dbus.Call{Method: method}
+}
+
+// Text offered to the desktop is what a later viewer reads, not the text the
+// desktop held before.
+func TestSetClipboardReplacesTheCachedText(t *testing.T) {
+	bus := &recoveringBus{}
+	s := &Session{obj: bus, clipboard: true}
+	require.True(t, s.storeRemoteClipboard(s.nextClipGen(), "old"))
+
+	require.NoError(t, s.SetClipboard("new"))
+	assert.Equal(t, "new", s.Clipboard())
+}
+
+// The portal's signal for our own offer must not count as a desktop change, or
+// it would discard the offered text when it arrives before the reply.
+func TestOwnSelectionSignalKeepsTheOfferedText(t *testing.T) {
+	sig := func(owner bool) *dbus.Signal {
+		return &dbus.Signal{Body: []any{dbus.ObjectPath("/s/1"), map[string]dbus.Variant{"session_is_owner": dbus.MakeVariant(owner)}}}
+	}
+	assert.True(t, ownSelection(sig(true)))
+	assert.False(t, ownSelection(sig(false)))
+	assert.False(t, ownSelection(&dbus.Signal{}))
+}
+
+// Offering text to a portal that never answers must fail after a bounded wait.
+func TestSetClipboardGivesUpOnAStalledPortal(t *testing.T) {
+	s := &Session{obj: stalledBus{}, clipboard: true}
+	errc := make(chan error, 1)
+	go func() { errc <- s.SetClipboard("text") }()
+	select {
+	case err := <-errc:
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(notifyWait + 5*time.Second):
+		t.Fatal("SetClipboard on a stalled portal did not return")
+	}
+	assert.Empty(t, s.Clipboard(), "text the portal never took must not be cached")
+}
+
+func TestPickCursorModeHonoursTheContext(t *testing.T) {
+	s := &Session{obj: stalledBus{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.Equal(t, cursorEmbedded, s.pickCursorMode(ctx))
+}

@@ -248,6 +248,15 @@ func (c *LazyPortalCapturer) CursorPos() (int, int, error) {
 	return pc.CursorPos()
 }
 
+// CaptureEnded implements captureEnder for the open session. It returns nil,
+// which never fires, when no session is open.
+func (c *LazyPortalCapturer) CaptureEnded() <-chan struct{} {
+	if pc, _ := c.portal.current(); pc != nil {
+		return pc.Done()
+	}
+	return nil
+}
+
 // Close ends the portal session, and cancels one being opened.
 func (c *LazyPortalCapturer) Close() {
 	c.portal.close()
@@ -393,6 +402,7 @@ var (
 	_ cursorSource         = (*LazyPortalCapturer)(nil)
 	_ cursorPositionSource = (*LazyPortalCapturer)(nil)
 	_ capturePreparer      = (*LazyPortalCapturer)(nil)
+	_ captureEnder         = (*LazyPortalCapturer)(nil)
 	_ prepareCanceler      = (*LazyPortalCapturer)(nil)
 	_ InputInjector        = (*LazyPortalInjector)(nil)
 	_ sessionInputFactory  = (*LazyPortalInjector)(nil)

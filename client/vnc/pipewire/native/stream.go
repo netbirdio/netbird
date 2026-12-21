@@ -170,6 +170,9 @@ type Stream struct {
 	// may be scheduled.
 	prepared bool
 
+	// nodeRemoved is set once the server removed the node on its own.
+	nodeRemoved bool
+
 	done     chan struct{}
 	closeErr error
 }
@@ -192,6 +195,8 @@ type buffer struct {
 	planes []*Mapping
 }
 
+var errNodeRemoved = errors.New("server removed the stream node")
+
 // NewStream exports a capture node on core.
 func NewStream(core *Core, cfg Config) (*Stream, error) {
 	if cfg.OnFrame == nil || cfg.BuffersParam == nil || cfg.OnFormat == nil || len(cfg.EnumFormats) == 0 {
@@ -212,6 +217,7 @@ func NewStream(core *Core, cfg Config) (*Stream, error) {
 	// server sends as soon as it sees the request already finds it.
 	bind := func(id uint32) proxyHandler {
 		s.id = id
+		core.onProxyRemoved(id, s.removedByServer)
 		return s.handle
 	}
 	if _, err := core.CreateObject("client-node", TypeClientNode, VersionClientNode, cfg.Props, bind); err != nil {
@@ -271,7 +277,8 @@ func (s *Stream) Close() error {
 
 	s.mu.Lock()
 	s.releaseTransport()
-	if s.core.Err() == nil {
+	// A removed node's id is free again and must not be destroyed.
+	if s.core.Err() == nil && !s.nodeRemoved {
 		if err := s.core.DestroyObject(s.id); err != nil {
 			log.Debugf("pipewire: destroy node: %v", err)
 		}
@@ -279,6 +286,22 @@ func (s *Stream) Close() error {
 	s.mu.Unlock()
 	close(s.done)
 	return nil
+}
+
+// removedByServer ends the stream whose node the server removed. A removal that
+// follows Close only confirms it.
+func (s *Stream) removedByServer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.nodeRemoved = true
+	if s.closeErr == nil {
+		s.closeErr = errNodeRemoved
+	}
+	// Close waits for the data loop, which the read loop must not do.
+	go func() { _ = s.Close() }()
 }
 
 func (s *Stream) props() Props { return s.cfg.Props }

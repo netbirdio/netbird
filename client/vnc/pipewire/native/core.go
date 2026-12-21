@@ -137,13 +137,15 @@ type Core struct {
 
 	mu       sync.Mutex
 	handlers map[uint32]proxyHandler
-	nextID   uint32
-	freeIDs  []uint32
-	syncs    map[int32]chan struct{}
-	info     *CoreInfo
-	infoCh   chan struct{}
-	mem      map[uint32]*MemBlock
-	recvSeq  uint32
+	// removed holds what to call when the server removes a proxy.
+	removed map[uint32]func()
+	nextID  uint32
+	freeIDs []uint32
+	syncs   map[int32]chan struct{}
+	info    *CoreInfo
+	infoCh  chan struct{}
+	mem     map[uint32]*MemBlock
+	recvSeq uint32
 
 	// settled is closed when the server answers the Sync sent with the
 	// handshake. A socket handed over by the portal can still hold events
@@ -163,6 +165,7 @@ func NewCore(uc *net.UnixConn, props Props) (*Core, error) {
 	c := &Core{
 		conn:     NewConn(uc),
 		handlers: make(map[uint32]proxyHandler),
+		removed:  make(map[uint32]func()),
 		nextID:   clientProxyID + 1,
 		syncs:    make(map[int32]chan struct{}),
 		infoCh:   make(chan struct{}),
@@ -433,21 +436,45 @@ func (c *Core) onRemoveID(r *Reader) error {
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if uint32(id) <= clientProxyID {
 		return fmt.Errorf("%w: remove of core proxy %d", ErrProtocol, id)
 	}
+	if removed := c.freeProxy(uint32(id)); removed != nil {
+		removed()
+	}
+	return nil
+}
+
+// freeProxy drops a proxy the server removed and returns what to call for it.
+func (c *Core) freeProxy(id uint32) func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Before the handshake Sync is answered a removal can only concern the
+	// socket's previous owner.
+	if !c.isSettled() {
+		c.stale++
+		return nil
+	}
 	// Only an id with a live proxy goes back on the free list: freeing an
 	// unknown or already removed id would hand one number to two proxies.
-	if _, ok := c.handlers[uint32(id)]; !ok {
+	if _, ok := c.handlers[id]; !ok {
 		log.Debugf("pipewire: server removed unknown proxy id %d", id)
 		return nil
 	}
 	log.Debugf("pipewire: server removed proxy id %d", id)
-	delete(c.handlers, uint32(id))
-	c.freeIDs = append(c.freeIDs, uint32(id))
-	return nil
+	removed := c.removed[id]
+	delete(c.removed, id)
+	delete(c.handlers, id)
+	c.freeIDs = append(c.freeIDs, id)
+	return removed
+}
+
+// onProxyRemoved registers fn to be called, on the read loop, once the server
+// removes the proxy id.
+func (c *Core) onProxyRemoved(id uint32, fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.removed[id] = fn
 }
 
 // Sync sends a Sync request and waits for the matching Done, which proves the
@@ -559,6 +586,7 @@ func (c *Core) CreateObject(factory, typ string, version int32, props Props, bin
 	if err := c.send(coreProxyID, coreMethodCreateObject, &m); err != nil {
 		c.mu.Lock()
 		delete(c.handlers, id)
+		delete(c.removed, id)
 		c.freeIDs = append(c.freeIDs, id)
 		c.mu.Unlock()
 		return 0, err

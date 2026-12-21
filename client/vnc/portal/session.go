@@ -76,9 +76,9 @@ type Options struct {
 	// applications directory, or the portal rejects it.
 	AppID string
 	// PreAuthorize records AppID in KDE's remote desktop pre-authorization
-	// before the session starts, so KDE skips its consent dialog. When false,
-	// a pre-authorization left by an earlier run is removed. Other desktops
-	// do not read the entry.
+	// for the duration of Start, so KDE skips its consent dialog. The entry
+	// is removed before Start returns. When false, one left by an earlier run
+	// is removed. Other desktops do not read the entry.
 	PreAuthorize bool
 }
 
@@ -168,7 +168,8 @@ func (s *Session) negotiate(ctx context.Context, opts Options) error {
 	}
 	go s.dispatch(sigs)
 	s.registerAppID(ctx, opts.AppID)
-	s.setPreAuthorization(ctx, opts.AppID, opts.PreAuthorize)
+	store := s.conn.Object(permissionStoreName, permissionStorePath)
+	defer preAuthorize(ctx, store, opts.AppID, opts.PreAuthorize)()
 
 	remote, err := s.remoteDesktopAvailable(ctx)
 	if err != nil {
@@ -274,8 +275,8 @@ func remoteDesktopMissing(err error) bool {
 // remote desktop session, offering the saved restore token.
 func (s *Session) selectInput(ctx context.Context, clipboard bool, saved string) error {
 	if clipboard {
-		if err := s.obj.CallWithContext(ctx, ifaceClipboard+"RequestClipboard", 0, s.sessionPath(), map[string]dbus.Variant{}).Err; err != nil {
-			return fmt.Errorf("request clipboard: %w", err)
+		if err := s.requestClipboard(ctx); err != nil {
+			return err
 		}
 	}
 	_, err := s.request(ctx, ifaceRemote+"SelectDevices", func(o map[string]dbus.Variant) []any {
@@ -286,10 +287,24 @@ func (s *Session) selectInput(ctx context.Context, clipboard bool, saved string)
 	return err
 }
 
+// requestClipboard asks for clipboard access. Portals without the clipboard
+// interface still share screen and input, so only an ended ctx is an error.
+func (s *Session) requestClipboard(ctx context.Context) error {
+	err := s.obj.CallWithContext(ctx, ifaceClipboard+"RequestClipboard", 0, s.sessionPath(), map[string]dbus.Variant{}).Err
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("request clipboard: %w", ctx.Err())
+	}
+	log.Infof("portal: clipboard unavailable, continuing without it: %v", err)
+	return nil
+}
+
 // selectScreen picks the monitor to share. A screen cast session carries the
 // restore token here, since it has no device selection to carry it.
 func (s *Session) selectScreen(ctx context.Context, screenOnly bool, saved string) error {
-	mode := s.pickCursorMode()
+	mode := s.pickCursorMode(ctx)
 	s.cursorMetadata = mode == cursorMetadata
 	log.Debugf("portal: cursor mode %d", mode)
 	_, err := s.request(ctx, ifaceScreen+"SelectSources", func(o map[string]dbus.Variant) []any {
@@ -316,8 +331,12 @@ func withRestoreToken(o map[string]dbus.Variant, saved string) {
 // pickCursorMode asks for the cursor delivered as stream metadata, so the
 // picture carries no pointer and the server decides whether to draw it. A
 // portal that cannot do that gets the embedded cursor instead.
-func (s *Session) pickCursorMode() uint32 {
-	v, err := s.obj.GetProperty(strings.TrimSuffix(ifaceScreen, ".") + ".AvailableCursorModes")
+func (s *Session) pickCursorMode(ctx context.Context) uint32 {
+	ctx, cancel := context.WithTimeout(ctx, notifyWait)
+	defer cancel()
+	var v dbus.Variant
+	err := s.obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+		strings.TrimSuffix(ifaceScreen, "."), "AvailableCursorModes").Store(&v)
 	if err != nil {
 		log.Debugf("portal: read available cursor modes: %v", err)
 		return cursorEmbedded
@@ -423,9 +442,24 @@ func (s *Session) dispatch(sigs <-chan *dbus.Signal) {
 		case ifaceClipboard + "SelectionTransfer":
 			go s.serveClipboard(sig)
 		case ifaceClipboard + "SelectionOwnerChanged":
-			go s.readRemoteClipboard(sig, s.nextClipGen())
+			var gen uint64
+			if !ownSelection(sig) {
+				gen = s.nextClipGen()
+			}
+			go s.readRemoteClipboard(sig, gen)
 		}
 	}
+}
+
+// ownSelection reports whether a SelectionOwnerChanged signal announces the
+// session's own offer.
+func ownSelection(sig *dbus.Signal) bool {
+	if len(sig.Body) < 2 {
+		return false
+	}
+	opts, _ := sig.Body[1].(map[string]dbus.Variant)
+	owner, _ := opts["session_is_owner"].Value().(bool)
+	return owner
 }
 
 // registerAppID tells the portal which application this connection belongs
@@ -444,14 +478,28 @@ func (s *Session) registerAppID(ctx context.Context, appID string) {
 	log.Debugf("portal: registered app ID %s", appID)
 }
 
-// setPreAuthorization adds or removes AppID in the permission store table
-// KDE's portal consults before it shows the remote desktop dialog. A failure
-// only means the dialog is shown, so it is logged and not returned.
-func (s *Session) setPreAuthorization(ctx context.Context, appID string, allow bool) {
+// preAuthorize adds or removes AppID in the permission store table KDE's portal
+// consults before it shows the remote desktop dialog, and returns a function
+// that removes an added entry again.
+func preAuthorize(ctx context.Context, store dbus.BusObject, appID string, allow bool) (revoke func()) {
 	if appID == "" {
-		return
+		return func() {}
 	}
-	store := s.conn.Object(permissionStoreName, permissionStorePath)
+	setPreAuthorization(ctx, store, appID, allow)
+	if !allow {
+		return func() {}
+	}
+	return func() {
+		// Not ctx: the entry has to go also when the start was cancelled.
+		ctx, cancel := context.WithTimeout(context.Background(), closeWait)
+		defer cancel()
+		setPreAuthorization(ctx, store, appID, false)
+	}
+}
+
+// setPreAuthorization writes or deletes the entry. A failure only affects the
+// dialog, so it is logged and not returned.
+func setPreAuthorization(ctx context.Context, store dbus.BusObject, appID string, allow bool) {
 	var err error
 	if allow {
 		err = store.CallWithContext(ctx, ifacePermissionStore+"SetPermission", 0,
@@ -688,15 +736,21 @@ func (s *Session) SetClipboard(text string) error {
 	s.clipMu.Lock()
 	s.clipOffer = text
 	s.clipMu.Unlock()
+	// Numbered before the call, so a desktop change during it still wins.
+	gen := s.nextClipGen()
 	offer := map[string]dbus.Variant{"mime_types": dbus.MakeVariant([]string{textMime})}
-	if err := s.obj.Call(ifaceClipboard+"SetSelection", 0, s.sessionPath(), offer).Err; err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), notifyWait)
+	defer cancel()
+	if err := s.obj.CallWithContext(ctx, ifaceClipboard+"SetSelection", 0, s.sessionPath(), offer).Err; err != nil {
 		return fmt.Errorf("set selection: %w", err)
 	}
+	s.storeRemoteClipboard(gen, text)
 	log.Debugf("portal: offered %d bytes of text to the desktop clipboard", len(text))
 	return nil
 }
 
-// Clipboard returns the text the desktop last offered, or "".
+// Clipboard returns the desktop clipboard's text as last read or set with
+// SetClipboard, or "".
 func (s *Session) Clipboard() string {
 	s.clipMu.Lock()
 	defer s.clipMu.Unlock()
