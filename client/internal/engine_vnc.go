@@ -193,7 +193,7 @@ func (e *Engine) startVNCServer(authConfig *sshauth.Config) error {
 		OnVirtualProcesses: e.persistVNCProcesses,
 		// Persist the per-session agents for the same reason: an agent that
 		// outlives the daemon keeps the desktop's screen and input grants.
-		OnAgentState: e.persistVNCAgents,
+		OnAgentState: e.vncAgentPersister(),
 	})
 
 	listenAddr := netip.AddrPortFrom(netbirdIP, vnc.InternalPort)
@@ -396,9 +396,14 @@ func displayPeer(info vncserver.ApprovalInfo) string {
 // registerVNCStates registers the VNC crash-recovery states with the state
 // manager the engine persists through. A state that is not registered is
 // refused by UpdateState, so its records would never reach the state file.
+// The saved agent record is loaded too, so a later save does not overwrite
+// what an earlier run could not clean up.
 func registerVNCStates(stateManager *statemanager.Manager) {
 	stateManager.RegisterState(&vncserver.ShutdownState{})
 	stateManager.RegisterState(&vncserver.AgentState{})
+	if err := stateManager.LoadState(&vncserver.AgentState{}); err != nil {
+		log.Warnf("load VNC agent state: %v", err)
+	}
 }
 
 // persistVNCProcesses records the live virtual-session processes in the state
@@ -412,7 +417,21 @@ func (e *Engine) persistVNCProcesses(state *vncserver.ShutdownState) {
 	}
 }
 
-// persistVNCAgents records the live per-session agents in the state file, and
+// vncAgentPersister returns the callback that persists a new VNC server's agent
+// snapshots. The record held now names agents that server does not know about,
+// so it is merged into every snapshot until a later start cleans it up.
+func (e *Engine) vncAgentPersister() func(*vncserver.AgentState) {
+	var earlier *vncserver.AgentState
+	if e.stateManager != nil {
+		earlier, _ = e.stateManager.GetState(&vncserver.AgentState{}).(*vncserver.AgentState)
+	}
+	return func(state *vncserver.AgentState) {
+		state.Merge(earlier)
+		e.persistVNCAgents(state)
+	}
+}
+
+// persistVNCAgents writes the live per-session agents to the state file, and
 // drops the record once none is left. Best effort: a failure here costs crash
 // recovery, not the session.
 func (e *Engine) persistVNCAgents(state *vncserver.AgentState) {
@@ -427,6 +446,11 @@ func (e *Engine) persistVNCAgents(state *vncserver.AgentState) {
 	}
 	if err != nil {
 		log.Debugf("update VNC agent state: %v", err)
+		return
+	}
+	// The periodic save is too late for a daemon killed right after a spawn.
+	if err := e.stateManager.PersistState(context.Background()); err != nil {
+		log.Warnf("persist VNC agent state: %v", err)
 	}
 }
 
