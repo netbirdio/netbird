@@ -7,11 +7,15 @@ on:
       - "release-*"
     paths:
       - "release_files/skip-latest.sh"
+      - "release_files/darwin_pkg/**"
+      - "release_files/darwin-ui-installer.sh"
       - "release_files/tests/**"
       - ".github/workflows/release-scripts-test.yml"
   pull_request:
     paths:
       - "release_files/skip-latest.sh"
+      - "release_files/darwin_pkg/**"
+      - "release_files/darwin-ui-installer.sh"
       - "release_files/tests/**"
       - ".github/workflows/release-scripts-test.yml"
 concurrency:

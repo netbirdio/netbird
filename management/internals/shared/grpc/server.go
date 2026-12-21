@@ -26,10 +26,12 @@ import (
 
 	"github.com/netbirdio/netbird/shared/management/client/common"
 	"github.com/netbirdio/netbird/shared/management/grpc"
+	"github.com/netbirdio/netbird/shared/management/networkmap"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
+	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/job"
 
@@ -305,7 +307,6 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		}
 	}()
 	log.WithContext(ctx).Tracef("acquired peer lock for peer %s took %v", peerKey.String(), time.Since(start))
-
 	log.WithContext(ctx).Debugf("Sync request from peer [%s] [%s]", req.WgPubKey, sRealIP)
 
 	if syncReq.GetMeta() == nil {
@@ -322,21 +323,48 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		return status.Errorf(codes.Internal, "error handling request")
 	}
 
-	peer, netMap, postureChecks, dnsFwdPort, err := s.accountManager.SyncAndMarkPeer(ctx, accountID, peerKey.String(), peerMeta, realIP, syncStart, settings)
+	syncedPeer, peerNotValid, requiresPeerUpdate, metaDiff, err := s.accountManager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerKey.String(), Meta: peerMeta, RealIP: realIP, Settings: settings}, accountID)
 	if err != nil {
 		log.WithContext(ctx).Debugf("error while syncing peer %s: %v", peerKey.String(), err)
 		s.syncSem.Add(-1)
 		return mapError(ctx, err)
 	}
 
+	if err := s.accountManager.MarkPeerConnected(ctx, peerKey.String(), accountID, syncStart.UnixNano(), settings); err != nil {
+		log.WithContext(ctx).Warnf("failed marking peer as connected %s %v", peerKey.String(), err)
+		s.syncSem.Add(-1)
+		return mapError(ctx, err)
+	}
+
+	peer, nmapData, postureChecks, dnsFwdPort, err := s.networkMapController.GetValidatedPeerWithNetworkMapData(ctx, peerNotValid, accountID, syncedPeer)
+	if err != nil {
+		s.syncSem.Add(-1)
+		s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, syncedPeer, syncStart, nil)
+		return mapError(ctx, err)
+	}
+
 	aligned := alignedHeartbeatAnswer(syncReq, peerKey)
 	trackChallenge := func() { s.accountManager.TrackCertificateChallenges(ctx, accountID, peer.ID, syncStart) }
-	err = s.sendInitialSync(ctx, peerKey, peer, netMap, postureChecks, srv, dnsFwdPort, settings, aligned, trackChallenge)
+	err = s.sendInitialSync(ctx, peerKey, peer, nmapData, postureChecks, srv, dnsFwdPort, settings, aligned, trackChallenge)
 	if err != nil {
 		log.WithContext(ctx).Debugf("error while sending initial sync for %s: %v", peerKey.String(), err)
 		s.syncSem.Add(-1)
 		s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, peer, syncStart, nil)
 		return err
+	}
+
+	affectedPeersHelper := affectedpeers.NewAffectedPeersHelper(ctx, s.accountManager.GetStore(), accountID)
+	affectedPeerIDs := affectedPeersHelper.SyncPeerAffectedPeers(peer.ID, nmapData, peerNotValid, requiresPeerUpdate, &metaDiff, postureChecks)
+	if peer.ProxyMeta.Embedded {
+		affectedPeerIDs = append(affectedPeerIDs, affectedPeersHelper.MarkConnectedAffectedPeers(peer.ID, nmapData)...)
+	}
+	if len(affectedPeerIDs) > 0 {
+		if err = s.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {
+			log.WithContext(ctx).Debugf("notify network map controller of peer update %s: %v", peerKey.String(), err)
+			s.syncSem.Add(-1)
+			s.cancelPeerRoutinesWithoutLock(context.WithoutCancel(ctx), accountID, peer, syncStart, nil)
+			return err
+		}
 	}
 
 	updates, err := s.networkMapController.OnPeerConnected(ctx, accountID, peer.ID)
@@ -972,7 +1000,7 @@ func (s *Server) IsHealthy(ctx context.Context, req *proto.Empty) (*proto.Empty,
 }
 
 // sendInitialSync sends initial proto.SyncResponse to the peer requesting synchronization
-func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer *nbpeer.Peer, networkMap *types.NetworkMap, postureChecks []*nmdata.PostureChecks, srv proto.ManagementService_SyncServer, dnsFwdPort int64, settings *types.Settings, aligned *alignedHeartbeat, onChallengeStamped func()) error {
+func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer *nbpeer.Peer, nmapData *networkmap.NetworkMapData, postureChecks []*nmdata.PostureChecks, srv proto.ManagementService_SyncServer, dnsFwdPort int64, settings *types.Settings, aligned *alignedHeartbeat, onChallengeStamped func()) error {
 	var err error
 	var turnToken *Token
 
@@ -991,6 +1019,7 @@ func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer 
 	}
 
 	dnsName := s.networkMapController.GetDNSDomain(settings)
+	peersCustomZone := nmapData.PeersCustomZone(ctx, peer.AccountID, dnsName)
 
 	var plainResp *proto.SyncResponse
 
@@ -1012,19 +1041,16 @@ func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer 
 		// format is what the peer actually consumes. The streaming path
 		// (network_map.Controller.UpdateAccountPeers) skips this duplication
 		// because it dispatches by capability before computing.
-		//
-		// TODO: refactor SyncPeer / SyncAndMarkPeer / their mocks + manager
-		// interfaces to return the components shape so the initial-sync path
-		// stops doing duplicate work. Deferred until the client-side
-		// decoder lands and there's a real deployment of capability=3 peers
-		// worth optimizing for.
-		freshPeer, components, freshPostureChecks, freshDnsFwdPort, err := s.networkMapController.GetValidatedPeerWithComponents(ctx, false, peer.AccountID, peer)
-		if err != nil {
-			log.WithContext(ctx).Errorf("failed to build components for peer %s on initial sync: %v", peer.ID, err)
-			return status.Errorf(codes.Internal, "failed to build initial sync envelope")
-		}
-		plainResp = ToComponentSyncResponse(ctx, s.config, s.config.HttpConfig, s.config.DeviceAuthorizationFlow, types.TwinPeer(freshPeer), turnToken, relayToken, components, dnsName, freshPostureChecks, types.TwinAccountSettings(settings), settings.Extra, peerGroups, freshDnsFwdPort)
+		components := nmapData.GetPeerNetworkMapComponents(peer.ID, peersCustomZone)
+		plainResp = ToComponentSyncResponse(ctx, s.config, s.config.HttpConfig, s.config.DeviceAuthorizationFlow, types.TwinPeer(peer), turnToken, relayToken, components, dnsName, postureChecks, types.TwinAccountSettings(settings), settings.Extra, peerGroups, dnsFwdPort)
 	} else {
+		start := time.Now()
+		networkMap := nmapData.GetPeerNetworkMap(ctx, peer.ID, peersCustomZone)
+		if metrics := s.appMetrics.AccountManagerMetrics(); metrics != nil {
+			objectCount := int64(len(networkMap.Peers) + len(networkMap.OfflinePeers) + len(networkMap.Routes) + len(networkMap.FirewallRules) + len(networkMap.RoutesFirewallRules))
+			metrics.CountNetworkMapObjects(objectCount)
+			metrics.CountGetPeerNetworkMapDuration(time.Since(start))
+		}
 		plainResp = ToSyncResponse(ctx, s.config, s.config.HttpConfig, s.config.DeviceAuthorizationFlow, types.TwinPeer(peer), turnToken, relayToken, networkMap, dnsName, postureChecks, nil, types.TwinAccountSettings(settings), settings.Extra, peerGroups, dnsFwdPort)
 	}
 
@@ -1270,9 +1296,29 @@ func (s *Server) SyncMeta(ctx context.Context, req *proto.EncryptedMessage) (*pr
 
 	peerMeta := extractPeerMeta(ctx, syncMetaReq.GetMeta())
 	peerMeta.Certificates = s.verifiedCertificates(ctx, peerKey, syncMetaReq.GetMeta().GetCertificateProofs())
-	err = s.accountManager.SyncPeerMeta(ctx, peerKey.String(), peerMeta, realIP)
+
+	accountID, err := s.accountManager.GetStore().GetAccountIDByPeerPubKey(ctx, peerKey.String())
 	if err != nil {
 		return nil, mapError(ctx, err)
+	}
+
+	peer, peerNotValid, requiresPeerUpdate, metaDiff, err := s.accountManager.SyncPeer(ctx, types.PeerSync{WireGuardPubKey: peerKey.String(), Meta: peerMeta, RealIP: realIP, UpdateAccountPeers: true}, accountID)
+	if err != nil {
+		return nil, mapError(ctx, err)
+	}
+
+	peer, nmapData, postureChecks, _, err := s.networkMapController.GetValidatedPeerWithNetworkMapData(ctx, false, accountID, peer)
+	if err != nil {
+		return nil, mapError(ctx, err)
+	}
+
+	affectedPeersHelper := affectedpeers.NewAffectedPeersHelper(ctx, s.accountManager.GetStore(), accountID)
+	affectedPeerIDs := affectedPeersHelper.SyncPeerAffectedPeers(peer.ID, nmapData, peerNotValid, requiresPeerUpdate, &metaDiff, postureChecks)
+	if len(affectedPeerIDs) > 0 {
+		if err = s.networkMapController.OnPeersUpdated(ctx, accountID, []string{peer.ID}, affectedPeerIDs); err != nil {
+			log.WithContext(ctx).Debugf("notify network map controller of peer update %s: %v", peerKey.String(), err)
+			return nil, mapError(ctx, err)
+		}
 	}
 
 	return &proto.Empty{}, nil

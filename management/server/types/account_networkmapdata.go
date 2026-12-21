@@ -525,8 +525,7 @@ func buildAppliedZoneCandidates(accountZones []*zones.Zone) []networkmap.Applied
 
 // buildPrivateServiceCandidates precomputes the connected-proxy A records per
 // private service (account-level); the per-peer access-group gate + apex merge
-// run in the components calc. Mirrors the account-level half of
-// SynthesizePrivateServiceZones.
+// run in the components calc.
 func (a *Account) buildPrivateServiceCandidates() []networkmap.PrivateServiceCandidate {
 	if len(a.Services) == 0 {
 		return nil
@@ -605,25 +604,6 @@ func TwinAccountSettings(s *Settings) *nmdata.AccountSettingsInfo {
 		AutoUpdateAlways:                s.AutoUpdateAlways,
 		MetricsPushEnabled:              s.MetricsPushEnabled,
 		PQMLKEMMode:                     string(s.PQMLKEMMode),
-	}
-}
-
-func fromTwinCustomZone(z nmdata.CustomZone) nbdns.CustomZone {
-	records := make([]nbdns.SimpleRecord, 0, len(z.Records))
-	for _, r := range z.Records {
-		records = append(records, nbdns.SimpleRecord{
-			Name:  r.Name,
-			Type:  r.Type,
-			Class: r.Class,
-			TTL:   r.TTL,
-			RData: r.RData,
-		})
-	}
-	return nbdns.CustomZone{
-		Domain:               z.Domain,
-		Records:              records,
-		SearchDomainDisabled: z.SearchDomainDisabled,
-		NonAuthoritative:     z.NonAuthoritative,
 	}
 }
 

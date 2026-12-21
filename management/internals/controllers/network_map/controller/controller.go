@@ -212,7 +212,7 @@ func (c *Controller) sendUpdatesFromData(ctx context.Context, accountID string, 
 
 	dnsCache := &cache.DNSConfigCache{}
 	dnsDomain := c.getDNSDomainFromData(nmData.AccountSettings)
-	peersCustomZone := networkmap.PeersCustomZone(ctx, accountID, dnsDomain, nmData.Peers, IPv6AllowedPeersFromData(nmData))
+	peersCustomZone := nmData.PeersCustomZone(ctx, accountID, dnsDomain)
 
 	dnsFwdPort := ComputeForwarderPortFromData(nmData.Peers, network_map.DnsForwarderPortMinVersion)
 
@@ -324,30 +324,6 @@ func (c *Controller) getDNSDomainFromData(settings *nmdata.AccountSettingsInfo) 
 		return c.dnsDomain
 	}
 	return settings.DNSDomain
-}
-
-func IPv6AllowedPeersFromData(nmData *networkmap.NetworkMapData) map[string]struct{} {
-	result := make(map[string]struct{})
-	// An account with no IPv6-enabled group runs no overlay at all, so the
-	// embedded-proxy carve-out below has nothing to reach and stays shut.
-	if nmData.AccountSettings == nil || len(nmData.AccountSettings.IPv6EnabledGroups) == 0 {
-		return result
-	}
-	for _, groupID := range nmData.AccountSettings.IPv6EnabledGroups {
-		group := nmData.Groups[groupID]
-		if group == nil {
-			continue
-		}
-		for _, peerID := range group.Peers {
-			result[peerID] = struct{}{}
-		}
-	}
-	for id, p := range nmData.Peers {
-		if p != nil && p.ProxyMeta.Embedded {
-			result[id] = struct{}{}
-		}
-	}
-	return result
 }
 
 func NetworkMapFromData(ctx context.Context, nmData *networkmap.NetworkMapData, peerID string, peersCustomZone nmdata.CustomZone, metrics *telemetry.AccountManagerMetrics) *types.NetworkMap {
@@ -553,12 +529,37 @@ func (c *Controller) GetValidatedPeerWithComponents(ctx context.Context, isRequi
 	postureChecks := peerPostureChecksFromData(nmData, peer.ID)
 
 	dnsDomain := c.getDNSDomainFromData(nmData.AccountSettings)
-	peersCustomZone := networkmap.PeersCustomZone(ctx, accountID, dnsDomain, nmData.Peers, IPv6AllowedPeersFromData(nmData))
+	peersCustomZone := nmData.PeersCustomZone(ctx, accountID, dnsDomain)
 
 	components := nmData.GetPeerNetworkMapComponents(peer.ID, peersCustomZone)
 	dnsFwdPort := ComputeForwarderPortFromData(nmData.Peers, network_map.DnsForwarderPortMinVersion)
 
 	return peer, components, postureChecks, dnsFwdPort, nil
+}
+
+func (c *Controller) GetValidatedPeerWithNetworkMapData(ctx context.Context, isRequiresApproval bool, accountID string, peer *nbpeer.Peer) (*nbpeer.Peer, *networkmap.NetworkMapData, []*nmdata.PostureChecks, int64, error) {
+	if isRequiresApproval {
+		network, err := c.repo.GetAccountNetwork(ctx, accountID)
+		if err != nil {
+			return peer, nil, nil, 0, err
+		}
+
+		emptyNmapData := &networkmap.NetworkMapData{
+			Network: types.TwinNetwork(network),
+		}
+
+		return peer, emptyNmapData, nil, 0, nil
+	}
+
+	nmData, err := c.getNetworkMapData(ctx, accountID)
+	if err != nil {
+		return nil, nil, nil, 0, err
+	}
+
+	postureChecks := peerPostureChecksFromData(nmData, peer.ID)
+	dnsFwdPort := ComputeForwarderPortFromData(nmData.Peers, network_map.DnsForwarderPortMinVersion)
+
+	return peer, nmData, postureChecks, dnsFwdPort, nil
 }
 
 // BufferUpdateAffectedPeers accumulates peer IDs and flushes them after the buffer interval.
@@ -680,7 +681,7 @@ func (c *Controller) GetValidatedPeerWithMap(ctx context.Context, isRequiresAppr
 	postureChecks := peerPostureChecksFromData(nmData, peerID)
 
 	dnsDomain := c.getDNSDomainFromData(nmData.AccountSettings)
-	peersCustomZone := networkmap.PeersCustomZone(ctx, accountID, dnsDomain, nmData.Peers, IPv6AllowedPeersFromData(nmData))
+	peersCustomZone := nmData.PeersCustomZone(ctx, accountID, dnsDomain)
 
 	networkMap := NetworkMapFromData(ctx, nmData, peerID, peersCustomZone, c.accountManagerMetrics)
 	dnsFwdPort := ComputeForwarderPortFromData(nmData.Peers, network_map.DnsForwarderPortMinVersion)
