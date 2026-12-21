@@ -17,5 +17,5 @@ const (
 
 	// SupportedMessageVersion is the version this client reports to Management and
 	// speaks to its peers.
-	SupportedMessageVersion = MessageVersion1
+	SupportedMessageVersion = MessageVersion2
 )

@@ -160,11 +160,11 @@ func TestSetPQMLKEM_StrictOnlyWithEnabled(t *testing.T) {
 	assert.False(t, infoToMetaData(info).GetFlags().GetPqMlkemStrict(), "strict must not be reported without enabled")
 }
 
-// Peers enforce the senderKey on this client's Signal bodies once it reports
-// version 1, so the meta must carry it on every Login and Sync.
-func TestInfoToMetaData_AdvertisesSignalMessageVersion1(t *testing.T) {
+// Peers run a Signal session with this client and enforce its senderKey once it
+// reports version 2, so the meta must carry it on every Login and Sync.
+func TestInfoToMetaData_AdvertisesSignalMessageVersion2(t *testing.T) {
 	meta := infoToMetaData(&system.Info{})
 
-	assert.Equal(t, int32(sProto.MessageVersion1), meta.GetSignalMessageVersion(),
-		"the client stamps the senderKey, so it must report version 1")
+	assert.Equal(t, int32(sProto.MessageVersion2), meta.GetSignalMessageVersion(),
+		"the client runs Signal sessions, so it must report version 2")
 }
