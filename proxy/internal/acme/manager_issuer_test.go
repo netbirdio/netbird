@@ -1054,6 +1054,59 @@ func TestIssuer_ExpiredSharedCertificateNotReportedToNewSibling(t *testing.T) {
 	assert.Never(t, func() bool { return slices.Contains(env.notifier.domains(), "b.example.com") },
 		500*time.Millisecond, 20*time.Millisecond, "an expired certificate must not be reported as issued")
 	assert.NotContains(t, env.mgr.ReadyDomains(), "b.example.com", "the new sibling must not be ready")
+
+	// Another replica renewed the wildcard; the periodic check adopts it.
+	// The first domain was never failed, so only the sibling is reported.
+	keyPEM, chainPEM, err = env.issuer.mint([]string{"*.example.com"}, time.Now(), time.Now().Add(120*24*time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(env.certDir, "example.com+wildcard"), slices.Concat(keyPEM, chainPEM), 0o600))
+	env.mgr.checkExpiry(context.Background(), time.Now())
+
+	assert.Contains(t, env.mgr.ReadyDomains(), "b.example.com", "the sibling must recover with the certificate")
+	env.waitNotified(t, "a.example.com", "b.example.com")
+	assert.Never(t, func() bool { return len(env.notifier.domains()) > 2 }, 500*time.Millisecond, 20*time.Millisecond,
+		"a domain that stayed ready must not be notified again")
+}
+
+func TestIssuer_NotifyReadyWithoutIssuedCertificateDoesNothing(t *testing.T) {
+	env := newIssuerTestEnv(t, false)
+	keyPEM, chainPEM, err := env.issuer.mint([]string{"late.example.com"}, time.Now(), time.Now().Add(90*24*time.Hour))
+	require.NoError(t, err)
+	stale, err := parseKeyPair(keyPEM, chainPEM)
+	require.NoError(t, err)
+
+	t.Run("registration still issuing", func(t *testing.T) {
+		// The domain was removed and registered again, and the new
+		// registration's first issuance is in flight when a notification
+		// queued for the earlier registration runs.
+		gate := make(chan struct{})
+		env.issuer.setGate(gate)
+		env.add(t, "late.example.com")
+		select {
+		case <-env.issuer.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no order was placed")
+		}
+
+		env.mgr.notifyReady("late.example.com", stale, 0)
+
+		assert.Contains(t, env.mgr.PendingDomains(), "late.example.com", "the domain must stay pending")
+		assert.NotContains(t, env.mgr.ReadyDomains(), "late.example.com", "the domain must not be ready without a certificate")
+		assert.Empty(t, env.notifier.domains(), "no notification may be sent before the certificate exists")
+
+		close(gate)
+		env.waitReady(t, "late.example.com")
+		env.waitNotified(t, "late.example.com")
+	})
+
+	t.Run("removed domain", func(t *testing.T) {
+		env.mgr.RemoveDomain("late.example.com")
+		env.mgr.notifyReady("late.example.com", stale, 0)
+
+		assert.NotContains(t, env.mgr.ReadyDomains(), "late.example.com", "a removed domain must not come back")
+		assert.Zero(t, env.mgr.TotalDomains(), "a removed domain must not be registered again")
+		assert.Equal(t, []string{"late.example.com"}, env.notifier.domains(), "a removed domain must not be notified")
+	})
 }
 
 // renewingLocker stores a renewed certificate on its first Lock, as another

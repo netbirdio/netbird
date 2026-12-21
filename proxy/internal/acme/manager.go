@@ -616,6 +616,16 @@ func (mgr *Manager) recordAndNotify(ctx context.Context, d domain.Domain, name s
 // the cert notifier.
 func (mgr *Manager) markReadyAndNotify(ctx context.Context, d domain.Domain, name string, cert *tls.Certificate, elapsed time.Duration) {
 	mgr.setDomainState(d, domainReady, "")
+	mgr.logCertReady(name, cert, elapsed)
+	mgr.mu.RLock()
+	info := mgr.domains[d]
+	mgr.mu.RUnlock()
+	if info != nil {
+		mgr.notifyIssued(ctx, info.accountID, info.serviceID, name, cert)
+	}
+}
+
+func (mgr *Manager) logCertReady(name string, cert *tls.Certificate, elapsed time.Duration) {
 	now := time.Now()
 	if cert != nil && cert.Leaf != nil {
 		leaf := cert.Leaf
@@ -631,17 +641,18 @@ func (mgr *Manager) markReadyAndNotify(ctx context.Context, d domain.Domain, nam
 	} else {
 		mgr.logger.Infof("certificate for domain %q ready in %s", name, elapsed.Round(time.Millisecond))
 	}
-	mgr.mu.RLock()
-	info := mgr.domains[d]
-	mgr.mu.RUnlock()
-	if info != nil && mgr.certNotifier != nil {
-		var issuedAt time.Time
-		if cert != nil && cert.Leaf != nil {
-			issuedAt = cert.Leaf.NotBefore
-		}
-		if err := mgr.certNotifier.NotifyCertificateIssued(ctx, info.accountID, info.serviceID, name, issuedAt); err != nil {
-			mgr.logger.Warnf("notify certificate ready for domain %q: %v", name, err)
-		}
+}
+
+func (mgr *Manager) notifyIssued(ctx context.Context, accountID types.AccountID, serviceID types.ServiceID, name string, cert *tls.Certificate) {
+	if mgr.certNotifier == nil {
+		return
+	}
+	var issuedAt time.Time
+	if cert != nil && cert.Leaf != nil {
+		issuedAt = cert.Leaf.NotBefore
+	}
+	if err := mgr.certNotifier.NotifyCertificateIssued(ctx, accountID, serviceID, name, issuedAt); err != nil {
+		mgr.logger.Warnf("notify certificate ready for domain %q: %v", name, err)
 	}
 }
 

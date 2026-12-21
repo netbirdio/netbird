@@ -168,11 +168,37 @@ func expiredCertMessage(notAfter time.Time) string {
 }
 
 // notifyReady marks d ready on cert and tells management, bounded by
-// notifyTimeout.
+// notifyTimeout. It runs detached from the issuance that queued it, so it
+// does nothing once d is no longer served by an issued certificate: d may
+// have been removed and registered again, and that registration reports
+// itself.
 func (mgr *Manager) notifyReady(d domain.Domain, cert *tls.Certificate, elapsed time.Duration) {
+	accountID, serviceID, ok := mgr.markIssuedReady(d)
+	if !ok {
+		return
+	}
+	name := d.PunycodeString()
+	mgr.logCertReady(name, cert, elapsed)
 	ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
 	defer cancel()
-	mgr.markReadyAndNotify(ctx, d, d.PunycodeString(), cert, elapsed)
+	mgr.notifyIssued(ctx, accountID, serviceID, name, cert)
+}
+
+// markIssuedReady marks d ready when its certificate is issued and returns
+// the IDs of the registration it changed.
+func (mgr *Manager) markIssuedReady(d domain.Domain) (types.AccountID, types.ServiceID, bool) {
+	mgr.mu.Lock()
+	defer mgr.mu.Unlock()
+	info := mgr.domains[d]
+	if info == nil || info.cert == "" {
+		return "", "", false
+	}
+	if mc := mgr.certs[info.cert]; mc == nil || mc.cert == nil {
+		return "", "", false
+	}
+	info.state = domainReady
+	info.err = ""
+	return info.accountID, info.serviceID, true
 }
 
 // detachDomainLocked drops d from the certificate serving it and forgets a
@@ -642,15 +668,25 @@ func (mgr *Manager) reportManagedExpiry(cn certName, cur *tls.Certificate, now t
 	}
 
 	mgr.mu.Lock()
-	defer mgr.mu.Unlock()
-	mc := mgr.certs[cn]
-	if mc == nil {
-		return
-	}
-	for d := range mc.refs {
-		if info := mgr.domains[d]; info != nil && info.state != domainPending {
+	var recovered []domain.Domain
+	if mc := mgr.certs[cn]; mc != nil {
+		for d := range mc.refs {
+			info := mgr.domains[d]
+			if info == nil || info.state == domainPending {
+				continue
+			}
+			if info.state == domainFailed && state == domainReady {
+				recovered = append(recovered, d)
+			}
 			info.state = state
 			info.err = msg
 		}
+	}
+	mgr.mu.Unlock()
+
+	// A domain failed on this certificate, such as one registered while it
+	// was expired, has not been reported active.
+	for _, d := range recovered {
+		go mgr.notifyReady(d, cur, 0)
 	}
 }
