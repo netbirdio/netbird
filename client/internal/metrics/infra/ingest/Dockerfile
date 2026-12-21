@@ -1,6 +1,6 @@
 FROM golang:1.26.10-alpine AS build
 WORKDIR /app
-COPY go.mod main.go ./
+COPY go.mod *.go ./
 RUN CGO_ENABLED=0 go build -o ingest .
 
 FROM alpine:3.24
