@@ -11,7 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
+	"github.com/netbirdio/netbird/client/internal/peer/conntype"
 	icemaker "github.com/netbirdio/netbird/client/internal/peer/ice"
+	relayClient "github.com/netbirdio/netbird/shared/relay/client"
 )
 
 // newConnectedAgents returns two real ICE agents with a selected host pair
@@ -136,10 +138,10 @@ func TestWorkerICE_ConfirmPathAlive_KeepsAnsweringPath(t *testing.T) {
 
 // A probe that is already running absorbs further hints and extends its window.
 func TestWorkerICE_ConfirmPathAlive_SecondCallReturnsAtOnce(t *testing.T) {
-	w, _, _ := newConnectedAgents(t)
+	w, agentA, _ := newConnectedAgents(t)
 
 	w.probeMu.Lock()
-	w.probeRunning = true
+	w.probeAgent = agentA
 	w.probeDeadline = time.Time{}
 	w.probeMu.Unlock()
 	done := make(chan struct{})
@@ -155,7 +157,7 @@ func TestWorkerICE_ConfirmPathAlive_SecondCallReturnsAtOnce(t *testing.T) {
 	}
 	w.probeMu.Lock()
 	defer w.probeMu.Unlock()
-	assert.True(t, w.probeRunning, "the running probe's flag must stay set")
+	assert.Same(t, agentA, w.probeAgent, "the running probe must keep its claim")
 	assert.True(t, w.probeDeadline.After(time.Now()),
 		"a later hint must push the running probe's deadline into the future")
 }
@@ -168,5 +170,54 @@ func TestWorkerICE_ConfirmPathAlive_NoAgent(t *testing.T) {
 
 	w.probeMu.Lock()
 	defer w.probeMu.Unlock()
-	assert.False(t, w.probeRunning, "the flag must be released when there is nothing to probe")
+	assert.Nil(t, w.probeAgent, "nothing must be claimed when there is nothing to probe")
+}
+
+// A probe left over from a replaced agent must not absorb a hint for the new one.
+func TestWorkerICE_ConfirmPathAlive_HintForNewAgentStartsProbe(t *testing.T) {
+	w, _, agentB := newConnectedAgents(t)
+
+	w.probeMu.Lock()
+	w.probeAgent = &icemaker.ThreadSafeAgent{}
+	w.probeMu.Unlock()
+	require.NoError(t, agentB.Close(), "remote goes away")
+
+	w.ConfirmPathAlive("test")
+
+	assert.Nil(t, w.currentAgent(), "the current agent must be probed despite the older claim")
+}
+
+// A remote that shuts down can report a relay connection that is already
+// superseded, so that report has to probe the ICE path too. On a relayed peer
+// there is no ICE path to probe.
+func TestConn_RelayDisconnectProbesActiveICEPath(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		priority conntype.ConnPriority
+		closed   bool
+	}{
+		{name: "ICE active", priority: conntype.ICEP2P, closed: true},
+		{name: "relay active", priority: conntype.Relay, closed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, agentA, agentB := newConnectedAgents(t)
+			require.NoError(t, agentB.Close(), "remote goes away")
+
+			conn := &Conn{
+				Log:                 log.WithField("test", t.Name()),
+				ctx:                 context.Background(),
+				workerICE:           w,
+				currentConnPriority: tc.priority,
+			}
+			conn.onRelayDisconnected(&relayClient.Conn{})
+
+			if !tc.closed {
+				assert.Never(t, func() bool { return w.currentAgent() != agentA },
+					2*iceProbeSilence, 50*time.Millisecond, "a relayed peer must keep its ICE agent")
+				return
+			}
+			assert.Eventually(t, func() bool { return w.currentAgent() == nil },
+				iceProbeSilence+3*time.Second, 50*time.Millisecond, "the silent ICE path must be closed")
+		})
+	}
 }
