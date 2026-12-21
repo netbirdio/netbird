@@ -94,6 +94,11 @@ func (c *Conn) Close() error {
 	return c.CloseNow()
 }
 
+// CloseGracefully closes the connection at once, as Close does.
+func (c *Conn) CloseGracefully(context.Context) error {
+	return c.Close()
+}
+
 func (c *Conn) isClosed() bool {
 	c.closedMu.Lock()
 	defer c.closedMu.Unlock()

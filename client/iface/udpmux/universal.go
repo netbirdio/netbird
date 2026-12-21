@@ -19,6 +19,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/iface/bufsize"
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
+	"github.com/netbirdio/netbird/client/internal/stunutil"
 )
 
 // UniversalUDPMuxDefault handles STUN and TURN servers packets by wrapping the original UDPConn
@@ -272,13 +273,13 @@ func (m *UniversalUDPMuxDefault) handleXORMappedResponse(stunAddr *net.UDPAddr, 
 		return fmt.Errorf("no XOR address mapping")
 	}
 
-	var addr stun.XORMappedAddress
-	if err := addr.GetFrom(msg); err != nil {
+	addr, err := stunutil.ParseXORMappedAddress(msg)
+	if err != nil {
 		return err
 	}
 
 	m.xorMappedMap[stunAddr.String()] = mappedAddr
-	mappedAddr.SetAddr(&addr)
+	mappedAddr.SetAddr(addr)
 
 	return nil
 }

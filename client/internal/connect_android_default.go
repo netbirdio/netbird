@@ -35,13 +35,9 @@ func (noopNetworkChangeListener) OnNetworkChanged(string) {
 	// logic rather than OS-level network change notifications.
 }
 
-func (noopNetworkChangeListener) SetInterfaceIP(string) {
+func (noopNetworkChangeListener) SetInterfaceIP(string, string) {
 	// No-op: in netstack mode, the overlay IP is managed by the userspace
 	// network stack, not by OS-level interface configuration.
-}
-
-func (noopNetworkChangeListener) SetInterfaceIPv6(string) {
-	// No-op: same as SetInterfaceIP, IPv6 overlay is managed by userspace stack.
 }
 
 // noopDnsReadyListener is a stub for embed.Client on Android.
