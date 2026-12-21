@@ -15,6 +15,7 @@ import (
 
 	nbnet "github.com/netbirdio/netbird/client/net"
 	"github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	"github.com/netbirdio/netbird/util/embeddedroots"
 )
 
@@ -25,7 +26,7 @@ func (d Dialer) Protocol() string {
 	return Network
 }
 
-func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn, error) {
+func (d Dialer) Dial(ctx context.Context, address, serverName string) (dialer.Conn, error) {
 	wsURL, err := prepareURL(address)
 	if err != nil {
 		return nil, err
@@ -56,8 +57,7 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn,
 		_ = resp.Body.Close()
 	}
 
-	conn := NewConn(wsConn, address, underlying)
-	return conn, nil
+	return NewConn(wsConn, address, underlying), nil
 }
 
 // prepareURL rewrites a rel://host[:port] or rels://host[:port] address into a
@@ -111,6 +111,11 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 		certPool = embeddedroots.Get()
 	}
 
+	tlsClientConfig := &tls.Config{
+		RootCAs:    certPool,
+		ServerName: serverName,
+	}
+
 	customTransport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			c, err := customDialer.DialContext(ctx, network, addr)
@@ -119,10 +124,7 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 			}
 			return c, err
 		},
-		TLSClientConfig: &tls.Config{
-			RootCAs:    certPool,
-			ServerName: serverName,
-		},
+		TLSClientConfig: tlsClientConfig,
 	}
 
 	return &http.Client{

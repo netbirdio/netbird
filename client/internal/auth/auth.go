@@ -524,6 +524,17 @@ func isRegistrationNeeded(err error) bool {
 	return isPermissionDenied(err)
 }
 
+// IsPeerLoginExpired reports whether Management refused a peer it knows
+// because the peer's login has expired, including the setup-key login that
+// Login rewrites into errSetupKeyOnSSOExpiredPeer.
+func IsPeerLoginExpired(err error) bool {
+	if isPeerLoginExpired(err) {
+		return true
+	}
+	s, ok := status.FromError(err)
+	return ok && s.Code() == codes.PermissionDenied && s.Message() == status.Convert(errSetupKeyOnSSOExpiredPeer).Message()
+}
+
 // isPeerLoginExpired reports whether err is the management server's
 // "peer login has expired" PermissionDenied response. Used by Login to
 // detect the case where the caller passed a setup-key but the peer is

@@ -24,7 +24,7 @@ import (
 )
 
 // TestGetAccount_LoadsCustomDomains verifies GetAccount populates account.Domains.
-// SynthesizePrivateServiceZones depends on this relation to anchor a custom-domain
+// Private-service zone synthesis depends on this relation to anchor a custom-domain
 // private service's DNS zone; without the preload the relation is empty and the
 // service is silently skipped, so a custom domain never resolves on clients.
 func TestGetAccount_LoadsCustomDomains(t *testing.T) {
@@ -54,7 +54,7 @@ func TestPostgresql_GetAccount_LoadsCustomDomains(t *testing.T) {
 
 // assertGetAccountLoadsCustomDomains exercises both the gorm and pgx GetAccount
 // paths: it persists two custom domains and asserts the relation comes back
-// populated, which SynthesizePrivateServiceZones relies on.
+// populated, which private-service zone synthesis relies on.
 func assertGetAccountLoadsCustomDomains(t *testing.T, store Store) {
 	t.Helper()
 	ctx := context.Background()
