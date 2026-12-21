@@ -123,14 +123,13 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 	}
 	mc.refs[d] = struct{}{}
 
-	var ready *tls.Certificate
-	var startIssue bool
+	var ready, startIssue bool
 	switch {
 	case mc.cert != nil && certExpired(mc.cert, time.Now()):
 		info.state = domainFailed
 		info.err = expiredCertMessage(mc.cert.Leaf.NotAfter)
 	case mc.cert != nil:
-		ready = mc.cert
+		ready = true
 	case mc.issuing:
 		// finishIssue updates every domain waiting for this certificate.
 	case mc.retry != nil:
@@ -142,8 +141,8 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 	}
 	mgr.mu.Unlock()
 
-	if ready != nil {
-		go mgr.notifyReady(d, ready, 0)
+	if ready {
+		go mgr.notifyReady(d, 0)
 		return
 	}
 	if startIssue {
@@ -167,13 +166,13 @@ func expiredCertMessage(notAfter time.Time) string {
 	return fmt.Sprintf("certificate expired at %s and was not renewed", notAfter.UTC().Format(time.RFC3339))
 }
 
-// notifyReady marks d ready on cert and tells management, bounded by
-// notifyTimeout. It runs detached from the issuance that queued it, so it
-// does nothing once d is no longer served by an issued certificate: d may
-// have been removed and registered again, and that registration reports
-// itself.
-func (mgr *Manager) notifyReady(d domain.Domain, cert *tls.Certificate, elapsed time.Duration) {
-	accountID, serviceID, ok := mgr.markIssuedReady(d)
+// notifyReady marks d ready and tells management, bounded by notifyTimeout.
+// It runs detached from the issuance that queued it, so it reports the
+// certificate d has by then, unless that one expired. It does nothing once d
+// is no longer served by an issued certificate: d may have been removed and
+// registered again, and that registration reports itself.
+func (mgr *Manager) notifyReady(d domain.Domain, elapsed time.Duration) {
+	accountID, serviceID, cert, ok := mgr.markIssuedReady(d)
 	if !ok {
 		return
 	}
@@ -185,21 +184,29 @@ func (mgr *Manager) notifyReady(d domain.Domain, cert *tls.Certificate, elapsed 
 }
 
 // markIssuedReady marks d ready when its certificate is issued and not
-// expired, and returns the IDs of the registration it changed. Otherwise it
-// leaves d's state untouched.
-func (mgr *Manager) markIssuedReady(d domain.Domain) (types.AccountID, types.ServiceID, bool) {
+// expired, and returns that certificate with the IDs of the registration it
+// changed. Without an issued certificate it leaves d's state to the issuance
+// in flight. On an expired one it marks d failed, because the expiry check
+// skips pending domains and would never recover d.
+func (mgr *Manager) markIssuedReady(d domain.Domain) (types.AccountID, types.ServiceID, *tls.Certificate, bool) {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
 	info := mgr.domains[d]
 	if info == nil || info.cert == "" {
-		return "", "", false
+		return "", "", nil, false
 	}
-	if mc := mgr.certs[info.cert]; mc == nil || mc.cert == nil || certExpired(mc.cert, time.Now()) {
-		return "", "", false
+	mc := mgr.certs[info.cert]
+	if mc == nil || mc.cert == nil {
+		return "", "", nil, false
+	}
+	if certExpired(mc.cert, time.Now()) {
+		info.state = domainFailed
+		info.err = expiredCertMessage(mc.cert.Leaf.NotAfter)
+		return "", "", nil, false
 	}
 	info.state = domainReady
 	info.err = ""
-	return info.accountID, info.serviceID, true
+	return info.accountID, info.serviceID, mc.cert, true
 }
 
 // detachDomainLocked drops d from the certificate serving it and forgets a
@@ -378,7 +385,7 @@ func (mgr *Manager) finishIssue(cn certName, cert *tls.Certificate, foreign bool
 	// One goroutine per domain, so a stuck notification does not hold back
 	// the others.
 	for _, d := range waiting {
-		go mgr.notifyReady(d, cert, elapsed)
+		go mgr.notifyReady(d, elapsed)
 	}
 }
 
@@ -501,6 +508,7 @@ func (mgr *Manager) checkManagedCerts(ctx context.Context, now time.Time) {
 		cert    *tls.Certificate
 		foreign bool
 	}
+	started := time.Now()
 	mgr.mu.RLock()
 	candidates := make([]candidate, 0, len(mgr.certs))
 	for cn, mc := range mgr.certs {
@@ -510,7 +518,6 @@ func (mgr *Manager) checkManagedCerts(ctx context.Context, now time.Time) {
 	}
 	mgr.mu.RUnlock()
 
-	started := time.Now()
 	for _, c := range candidates {
 		var cur *tls.Certificate
 		if c.foreign {
@@ -691,6 +698,6 @@ func (mgr *Manager) reportManagedExpiry(cn certName, cur *tls.Certificate, now t
 	// A domain failed on this certificate, such as one registered while it
 	// was expired, has not been reported active.
 	for _, d := range recovered {
-		go mgr.notifyReady(d, cur, 0)
+		go mgr.notifyReady(d, 0)
 	}
 }

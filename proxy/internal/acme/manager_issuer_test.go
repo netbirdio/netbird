@@ -200,12 +200,15 @@ type notification struct {
 type recordingNotifier struct {
 	mu   sync.Mutex
 	seen []notification
+	// issuedAt is the issue time of the latest notification.
+	issuedAt time.Time
 }
 
-func (n *recordingNotifier) NotifyCertificateIssued(_ context.Context, _ types.AccountID, serviceID types.ServiceID, d string, _ time.Time) error {
+func (n *recordingNotifier) NotifyCertificateIssued(_ context.Context, _ types.AccountID, serviceID types.ServiceID, d string, issuedAt time.Time) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.seen = append(n.seen, notification{serviceID: serviceID, domain: d})
+	n.issuedAt = issuedAt
 	return nil
 }
 
@@ -218,6 +221,12 @@ func (n *recordingNotifier) domains() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func (n *recordingNotifier) lastIssuedAt() time.Time {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.issuedAt
 }
 
 func (n *recordingNotifier) has(want notification) bool {
@@ -1070,11 +1079,6 @@ func TestIssuer_ExpiredSharedCertificateNotReportedToNewSibling(t *testing.T) {
 
 func TestIssuer_NotifyReadyWithoutIssuedCertificateDoesNothing(t *testing.T) {
 	env := newIssuerTestEnv(t, false)
-	keyPEM, chainPEM, err := env.issuer.mint([]string{"late.example.com"}, time.Now(), time.Now().Add(90*24*time.Hour))
-	require.NoError(t, err)
-	stale, err := parseKeyPair(keyPEM, chainPEM)
-	require.NoError(t, err)
-
 	t.Run("registration still issuing", func(t *testing.T) {
 		// The domain was removed and registered again, and the new
 		// registration's first issuance is in flight when a notification
@@ -1088,7 +1092,7 @@ func TestIssuer_NotifyReadyWithoutIssuedCertificateDoesNothing(t *testing.T) {
 			t.Fatal("no order was placed")
 		}
 
-		env.mgr.notifyReady("late.example.com", stale, 0)
+		env.mgr.notifyReady("late.example.com", 0)
 
 		assert.Contains(t, env.mgr.PendingDomains(), "late.example.com", "the domain must stay pending")
 		assert.NotContains(t, env.mgr.ReadyDomains(), "late.example.com", "the domain must not be ready without a certificate")
@@ -1101,7 +1105,7 @@ func TestIssuer_NotifyReadyWithoutIssuedCertificateDoesNothing(t *testing.T) {
 
 	t.Run("removed domain", func(t *testing.T) {
 		env.mgr.RemoveDomain("late.example.com")
-		env.mgr.notifyReady("late.example.com", stale, 0)
+		env.mgr.notifyReady("late.example.com", 0)
 
 		assert.NotContains(t, env.mgr.ReadyDomains(), "late.example.com", "a removed domain must not come back")
 		assert.Zero(t, env.mgr.TotalDomains(), "a removed domain must not be registered again")
@@ -1134,11 +1138,88 @@ func TestIssuer_NotifyReadyWithExpiredCertificateDoesNothing(t *testing.T) {
 	env.mgr.mu.Unlock()
 	require.NotNil(t, mc, "the certificate must be managed")
 
-	env.mgr.notifyReady(d, expired, 0)
+	env.mgr.notifyReady(d, 0)
 
 	assert.NotContains(t, env.mgr.ReadyDomains(), d, "a domain on an expired certificate must not be ready")
 	assert.Equal(t, msg, env.mgr.FailedDomains()[d], "the domain must keep its failed state and error")
 	assert.Equal(t, []string{d}, env.notifier.domains(), "an expired certificate must not be reported as issued")
+}
+
+func TestIssuer_NotifyReadyWithExpiredCertificateFailsPendingDomain(t *testing.T) {
+	env := newIssuerTestEnv(t, false)
+	const d = "expired.example.com"
+	env.add(t, d)
+	env.waitReady(t, d)
+	env.waitNotified(t, d)
+	env.waitIdle(t)
+
+	// The domain was registered while the certificate was still valid, and
+	// the certificate expired before the queued notification ran.
+	keyPEM, chainPEM, err := env.issuer.mint([]string{d}, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	expired, err := parseKeyPair(keyPEM, chainPEM)
+	require.NoError(t, err)
+	env.mgr.mu.Lock()
+	mc := env.mgr.certs[d]
+	if mc != nil {
+		mc.cert = expired
+		env.mgr.domains[d].state = domainPending
+		env.mgr.domains[d].err = ""
+	}
+	env.mgr.mu.Unlock()
+	require.NotNil(t, mc, "the certificate must be managed")
+
+	env.mgr.notifyReady(d, 0)
+
+	assert.NotContains(t, env.mgr.PendingDomains(), d, "the domain must not stay pending on an expired certificate")
+	assert.Equal(t, expiredCertMessage(expired.Leaf.NotAfter), env.mgr.FailedDomains()[d],
+		"the domain must be failed with the expiry message")
+	assert.NotContains(t, env.mgr.ReadyDomains(), d, "a domain on an expired certificate must not be ready")
+	assert.Equal(t, []string{d}, env.notifier.domains(), "an expired certificate must not be reported as issued")
+
+	// Another replica renewed the certificate; the periodic check adopts it.
+	keyPEM, chainPEM, err = env.issuer.mint([]string{d}, time.Now(), time.Now().Add(120*24*time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(env.certDir, d), slices.Concat(keyPEM, chainPEM), 0o600))
+	env.mgr.checkExpiry(context.Background(), time.Now())
+
+	assert.Contains(t, env.mgr.ReadyDomains(), d, "the domain must recover with the certificate")
+	assert.NotContains(t, env.mgr.FailedDomains(), d, "the recovered domain must not stay failed")
+	env.waitNotified(t, d, d)
+}
+
+func TestIssuer_NotifyReadyReportsCertificateInMemory(t *testing.T) {
+	env := newIssuerTestEnv(t, false)
+	const d = "swapped.example.com"
+	env.add(t, d)
+	env.waitReady(t, d)
+	env.waitNotified(t, d)
+	env.waitIdle(t)
+
+	// A renewed certificate was swapped in after the notification was
+	// queued for the previous one and before it ran.
+	keyPEM, chainPEM, err := env.issuer.mint([]string{d}, time.Now().Add(-2*time.Hour), time.Now().Add(120*24*time.Hour))
+	require.NoError(t, err)
+	renewed, err := parseKeyPair(keyPEM, chainPEM)
+	require.NoError(t, err)
+	env.mgr.mu.Lock()
+	mc := env.mgr.certs[d]
+	var queued *tls.Certificate
+	if mc != nil {
+		queued = mc.cert
+		mc.cert = renewed
+		env.mgr.domains[d].state = domainPending
+	}
+	env.mgr.mu.Unlock()
+	require.NotNil(t, queued, "the certificate must be managed and issued")
+	require.NotEqual(t, queued.Leaf.NotBefore, renewed.Leaf.NotBefore, "the issue times must differ")
+
+	env.mgr.notifyReady(d, 0)
+
+	assert.Contains(t, env.mgr.ReadyDomains(), d, "the domain must be ready on the renewed certificate")
+	assert.Equal(t, []string{d, d}, env.notifier.domains(), "the renewed certificate must be reported")
+	assert.Equal(t, renewed.Leaf.NotBefore, env.notifier.lastIssuedAt(),
+		"the issue time must be that of the certificate in memory")
 }
 
 func TestIssuer_CertificateExpiringDuringRenewalKeepsNewSiblingFailed(t *testing.T) {
