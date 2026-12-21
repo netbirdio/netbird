@@ -889,9 +889,6 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 	e.srWatcher = guard.NewSRWatcher(e.signal, e.relayManager, e.mobileDep.IFaceDiscover, iceCfg)
 	e.srWatcher.Start(e.config.ForceRelay)
 
-	if e.signalSessions != nil {
-		e.signalSessions.Start(e.ctx)
-	}
 	if err = e.receiveSignalEvents(); err != nil {
 		return err
 	}

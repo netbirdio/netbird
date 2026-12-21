@@ -95,7 +95,6 @@ func TestEngine_SignalHandlerHoldsSessionPeersToTheSession(t *testing.T) {
 		e.signalSessions.Stop()
 		e.shutdownWg.Wait()
 	})
-	e.signalSessions.Start(ctx)
 	e.signalSessions.SetPeers([]*mgmProto.RemotePeerConfig{
 		{WgPubKey: v1Peer, SignalMessageVersion: int32(sProto.MessageVersion1)},
 		{WgPubKey: v2Peer, SignalMessageVersion: int32(sProto.MessageVersion2)},

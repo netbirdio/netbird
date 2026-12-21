@@ -1,7 +1,6 @@
 package signalsession
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"time"
@@ -14,15 +13,33 @@ import (
 	sProto "github.com/netbirdio/netbird/shared/signal/proto"
 )
 
-// sendQueueSize bounds the messages waiting to be sent to session peers.
-const sendQueueSize = 512
+var (
+	errNoSession = errors.New("no Signal session with the peer yet")
+	errStopped   = errors.New("signal session manager stopped")
+	// errPeerReplaced means SetPeers dropped the peer a send started with.
+	errPeerReplaced = errors.New("signal session peer replaced")
+)
 
-var errQueueFull = errors.New("signal session send queue is full")
+// peer is the session with one remote peer and the lock its sends take.
+type peer struct {
+	// sendMu is held from stamping a body to handing it to Signal, so bodies to this
+	// peer leave in the order of their sequence numbers. It is taken before the
+	// Manager's mu, never while holding it.
+	sendMu sync.Mutex
+
+	// The fields below are guarded by the Manager's mu.
+	session peerSession
+	// reply is the latest HELLO a received message called for, not sent yet.
+	reply *sProto.Body
+	// answering is set while a goroutine sends this peer's replies.
+	answering bool
+}
 
 // Manager wraps a Signal client and runs a session with every remote peer that
 // speaks message version 2, when this peer speaks it too. Messages to any other peer
-// pass through unchanged. Messages to session peers leave through one queue, which
-// stamps them in order, so the sequence numbers on the wire only grow.
+// pass through unchanged. A message to a session peer is stamped and sent in the
+// caller's goroutine under that peer's send lock, so the sequence numbers on the wire
+// only grow while different peers still send in parallel.
 type Manager struct {
 	signal.Client
 
@@ -30,17 +47,16 @@ type Manager struct {
 	localVersion sProto.MessageVersion
 	newNonce     func() uint64
 	now          func() time.Time
+	// async runs the sends a received message triggers, off the Signal receive path.
+	async func(func())
 
 	mu       sync.Mutex
-	sessions map[string]*peerSession
-
-	queue  chan *sProto.Message
-	cancel context.CancelFunc
-	done   chan struct{}
+	sessions map[string]*peer
+	stopped  bool
 }
 
 // NewManager returns a Manager sending through client as localKey, which speaks
-// localVersion. It sends nothing to session peers until Start.
+// localVersion.
 func NewManager(client signal.Client, localKey string, localVersion sProto.MessageVersion) *Manager {
 	return &Manager{
 		Client:       client,
@@ -48,35 +64,19 @@ func NewManager(client signal.Client, localKey string, localVersion sProto.Messa
 		localVersion: localVersion,
 		newNonce:     randomNonce,
 		now:          time.Now,
-		sessions:     make(map[string]*peerSession),
-		queue:        make(chan *sProto.Message, sendQueueSize),
+		async:        func(f func()) { go f() },
+		sessions:     make(map[string]*peer),
 	}
 }
 
-// Start runs the send queue until ctx ends or Stop is called. A second Start is a
-// no-op.
-func (m *Manager) Start(ctx context.Context) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.cancel != nil {
-		return
-	}
-	ctx, m.cancel = context.WithCancel(ctx)
-	m.done = make(chan struct{})
-	go m.run(ctx, m.done)
-}
-
-// Stop ends the send queue and waits for it. It is safe to call more than once and
-// before Start.
+// Stop drops every session and refuses session sends from then on. It does not wait
+// for sends in flight, which end with the Signal client. It is safe to call more than
+// once.
 func (m *Manager) Stop() {
 	m.mu.Lock()
-	cancel, done := m.cancel, m.done
-	m.mu.Unlock()
-	if cancel == nil {
-		return
-	}
-	cancel()
-	<-done
+	defer m.mu.Unlock()
+	m.stopped = true
+	clear(m.sessions)
 }
 
 // SetPeers replaces the session peers with the remote peers Management reports at
@@ -91,6 +91,9 @@ func (m *Manager) SetPeers(remotePeers []*mgmProto.RemotePeerConfig) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stopped {
+		return
+	}
 	for key := range m.sessions {
 		if _, ok := peers[key]; !ok {
 			delete(m.sessions, key)
@@ -98,52 +101,71 @@ func (m *Manager) SetPeers(remotePeers []*mgmProto.RemotePeerConfig) {
 	}
 	for key := range peers {
 		if _, ok := m.sessions[key]; !ok {
-			m.sessions[key] = &peerSession{}
+			m.sessions[key] = &peer{}
 		}
 	}
 }
 
 // Send passes a message to a peer outside the session set to the Signal client, and
-// queues one to a session peer, which is stamped with the session when it leaves.
+// sends one to a session peer stamped with the session. Without a session it proposes
+// one: an OFFER waits for it and returns nil, any other body is dropped with an error.
 func (m *Manager) Send(msg *sProto.Message) error {
-	if !m.inSession(msg.GetRemoteKey()) {
-		return m.Client.Send(msg)
+	for {
+		m.mu.Lock()
+		stopped := m.stopped
+		p := m.sessionLocked(msg.GetRemoteKey())
+		m.mu.Unlock()
+		if stopped {
+			return errStopped
+		}
+		if p == nil {
+			return m.Client.Send(msg)
+		}
+
+		p.sendMu.Lock()
+		err := m.sendLocked(p, msg)
+		p.sendMu.Unlock()
+		if !errors.Is(err, errPeerReplaced) {
+			return err
+		}
 	}
-	return m.enqueue(msg)
 }
 
 // Accept reports whether a received message may reach the engine. Messages from a
 // session peer must fit the session; a HELLO never does, it only moves the session.
 func (m *Manager) Accept(msg *sProto.Message) bool {
 	m.mu.Lock()
-	s := m.sessionLocked(msg.GetKey())
-	if s == nil {
+	if m.stopped {
+		m.mu.Unlock()
+		return false
+	}
+	p := m.sessionLocked(msg.GetKey())
+	if p == nil {
 		m.mu.Unlock()
 		// A HELLO only moves a session, so with none it is meaningless here.
 		return msg.GetBody().GetType() != sProto.Body_HELLO
 	}
+	s := &p.session
 	before := s.mine
 	v, reply := s.receive(msg.GetBody(), m.newNonce)
-	var waiting *sProto.Message
 	switched := s.mine != before
-	if switched {
-		waiting, s.waiting = s.waiting, nil
-	} else if reply != nil && !allow(&s.lastReply, m.now()) {
+	if !switched && reply != nil && !allow(&s.lastReply, m.now()) {
 		reply = nil
+	}
+	if reply != nil {
+		p.reply = reply
+	}
+	start := (reply != nil || s.waiting != nil && s.established()) && !p.answering
+	if start {
+		p.answering = true
 	}
 	m.mu.Unlock()
 
 	if switched {
 		log.Debugf("Signal session with peer %s agreed", msg.GetKey())
 	}
-	if reply != nil {
-		m.queueHello(msg.GetKey(), reply)
-	}
-	if waiting != nil {
-		// Behind the confirmation, so the peer switches before it reads the OFFER.
-		if err := m.enqueue(waiting); err != nil {
-			log.Debugf("failed to queue the waiting Signal OFFER to peer %s: %v", msg.GetKey(), err)
-		}
+	if start {
+		m.async(func() { m.answer(p, msg.GetKey()) })
 	}
 	if v == drop && msg.GetBody().GetType() != sProto.Body_HELLO {
 		log.Debugf("dropping a %s from peer %s outside its Signal session", msg.GetBody().GetType(), msg.GetKey())
@@ -151,92 +173,97 @@ func (m *Manager) Accept(msg *sProto.Message) bool {
 	return v == deliver
 }
 
-// inSession reports whether messages to or from remoteKey run in a session.
-func (m *Manager) inSession(remoteKey string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.sessionLocked(remoteKey) != nil
+// answer sends the latest HELLO the received messages called for, then the OFFER that
+// waited for the session, so the peer switches before it reads the OFFER. One answer
+// runs per peer at a time; replies arriving meanwhile replace each other.
+func (m *Manager) answer(p *peer, remoteKey string) {
+	p.sendMu.Lock()
+	defer p.sendMu.Unlock()
+	for {
+		m.mu.Lock()
+		reply := p.reply
+		p.reply = nil
+		var waiting *sProto.Message
+		if p.session.established() {
+			waiting, p.session.waiting = p.session.waiting, nil
+		}
+		if m.stopped || m.sessions[remoteKey] != p || reply == nil && waiting == nil {
+			p.answering = false
+			m.mu.Unlock()
+			return
+		}
+		m.mu.Unlock()
+
+		if reply != nil {
+			msg := &sProto.Message{Key: m.localKey, RemoteKey: remoteKey, Body: reply}
+			if err := m.Client.Send(msg); err != nil {
+				log.Debugf("failed to send a Signal session HELLO to peer %s: %v", remoteKey, err)
+			}
+		}
+		if waiting != nil {
+			if err := m.sendLocked(p, waiting); err != nil {
+				log.Debugf("failed to send the waiting Signal OFFER to peer %s: %v", remoteKey, err)
+			}
+		}
+	}
 }
 
 // sessionLocked returns the session with remoteKey, or nil when the two peers do not
 // both speak message version 2. Callers hold mu.
-func (m *Manager) sessionLocked(remoteKey string) *peerSession {
+func (m *Manager) sessionLocked(remoteKey string) *peer {
 	if m.localVersion < sProto.MessageVersion2 {
 		return nil
 	}
 	return m.sessions[remoteKey]
 }
 
-// queueHello queues body as a HELLO to remoteKey.
-func (m *Manager) queueHello(remoteKey string, body *sProto.Body) {
-	msg := &sProto.Message{Key: m.localKey, RemoteKey: remoteKey, Body: body}
-	if err := m.enqueue(msg); err != nil {
-		log.Debugf("failed to queue a Signal session HELLO to peer %s: %v", remoteKey, err)
+// sendLocked stamps msg with the session to p and sends it, or proposes a session
+// when there is none. Callers hold p.sendMu.
+func (m *Manager) sendLocked(p *peer, msg *sProto.Message) error {
+	out, err := m.stamp(p, msg)
+	if out == nil {
+		return err
 	}
+	if sendErr := m.Client.Send(out); sendErr != nil {
+		return sendErr
+	}
+	return err
 }
 
-func (m *Manager) enqueue(msg *sProto.Message) error {
-	select {
-	case m.queue <- msg:
-		return nil
-	default:
-		return errQueueFull
-	}
-}
-
-func (m *Manager) run(ctx context.Context, done chan struct{}) {
-	defer close(done)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case msg := <-m.queue:
-			m.sendQueued(msg)
-		}
-	}
-}
-
-// sendQueued stamps msg with the session to its peer and sends it. A message for a
-// peer without a session starts one with a HELLO; an OFFER waits for it, anything
-// else is dropped.
-func (m *Manager) sendQueued(msg *sProto.Message) {
-	out, ok := m.stampQueued(msg)
-	if !ok {
-		return
-	}
-	if err := m.Client.Send(out); err != nil {
-		log.Debugf("failed to send a Signal %s to peer %s: %v", out.GetBody().GetType(), out.GetRemoteKey(), err)
-	}
-}
-
-// stampQueued returns msg ready to send: a HELLO as queued, any other body stamped
-// with the session, or a HELLO starting one when there is none.
-func (m *Manager) stampQueued(msg *sProto.Message) (*sProto.Message, bool) {
+// stamp returns msg stamped with the session to p, or the HELLO proposing one
+// together with the reason msg itself does not go out. It returns no message when a
+// proposal went out less than a second ago, and errPeerReplaced when p is no longer
+// the session peer for its key.
+func (m *Manager) stamp(p *peer, msg *sProto.Message) (*sProto.Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	s := m.sessionLocked(msg.GetRemoteKey())
-	if s == nil {
-		// The peer left the session set while the message waited.
-		return msg, true
+	if m.stopped {
+		return nil, errStopped
 	}
-	if msg.GetBody().GetType() == sProto.Body_HELLO {
-		return msg, true
+	if m.sessions[msg.GetRemoteKey()] != p {
+		return nil, errPeerReplaced
 	}
 
+	s := &p.session
+	isOffer := msg.GetBody().GetType() == sProto.Body_OFFER
 	out := &sProto.Message{Key: msg.GetKey(), RemoteKey: msg.GetRemoteKey(), Body: cloneBody(msg.GetBody())}
 	if s.stamp(out.Body) {
-		return out, true
+		if isOffer {
+			// A newer OFFER supersedes the one that waited.
+			s.waiting = nil
+		}
+		return out, nil
 	}
-	if msg.GetBody().GetType() == sProto.Body_OFFER {
+
+	err := errNoSession
+	if isOffer {
 		s.waiting = msg
-	} else {
-		log.Debugf("no Signal session with peer %s yet, dropping a %s", msg.GetRemoteKey(), msg.GetBody().GetType())
+		err = nil
 	}
 	if !allow(&s.lastOpen, m.now()) {
-		return nil, false
+		return nil, err
 	}
-	return &sProto.Message{Key: m.localKey, RemoteKey: msg.GetRemoteKey(), Body: hello(s.propose(m.newNonce), s.theirs)}, true
+	return &sProto.Message{Key: m.localKey, RemoteKey: msg.GetRemoteKey(), Body: hello(s.propose(m.newNonce), s.theirs)}, err
 }
 
 // cloneBody copies body so stamping never changes the caller's message.

@@ -1,7 +1,7 @@
 package signalsession
 
 import (
-	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -66,7 +66,9 @@ func (w *wire) sentOfType(kind sProto.Body_Type) int {
 }
 
 // join starts a Manager for key on w at localVersion, with the given peers reported
-// at their versions.
+// at their versions. Its answers must stay asynchronous: on this synchronous wire a
+// peer's Send holds its send lock while the remote answers, and an inline answer
+// coming back to it would wait on that same lock.
 func (w *wire) join(t *testing.T, key string, localVersion sProto.MessageVersion, peers map[string]sProto.MessageVersion) *Manager {
 	t.Helper()
 	m := NewManager(endpoint{w: w}, key, localVersion)
@@ -76,7 +78,6 @@ func (w *wire) join(t *testing.T, key string, localVersion sProto.MessageVersion
 		remote = append(remote, &mgmProto.RemotePeerConfig{WgPubKey: k, SignalMessageVersion: int32(v)})
 	}
 	m.SetPeers(remote)
-	m.Start(context.Background())
 	t.Cleanup(m.Stop)
 	w.mu.Lock()
 	w.peers[key] = m
@@ -96,7 +97,7 @@ func TestSessionPeersExchangeOnlyStampedBodies(t *testing.T) {
 	a := w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion2})
 	w.join(t, "b", sProto.MessageVersion2, map[string]sProto.MessageVersion{"a": sProto.MessageVersion2})
 
-	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "early")))
+	require.ErrorIs(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "early")), errNoSession, "a body without a session is refused")
 	require.Eventually(t, func() bool { return a.established("b") }, 5*time.Second, time.Millisecond, "the session must be agreed")
 	assert.Empty(t, w.deliveredTo("b"), "a body sent before the session must not arrive")
 
@@ -155,7 +156,7 @@ func TestRestartedPeerAgreesANewSession(t *testing.T) {
 	a := w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion2})
 	b := w.join(t, "b", sProto.MessageVersion2, map[string]sProto.MessageVersion{"a": sProto.MessageVersion2})
 
-	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "start")))
+	require.ErrorIs(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "start")), errNoSession)
 	require.Eventually(t, func() bool { return a.established("b") && b.established("a") }, 5*time.Second, time.Millisecond)
 	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "old")))
 	require.Eventually(t, func() bool { return len(w.deliveredTo("b")) == 1 }, 5*time.Second, time.Millisecond)
@@ -165,7 +166,7 @@ func TestRestartedPeerAgreesANewSession(t *testing.T) {
 	// b proposed a session to a moments ago; its next proposal waits a second.
 	w.clock.advance(proposalInterval)
 	a = w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion2})
-	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "restart")))
+	require.ErrorIs(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "restart")), errNoSession)
 	require.Eventually(t, func() bool { return a.established("b") }, 5*time.Second, time.Millisecond, "the restarted peer must agree a new session")
 	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "new")))
 	require.Eventually(t, func() bool { return len(w.deliveredTo("b")) == 2 }, 5*time.Second, time.Millisecond, "a body in the new session must arrive")
@@ -177,8 +178,8 @@ func TestRestartedPeerAgreesANewSession(t *testing.T) {
 func (m *Manager) established(remoteKey string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := m.sessions[remoteKey]
-	return s != nil && s.established()
+	p := m.sessions[remoteKey]
+	return p != nil && p.session.established()
 }
 
 // recorder is a Signal that only records what it is asked to send.
@@ -209,12 +210,12 @@ func TestOnlyTheFreshestOfferWaitsForTheSession(t *testing.T) {
 	var clock fakeClock
 	a := NewManager(rec, "a", sProto.MessageVersion2)
 	a.now = clock.now
+	a.async = func(f func()) { f() }
 	a.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "b", SignalMessageVersion: int32(sProto.MessageVersion2)}})
 
-	// Not started yet: drive the queue by hand so nothing races the session.
-	a.sendQueued(message("a", "b", sProto.Body_OFFER, "stale"))
-	a.sendQueued(message("a", "b", sProto.Body_OFFER, "fresh"))
-	a.sendQueued(message("a", "b", sProto.Body_CANDIDATE, "early"))
+	assert.NoError(t, a.Send(message("a", "b", sProto.Body_OFFER, "stale")), "an OFFER waits for the session")
+	assert.NoError(t, a.Send(message("a", "b", sProto.Body_OFFER, "fresh")), "an OFFER waits for the session")
+	assert.ErrorIs(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "early")), errNoSession, "any other body is refused")
 	sent := rec.messages()
 	require.Len(t, sent, 1, "one proposal per second, however many messages wait")
 	require.Equal(t, sProto.Body_HELLO, sent[0].GetBody().GetType(), "nothing but HELLOs may leave before the session")
@@ -222,18 +223,17 @@ func TestOnlyTheFreshestOfferWaitsForTheSession(t *testing.T) {
 
 	// A message a second later proposes again, the same session.
 	clock.advance(proposalInterval)
-	a.sendQueued(message("a", "b", sProto.Body_CANDIDATE, "later"))
+	assert.ErrorIs(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "later")), errNoSession)
 	sent = rec.messages()
 	require.Len(t, sent, 2, "a proposal may repeat after the interval")
 	assert.Equal(t, pending, sent[1].GetBody().GetSessionNonce(), "repeated HELLOs must propose the same session")
 
 	// b answers the proposal.
 	require.False(t, a.Accept(&sProto.Message{Key: "b", RemoteKey: "a", Body: hello(22, pending)}), "a HELLO must never reach the engine")
-	a.Start(context.Background())
-	t.Cleanup(a.Stop)
 
-	require.Eventually(t, func() bool { return len(rec.messages()) == 4 }, 5*time.Second, time.Millisecond, "the confirmation and the waiting OFFER must go out")
-	sent = rec.messages()[2:]
+	sent = rec.messages()
+	require.Len(t, sent, 4, "the confirmation and the waiting OFFER must go out")
+	sent = sent[2:]
 	assert.Equal(t, sProto.Body_HELLO, sent[0].GetBody().GetType(), "the confirmation must go first")
 	assert.Equal(t, sProto.Body_OFFER, sent[1].GetBody().GetType())
 	assert.Equal(t, "fresh", sent[1].GetBody().GetPayload(), "only the freshest OFFER may wait")
@@ -269,20 +269,198 @@ func (c *fakeClock) advance(d time.Duration) {
 // nothing, so a replay burst cannot make it flood Signal.
 func TestProposalsAnsweringStrayBodiesAreLimited(t *testing.T) {
 	var clock fakeClock
-	b := NewManager(&recorder{}, "b", sProto.MessageVersion2)
+	rec := &recorder{}
+	b := NewManager(rec, "b", sProto.MessageVersion2)
 	b.now = clock.now
+	b.async = func(f func()) { f() }
 	b.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "a", SignalMessageVersion: int32(sProto.MessageVersion2)}})
 
-	// Not started: every answer stays in the queue, where the test counts it.
 	for i := uint64(1); i <= 50; i++ {
 		require.False(t, b.Accept(&sProto.Message{Key: "a", RemoteKey: "b", Body: hello(i, 0)}))
 	}
-	require.Len(t, b.queue, 1, "a burst within one second must get one answer")
+	require.Len(t, rec.messages(), 1, "a burst within one second must get one answer")
 
 	clock.advance(proposalInterval)
 	require.False(t, b.Accept(&sProto.Message{Key: "a", RemoteKey: "b", Body: hello(99, 0)}))
-	require.Len(t, b.queue, 2, "a proposal may go again after the interval")
+	sent := rec.messages()
+	require.Len(t, sent, 2, "a proposal may go again after the interval")
+	assert.Equal(t, sent[0].GetBody().GetSessionNonce(), sent[1].GetBody().GetSessionNonce(), "every answer must propose the same pending session")
+}
 
-	first, second := <-b.queue, <-b.queue
-	assert.Equal(t, first.GetBody().GetSessionNonce(), second.GetBody().GetSessionNonce(), "every answer must propose the same pending session")
+// blockingSignal holds every Send to one peer until released, and records the rest.
+type blockingSignal struct {
+	recorder
+	slowKey string
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingSignal) Send(msg *sProto.Message) error {
+	if msg.GetRemoteKey() == b.slowKey {
+		b.entered <- struct{}{}
+		<-b.release
+	}
+	return b.recorder.Send(msg)
+}
+
+// TestASlowPeerDoesNotHoldBackTheOthers blocks the Signal send to one session peer and
+// expects a body to another session peer to go out at once, in the caller's goroutine.
+func TestASlowPeerDoesNotHoldBackTheOthers(t *testing.T) {
+	sig := &blockingSignal{slowKey: "slow", entered: make(chan struct{}, 1), release: make(chan struct{})}
+	a := NewManager(sig, "a", sProto.MessageVersion2)
+	a.SetPeers([]*mgmProto.RemotePeerConfig{
+		{WgPubKey: "slow", SignalMessageVersion: int32(sProto.MessageVersion2)},
+		{WgPubKey: "fast", SignalMessageVersion: int32(sProto.MessageVersion2)},
+	})
+	for _, k := range []string{"slow", "fast"} {
+		a.sessions[k].session.mine, a.sessions[k].session.theirs = 1, 2
+	}
+
+	var once sync.Once
+	release := func() { once.Do(func() { close(sig.release) }) }
+	t.Cleanup(release)
+
+	slowDone := make(chan error, 1)
+	go func() { slowDone <- a.Send(message("a", "slow", sProto.Body_CANDIDATE, "slow")) }()
+	select {
+	case <-sig.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("precondition: the send to the slow peer never reached Signal")
+	}
+
+	fastDone := make(chan error, 1)
+	go func() { fastDone <- a.Send(message("a", "fast", sProto.Body_CANDIDATE, "fast")) }()
+	select {
+	case err := <-fastDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the body to the fast peer waited for the slow one")
+	}
+	sent := sig.messages()
+	require.Len(t, sent, 1, "the body to the fast peer must go out while the slow one hangs")
+	assert.Equal(t, "fast", sent[0].GetRemoteKey())
+
+	release()
+	select {
+	case err := <-slowDone:
+		assert.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the send to the slow peer never returned")
+	}
+}
+
+// failingSignal fails every Send.
+type failingSignal struct{ signal.Client }
+
+var errSignalDown = errors.New("signal down")
+
+func (failingSignal) Send(*sProto.Message) error { return errSignalDown }
+
+// TestSendReportsTheSignalError returns the Signal error of a session send to the
+// caller, which logs it and backs off on it.
+func TestSendReportsTheSignalError(t *testing.T) {
+	a := NewManager(failingSignal{}, "a", sProto.MessageVersion2)
+	a.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "b", SignalMessageVersion: int32(sProto.MessageVersion2)}})
+	a.sessions["b"].session.mine, a.sessions["b"].session.theirs = 1, 2
+
+	assert.ErrorIs(t, a.Send(message("a", "b", sProto.Body_OFFER, "x")), errSignalDown, "a session send must report the Signal error")
+
+	a.Stop()
+	assert.ErrorIs(t, a.Send(message("a", "b", sProto.Body_OFFER, "x")), errStopped, "a stopped manager must refuse session sends")
+}
+
+// establish puts m in an agreed session with remoteKey, as if the HELLOs had run.
+func establish(m *Manager, remoteKey string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessions[remoteKey].session.mine, m.sessions[remoteKey].session.theirs = 1, 2
+}
+
+// TestAnswersToASlowPeerAreCoalesced keeps the Signal send to a peer blocked while it
+// keeps proposing sessions: one goroutine answers it, and once Signal recovers only the
+// latest answer goes out, so a degraded Signal cannot pile up goroutines.
+func TestAnswersToASlowPeerAreCoalesced(t *testing.T) {
+	var clock fakeClock
+	sig := &blockingSignal{slowKey: "a", entered: make(chan struct{}, 1), release: make(chan struct{})}
+	b := NewManager(sig, "b", sProto.MessageVersion2)
+	b.now = clock.now
+	var answers sync.WaitGroup
+	var started int
+	b.async = func(f func()) {
+		started++
+		answers.Add(1)
+		go func() { defer answers.Done(); f() }()
+	}
+	b.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "a", SignalMessageVersion: int32(sProto.MessageVersion2)}})
+
+	require.False(t, b.Accept(&sProto.Message{Key: "a", RemoteKey: "b", Body: hello(1, 0)}))
+	select {
+	case <-sig.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("precondition: the first answer never reached Signal")
+	}
+	for i := uint64(2); i <= 50; i++ {
+		clock.advance(proposalInterval)
+		require.False(t, b.Accept(&sProto.Message{Key: "a", RemoteKey: "b", Body: hello(i, 0)}))
+	}
+	assert.Equal(t, 1, started, "one goroutine must answer a peer at a time")
+
+	close(sig.release)
+	answers.Wait()
+	sent := sig.messages()
+	require.Len(t, sent, 2, "the answers queued behind the blocked one must collapse into one")
+	assert.Equal(t, uint64(50), sent[1].GetBody().GetEchoNonce(), "the latest answer must be the one sent")
+}
+
+// TestStopDoesNotWaitForASend stops the Manager while a Signal send hangs: Stop runs
+// under the engine lock, so it must return at once and refuse what arrives after it.
+func TestStopDoesNotWaitForASend(t *testing.T) {
+	sig := &blockingSignal{slowKey: "b", entered: make(chan struct{}, 1), release: make(chan struct{})}
+	t.Cleanup(func() { close(sig.release) })
+	a := NewManager(sig, "a", sProto.MessageVersion2)
+	a.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "b", SignalMessageVersion: int32(sProto.MessageVersion2)}})
+	establish(a, "b")
+
+	go func() { _ = a.Send(message("a", "b", sProto.Body_CANDIDATE, "hangs")) }()
+	select {
+	case <-sig.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("precondition: the send never reached Signal")
+	}
+
+	stopped := make(chan struct{})
+	go func() { a.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop waited for the Signal send in flight")
+	}
+	assert.False(t, a.Accept(message("b", "a", sProto.Body_OFFER, "late")), "a stopped manager must let nothing through")
+}
+
+// TestAWaitingOfferNeverOvertakesANewerOne agrees a session while an OFFER waits for
+// it, and lets a fresh OFFER go out before the answer runs: the stale one must then
+// never follow, or the remote peer would act on it in place of the fresh one.
+func TestAWaitingOfferNeverOvertakesANewerOne(t *testing.T) {
+	rec := &recorder{}
+	a := NewManager(rec, "a", sProto.MessageVersion2)
+	var answer func()
+	a.async = func(f func()) { answer = f }
+	a.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "b", SignalMessageVersion: int32(sProto.MessageVersion2)}})
+
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_OFFER, "stale")))
+	pending := rec.messages()[0].GetBody().GetSessionNonce()
+	require.False(t, a.Accept(&sProto.Message{Key: "b", RemoteKey: "a", Body: hello(22, pending)}))
+	require.NotNil(t, answer, "precondition: the switch must start an answer")
+
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_OFFER, "fresh")))
+	answer()
+
+	var offers []string
+	for _, msg := range rec.messages() {
+		if msg.GetBody().GetType() == sProto.Body_OFFER {
+			offers = append(offers, msg.GetBody().GetPayload())
+		}
+	}
+	assert.Equal(t, []string{"fresh"}, offers, "only the fresh OFFER may go out")
 }
