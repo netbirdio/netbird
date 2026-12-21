@@ -80,12 +80,24 @@ func newAlignedTestClient(t *testing.T, asking bool) *Client {
 	return c
 }
 
+// testRelayConn adapts a net.Conn to a relay connection and exposes it as the
+// connection below, as the WebSocket connection does.
+type testRelayConn struct {
+	net.Conn
+}
+
+func (c testRelayConn) Read(_ context.Context, b []byte) (int, error) { return c.Conn.Read(b) }
+func (c testRelayConn) CloseGracefully(context.Context) error         { return c.Conn.Close() }
+func (c testRelayConn) Protocol() string                              { return ws.Network }
+func (c testRelayConn) MaxMessageSize() int                           { return messages.MaxMessageSize }
+func (c testRelayConn) NetConn() net.Conn                             { return c.Conn }
+
 // newAlignedTestSession returns a session of a new test client on conn, at
 // protocol version, with the period the relay confirmed at the handshake.
 func newAlignedTestSession(t *testing.T, period time.Duration, conn net.Conn, version messages.ProtocolVersion) *session {
 	t.Helper()
 	c := newAlignedTestClient(t, period > 0)
-	s := newSession(c, conn, &RelayAddr{addr: c.connectionURL}, ws.Network, messages.NewEncoder(version, messages.MaxMessageSize), period)
+	s := newSession(c, testRelayConn{Conn: conn}, &RelayAddr{addr: c.connectionURL}, messages.NewEncoder(version, messages.MaxMessageSize), period)
 	t.Cleanup(s.hc.Stop)
 	return s
 }
@@ -121,7 +133,7 @@ func handShakeWith(t *testing.T, c *Client, resp []byte) ([]byte, time.Duration)
 		authMsg <- buf[:n]
 		_, _ = relayEnd.Write(resp)
 	}()
-	addr, _, period, err := c.handShake(context.Background(), clientEnd)
+	addr, _, period, err := c.handShake(context.Background(), testRelayConn{Conn: clientEnd})
 	require.NoError(t, err, "the handshake must succeed")
 	assert.Equal(t, "rels://relay.example.com:443", addr.String(), "the instance URL is read as before")
 	msg, ok := <-authMsg
@@ -307,6 +319,23 @@ func TestAlignedSessionSetsKeepalive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, keepalive.AlignedConfig(time.Minute).Idle, idle, "the session connection gets the aligned keepalive")
 	assert.NotEqual(t, stockIdle, idle, "the keepalive changed from the stock one")
+}
+
+// The connect path wraps the dialed connection for the network change sweep; the aligned
+// keepalive must still reach the TCP socket below that wrapper.
+func TestAlignedSessionSetsKeepaliveThroughRegisteredConn(t *testing.T) {
+	if _, err := keepalive.Idle(nil); errors.Is(err, errors.ErrUnsupported) {
+		t.Skip(err)
+	}
+	conn := tcpConn(t)
+	c := newAlignedTestClient(t, true)
+	registered := &registeredConn{Conn: testRelayConn{Conn: conn}, release: func() {}}
+	s := newSession(c, registered, &RelayAddr{addr: c.connectionURL}, messages.NewEncoder(messages.ProtocolV2, messages.MaxMessageSize), time.Minute)
+	t.Cleanup(s.hc.Stop)
+
+	idle, err := keepalive.Idle(conn)
+	require.NoError(t, err)
+	assert.Equal(t, keepalive.AlignedConfig(time.Minute).Idle, idle, "the registered connection passes the TCP socket through")
 }
 
 // setTestWatcher installs a fresh default hbwatch Watcher for the test.

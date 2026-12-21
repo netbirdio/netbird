@@ -55,6 +55,20 @@
     <string>REPLACE_ME</string>
     -->
 
+    <!--
+        Setup key: secret, readable by every local user. Enrolls the device
+        whenever the management server does not know it, also after the device
+        was removed or logged out, while the key is here. Ignored unless
+        managementURL is set too, to a valid URL with a host. Every
+        registration spends a use: use a
+        reusable key with a usage limit that leaves room for registrations
+        again, and a short expiry.
+    -->
+    <!--
+    <key>setupKey</key>
+    <string>REPLACE_ME</string>
+    -->
+
     <!-- ===== Engine / runtime behavior =====
          Each key is optional. Remove or comment out to leave the
          field unmanaged on the client. -->
@@ -100,8 +114,9 @@
                         the daemon environment.
          mlkemStrict  : true blocks traffic to a peer until the ML-KEM key
                         is established, false lets the tunnel come up
-                        classically first; applies only while ML-KEM is
-                        enabled; wins over NB_PQ_MLKEM_STRICT.
+                        classically first unless Management requires
+                        strict mode for the account; applies only while
+                        ML-KEM is enabled; wins over NB_PQ_MLKEM_STRICT.
          An unreadable mlkemStrict is enforced as true; an unreadable
          mlkemEnabled is ignored, so it cannot turn Rosenpass off. -->
     <!--
@@ -268,6 +283,8 @@
          disableUpdateSettings   : block every config change from UI and CLI
                                    on this device (Settings view stays
                                    readable but read-only).
+         disableUpdateNotifications: never announce new client versions (no
+                                   update indicator, tray icon or notification).
          disableProfiles         : hide the profile menu, reject profile CRUD.
          disableNetworks         : hide the Networks / Exit Node menus,
                                    reject the related RPCs.
@@ -278,6 +295,9 @@
          disableMetricsCollection: reserved; recognized but no effect yet. -->
     <!--
     <key>disableUpdateSettings</key>
+    <true/>
+
+    <key>disableUpdateNotifications</key>
     <true/>
 
     <key>disableProfiles</key>
