@@ -92,6 +92,14 @@ func (a *authCredentials) probeCredentials(now time.Time) (map[string][]byte, er
 	return creds, nil
 }
 
+// rotatedSince reports whether the token changed after creds were built, so a stream
+// registered with creds carries an older token than the current one.
+func (a *authCredentials) rotatedSince(creds map[string][]byte) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return creds != nil && a.token != nil && !bytes.Equal(creds[peerauth.MetadataToken], a.token)
+}
+
 // signalHostname returns the host part of the Signal address, which may carry a scheme and a port.
 func signalHostname(addr string) string {
 	if strings.Contains(addr, "://") {

@@ -421,6 +421,10 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 		if stream.version >= 1 {
 			c.setMessageStream(stream)
 			defer c.setMessageStream(nil)
+			// A rotation during the registration found no stream to renew.
+			if c.auth.rotatedSince(stream.creds) {
+				c.renewStreamToken()
+			}
 		}
 		c.notifyStreamConnected()
 
@@ -513,6 +517,8 @@ type registeredStream struct {
 	version int
 	// cancel ends the stream, which aborts a write held by flow control.
 	cancel context.CancelFunc
+	// creds are the credentials the stream registered with.
+	creds map[string][]byte
 }
 
 func (c *GrpcClient) setStream(stream *registeredStream) {
@@ -556,7 +562,7 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if err != nil {
 		return nil, err
 	}
-	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw, cancel: cancel}
+	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw, cancel: cancel, creds: creds}
 	c.setStream(stream)
 	// Proxies such as AWS ALB withhold gRPC response headers until the first
 	// message. A probe written on the stream waits there until Signal has

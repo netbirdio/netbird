@@ -33,6 +33,8 @@ type recordingSignalServer struct {
 	probeAuth map[string][]byte
 	sendMD    []metadata.MD
 	sendCount chan struct{}
+	// gate, when set, holds every stream before Signal sees it.
+	gate chan struct{}
 }
 
 func (s *recordingSignalServer) ConnectStream(stream sigProto.SignalExchange_ConnectStreamServer) error {
@@ -40,7 +42,15 @@ func (s *recordingSignalServer) ConnectStream(stream sigProto.SignalExchange_Con
 	s.mu.Lock()
 	s.streamMD = md
 	s.streams++
+	gate := s.gate
 	s.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-stream.Context().Done():
+			return stream.Context().Err()
+		}
+	}
 	return s.Server.ConnectStream(&probeRecordingStream{SignalExchange_ConnectStreamServer: stream, server: s})
 }
 
@@ -459,4 +469,71 @@ func TestClient_RotatedTokenRenewsTheOpenStream(t *testing.T) {
 	recorder.mu.Unlock()
 	assert.Equal(t, 1, streams, "the stream must not reconnect")
 	assert.True(t, client.StreamConnected(), "the renewed stream must outlive its first token")
+}
+
+// A token rotated while the stream is still registering must renew that stream once it
+// is up: the stream registered with the old token, and Signal would close it at that
+// token's expiry.
+func TestClient_TokenRotatedDuringRegistrationRenewsTheStream(t *testing.T) {
+	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	require.NoError(t, err)
+	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
+		Keys:      keys,
+		Hostnames: []string{"127.0.0.1"},
+		Required:  true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(signal.Stop)
+	gate := make(chan struct{})
+	recorder := &recordingSignalServer{Server: signal, sendCount: make(chan struct{}, 8), gate: gate}
+	addr := serveTestSignalExchange(t, recorder)
+
+	key, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
+	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	issue := func(expiry time.Time) []byte {
+		token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{Expiry: expiry, WGPub: key.PublicKey(), AuthPub: authPub})
+		require.NoError(t, err)
+		return token
+	}
+	firstExpiry := time.Now().Add(3 * time.Second)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	client, err := NewClient(ctx, addr, key, false, WithAuthKey(authKey))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.UpdateAuthToken(issue(firstExpiry))
+
+	receiveDone := make(chan struct{})
+	go func() {
+		defer close(receiveDone)
+		_ = client.Receive(ctx, func(*sigProto.Message) error { return nil })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-receiveDone
+	})
+
+	// The stream is open and its credentials are taken, but Signal has not registered it.
+	require.Eventually(t, func() bool {
+		recorder.mu.Lock()
+		defer recorder.mu.Unlock()
+		return recorder.streams == 1
+	}, 5*time.Second, 10*time.Millisecond, "the client must open the stream")
+	client.UpdateAuthToken(issue(time.Now().Add(time.Hour)))
+	close(gate)
+
+	require.Eventually(t, func() bool { return client.currentMessageStream() != nil }, 5*time.Second, 10*time.Millisecond,
+		"Signal must confirm the stream version")
+	// Wait on the clock, not on a fixed sleep: the first token must be past its expiry.
+	require.Eventually(t, func() bool { return time.Now().After(firstExpiry.Add(time.Second)) }, 10*time.Second, 50*time.Millisecond)
+	recorder.mu.Lock()
+	streams := recorder.streams
+	recorder.mu.Unlock()
+	assert.Equal(t, 1, streams, "the stream must not reconnect at the first token's expiry")
+	assert.True(t, client.StreamConnected(), "the stream must outlive the token it registered with")
 }
