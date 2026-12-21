@@ -41,3 +41,25 @@ func TestIsTypeableRuneExcludesPrivateUse(t *testing.T) {
 	assert.False(t, isTypeableRune(0xd800), "surrogate half")
 	assert.False(t, isTypeableRune(0x7f), "delete")
 }
+
+func TestKeysymRuneDecodesLegacyKeysyms(t *testing.T) {
+	cases := map[uint32]rune{
+		0x01b1: 'ą', 0x01e8: 'č', 0x06c1: 'а', 0x06d6: 'ж', 0x07e1: 'α',
+		0x0ce0: 'א', 0x05c8: 'ب', 0x0da1: 'ก', 0x13bd: 'œ', 0x04b1: 'ア',
+	}
+	for keysym, want := range cases {
+		got, ok := keysymRune(keysym)
+		assert.True(t, ok, "%#x", keysym)
+		assert.Equal(t, string(want), string(got), "%#x", keysym)
+	}
+}
+
+// A layout and a viewer may name one character by different keysyms.
+func TestKeysymNamesAndFormsAgree(t *testing.T) {
+	for name, r := range map[string]rune{"aogonek": 'ą', "Cyrillic_a": 'а', "Greek_alpha": 'α'} {
+		sym, ok := parseKeysymName(name)
+		assert.True(t, ok, name)
+		assert.Equal(t, 0x01000000+uint32(r), normalizeKeysym(sym), name)
+		assert.Equal(t, 0x01000000+uint32(r), normalizeKeysym(0x01000000+uint32(r)), name)
+	}
+}

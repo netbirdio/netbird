@@ -362,6 +362,9 @@ type MacInputInjector struct {
 	// modifiers is the CGEventFlags state the remote client has built up with
 	// its modifier key events, stamped onto everything posted afterwards.
 	modifiers atomic.Uint64
+	// optionL is set while the viewer holds Alt_L. The flags cannot tell it from
+	// Mode_switch, which types characters and shares its keycode.
+	optionL atomic.Bool
 	// layout is the host's keyboard layout, read on the main thread. Guarded
 	// by keyMu.
 	layout hostLayout
@@ -564,6 +567,7 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 	}
 	m.keyMu.Lock()
 	defer m.keyMu.Unlock()
+	m.trackOption(keysym, down)
 
 	if p, ok := m.pressed[keysym]; ok {
 		// A release, or a repeat of a held key, goes to the key the press
@@ -584,7 +588,8 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 		}
 		return
 	}
-	if r, ok := keysymRune(keysym); ok && isTypeableRune(r) && m.postCharDown(src, keysym, r) {
+	// Space takes the keycode table, which keeps the viewer's modifiers.
+	if r, ok := keysymRune(keysym); ok && r != ' ' && isTypeableRune(r) && m.postCharDown(src, keysym, r) {
 		return
 	}
 
@@ -612,6 +617,7 @@ func (m *MacInputInjector) ReleaseAllInput() {
 		m.postPressed(src, p, false)
 		delete(m.pressed, keysym)
 	}
+	m.optionL.Store(false)
 	for _, ks := range stickyModifierKeysyms {
 		if keycode := keysymToMacKeycode(ks); keycode != 0xFFFF {
 			m.postMacKey(src, keycode, false)
@@ -637,12 +643,12 @@ func (m *MacInputInjector) postPressed(src uintptr, p pressedKey, down bool) {
 // postCharDown presses the key that types r on the host's layout, or types r
 // as literal text when the layout has no key for it. It reports false when the
 // press should go through the US keycode table instead: when the layout cannot
-// be read, or when it has no key for r while Command or Control is held and
+// be read, or when it has no key for r while Command, Control or Alt_L is held and
 // the table has one, since such a shortcut is matched on key position. Caller
 // holds keyMu.
 func (m *MacInputInjector) postCharDown(src uintptr, keysym uint32, r rune) bool {
 	held := m.modifiers.Load()
-	shortcut := held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0
+	shortcut := m.shortcutHeld(held)
 	keys := m.layoutKeys()
 	if k, ok := keys[r]; ok {
 		flags := m.keyFlags(k.flags)
@@ -665,10 +671,21 @@ func (m *MacInputInjector) postCharDown(src uintptr, keysym uint32, r rune) bool
 // viewer holds: Command+Option+P must not lose its Option because P needs none.
 func (m *MacInputInjector) keyFlags(layoutFlags uint64) uint64 {
 	held := m.modifiers.Load()
-	if held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0 {
+	if m.shortcutHeld(held) {
 		return held | layoutFlags
 	}
 	return (held &^ layoutModifierMask) | layoutFlags
+}
+
+// shortcutHeld reports whether the viewer holds Command, Control or Alt_L.
+func (m *MacInputInjector) shortcutHeld(held uint64) bool {
+	return held&(kCGEventFlagMaskCommand|kCGEventFlagMaskControl) != 0 || m.optionL.Load()
+}
+
+func (m *MacInputInjector) trackOption(keysym uint32, down bool) {
+	if keysym == 0xffe9 {
+		m.optionL.Store(down)
+	}
 }
 
 // layoutKeys returns the reverse table of the host's current keyboard layout,
@@ -706,6 +723,7 @@ func (m *MacInputInjector) InjectKeyScancode(scancode, keysym uint32, down bool)
 	}
 	m.keyMu.Lock()
 	defer m.keyMu.Unlock()
+	m.trackOption(keysym, down)
 	m.postMacKey(src, vk, down)
 }
 

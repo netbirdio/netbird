@@ -120,7 +120,8 @@ func TestKeysymRune(t *testing.T) {
 		{0x01000009, 0, false}, // a control character as a Unicode keysym
 		{0xff0d, 0, false},     // Return
 		{0xffe1, 0, false},     // Shift_L
-		{0x06c1, 0, false},     // legacy Cyrillic keysym, not decoded
+		{0x06c1, 'а', true},    // legacy Cyrillic keysym
+		{0x08a2, 0, false},     // legacy keysym without an exact code point
 		{0x007f, 0, false},
 	}
 	for _, c := range cases {
@@ -136,4 +137,14 @@ func TestRunOnMainThreadWithoutLoopDoesNotRun(t *testing.T) {
 	ran := false
 	assert.False(t, runOnMainThread(func() { ran = true }), "no loop is serving the main thread")
 	assert.False(t, ran, "the function must not run without a main-thread loop")
+}
+
+// Alt_L makes a shortcut and keeps Option; Mode_switch, which shares its
+// keycode, does not.
+func TestKeyFlagsKeepsOptionForAltShortcuts(t *testing.T) {
+	m := &MacInputInjector{}
+	m.modifiers.Store(kCGEventFlagMaskAlternate)
+	assert.Zero(t, m.keyFlags(0)&kCGEventFlagMaskAlternate, "Mode_switch")
+	m.trackOption(0xffe9, true)
+	assert.NotZero(t, m.keyFlags(0)&kCGEventFlagMaskAlternate, "Alt_L")
 }

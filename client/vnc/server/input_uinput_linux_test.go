@@ -163,3 +163,41 @@ func TestConsoleDeadRune(t *testing.T) {
 	_, ok = consoleDeadRune(0x0006)
 	assert.False(t, ok, "not a dead key entry")
 }
+
+func TestUInputReleaseAllInputReleasesCharacters(t *testing.T) {
+	u, read := consoleInjector(t)
+	u.InjectKey('@', true)
+
+	u.ReleaseAllInput()
+
+	events := read()
+	require.Len(t, events, 4)
+	assert.ElementsMatch(t, [][2]int32{{keyRightAlt, 0}, {16, 0}}, events[2:])
+	assert.Empty(t, u.chars)
+}
+
+func TestUInputSpaceKeepsViewerShift(t *testing.T) {
+	u, read := consoleInjector(t)
+	u.console[' '] = consoleKey{code: keySpace}
+	u.keysymToKey[' '] = keySpace
+
+	u.InjectKey(0xffe1, true)
+	u.InjectKey(' ', true)
+	u.InjectKey(' ', false)
+
+	assert.Equal(t, [][2]int32{{keyLeftShift, 1}, {keySpace, 1}, {keySpace, 0}}, read())
+}
+
+// With Caps Lock on the console, a letter entry needs the opposite Shift, both
+// typed and pasted.
+func TestUInputCapsLockInvertsShiftForLetters(t *testing.T) {
+	u, read := consoleInjector(t)
+	u.console['Q'] = consoleKey{code: 16, shift: true, letter: true}
+	u.capsLock = func() bool { return true }
+
+	u.InjectKey('Q', true)
+	u.InjectKey('Q', false)
+	u.TypeText("Q")
+
+	assert.Equal(t, [][2]int32{{16, 1}, {16, 0}, {16, 1}, {16, 0}}, read())
+}

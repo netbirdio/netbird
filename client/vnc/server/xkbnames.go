@@ -70,6 +70,9 @@ var xkbNames = sync.OnceValue(func() map[string]uint32 {
 	for i, n := range strings.Fields(latin1KeysymNames) {
 		m[n] = 0xa0 + uint32(i)
 	}
+	for _, k := range legacyKeysyms {
+		m[k.name] = k.sym
+	}
 	m["guillemetleft"] = 0xab
 	m["guillemetright"] = 0xbb
 	m["Oslash"] = 0xd8

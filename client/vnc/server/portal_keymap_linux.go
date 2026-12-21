@@ -26,6 +26,23 @@ func (p *PortalInjector) hostKeymap() *xkbKeymap {
 	return p.keymap()
 }
 
+// casePaired implements casePaired for the keymap.
+func (k *xkbKeymap) casePaired(lower, upper rune) bool {
+	l, lok := k.lookup(0x01000000 + uint32(lower))
+	u, uok := k.lookup(0x01000000 + uint32(upper))
+	return lok && uok && !l.dead && !u.dead && l.code == u.code && l.mods^xkbShift == u.mods
+}
+
+// hostChord returns the keys that type keysym on the host, with the Shift state
+// corrected for its Caps Lock.
+func (p *PortalInjector) hostChord(km *xkbKeymap, keysym uint32) (keyChord, bool) {
+	chord, ok := km.lookup(keysym)
+	if ok && !chord.dead && capsInvertsShift(keysym, p.capsLockOn(), km.casePaired) {
+		chord.mods ^= xkbShift
+	}
+	return chord, ok
+}
+
 // pressKeymapChar types keysym on the host through its keymap: the keys and
 // modifiers the layout needs for it, whatever layout the viewer has. The
 // viewer's Shift and AltGr are lifted unless the character needs them, and put
@@ -36,7 +53,7 @@ func (p *PortalInjector) pressKeymapChar(keysym uint32) bool {
 	if km == nil {
 		return false
 	}
-	chord, ok := km.lookup(keysym)
+	chord, ok := p.hostChord(km, keysym)
 	if !ok {
 		return false
 	}
@@ -60,8 +77,13 @@ func (p *PortalInjector) pressKeymapChar(keysym uint32) bool {
 		p.releaseKeymapChar(sym)
 	}
 
-	lifted, mods := p.planChord(km, chord)
-	if chord.dead {
+	// In a shortcut the viewer's modifiers stand and only the key is pressed.
+	var lifted, mods []int32
+	shortcut := p.shortcutHeld()
+	if !shortcut {
+		lifted, mods = p.planChord(km, chord)
+	}
+	if chord.dead && !shortcut {
 		p.tapChord(km, chord, lifted)
 		p.mu.Lock()
 		p.setChordPressLocked(keysym, chordPress{code: chord.code, tapped: true})
@@ -262,7 +284,7 @@ func (p *PortalInjector) typeKeymapChar(keysym uint32) bool {
 	if km == nil {
 		return false
 	}
-	chord, ok := km.lookup(keysym)
+	chord, ok := p.hostChord(km, keysym)
 	if !ok {
 		return false
 	}

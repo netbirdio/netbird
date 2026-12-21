@@ -3,6 +3,8 @@
 package server
 
 import (
+	"slices"
+
 	log "github.com/sirupsen/logrus"
 
 	"github.com/jezek/xgb/xproto"
@@ -30,6 +32,44 @@ func newDynamicKeys(spare []byte) *dynamicKeys {
 		owner: make(map[byte]uint32),
 		held:  make(map[byte]bool),
 	}
+}
+
+// rebindDynamicKeys builds the table for a newly read keymap of per keysyms for
+// each keycode from minKeycode on. A keycode old bound that is still bound so
+// stays a spare one with its binding, and its row in keysyms is cleared to keep
+// it out of the lookup tables.
+func rebindDynamicKeys(old *dynamicKeys, minKeycode byte, per int, keysyms []uint32) *dynamicKeys {
+	var kept, free []byte
+	for i := len(keysyms)/per - 1; i >= 0; i-- {
+		code := byte(int(minKeycode) + i)
+		row := keysyms[i*per : (i+1)*per]
+		switch {
+		case old.binds(code, row[0]):
+			kept = append(kept, code)
+			clear(row)
+		case !slices.ContainsFunc(row, func(ks uint32) bool { return ks != 0 }):
+			free = append(free, code)
+		}
+	}
+	free = free[:min(len(free), max(maxDynamicKeycodes-len(kept), 0))]
+	d := newDynamicKeys(slices.Concat(kept, free))
+	for _, code := range kept {
+		keysym := old.owner[code]
+		d.bound[keysym], d.owner[code] = code, keysym
+		if old.held[code] {
+			d.held[code] = true
+		}
+	}
+	return d
+}
+
+// binds reports whether keycode is bound to keysym. A nil table binds nothing.
+func (d *dynamicKeys) binds(keycode byte, keysym uint32) bool {
+	if d == nil {
+		return false
+	}
+	owner, ok := d.owner[keycode]
+	return ok && owner == keysym
 }
 
 // lookup returns the keycode bound to keysym.

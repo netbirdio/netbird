@@ -54,7 +54,7 @@ func TestKeyLocationsPrefersFewestModifiers(t *testing.T) {
 func TestKeyLocationsIgnoresGroupTwoOnlyKeysyms(t *testing.T) {
 	keysyms := []uint32{'a', 'A', 0x3b1, 0x391, 0, 0, 0}
 	locs := keyLocations(30, 7, keysyms)
-	assert.NotContains(t, locs, uint32(0x3b1), "a keysym only in group two is not typed through modifiers")
+	assert.NotContains(t, locs, normalizeKeysym(0x3b1), "a keysym only in group two is not typed through modifiers")
 	assert.Contains(t, locs, uint32('a'))
 }
 

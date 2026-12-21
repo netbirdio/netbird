@@ -57,3 +57,50 @@ func planModifiers(need, held byte) (before, after []modKey) {
 	}
 	return before, append(up, after...)
 }
+
+// charPress is how a character key was pressed: its virtual key and the
+// modifier events that restore the viewer's modifiers once it is released.
+type charPress struct {
+	vk    uint16
+	after []modKey
+	// dead is set when the key was a dead key settled with a space, which a
+	// repeat must not press again.
+	dead bool
+	// ended is set once the key was released ahead of the viewer's release.
+	ended bool
+}
+
+// endModifiedPresses marks ended the held presses, other than that of keysym,
+// that changed modifiers, and returns them for release.
+func endModifiedPresses(chars map[uint32]charPress, keysym uint32) []charPress {
+	var out []charPress
+	for sym, press := range chars {
+		if sym == keysym || press.ended || len(press.after) == 0 {
+			continue
+		}
+		out = append(out, press)
+		press.ended = true
+		chars[sym] = press
+	}
+	return out
+}
+
+// winKey is a key as it was sent down: by virtual key or by scancode.
+type winKey struct {
+	vk    uint16
+	scan  uint16
+	flags uint32
+}
+
+// trackKey records in held whether k is down and returns held.
+func trackKey(held map[winKey]bool, k winKey, down bool) map[winKey]bool {
+	if !down {
+		delete(held, k)
+		return held
+	}
+	if held == nil {
+		held = make(map[winKey]bool)
+	}
+	held[k] = true
+	return held
+}

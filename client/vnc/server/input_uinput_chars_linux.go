@@ -75,7 +75,8 @@ func (u *UInputInjector) shortcutHeld() bool {
 // Caller holds u.mu.
 func (u *UInputInjector) pressChar(keysym uint32) bool {
 	r, ok := keysymRune(keysym)
-	if !ok {
+	// Space keeps the viewer's modifiers: Shift+Space is a shortcut of its own.
+	if !ok || r == ' ' {
 		return false
 	}
 	key, ok := u.console[r]
@@ -97,7 +98,7 @@ func (u *UInputInjector) pressChar(keysym uint32) bool {
 		}
 	}
 	var need modSet
-	if key.shift {
+	if u.needsShift(key) {
 		need |= modShift
 	}
 	if key.altGr {
@@ -183,4 +184,21 @@ func (u *UInputInjector) releaseChar(keysym uint32) bool {
 	u.releasePressed(cp)
 	u.restoreLifted(cp)
 	return true
+}
+
+// needsShift reports whether Shift is needed for key in the console's current
+// Caps Lock state, which the kernel applies to letter entries only.
+func (u *UInputInjector) needsShift(key consoleKey) bool {
+	return key.shift != (key.letter && u.capsLock != nil && u.capsLock())
+}
+
+// ReleaseAllInput releases every key down on the console through this injector
+// and forgets the presses behind them.
+func (u *UInputInjector) ReleaseAllInput() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for code := range u.down {
+		u.emitKey(code, false)
+	}
+	u.viewerHeld, u.chars = nil, nil
 }

@@ -7,12 +7,20 @@ import (
 	"fmt"
 	"unsafe"
 
+	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
 
 // consoleTTY is the console device whose keymap uinput events are decoded
 // with: /dev/tty0 always names the foreground virtual terminal.
 const consoleTTY = "/dev/tty0"
+
+// kdgkbled is KDGKBLED from linux/kd.h, which reads the keyboard lock flags,
+// and ledCap the Caps Lock one.
+const (
+	kdgkbled = 0x4B64
+	ledCap   = 0x04
+)
 
 // kdgkbent is KDGKBENT from linux/kd.h, which reads one keymap entry.
 const kdgkbent = 0x4B46
@@ -52,6 +60,25 @@ type consoleKey struct {
 	// dead is set for a character only a dead key gives: the key is tapped
 	// and then Space, which turns the accent into its own character.
 	dead bool
+	// letter is set for an entry Caps Lock applies to.
+	letter bool
+}
+
+// consoleCapsLockOn reports whether the foreground console has Caps Lock on.
+func consoleCapsLockOn() bool {
+	fd, err := unix.Open(consoleTTY, unix.O_RDONLY|unix.O_NOCTTY, 0)
+	if err != nil {
+		log.Tracef("open %s: %v", consoleTTY, err)
+		return false
+	}
+	defer unix.Close(fd)
+
+	var flags uint8
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), kdgkbled, uintptr(unsafe.Pointer(&flags))); errno != 0 {
+		log.Tracef("KDGKBLED on %s: %v", consoleTTY, errno)
+		return false
+	}
+	return flags&ledCap != 0
 }
 
 // readConsoleKeymap reads the active console keymap and returns, for every
@@ -124,6 +151,7 @@ func addConsoleTable(fd int, tty string, table uint8, base consoleKey, out, dead
 		if !ok {
 			continue
 		}
+		key.letter = e.value>>8 == ktLetter
 		if _, taken := out[r]; !taken {
 			out[r] = key
 		}

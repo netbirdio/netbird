@@ -74,16 +74,20 @@ func (k *xkbKeymap) modKeyFor(bit uint8) int32 { return k.modKey[bit] }
 // character can need held, or 0.
 func (k *xkbKeymap) modOfKey(code int32) uint8 { return k.keyMod[code] }
 
-// normalizeKeysym maps the Unicode keysym range onto the Latin-1 and Euro
-// keysyms that share a code point with it, so one character has one keysym.
+// normalizeKeysym maps the Unicode and legacy forms of a character's keysym to
+// one: the Latin-1 and Euro keysyms where they exist, else the Unicode keysym.
 func normalizeKeysym(keysym uint32) uint32 {
-	if keysym >= 0x01000000 {
-		cp := keysym - 0x01000000
-		if (cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff) || cp == 0x20ac {
-			return cp
+	r, ok := legacyKeysymRunes()[keysym]
+	if !ok {
+		if keysym < 0x01000000 {
+			return keysym
 		}
+		r = rune(keysym - 0x01000000)
 	}
-	return keysym
+	if (r >= 0x20 && r <= 0x7e) || (r >= 0xa0 && r <= 0xff) || r == 0x20ac {
+		return uint32(r)
+	}
+	return 0x01000000 + uint32(r)
 }
 
 type xkbToken struct {

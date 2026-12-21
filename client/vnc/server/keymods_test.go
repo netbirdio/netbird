@@ -42,3 +42,27 @@ func TestPlanModifiersNothingToChange(t *testing.T) {
 	assert.Empty(t, before)
 	assert.Empty(t, after)
 }
+
+// A character that changed modifiers is ended before another key goes down.
+func TestEndModifiedPresses(t *testing.T) {
+	chars := map[uint32]charPress{
+		'@': {vk: 'Q', after: []modKey{{vkLMenu, false}}},
+		'b': {vk: 'B', dead: true},
+		'/': {vk: '7', after: []modKey{{vkLShift, false}}},
+	}
+
+	got := endModifiedPresses(chars, '/')
+
+	assert.Equal(t, []charPress{{vk: 'Q', after: []modKey{{vkLMenu, false}}}}, got)
+	assert.True(t, chars['@'].ended)
+	assert.False(t, chars['b'].ended)
+	assert.False(t, chars['/'].ended)
+	assert.Empty(t, endModifiedPresses(chars, '/'), "a press is ended once")
+}
+
+func TestTrackKey(t *testing.T) {
+	k := winKey{vk: 0x25, scan: 0x4b, flags: 1}
+	held := trackKey(nil, k, true)
+	assert.True(t, held[k])
+	assert.Empty(t, trackKey(held, k, false))
+}
