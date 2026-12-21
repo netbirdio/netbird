@@ -230,6 +230,10 @@ func (s *Server) Job(srv proto.ManagementService_JobServer) error {
 		return status.Errorf(codes.Unauthenticated, "peer is not registered")
 	}
 
+	if err = s.accountManager.CheckPeerMaySync(ctx, accountID, peerKey.String(), nil); err != nil {
+		return mapError(ctx, err)
+	}
+
 	s.startResponseReceiver(ctx, srv)
 
 	updates := s.jobManager.CreateJobChannel(ctx, accountID, peer.ID)
