@@ -219,6 +219,19 @@ func (p *X11Poller) checkRegionLocked(d Display) error {
 	return nil
 }
 
+// captureFailedLocked handles a failed capture of display d. A crop that went
+// stale in the gap since the last root size check fails the view alone, so the
+// shared connection stays up for the other viewers. Any other failure drops the
+// capturer so the next call re-inits. Caller holds p.mu.
+func (p *X11Poller) captureFailedLocked(d Display, err error) error {
+	p.liveRootAt = time.Time{}
+	if regionErr := p.checkRegionLocked(d); regionErr != nil {
+		return regionErr
+	}
+	p.dropCapturerLocked()
+	return fmt.Errorf("x11 capture: %w", err)
+}
+
 // x11View is one session's view of a single X11 display. Views share the
 // poller's capturer and crop it per capture, so they hold nothing of their
 // own.
@@ -269,8 +282,7 @@ func (v *x11View) Capture() (*image.RGBA, error) {
 	}
 	img, err := p.capturer.CaptureRegion(d)
 	if err != nil {
-		p.dropCapturerLocked()
-		return nil, fmt.Errorf("x11 capture: %w", err)
+		return nil, p.captureFailedLocked(d, err)
 	}
 	return img, nil
 }
@@ -296,8 +308,7 @@ func (v *x11View) CaptureInto(dst *image.RGBA) error {
 		// connection is fine; the session picks up the new size and retries.
 		return fmt.Errorf("x11 capture: %w", err)
 	default:
-		p.dropCapturerLocked()
-		return fmt.Errorf("x11 capture: %w", err)
+		return p.captureFailedLocked(d, err)
 	}
 }
 

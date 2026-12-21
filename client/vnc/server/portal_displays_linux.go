@@ -292,7 +292,7 @@ func (c *PortalCapturer) claimStream(node uint32) (ps *portalStream, ok bool, er
 		c.mu.Unlock()
 		return nil, false, errors.New("portal capturer closed")
 	}
-	if _, gone := c.gone[node]; gone {
+	if c.isGoneLocked(node) {
 		c.mu.Unlock()
 		return nil, false, fmt.Errorf("the stream of monitor %d ended", node)
 	}
@@ -402,7 +402,7 @@ func (c *PortalCapturer) countsAsOpenFailure(node uint32, err error) bool {
 	}
 	c.mu.Lock()
 	closed := c.closed
-	_, gone := c.gone[node]
+	gone := c.isGoneLocked(node)
 	c.mu.Unlock()
 	if closed || gone {
 		return false
@@ -434,14 +434,36 @@ func (c *PortalCapturer) clearOpenFailures(ps *portalStream) {
 // markGoneLocked records that the monitor of node can no longer be
 // captured. Caller holds c.mu.
 func (c *PortalCapturer) markGoneLocked(node uint32) {
-	if _, gone := c.gone[node]; gone {
+	if c.isGoneLocked(node) {
 		return
 	}
 	if c.gone == nil {
-		c.gone = make(map[uint32]struct{})
+		c.gone = make(map[uint32]time.Time)
 	}
-	c.gone[node] = struct{}{}
+	c.gone[node] = time.Now()
 	log.Infof("portal: node %d did not open again, dropping the monitor", node)
+}
+
+// goneRetryAfter is how long a monitor that failed to open again stays out of
+// the display list. The portal gives no sign of a removed monitor apart from
+// its stream failing, which a dropped connection does too, so the monitor
+// is offered again after this time.
+const goneRetryAfter = 30 * time.Second
+
+// isGoneLocked reports whether the monitor of node is left out of the display
+// list. An entry older than goneRetryAfter is forgotten, with its failure
+// count, so the monitor gets a fresh try. Caller holds c.mu.
+func (c *PortalCapturer) isGoneLocked(node uint32) bool {
+	at, gone := c.gone[node]
+	if !gone {
+		return false
+	}
+	if time.Since(at) < goneRetryAfter {
+		return true
+	}
+	delete(c.gone, node)
+	delete(c.openFailures, node)
+	return false
 }
 
 // liveStreams returns the granted streams without the monitors that failed to
@@ -450,8 +472,7 @@ func (c *PortalCapturer) liveStreams(streams []portal.Stream) []portal.Stream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.DeleteFunc(streams, func(st portal.Stream) bool {
-		_, gone := c.gone[st.NodeID]
-		return gone
+		return c.isGoneLocked(st.NodeID)
 	})
 }
 

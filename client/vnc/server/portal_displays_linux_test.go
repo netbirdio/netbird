@@ -5,6 +5,7 @@ package server
 import (
 	"errors"
 	"image"
+	"slices"
 	"testing"
 	"time"
 
@@ -183,6 +184,23 @@ func TestPortalLateOpenErrorAfterSuccessfulOpenIsIgnored(t *testing.T) {
 
 	assert.Len(t, c.liveStreams(granted), 2, "the monitor stays listed")
 	assert.Zero(t, c.openFailures[2], "the late error is not counted")
+}
+
+// A monitor dropped after failed opens comes back once the retry delay has
+// passed, as a failed connection looks the same as a removed monitor.
+func TestPortalGoneMonitorIsOfferedAgainAfterTheRetryDelay(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
+	c.mu.Lock()
+	c.markGoneLocked(2)
+	c.mu.Unlock()
+	assert.Len(t, c.liveStreams(slices.Clone(granted)), 1, "the monitor is left out at first")
+
+	c.mu.Lock()
+	c.gone[2] = time.Now().Add(-2 * goneRetryAfter)
+	c.mu.Unlock()
+	assert.Len(t, c.liveStreams(slices.Clone(granted)), 2, "the monitor is offered again later")
+	assert.Zero(t, c.openFailures[2], "its failure count starts over")
 }
 
 // A stream's views share one termination waiter, however often viewers
