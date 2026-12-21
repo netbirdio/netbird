@@ -1,10 +1,14 @@
 package grpc
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/management/server/mock_server"
+	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/management/client/common"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
@@ -84,4 +88,72 @@ func TestApplySessionExtendFlowPolicyWithoutProviderConfig(t *testing.T) {
 		applySessionExtendFlowPolicy(&proto.PKCEAuthorizationFlow{}, true)
 		applySessionExtendFlowPolicy(nil, true)
 	})
+}
+
+// The extend policy forces prompt=login for clients that only know LoginFlag, but must
+// keep SelectAccount so clients that honour it still show the account picker.
+func TestApplySessionExtendFlowPolicyKeepsSelectAccount(t *testing.T) {
+	flow := &proto.PKCEAuthorizationFlow{
+		ProviderConfig: &proto.ProviderConfig{
+			LoginFlag:     uint32(common.LoginFlagNone),
+			SelectAccount: true,
+		},
+	}
+
+	applySessionExtendFlowPolicy(flow, true)
+
+	assert.True(t, flow.GetProviderConfig().GetSelectAccount(), "extend must keep SelectAccount")
+	assert.Equal(t, uint32(common.LoginFlagPromptLogin), flow.GetProviderConfig().GetLoginFlag(),
+		"extend must still force prompt=login as the fallback for older clients")
+}
+
+func TestApplyAccountLoginSettings(t *testing.T) {
+	const (
+		accountID      = "bf1c8084-ba50-4ce7-9439-34653001fc3b"
+		registeredPeer = "6kjbmVq1hmucVzvBXo5OucY5OYv+jSsB1jUTLq291Do="
+		unknownPeer    = "Mhf6MZCdo9ufw9QBUozJ9HrxDiSeyXc9F5Zaiax1iR0="
+	)
+
+	ctx := context.Background()
+	testStore, cleanup, err := store.NewTestStoreFromSQL(ctx, "../../../server/testdata/store.sql", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	srv := &Server{accountManager: &mock_server.MockAccountManager{
+		GetStoreFunc: func() store.Store { return testStore },
+	}}
+
+	setSelectAccount := func(t *testing.T, enabled bool) {
+		t.Helper()
+		settings, err := testStore.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
+		require.NoError(t, err)
+		settings.PeerLoginSelectAccountEnabled = enabled
+		require.NoError(t, testStore.SaveAccountSettings(ctx, accountID, settings))
+	}
+
+	tests := []struct {
+		name     string
+		enabled  bool
+		peerKey  string
+		expected bool
+	}{
+		{name: "registered peer of an account with the setting on", enabled: true, peerKey: registeredPeer, expected: true},
+		{name: "registered peer of an account with the setting off", enabled: false, peerKey: registeredPeer, expected: false},
+		{name: "unregistered peer keeps the default", enabled: true, peerKey: unknownPeer, expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setSelectAccount(t, tc.enabled)
+			flow := &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{}}
+
+			srv.applyAccountLoginSettings(ctx, tc.peerKey, flow)
+
+			assert.Equal(t, tc.expected, flow.GetProviderConfig().GetSelectAccount(), "SelectAccount on the flow")
+		})
+	}
+
+	assert.NotPanics(t, func() {
+		srv.applyAccountLoginSettings(ctx, registeredPeer, &proto.PKCEAuthorizationFlow{})
+	}, "a flow without a provider config must be left alone")
 }
