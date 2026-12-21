@@ -228,7 +228,7 @@ func (mgr *Manager) loadOrObtain(ctx context.Context, cn certName) (*tls.Certifi
 	defer unlock()
 
 	if cert, err := mgr.readCertFromDisk(ctx, cn.fileName()); err == nil && certCovers(cert.Leaf, cn) {
-		if recorded, foreign := mgr.foreignAuthority(ctx, cn); foreign {
+		if recorded, foreign := mgr.foreignAuthority(ctx, cn, cert.Leaf); foreign {
 			mgr.logger.Infof("certificate %q on disk was issued by %q, configured issuer is %q: serving it and ordering a replacement",
 				cn, recorded, mgr.issuerAuthority)
 			return cert, originForeignDisk, nil
@@ -256,8 +256,9 @@ func (mgr *Manager) lockCert(ctx context.Context, cn certName) func() {
 // obtainAndStore orders cn from the Issuer and writes it to the certificate
 // directory in autocert's DirCache format, so replicas sharing the directory
 // and the expiry checks read it like any cached certificate. The issuer
-// record is written after the certificate: a crash in between leaves a
-// record that at worst calls the new certificate foreign, costing one order.
+// record is written after the certificate and names the leaf it describes,
+// so a record left by a failed or interrupted write is ignored rather than
+// applied to the new certificate.
 func (mgr *Manager) obtainAndStore(ctx context.Context, cn certName) (*tls.Certificate, error) {
 	mgr.logger.Infof("requesting certificate %q from the issuer", cn)
 	keyPEM, chainPEM, err := mgr.issuer.Obtain(ctx, []string{string(cn)})
@@ -274,7 +275,7 @@ func (mgr *Manager) obtainAndStore(ctx context.Context, cn certName) (*tls.Certi
 		mgr.logger.Warnf("store certificate %q in %s: %v", cn, mgr.certDir, err)
 		return cert, nil
 	}
-	mgr.recordAuthority(ctx, cn)
+	mgr.recordAuthority(ctx, cn, cert.Leaf)
 	return cert, nil
 }
 
@@ -419,7 +420,7 @@ func (mgr *Manager) adoptableFromDisk(ctx context.Context, cn certName) (*tls.Ce
 	if err != nil || !certCovers(cert.Leaf, cn) {
 		return nil, false
 	}
-	if _, foreign := mgr.foreignAuthority(ctx, cn); foreign {
+	if _, foreign := mgr.foreignAuthority(ctx, cn, cert.Leaf); foreign {
 		return nil, false
 	}
 	return cert, true
@@ -516,7 +517,7 @@ func (mgr *Manager) adoptNewerFromDisk(ctx context.Context, cn certName, cur *tl
 	if !certCovers(disk.Leaf, cn) || !disk.Leaf.NotAfter.After(cur.Leaf.NotAfter) {
 		return cur
 	}
-	if recorded, foreign := mgr.foreignAuthority(ctx, cn); foreign {
+	if recorded, foreign := mgr.foreignAuthority(ctx, cn, disk.Leaf); foreign {
 		mgr.logger.Debugf("not adopting certificate %q on disk issued by %q, configured issuer is %q",
 			cn, recorded, mgr.issuerAuthority)
 		return cur

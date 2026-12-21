@@ -6,9 +6,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -294,39 +296,66 @@ func (e *issuerTestEnv) waitIdle(t *testing.T) {
 		"background issuance must finish")
 }
 
+type issuerRecordOnDisk struct {
+	Authority   string `json:"authority"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// readIssuerRecord returns the issuer record stored for the certificate file
+// fileName, and false when there is no record.
+func readIssuerRecord(t *testing.T, certDir, fileName string) (issuerRecordOnDisk, bool) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(certDir, fileName+"+authority"))
+	if errors.Is(err, os.ErrNotExist) {
+		return issuerRecordOnDisk{}, false
+	}
+	require.NoError(t, err)
+	var rec issuerRecordOnDisk
+	require.NoError(t, json.Unmarshal(data, &rec), "the issuer record must be JSON")
+	return rec, true
+}
+
 // recordedAuthorityOnDisk returns the authority in the issuer record stored
 // for the certificate file fileName, and false when there is no record.
 func recordedAuthorityOnDisk(t *testing.T, certDir, fileName string) (string, bool) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(certDir, fileName+"+authority"))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", false
-	}
-	require.NoError(t, err)
-	var rec struct {
-		Authority string `json:"authority"`
-	}
-	require.NoError(t, json.Unmarshal(data, &rec), "the issuer record must be JSON")
-	return rec.Authority, true
+	rec, ok := readIssuerRecord(t, certDir, fileName)
+	return rec.Authority, ok
+}
+
+func sha256Hex(der []byte) string {
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:])
 }
 
 // writeIssuedCert stores a certificate for name in certDir as a replica
 // configured with authority would, record included, and returns its leaf.
 func writeIssuedCert(t *testing.T, certDir, name, authority string, validFor time.Duration) *x509.Certificate {
 	t.Helper()
+	leaf := writeCertFile(t, certDir, name, authority, validFor)
+	writeIssuerRecord(t, certDir, name, issuerRecordOnDisk{Authority: authority, Fingerprint: sha256Hex(leaf.Raw)})
+	return leaf
+}
+
+// writeCertFile stores a certificate for name minted by a CA for authority,
+// without an issuer record, and returns its leaf.
+func writeCertFile(t *testing.T, certDir, name, authority string, validFor time.Duration) *x509.Certificate {
+	t.Helper()
 	ca := newFakeIssuerFor(t, authority)
 	keyPEM, chainPEM, err := ca.mint([]string{name}, time.Now().Add(-time.Hour), time.Now().Add(validFor))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(certDir, name), slices.Concat(keyPEM, chainPEM), 0o600))
-	rec, err := json.Marshal(map[string]string{"authority": authority})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(certDir, name+"+authority"), rec, 0o600))
 
-	cert, err := tls.X509KeyPair(chainPEM, keyPEM)
+	cert, err := parseKeyPair(keyPEM, chainPEM)
 	require.NoError(t, err)
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	return cert.Leaf
+}
+
+func writeIssuerRecord(t *testing.T, certDir, name string, rec issuerRecordOnDisk) {
+	t.Helper()
+	data, err := json.Marshal(rec)
 	require.NoError(t, err)
-	return leaf
+	require.NoError(t, os.WriteFile(filepath.Join(certDir, name+"+authority"), data, 0o600))
 }
 
 func (e *issuerTestEnv) add(t *testing.T, d string) {
@@ -395,9 +424,10 @@ func TestIssuer_ObtainThenServe(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, leaf.SerialNumber, cert.Leaf.SerialNumber, "disk and memory must hold the same certificate")
 
-	authority, recorded := recordedAuthorityOnDisk(t, env.certDir, "app.example.com")
+	rec, recorded := readIssuerRecord(t, env.certDir, "app.example.com")
 	assert.True(t, recorded, "an issued certificate must get an issuer record")
-	assert.Equal(t, authorityA, authority, "the record must name the issuer's authority")
+	assert.Equal(t, authorityA, rec.Authority, "the record must name the issuer's authority")
+	assert.Equal(t, sha256Hex(cert.Leaf.Raw), rec.Fingerprint, "the record must name the stored certificate")
 }
 
 func TestIssuer_UnknownAuthorityIsNotRecorded(t *testing.T) {
@@ -487,6 +517,47 @@ func TestIssuer_UntrackedCertificateReusedUnderAnyAuthority(t *testing.T) {
 
 			assert.Zero(t, env.issuer.totalCalls(), "an untracked certificate must be reused")
 			assert.Equal(t, int64(2), env.served(t, "untracked.example.com").SerialNumber.Int64(), "the cached certificate must be served")
+		})
+	}
+}
+
+func TestIssuer_RecordForAnotherCertificateIsIgnored(t *testing.T) {
+	tests := []struct {
+		name        string
+		fingerprint func(t *testing.T) string
+	}{
+		{
+			// The record of an earlier certificate survived because writing
+			// the record of the current one failed.
+			name: "fingerprint of another certificate",
+			fingerprint: func(t *testing.T) string {
+				other := writeCertFile(t, t.TempDir(), "stale.example.com", authorityB, 30*24*time.Hour)
+				return sha256Hex(other.Raw)
+			},
+		},
+		{
+			name:        "no fingerprint",
+			fingerprint: func(*testing.T) string { return "" },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			certDir := t.TempDir()
+			stored := writeCertFile(t, certDir, "stale.example.com", authorityA, 60*24*time.Hour)
+			writeIssuerRecord(t, certDir, "stale.example.com", issuerRecordOnDisk{
+				Authority:   authorityB,
+				Fingerprint: tc.fingerprint(t),
+			})
+
+			env := newIssuerTestEnvWith(t, certDir, false, newFakeIssuerFor(t, authorityA))
+			env.add(t, "stale.example.com")
+			env.waitReady(t, "stale.example.com")
+
+			assert.Equal(t, stored.SerialNumber, env.served(t, "stale.example.com").SerialNumber,
+				"the certificate on disk must be served")
+			assert.Never(t, func() bool { return env.issuer.totalCalls() > 0 }, 500*time.Millisecond, 20*time.Millisecond,
+				"a record written for another certificate must not make this one foreign")
+			assert.NotContains(t, env.logs.String(), "ordering a replacement", "the certificate must not be replaced")
 		})
 	}
 }
