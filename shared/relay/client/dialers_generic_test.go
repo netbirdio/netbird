@@ -173,6 +173,13 @@ func TestServerIPDialAllowed(t *testing.T) {
 			want: false,
 		},
 		{
+			// Excluding only the IP must not let the shortcut send a relay
+			// whose name is proxied around the proxy.
+			name: "name proxied, only IP excluded",
+			env:  map[string]string{"NB_PROXY_URL": "http://proxy.example:3128", "NO_PROXY": "203.0.113.0/24"},
+			want: false,
+		},
+		{
 			// The hostname pattern cannot match the IP, so dialing the IP
 			// would send an excluded relay through the proxy.
 			name: "name excluded, IP would be proxied",
