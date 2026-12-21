@@ -171,6 +171,10 @@ type Server struct {
 	// isolation keeps a user's profile from serving another Windows user. Nil
 	// when isolation is off or not supported.
 	isolation *sessionIsolation
+	// running describes the profile the connection was last started with.
+	// s.config and the active profile can move on while that connection
+	// stays up. Guarded by s.mutex.
+	running runningProfile
 
 	// mdmLoader is the daemon-owned source of the active MDM policy.
 	// Constructed once during Server.Start (with a nil PolicyFetcher on
@@ -396,12 +400,19 @@ func (s *Server) Start() error {
 		return nil
 	}
 
+	s.spawnConnection(ctx, config, activeProf)
+	s.publishConfigChangedEvent(proto.MetadataSourceStartup)
+	return nil
+}
+
+// spawnConnection starts the connection for the active profile and records
+// what it was started with. The caller holds s.mutex.
+func (s *Server) spawnConnection(ctx context.Context, config *profilemanager.Config, activeProf *profilemanager.ActiveProfileState) {
+	s.running = s.newRunningProfile(config, activeProf)
 	s.clientRunning = true
 	s.clientRunningChan = make(chan struct{})
 	s.clientGiveUpChan = make(chan struct{})
 	go s.connectWithRetryRuns(ctx, config, s.statusRecorder, s.clientRunningChan, s.clientGiveUpChan)
-	s.publishConfigChangedEvent(proto.MetadataSourceStartup)
-	return nil
 }
 
 // connectWithRetryRuns runs the client connection with a backoff strategy where we retry the operation as additional
@@ -427,8 +438,8 @@ func (s *Server) connectWithRetryRuns(ctx context.Context, profileConfig *profil
 		}
 	}()
 
-	if s.config.DisableAutoConnect {
-		if err := s.connect(ctx, s.config, s.statusRecorder, runningChan); err != nil {
+	if profileConfig.DisableAutoConnect {
+		if err := s.connect(ctx, profileConfig, statusRecorder, runningChan); err != nil {
 			log.Debugf("run client connection exited with error: %v", err)
 		}
 		log.Tracef("client connection exited")
@@ -1229,6 +1240,9 @@ func (s *Server) switchProfileForUp(callerCtx context.Context, msg *proto.UpRequ
 	if err != nil {
 		return err
 	}
+	if err := s.admitSwitch(resolved, activeProf); err != nil {
+		return err
+	}
 	switched, err := s.switchProfileIfNeeded(resolved, activeProf)
 	if err != nil {
 		log.Errorf("failed to switch profile: %v", err)
@@ -1252,6 +1266,20 @@ func (s *Server) admitIsolation(config *profilemanager.Config, profileID profile
 	}
 	s.isolation.kick()
 	return nil
+}
+
+// admitSwitch checks session isolation for the profile a connect is about to
+// switch to, so a refused connect leaves the active profile alone. The caller
+// holds s.mutex.
+func (s *Server) admitSwitch(resolved *profilemanager.Profile, activeProf *profilemanager.ActiveProfileState) error {
+	if s.isolation == nil || s.isActiveProfile(activeProf, resolved) {
+		return nil
+	}
+	config, err := s.storedProfileConfig(resolved)
+	if err != nil {
+		return fmt.Errorf("read profile %s: %w", resolved.ID, err)
+	}
+	return s.admitIsolation(config, resolved.ID)
 }
 
 // Up starts engine work in the daemon.
@@ -1369,11 +1397,7 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 	s.statusRecorder.UpdateMLKEM(s.config.MLKEMInEffect())
 	s.localMetrics.Reconcile(s.config.LocalMetricsEnabled, s.config.LocalMetricsAddress)
 
-	s.clientRunning = true
-	s.clientRunningChan = make(chan struct{})
-	s.clientGiveUpChan = make(chan struct{})
-
-	go s.connectWithRetryRuns(ctx, s.config, s.statusRecorder, s.clientRunningChan, s.clientGiveUpChan)
+	s.spawnConnection(ctx, s.config, activeProf)
 	s.publishConfigChangedEvent(proto.MetadataSourceUpRPC)
 
 	s.mutex.Unlock()
@@ -3517,6 +3541,9 @@ func (s *Server) reloadActiveConfig() {
 		return
 	}
 	s.config = config
+	if activeProfile.ID == s.running.id {
+		s.running.config = config
+	}
 }
 
 // persistLoginOverrides writes the config fields a login request is allowed to

@@ -47,6 +47,11 @@ const (
 	filterRetryInterval = 100 * time.Millisecond
 
 	sessionIsolationStateFile = "session_isolation.json"
+
+	// observeAttempts and observeRetryDelay ride out a session that ends
+	// while the sessions are being read.
+	observeAttempts   = 3
+	observeRetryDelay = 100 * time.Millisecond
 )
 
 // consoleState is one observation of the machine's interactive sessions.
@@ -64,6 +69,32 @@ type consoleState struct {
 // consoleObserver reports who is signed in to the machine.
 type consoleObserver interface {
 	observe() (consoleState, error)
+}
+
+// retryingObserver reads the sessions again when a read fails, so a session
+// that ends during a read does not count as sessions being unreadable. A
+// failure that persists is returned.
+type retryingObserver struct {
+	inner consoleObserver
+	delay time.Duration
+}
+
+func (o retryingObserver) observe() (consoleState, error) {
+	st, err := o.inner.observe()
+	for attempt := 1; err != nil && attempt < observeAttempts; attempt++ {
+		log.Debugf("session isolation: observe sessions, reading again: %v", err)
+		time.Sleep(o.delay)
+		st, err = o.inner.observe()
+	}
+	return st, err
+}
+
+// runningProfile is what a connection was started with.
+type runningProfile struct {
+	id profilemanager.ID
+	// path is the config file, empty when it could not be resolved.
+	path   string
+	config *profilemanager.Config
 }
 
 // isolationOwner is the owner recorded on a profile. Owned with a zero
@@ -243,7 +274,7 @@ func newSessionIsolation(s *Server) *sessionIsolation {
 	}
 	iso := &sessionIsolation{
 		server:   s,
-		observer: observer,
+		observer: retryingObserver{inner: observer, delay: observeRetryDelay},
 		filter:   userfilter.New(),
 		wake:     make(chan struct{}, 1),
 		parked:   map[string]profilemanager.ID{},
@@ -267,7 +298,7 @@ func (i *sessionIsolation) blockAutoconnect(config *profilemanager.Config, id pr
 	if allowed {
 		return false
 	}
-	log.Infof("session isolation: not connecting profile %s of %s at start: %s", id, owner.principal, reason)
+	log.Infof("session isolation: not connecting profile %s of %s: %s", id, owner.principal, reason)
 	if !isZeroPrincipal(owner.principal) {
 		i.parked[owner.principal.String()] = id
 		i.saveParked()
@@ -355,6 +386,7 @@ func (i *sessionIsolation) tick(ctx context.Context) {
 	}
 
 	strict := i.strictNow()
+	i.server.learnRegistration()
 	owner, ifaceName, running := i.server.sessionOwner(strict)
 	if running {
 		i.tickRunning(ctx, owner, ifaceName, st, err, strict)
@@ -462,28 +494,24 @@ func (i *sessionIsolation) tickIdle(ctx context.Context, st consoleState, err er
 
 func (i *sessionIsolation) park(ctx context.Context, subject isolationOwner, reason string) {
 	owner := subject.principal
-	active, err := i.server.profileManager.GetActiveProfileState()
-	if err != nil {
-		log.Errorf("session isolation: read active profile: %v", err)
-		return
-	}
-	if subject.profile != "" && active.ID != subject.profile {
+	id, running := i.server.runningProfileID()
+	if !running || (subject.profile != "" && id != subject.profile) {
 		// The decision was about another connection; the next tick decides
 		// about this one.
-		log.Debugf("session isolation: not disconnecting: profile %s is active, the decision was about %s", active.ID, subject.profile)
+		log.Debugf("session isolation: not disconnecting: the connection of profile %s is gone", subject.profile)
 		return
 	}
 
-	log.Infof("session isolation: disconnecting profile %s of %s: %s", active.ID, owner, reason)
+	log.Infof("session isolation: disconnecting profile %s of %s: %s", id, owner, reason)
 	start := time.Now()
 	if _, err := i.server.Down(ctx, &proto.DownRequest{}); err != nil && !errors.Is(err, ErrServiceNotUp) {
-		log.Errorf("session isolation: disconnect profile %s: %v", active.ID, err)
+		log.Errorf("session isolation: disconnect profile %s: %v", id, err)
 		return
 	}
 	// The cached SSH JWT belongs to the owner; nobody else may be served it
 	// while the owner is away.
 	i.server.jwtCache.clear()
-	log.Infof("session isolation: profile %s disconnected in %s", active.ID, time.Since(start).Round(time.Millisecond))
+	log.Infof("session isolation: profile %s disconnected in %s", id, time.Since(start).Round(time.Millisecond))
 
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -492,7 +520,7 @@ func (i *sessionIsolation) park(ctx context.Context, subject isolationOwner, rea
 	if isZeroPrincipal(owner) {
 		return
 	}
-	i.parked[owner.String()] = active.ID
+	i.parked[owner.String()] = id
 	i.saveParked()
 }
 
@@ -597,9 +625,49 @@ func isolationSubject(config *profilemanager.Config, strict bool) isolationOwner
 	return isolationOwner{principal: p, owned: true}
 }
 
+// newRunningProfile describes a connection about to start for activeProf.
+func (s *Server) newRunningProfile(config *profilemanager.Config, activeProf *profilemanager.ActiveProfileState) runningProfile {
+	path, err := s.profileManager.ActiveProfilePath(activeProf)
+	if err != nil {
+		log.Warnf("failed to resolve the config file of profile %s: %v", activeProf.ID, err)
+	}
+	return runningProfile{id: activeProf.ID, path: path, config: config}
+}
+
+// runningProfileID returns the profile of the current connection, and whether
+// there is one.
+func (s *Server) runningProfileID() (profilemanager.ID, bool) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.running.id, s.clientRunning
+}
+
+// learnRegistration records an SSO registration for a connected profile that
+// has none on record, from the session deadline Management sends only for such
+// a peer. It covers a profile that connects on its own and never logs in
+// through the daemon.
+func (s *Server) learnRegistration() {
+	s.mutex.Lock()
+	running := s.running
+	unknown := s.clientRunning && running.config != nil && running.path != "" &&
+		running.config.Registration == profilemanager.RegistrationUnknown
+	if !unknown || s.statusRecorder.GetSessionExpiresAt().IsZero() {
+		s.mutex.Unlock()
+		return
+	}
+	// A copy, as the engine reads the original without the lock.
+	config := *running.config
+	config.Registration = profilemanager.RegistrationSSO
+	s.running.config = &config
+	s.mutex.Unlock()
+
+	s.recordRegistration(registrationTarget{id: running.id, configPath: running.path}, profilemanager.RegistrationSSO)
+}
+
 // sessionOwner returns the owner session isolation keeps the connected
 // profile for, the name of its NetBird interface, and whether a profile is
-// connected.
+// connected. It reads what the connection was started with, not the profile
+// selected since.
 func (s *Server) sessionOwner(strict bool) (isolationOwner, string, bool) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
@@ -607,12 +675,10 @@ func (s *Server) sessionOwner(strict bool) (isolationOwner, string, bool) {
 		return isolationOwner{}, "", false
 	}
 	var ifaceName string
-	if s.config != nil {
-		ifaceName = s.config.WgIface
+	if s.running.config != nil {
+		ifaceName = s.running.config.WgIface
 	}
-	owner := isolationSubject(s.config, strict)
-	if active, err := s.profileManager.GetActiveProfileState(); err == nil {
-		owner.profile = active.ID
-	}
+	owner := isolationSubject(s.running.config, strict)
+	owner.profile = s.running.id
 	return owner, ifaceName, true
 }
