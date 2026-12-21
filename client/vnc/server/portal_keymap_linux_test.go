@@ -506,3 +506,17 @@ func TestPortalFailedCapsLockPressLeavesItOff(t *testing.T) {
 
 	assert.False(t, p.capsLockOn())
 }
+
+// A character held from an earlier layout keeps the modifier keys of that
+// layout, whatever layout the next key is planned in.
+func TestPortalModsFollowTheLayoutOfTheHeldChord(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+	de := p.hostKeymap()
+	us := loadKeymap(t, "us")
+	chord, ok := de.lookup('@')
+	require.True(t, ok, "the German layout types @")
+
+	p.syncMods(us, &chordPress{mods: chord.mods, km: de})
+
+	assert.Equal(t, [][2]int32{{keyRightAlt, 1}}, f.codes)
+}
