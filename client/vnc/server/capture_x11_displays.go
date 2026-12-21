@@ -54,7 +54,7 @@ func (c *X11Capturer) monitorsLocked() ([]x11Monitor, error) {
 		if c.randrErr != nil {
 			return nil, c.randrErr
 		}
-		if err := randr.Init(c.conn); err != nil {
+		if err := initXExtension(c.conn, "RANDR", randr.Init); err != nil {
 			c.randrErr = fmt.Errorf("init RandR: %w", err)
 			return nil, c.randrErr
 		}

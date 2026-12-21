@@ -202,7 +202,7 @@ func (ps *portalStream) captureInto(dst *image.RGBA, ended func() <-chan struct{
 // by its PipeWire node, and the first one, which a new viewer starts on. A
 // monitor whose stream ended is left out.
 func (c *PortalCapturer) Displays() ([]Display, DisplayID, error) {
-	return portalDisplays(c.liveStreams(c.session.Streams())), DisplayID(c.first), nil
+	return c.listedDisplays(c.session.Streams()), DisplayID(c.first), nil
 }
 
 // ViewDisplay returns a view of the monitor stream with the given node.
@@ -599,6 +599,17 @@ func portalHasStream(streams []portal.Stream, node uint32) bool {
 		}
 	}
 	return false
+}
+
+// listedDisplays returns the display list without the gone monitors. Names are
+// numbered over all granted streams, so they stay put when one is left out.
+func (c *PortalCapturer) listedDisplays(streams []portal.Stream) []Display {
+	all := portalDisplays(streams)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.DeleteFunc(all, func(d Display) bool {
+		return c.isGoneLocked(uint32(d.ID))
+	})
 }
 
 // portalDisplays turns the granted streams into the display list. The

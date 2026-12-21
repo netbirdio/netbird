@@ -13,7 +13,7 @@ import (
 )
 
 func (c *X11Capturer) initSHM() error {
-	if err := shm.Init(c.conn); err != nil {
+	if err := initXExtension(c.conn, "MIT-SHM", shm.Init); err != nil {
 		return fmt.Errorf("init SHM extension: %w", err)
 	}
 

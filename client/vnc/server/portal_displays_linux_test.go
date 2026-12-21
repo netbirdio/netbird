@@ -297,3 +297,16 @@ func TestPortalPressAfterFailedMotionIsDeliveredLater(t *testing.T) {
 	p.InjectPointerOnDisplay(1, 11, 10, 100, 100, d)
 	assert.Equal(t, [][2]int32{{int32(portalButtons[0].code), 1}}, f.buttons, "the press goes out once motion works")
 }
+
+// Monitor names stay put while one monitor is left out of the list.
+func TestPortalDisplayNamesDoNotShiftWhenAMonitorIsGone(t *testing.T) {
+	c, _ := newTestPortalCapturer()
+	c.mu.Lock()
+	c.markGoneLocked(2)
+	c.mu.Unlock()
+
+	got := c.listedDisplays([]portal.Stream{{NodeID: 1}, {NodeID: 2}, {NodeID: 3}})
+	require.Len(t, got, 2)
+	assert.Equal(t, "Monitor 1", got[0].Name)
+	assert.Equal(t, "Monitor 3", got[1].Name)
+}

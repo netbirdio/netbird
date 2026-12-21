@@ -41,7 +41,7 @@ type xfixesCursor struct {
 // error if the extension is unavailable; callers can fall back to no
 // cursor emission instead of asking on every frame.
 func newXFixesCursor(conn *xgb.Conn) (*xfixesCursor, error) {
-	if err := xfixes.Init(conn); err != nil {
+	if err := initXExtension(conn, "XFIXES", xfixes.Init); err != nil {
 		return nil, fmt.Errorf("xfixes init: %w", err)
 	}
 	if _, err := xfixes.QueryVersion(conn, 4, 0).Reply(); err != nil {

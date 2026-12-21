@@ -116,7 +116,7 @@ func dialX11Input(display, cookieHex string) (*xgb.Conn, xproto.ScreenInfo, erro
 		return nil, xproto.ScreenInfo{}, err
 	}
 
-	if err := xtest.Init(conn); err != nil {
+	if err := initXExtension(conn, "XTEST", xtest.Init); err != nil {
 		conn.Close()
 		return nil, xproto.ScreenInfo{}, fmt.Errorf("init XTest extension: %w", err)
 	}
