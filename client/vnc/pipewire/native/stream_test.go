@@ -1382,6 +1382,8 @@ func TestStreamRemovalDuringCloseSkipsDestroy(t *testing.T) {
 	ns.handshakeNode(t)
 
 	st.loopWG.Add(1)
+	release := sync.OnceFunc(st.loopWG.Done)
+	t.Cleanup(release)
 	closed := make(chan error, 1)
 	go func() { closed <- st.Close() }()
 	require.Eventually(t, func() bool {
@@ -1391,7 +1393,7 @@ func TestStreamRemovalDuringCloseSkipsDestroy(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 
 	st.removedByServer()
-	st.loopWG.Done()
+	release()
 	require.NoError(t, <-closed)
 
 	st.mu.Lock()

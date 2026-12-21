@@ -133,6 +133,10 @@ func (p *PortalInjector) syncMods(km *xkbKeymap, cp *chordPress) {
 // modChangesLocked returns the modifier keys to release and to press for cp,
 // and records in forced those left unlike the viewer holds them.
 func (p *PortalInjector) modChangesLocked(km *xkbKeymap, cp *chordPress) (up, down []int32) {
+	// A held character's modifiers are those of the layout it was typed in.
+	if cp != nil && cp.km != nil {
+		km = cp.km
+	}
 	if km == nil || (cp != nil && cp.shortcut) {
 		cp = nil
 	}
