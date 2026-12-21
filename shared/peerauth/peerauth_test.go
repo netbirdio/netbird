@@ -350,3 +350,16 @@ func TestVerifyToken_LegacyRelayTokenRejected(t *testing.T) {
 	_, err := VerifyToken(legacy, f.verifier.Keys, f.now)
 	assert.ErrorIs(t, err, ErrAlgoNotAccepted, "a legacy Relay token must never be taken for a bound one")
 }
+
+func TestMetadataKeysMatchMetadataPairs(t *testing.T) {
+	pairs := MetadataPairs([]byte("token"), Proof{Timestamp: time.Now(), Hostname: "host", Signature: make([]byte, ed25519.SignatureSize)})
+	var pairKeys []string
+	for i := 0; i < len(pairs); i += 2 {
+		pairKeys = append(pairKeys, pairs[i])
+	}
+	assert.ElementsMatch(t, MetadataKeys(), pairKeys, "every key MetadataPairs writes must be one Signal reads and strips")
+
+	keys := MetadataKeys()
+	keys[0] = "mutated"
+	assert.Equal(t, MetadataToken, MetadataKeys()[0], "a caller must not be able to change the keys")
+}

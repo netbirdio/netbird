@@ -343,7 +343,7 @@ func withProbeCredentials(md metadata.MD, probe *proto.EncryptedMessage) metadat
 		return md
 	}
 	out := md.Copy()
-	for _, key := range peerauth.MetadataKeys {
+	for _, key := range peerauth.MetadataKeys() {
 		out.Delete(key)
 		if value, ok := creds[key]; ok {
 			out.Set(key, string(value))
