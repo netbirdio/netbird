@@ -89,14 +89,11 @@ func (d *DnsInterceptor) RemoveRoute() error {
 	var released []netip.Prefix
 	for domain, prefixes := range d.interceptedDomains {
 		for _, prefix := range prefixes {
-			// Routes should use fake IPs
-			routePrefix := d.transformRealToFakePrefix(prefix)
-			ref, err := d.routeRefCounter.Decrement(routePrefix)
+			unused, err := d.decrementRoute(prefix)
 			if err != nil {
-				merr = multierror.Append(merr, fmt.Errorf("remove dynamic route for IP %s: %v", routePrefix, err))
+				merr = multierror.Append(merr, err)
 			}
-			// The count is the one before the call, above one another route still needs the DNAT mapping
-			if ref.Count <= 1 {
+			if unused {
 				released = append(released, prefix)
 			}
 
@@ -523,17 +520,13 @@ func (d *DnsInterceptor) removePrefixes(toRemove []netip.Prefix, logger *log.Ent
 	var merr *multierror.Error
 	var removed, released []netip.Prefix
 	for _, prefix := range toRemove {
-		// Routes use fake IPs
-		routePrefix := d.transformRealToFakePrefix(prefix)
-		ref, err := d.routeRefCounter.Decrement(routePrefix)
+		unused, err := d.decrementRoute(prefix)
 		if err != nil {
-			merr = multierror.Append(merr, fmt.Errorf("remove route for IP %s: %v", routePrefix, err))
+			merr = multierror.Append(merr, err)
 			continue
 		}
 		removed = append(removed, prefix)
-		// Decrement returns the reference as it was before the call, so a count above one
-		// means another domain still holds the route and its DNAT mapping.
-		if ref.Count <= 1 {
+		if unused {
 			released = append(released, prefix)
 		}
 		// AllowedIPs use real IPs
@@ -544,6 +537,20 @@ func (d *DnsInterceptor) removePrefixes(toRemove []netip.Prefix, logger *log.Ent
 
 	d.removeDNATMappings(released, logger)
 	return removed, nberrors.FormatErrorOrNil(merr)
+}
+
+// decrementRoute drops one reference to the route of a real IP prefix and reports whether
+// that was the last one, so the DNAT mapping can go too. A failed removal keeps the route,
+// so it is never reported as unused.
+func (d *DnsInterceptor) decrementRoute(realPrefix netip.Prefix) (bool, error) {
+	// Routes use fake IPs
+	routePrefix := d.transformRealToFakePrefix(realPrefix)
+	if _, err := d.routeRefCounter.Decrement(routePrefix); err != nil {
+		return false, fmt.Errorf("remove route for IP %s: %w", routePrefix, err)
+	}
+	// The count Decrement returns is 1 both for the last reference and for one remaining
+	_, held := d.routeRefCounter.Get(routePrefix)
+	return !held, nil
 }
 
 // removeDNATMappings removes DNAT mappings from the firewall for real IP prefixes

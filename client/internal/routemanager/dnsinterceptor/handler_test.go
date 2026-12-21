@@ -400,3 +400,36 @@ func TestRewriteToFakeIPs_MappedAAAAAnswerStaysPackable(t *testing.T) {
 	_, err = reply.Pack()
 	assert.NoError(t, err, "the rewritten response must be packable")
 }
+
+// A route is only reported unused once its last reference is gone and its removal succeeded,
+// the DNAT mapping has to stay for as long as the route does.
+func TestDecrementRoute_UnusedOnlyAfterSuccessfulLastRemoval(t *testing.T) {
+	failRemove := true
+	routeCounter := refcounter.New(
+		func(netip.Prefix, struct{}) (struct{}, error) { return struct{}{}, nil },
+		func(netip.Prefix, struct{}) error {
+			if failRemove {
+				return errors.New("route removal failed")
+			}
+			return nil
+		},
+	)
+	d := newTestInterceptor(t, routeCounter, &allowedIPsRecorder{})
+	for range 2 {
+		_, err := routeCounter.Increment(testRemoteAddr, struct{}{})
+		require.NoError(t, err)
+	}
+
+	unused, err := d.decrementRoute(testRemoteAddr)
+	require.NoError(t, err)
+	assert.False(t, unused, "another reference still holds the route")
+
+	unused, err = d.decrementRoute(testRemoteAddr)
+	require.ErrorContains(t, err, "route removal failed")
+	assert.False(t, unused, "a route that could not be removed is still in use")
+
+	failRemove = false
+	unused, err = d.decrementRoute(testRemoteAddr)
+	require.NoError(t, err)
+	assert.True(t, unused, "the last reference was removed")
+}
