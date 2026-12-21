@@ -17,6 +17,7 @@ import (
 // wire is a Signal that hands every message to the Manager of its destination and
 // records what that Manager lets through to the engine.
 type wire struct {
+	clock     fakeClock
 	mu        sync.Mutex
 	peers     map[string]*Manager
 	delivered map[string][]*sProto.Message
@@ -69,6 +70,7 @@ func (w *wire) sentOfType(kind sProto.Body_Type) int {
 func (w *wire) join(t *testing.T, key string, localVersion sProto.MessageVersion, peers map[string]sProto.MessageVersion) *Manager {
 	t.Helper()
 	m := NewManager(endpoint{w: w}, key, localVersion)
+	m.now = w.clock.now
 	var remote []*mgmProto.RemotePeerConfig
 	for k, v := range peers {
 		remote = append(remote, &mgmProto.RemotePeerConfig{WgPubKey: k, SignalMessageVersion: int32(v)})
@@ -160,6 +162,8 @@ func TestRestartedPeerAgreesANewSession(t *testing.T) {
 	old := w.deliveredTo("b")[0]
 
 	a.Stop()
+	// b proposed a session to a moments ago; its next proposal waits a second.
+	w.clock.advance(proposalInterval)
 	a = w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion2})
 	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "restart")))
 	require.Eventually(t, func() bool { return a.established("b") }, 5*time.Second, time.Millisecond, "the restarted peer must agree a new session")
@@ -202,7 +206,9 @@ func (r *recorder) messages() []*sProto.Message {
 // confirms it and stamped with the new session.
 func TestOnlyTheFreshestOfferWaitsForTheSession(t *testing.T) {
 	rec := &recorder{}
+	var clock fakeClock
 	a := NewManager(rec, "a", sProto.MessageVersion2)
+	a.now = clock.now
 	a.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "b", SignalMessageVersion: int32(sProto.MessageVersion2)}})
 
 	// Not started yet: drive the queue by hand so nothing races the session.
@@ -210,24 +216,73 @@ func TestOnlyTheFreshestOfferWaitsForTheSession(t *testing.T) {
 	a.sendQueued(message("a", "b", sProto.Body_OFFER, "fresh"))
 	a.sendQueued(message("a", "b", sProto.Body_CANDIDATE, "early"))
 	sent := rec.messages()
-	require.Len(t, sent, 3, "every message without a session must propose one")
-	for _, msg := range sent {
-		require.Equal(t, sProto.Body_HELLO, msg.GetBody().GetType(), "nothing but HELLOs may leave before the session")
-	}
+	require.Len(t, sent, 1, "one proposal per second, however many messages wait")
+	require.Equal(t, sProto.Body_HELLO, sent[0].GetBody().GetType(), "nothing but HELLOs may leave before the session")
 	pending := sent[0].GetBody().GetSessionNonce()
-	assert.Equal(t, pending, sent[2].GetBody().GetSessionNonce(), "repeated HELLOs must propose the same session")
+
+	// A message a second later proposes again, the same session.
+	clock.advance(proposalInterval)
+	a.sendQueued(message("a", "b", sProto.Body_CANDIDATE, "later"))
+	sent = rec.messages()
+	require.Len(t, sent, 2, "a proposal may repeat after the interval")
+	assert.Equal(t, pending, sent[1].GetBody().GetSessionNonce(), "repeated HELLOs must propose the same session")
 
 	// b answers the proposal.
 	require.False(t, a.Accept(&sProto.Message{Key: "b", RemoteKey: "a", Body: hello(22, pending)}), "a HELLO must never reach the engine")
 	a.Start(context.Background())
 	t.Cleanup(a.Stop)
 
-	require.Eventually(t, func() bool { return len(rec.messages()) == 5 }, 5*time.Second, time.Millisecond, "the confirmation and the waiting OFFER must go out")
-	sent = rec.messages()[3:]
+	require.Eventually(t, func() bool { return len(rec.messages()) == 4 }, 5*time.Second, time.Millisecond, "the confirmation and the waiting OFFER must go out")
+	sent = rec.messages()[2:]
 	assert.Equal(t, sProto.Body_HELLO, sent[0].GetBody().GetType(), "the confirmation must go first")
 	assert.Equal(t, sProto.Body_OFFER, sent[1].GetBody().GetType())
 	assert.Equal(t, "fresh", sent[1].GetBody().GetPayload(), "only the freshest OFFER may wait")
 	assert.Equal(t, pending, sent[1].GetBody().GetSessionNonce(), "the OFFER must carry the new session")
 	assert.Equal(t, uint64(22), sent[1].GetBody().GetEchoNonce())
 	assert.Equal(t, uint64(1), sent[1].GetBody().GetSeq(), "the OFFER must be the first body of the session")
+}
+
+// fakeClock is a clock the test moves by hand.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.t.IsZero() {
+		c.t = time.Unix(1_800_000_000, 0)
+	}
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = now.Add(d)
+}
+
+// TestProposalsAnsweringStrayBodiesAreLimited replays bodies from outside the session
+// at a peer: it answers the first with a proposal and the rest of that second with
+// nothing, so a replay burst cannot make it flood Signal.
+func TestProposalsAnsweringStrayBodiesAreLimited(t *testing.T) {
+	var clock fakeClock
+	b := NewManager(&recorder{}, "b", sProto.MessageVersion2)
+	b.now = clock.now
+	b.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "a", SignalMessageVersion: int32(sProto.MessageVersion2)}})
+
+	// Not started: every answer stays in the queue, where the test counts it.
+	for i := uint64(1); i <= 50; i++ {
+		require.False(t, b.Accept(&sProto.Message{Key: "a", RemoteKey: "b", Body: hello(i, 0)}))
+	}
+	require.Len(t, b.queue, 1, "a burst within one second must get one answer")
+
+	clock.advance(proposalInterval)
+	require.False(t, b.Accept(&sProto.Message{Key: "a", RemoteKey: "b", Body: hello(99, 0)}))
+	require.Len(t, b.queue, 2, "a proposal may go again after the interval")
+
+	first, second := <-b.queue, <-b.queue
+	assert.Equal(t, first.GetBody().GetSessionNonce(), second.GetBody().GetSessionNonce(), "every answer must propose the same pending session")
 }

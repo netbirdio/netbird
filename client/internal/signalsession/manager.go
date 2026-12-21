@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	gproto "google.golang.org/protobuf/proto"
@@ -28,6 +29,7 @@ type Manager struct {
 	localKey     string
 	localVersion sProto.MessageVersion
 	newNonce     func() uint64
+	now          func() time.Time
 
 	mu       sync.Mutex
 	sessions map[string]*peerSession
@@ -45,6 +47,7 @@ func NewManager(client signal.Client, localKey string, localVersion sProto.Messa
 		localKey:     localKey,
 		localVersion: localVersion,
 		newNonce:     randomNonce,
+		now:          time.Now,
 		sessions:     make(map[string]*peerSession),
 		queue:        make(chan *sProto.Message, sendQueueSize),
 	}
@@ -125,6 +128,8 @@ func (m *Manager) Accept(msg *sProto.Message) bool {
 	switched := s.mine != before
 	if switched {
 		waiting, s.waiting = s.waiting, nil
+	} else if reply != nil && !allow(&s.lastReply, m.now()) {
+		reply = nil
 	}
 	m.mu.Unlock()
 
@@ -227,6 +232,9 @@ func (m *Manager) stampQueued(msg *sProto.Message) (*sProto.Message, bool) {
 		s.waiting = msg
 	} else {
 		log.Debugf("no Signal session with peer %s yet, dropping a %s", msg.GetRemoteKey(), msg.GetBody().GetType())
+	}
+	if !allow(&s.lastOpen, m.now()) {
+		return nil, false
 	}
 	return &sProto.Message{Key: m.localKey, RemoteKey: msg.GetRemoteKey(), Body: hello(s.propose(m.newNonce), s.theirs)}, true
 }

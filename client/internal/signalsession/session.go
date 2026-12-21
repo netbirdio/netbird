@@ -9,9 +9,15 @@ package signalsession
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"time"
 
 	sProto "github.com/netbirdio/netbird/shared/signal/proto"
 )
+
+// proposalInterval spaces the HELLOs proposing a session to one peer, so bodies
+// replayed outside the session cannot make this peer flood Signal or rekey without
+// pause. Confirmations are not limited: they only answer this peer's own proposal.
+const proposalInterval = time.Second
 
 // verdict is what the receive rules decide for a body.
 type verdict int
@@ -37,6 +43,20 @@ type peerSession struct {
 	// waiting is the freshest OFFER sent while there was no session, sent once one is
 	// agreed. A newer OFFER replaces it, so the peer never gets a stale one.
 	waiting *sProto.Message
+	// lastReply and lastOpen are when this side last answered a body outside the
+	// session with a proposal, and last proposed one to send a message.
+	lastReply time.Time
+	lastOpen  time.Time
+}
+
+// allow reports whether a proposal last sent at *last may go again at now, and
+// records it when it may.
+func allow(last *time.Time, now time.Time) bool {
+	if !last.IsZero() && now.Sub(*last) < proposalInterval {
+		return false
+	}
+	*last = now
+	return true
 }
 
 // established reports whether the two peers agreed a session.
