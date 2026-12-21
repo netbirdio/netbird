@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/signal/proto"
+	"github.com/netbirdio/netbird/signal/metrics/metricstest"
 	"github.com/netbirdio/netbird/signal/peer"
 )
 
@@ -466,4 +468,45 @@ func TestHoldStreamPrefersARenewalOverAnExpiryReadyAtTheSameTime(t *testing.T) {
 			require.NoError(t, <-done, "run %d: the stream must end when its context ends", i)
 		}
 	}
+}
+
+// TestStreamTokenEventsAreCounted pins the stream_token_events_total counter: a renewal
+// that moves the expiry, a renewal that fails, and a stream closed at its expiry each
+// count once. A watchdog probe without credentials, and valid credentials that do not
+// move the expiry, count nothing.
+func TestStreamTokenEventsAreCounted(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
+	srv, err := NewServerWithPeerAuth(context.Background(), meter, PeerAuthConfig{Keys: signalAuthTestKeys(t)})
+	require.NoError(t, err)
+	t.Cleanup(srv.Stop)
+	conn := serveTestSignal(t, srv)
+
+	renewing := newStreamAuthClient(t)
+	stream := renewing.open(t, conn, nil, renewing.credentials(t, time.Now().Add(time.Minute)))
+	renewedExpiry := time.Now().Add(time.Hour)
+	bad := renewing.credentials(t, renewedExpiry)
+	bad[peerauth.MetadataSignature] = make([]byte, ed25519.SignatureSize)
+	require.NoError(t, stream.Send(renewing.probe(renewing.credentials(t, renewedExpiry))))
+	require.NoError(t, stream.Send(renewing.probe(renewing.credentials(t, renewedExpiry))))
+	require.NoError(t, stream.Send(renewing.probe(bad)))
+	require.NoError(t, stream.Send(renewing.probe(nil)))
+	// Signal counts a renewal before it echoes the probe that carried it.
+	requireProbeEchoes(t, stream, 5, "every probe must be echoed")
+
+	expiring := newStreamAuthClient(t)
+	expired := expiring.open(t, conn, nil, expiring.credentials(t, time.Now().Add(2*time.Second)))
+	select {
+	case err := <-recvErrors(expired):
+		require.Equal(t, codes.Unauthenticated, status.Code(err), "the stream must end at its expiry")
+	case <-time.After(15 * time.Second):
+		t.Fatal("the stream must end when its token expires")
+	}
+
+	tokenEvents := func() map[string]int64 {
+		return metricstest.SumByAttribute(t, metricstest.Collect(t, reader), "stream_token_events_total", "event")
+	}
+	// The expiry is counted as the handler returns, which can trail the client's error.
+	require.Eventually(t, func() bool { return tokenEvents()["expired"] > 0 }, 5*time.Second, 10*time.Millisecond, "the expiry must be counted")
+	assert.Equal(t, map[string]int64{"renewed": 1, "renewal_rejected": 1, "expired": 1}, tokenEvents(), "stream token events must be counted once each")
 }

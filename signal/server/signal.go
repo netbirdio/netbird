@@ -60,6 +60,11 @@ const (
 	labelDropQueueFull     = "queue_full"
 	labelDropExpired       = "token_expired"
 
+	labelEvent                = "event"
+	labelTokenRenewed         = "renewed"
+	labelTokenRenewalRejected = "renewal_rejected"
+	labelTokenExpired         = "expired"
+
 	labelRoute       = "route"
 	labelRouteLocal  = "local"
 	labelRouteRemote = "remote"
@@ -269,7 +274,11 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 		go s.readStream(p, registrationProbe, renewed)
 	}
 	tokenExpired, stopExpiry := streamExpiry(p, version)
-	return holdStream(p, stream.Context(), ctx, renewed, tokenExpired, stopExpiry)
+	err = holdStream(p, stream.Context(), ctx, renewed, tokenExpired, stopExpiry)
+	if errors.Is(err, errStreamTokenExpired) {
+		s.recordTokenEvent(labelTokenExpired)
+	}
+	return err
 }
 
 // holdStream keeps the stream of p open until it ends, the peer registers again, or
@@ -476,10 +485,20 @@ func (s *Server) renewStreamToken(p *peer.Peer, probe *proto.EncryptedMessage, c
 		return time.Time{}, false
 	}
 	authenticated, expiry, err := s.peerAuth.authenticate(md, p.Id)
-	if err != nil || !authenticated || !expiry.After(current) {
+	if err != nil || !authenticated {
+		s.recordTokenEvent(labelTokenRenewalRejected)
 		return time.Time{}, false
 	}
+	if !expiry.After(current) {
+		return time.Time{}, false
+	}
+	s.recordTokenEvent(labelTokenRenewed)
 	return expiry, true
+}
+
+// recordTokenEvent counts a token renewal, a rejected renewal or an expiry on a stream.
+func (s *Server) recordTokenEvent(event string) {
+	s.metrics.StreamTokenEvents.Add(context.Background(), 1, metric.WithAttributes(attribute.String(labelEvent, event)))
 }
 
 // publishRenewal hands expiry to the stream handler, replacing a renewal it has not
