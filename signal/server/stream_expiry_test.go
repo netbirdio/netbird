@@ -428,3 +428,36 @@ func requireProbeEchoes(t *testing.T, stream proto.SignalExchange_ConnectStreamC
 		assert.Empty(t, echo.GetPeerAuth(), "an echo must not carry the credentials back")
 	}
 }
+
+// TestHoldStreamPrefersARenewalOverAnExpiryReadyAtTheSameTime puts a renewal and a fired
+// expiry in front of holdStream together. A select picks between them at random, so
+// without a preference for the renewal some runs would close a renewed stream.
+func TestHoldStreamPrefersARenewalOverAnExpiryReadyAtTheSameTime(t *testing.T) {
+	p := &peer.Peer{Id: "peer"}
+	for i := 0; i < 50; i++ {
+		renewed := make(chan time.Time, 1)
+		renewed <- time.Now().Add(time.Hour)
+		expired := make(chan time.Time, 1)
+		expired <- time.Now()
+		streamCtx, endStream := context.WithCancel(context.Background())
+
+		done := make(chan error, 1)
+		go func() { done <- holdStream(p, streamCtx, context.Background(), renewed, expired, func() {}) }()
+
+		// holdStream returns early only if it closed the stream for the expiry.
+		var closedErr error
+		require.Eventually(t, func() bool {
+			select {
+			case closedErr = <-done:
+				return true
+			default:
+				return len(renewed) == 0
+			}
+		}, 5*time.Second, time.Millisecond)
+		require.NoError(t, closedErr, "run %d: a renewed stream must not close for the old expiry", i)
+		endStream()
+		if closedErr == nil {
+			require.NoError(t, <-done, "run %d: the stream must end when its context ends", i)
+		}
+	}
+}

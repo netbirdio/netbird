@@ -287,9 +287,24 @@ func holdStream(p *peer.Peer, streamCtx, ctx context.Context, renewed <-chan tim
 		case expiry := <-renewed:
 			tokenExpired, stopExpiry = rearmStreamExpiry(stopExpiry, expiry)
 		case <-tokenExpired:
+			// A renewal the reader published as the timer fired still counts.
+			if expiry, ok := pendingRenewal(renewed); ok {
+				tokenExpired, stopExpiry = rearmStreamExpiry(stopExpiry, expiry)
+				continue
+			}
 			log.Debugf("peer auth token of [%s] expired, closing its stream [streamID %d]", p.Id, p.StreamID)
 			return errStreamTokenExpired
 		}
+	}
+}
+
+// pendingRenewal returns a renewal waiting on renewed, if any.
+func pendingRenewal(renewed <-chan time.Time) (time.Time, bool) {
+	select {
+	case expiry := <-renewed:
+		return expiry, true
+	default:
+		return time.Time{}, false
 	}
 }
 
