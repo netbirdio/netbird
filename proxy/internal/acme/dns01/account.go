@@ -34,6 +34,9 @@ var (
 	accountKeyRetryWait   = time.Sleep
 )
 
+// writeAccountKeyFile lets tests make the fallback write fail.
+var writeAccountKeyFile = (*os.File).Write
+
 // acmeUser implements lego's registration.User.
 type acmeUser struct {
 	key          crypto.PrivateKey
@@ -136,14 +139,24 @@ func createExclusive(path string, data []byte) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("create account key file: %w", err)
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err := writeAccountKeyFile(f, data); err != nil {
 		_ = f.Close()
+		removeCreatedKeyFile(path)
 		return false, fmt.Errorf("write account key file: %w", err)
 	}
 	if err := f.Close(); err != nil {
+		removeCreatedKeyFile(path)
 		return false, fmt.Errorf("close account key file: %w", err)
 	}
 	return true, nil
+}
+
+// removeCreatedKeyFile removes a key file createExclusive created but could
+// not complete, since a partial key would fail every later start. The file
+// was created exclusively, so it cannot be another replica's key.
+func removeCreatedKeyFile(path string) {
+	// A failed removal leaves the partial file, which readAccountKey reports.
+	_ = os.Remove(path)
 }
 
 // readAccountKey reads the key at path. Read errors, including a missing

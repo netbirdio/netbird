@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,6 +73,36 @@ func TestAccountKey_PermanentlyCorruptFileFailsAfterRetries(t *testing.T) {
 	stored, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, data, stored, "the corrupt file must be left in place")
+}
+
+func TestAccountKey_FailedFallbackWriteLeavesNoFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, accountKeyFile)
+	fastAccountKeyRetries(t, func(time.Duration) {})
+
+	// The disk fills up halfway through the write on a filesystem without
+	// hard links, so a partial key would otherwise stay at the final path.
+	prevWrite := writeAccountKeyFile
+	t.Cleanup(func() { writeAccountKeyFile = prevWrite })
+	errDiskFull := errors.New("no space left on device")
+	writeAccountKeyFile = func(f *os.File, data []byte) (int, error) {
+		n, err := f.Write(data[:len(data)/2])
+		if err != nil {
+			return n, err
+		}
+		return n, errDiskFull
+	}
+
+	created, err := createExclusive(path, []byte("-----BEGIN EC PRIVATE KEY-----\nAAAA\n"))
+	assert.ErrorIs(t, err, errDiskFull, "the write error must be returned")
+	assert.False(t, created, "a failed write must not report the file as created")
+	assert.NoFileExists(t, path, "a partly written key file must not be left behind")
+
+	writeAccountKeyFile = prevWrite
+	key, err := loadOrCreateAccountKey(dir)
+	require.NoError(t, err, "a later start must create a key instead of failing on the partial file")
+	assert.NotNil(t, key, "a later start must return a usable key")
+	assert.FileExists(t, path, "a later start must store the key it created")
 }
 
 func TestAccountKey_MissingDirectoryIsNotRetried(t *testing.T) {
