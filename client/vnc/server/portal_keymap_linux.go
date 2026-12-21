@@ -136,51 +136,71 @@ func (p *PortalInjector) modChangesLocked(km *xkbKeymap, cp *chordPress) (up, do
 	if km == nil || (cp != nil && cp.shortcut) {
 		cp = nil
 	}
-	codes := make(map[int32]struct{})
-	for code := range p.forced {
-		codes[code] = struct{}{}
-	}
-	var have uint8
-	if cp != nil {
-		for k := range p.held {
-			if !k.isSym && km.modOfKey(k.code) != 0 {
-				codes[k.code] = struct{}{}
-				have |= km.modOfKey(k.code) & cp.mods
-			}
-		}
-		for _, code := range modKeysFor(km, cp.mods&^have) {
-			codes[code] = struct{}{}
-		}
-	}
+	codes, have := p.touchedModsLocked(km, cp)
 	for code := range codes {
 		_, held := p.held[heldKey{code: code}]
-		want := held
-		if cp != nil && km.modOfKey(code) != 0 {
-			bit := km.modOfKey(code)
-			want = bit&cp.mods != 0 && (held || bit&have == 0)
-		}
-		current, forced := p.forced[code]
-		if !forced {
-			current = held
-		}
-		switch {
+		want := wantsMod(km, cp, code, held, have)
+		switch current := p.setForcedLocked(code, want, held); {
 		case want && !current:
 			down = append(down, code)
 		case !want && current:
 			up = append(up, code)
 		}
-		if want == held {
-			delete(p.forced, code)
-			continue
-		}
-		if p.forced == nil {
-			p.forced = make(map[int32]bool)
-		}
-		p.forced[code] = want
 	}
 	slices.Sort(up)
 	slices.Sort(down)
 	return up, down
+}
+
+// touchedModsLocked returns the modifier keys whose state may have to change
+// for cp, and the modifiers of cp the viewer already holds.
+func (p *PortalInjector) touchedModsLocked(km *xkbKeymap, cp *chordPress) (map[int32]struct{}, uint8) {
+	codes := make(map[int32]struct{})
+	for code := range p.forced {
+		codes[code] = struct{}{}
+	}
+	var have uint8
+	if cp == nil {
+		return codes, have
+	}
+	for k := range p.held {
+		if !k.isSym && km.modOfKey(k.code) != 0 {
+			codes[k.code] = struct{}{}
+			have |= km.modOfKey(k.code) & cp.mods
+		}
+	}
+	for _, code := range modKeysFor(km, cp.mods&^have) {
+		codes[code] = struct{}{}
+	}
+	return codes, have
+}
+
+// wantsMod reports whether the modifier key code must be down for cp. Without
+// a chord it follows the viewer.
+func wantsMod(km *xkbKeymap, cp *chordPress, code int32, held bool, have uint8) bool {
+	if cp == nil || km.modOfKey(code) == 0 {
+		return held
+	}
+	bit := km.modOfKey(code)
+	return bit&cp.mods != 0 && (held || bit&have == 0)
+}
+
+// setForcedLocked records the state code is being brought to and returns the
+// one it was in.
+func (p *PortalInjector) setForcedLocked(code int32, want, held bool) bool {
+	current, forced := p.forced[code]
+	if !forced {
+		current = held
+	}
+	if want == held {
+		delete(p.forced, code)
+		return current
+	}
+	if p.forced == nil {
+		p.forced = make(map[int32]bool)
+	}
+	p.forced[code] = want
+	return current
 }
 
 func modKeysFor(km *xkbKeymap, mask uint8) []int32 {
