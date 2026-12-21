@@ -1241,7 +1241,8 @@ func (s *Server) GetPKCEAuthorizationFlow(ctx context.Context, req *proto.Encryp
 }
 
 // applyAccountLoginSettings sets the login options the peer's account configures. A peer
-// that is not registered yet has no account, so its first login keeps the defaults.
+// that is not registered yet has no account, so its first login keeps the defaults. A
+// lookup failure is logged and also keeps the defaults: the peer can still log in.
 func (s *Server) applyAccountLoginSettings(ctx context.Context, peerKey string, flow *proto.PKCEAuthorizationFlow) {
 	cfg := flow.GetProviderConfig()
 	if cfg == nil {
@@ -1250,13 +1251,17 @@ func (s *Server) applyAccountLoginSettings(ctx context.Context, peerKey string, 
 
 	accountID, err := s.accountManager.GetStore().GetAccountIDByPeerPubKey(ctx, peerKey)
 	if err != nil {
-		log.WithContext(ctx).Tracef("no account for peer on pkce flow request, using default login options: %v", err)
+		if errStatus, ok := internalStatus.FromError(err); ok && errStatus.Type() == internalStatus.NotFound {
+			log.WithContext(ctx).Tracef("peer is not registered, using default login options for pkce flow")
+			return
+		}
+		log.WithContext(ctx).Warnf("failed to get account of peer for pkce flow, using default login options: %v", err)
 		return
 	}
 
 	settings, err := s.accountManager.GetStore().GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
 	if err != nil {
-		log.WithContext(ctx).Debugf("failed to get settings of account %s for pkce flow: %v", accountID, err)
+		log.WithContext(ctx).Warnf("failed to get settings of account %s for pkce flow, using default login options: %v", accountID, err)
 		return
 	}
 

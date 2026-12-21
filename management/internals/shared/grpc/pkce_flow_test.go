@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -156,4 +158,47 @@ func TestApplyAccountLoginSettings(t *testing.T) {
 	assert.NotPanics(t, func() {
 		srv.applyAccountLoginSettings(ctx, registeredPeer, &proto.PKCEAuthorizationFlow{})
 	}, "a flow without a provider config must be left alone")
+}
+
+// A peer that is not registered yet is the expected case and must stay quiet. A store
+// failure for any peer is logged at warn, and the flow still goes out with the defaults
+// so the peer can log in.
+func TestApplyAccountLoginSettingsLookupFailures(t *testing.T) {
+	const unknownPeer = "Mhf6MZCdo9ufw9QBUozJ9HrxDiSeyXc9F5Zaiax1iR0="
+
+	ctx := context.Background()
+	testStore, cleanup, err := store.NewTestStoreFromSQL(ctx, "../../../server/testdata/store.sql", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	srv := &Server{accountManager: &mock_server.MockAccountManager{
+		GetStoreFunc: func() store.Store { return testStore },
+	}}
+
+	warnings := func(hook *logtest.Hook) int {
+		n := 0
+		for _, e := range hook.AllEntries() {
+			if e.Level == log.WarnLevel {
+				n++
+			}
+		}
+		return n
+	}
+
+	hook := logtest.NewGlobal()
+	t.Cleanup(hook.Reset)
+
+	flow := &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{}}
+	srv.applyAccountLoginSettings(ctx, unknownPeer, flow)
+	assert.Equal(t, 0, warnings(hook), "an unregistered peer must not log a warning")
+	assert.False(t, flow.GetProviderConfig().GetSelectAccount(), "an unregistered peer keeps the default")
+
+	require.NoError(t, testStore.Close(ctx))
+	hook.Reset()
+
+	flow = &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{}}
+	srv.applyAccountLoginSettings(ctx, unknownPeer, flow)
+	assert.Equal(t, 1, warnings(hook), "a store failure must be logged at warn")
+	assert.NotNil(t, flow.GetProviderConfig(), "the flow must still be returned to the peer")
+	assert.False(t, flow.GetProviderConfig().GetSelectAccount(), "a store failure keeps the default")
 }
