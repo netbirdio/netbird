@@ -46,6 +46,7 @@ import (
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/proxy/internal/accesslog"
 	"github.com/netbirdio/netbird/proxy/internal/acme"
+	"github.com/netbirdio/netbird/proxy/internal/acme/dns01"
 	"github.com/netbirdio/netbird/proxy/internal/auth"
 	"github.com/netbirdio/netbird/proxy/internal/certwatch"
 	"github.com/netbirdio/netbird/proxy/internal/conntrack"
@@ -173,9 +174,22 @@ type Server struct {
 	ACMEEABKID string
 	// ACMEEABHMACKey is the External Account Binding HMAC key (base64 URL-encoded) for CAs that require EAB.
 	ACMEEABHMACKey string
-	// ACMEChallengeType specifies the ACME challenge type: "http-01" or "tls-alpn-01".
-	// Defaults to "tls-alpn-01" if not specified.
+	// ACMEChallengeType specifies the ACME challenge type: "http-01",
+	// "tls-alpn-01" or "dns-01". Defaults to "tls-alpn-01" if not specified.
 	ACMEChallengeType string
+	// ACMEDNSProvider names the DNS provider used for dns-01: "cloudflare",
+	// "route53" or "gcloud". Its credentials come from the provider's own
+	// environment variables.
+	ACMEDNSProvider string
+	// ACMEDNSResolvers are optional recursive resolvers (host or host:port)
+	// used to check dns-01 record propagation.
+	ACMEDNSResolvers []string
+	// ACMEDNSWildcard makes dns-01 order one "*.parent" certificate shared by
+	// sibling service domains instead of one per domain.
+	ACMEDNSWildcard bool
+	// ACMEDNSFollowCNAME makes dns-01 follow a CNAME at the _acme-challenge
+	// name and publish the challenge record at its target.
+	ACMEDNSFollowCNAME bool
 	// CertLockMethod controls how ACME certificate locks are coordinated
 	// across replicas. Default: CertLockAuto (detect environment).
 	CertLockMethod acme.CertLockMethod
@@ -857,6 +871,9 @@ func (s *Server) dialManagement() (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
+// challengeTypeDNS01 selects certificate issuance through the DNS-01 challenge.
+const challengeTypeDNS01 = "dns-01"
+
 func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	tlsConfig := &tls.Config{}
 	if !s.GenerateACMECertificates {
@@ -881,14 +898,27 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 		"acme_server":    s.ACMEDirectory,
 		"challenge_type": s.ACMEChallengeType,
 	}).Debug("ACME certificates enabled, configuring certificate manager")
+
+	var issuer acme.Issuer
+	if s.ACMEChallengeType == challengeTypeDNS01 {
+		dnsIssuer, err := s.newDNS01Issuer()
+		if err != nil {
+			return nil, err
+		}
+		issuer = dnsIssuer
+	} else {
+		s.warnIgnoredDNS01Settings()
+	}
 	var err error
 	s.acme, err = acme.NewManager(acme.ManagerConfig{
-		CertDir:     s.CertificateDirectory,
-		ACMEURL:     s.ACMEDirectory,
-		EABKID:      s.ACMEEABKID,
-		EABHMACKey:  s.ACMEEABHMACKey,
-		LockMethod:  s.CertLockMethod,
-		WildcardDir: s.WildcardCertDir,
+		CertDir:        s.CertificateDirectory,
+		ACMEURL:        s.ACMEDirectory,
+		EABKID:         s.ACMEEABKID,
+		EABHMACKey:     s.ACMEEABHMACKey,
+		LockMethod:     s.CertLockMethod,
+		WildcardDir:    s.WildcardCertDir,
+		Issuer:         issuer,
+		IssuerWildcard: issuer != nil && s.ACMEDNSWildcard,
 	}, s, s.Logger, s.meter)
 	if err != nil {
 		return nil, fmt.Errorf("create ACME manager: %w", err)
@@ -920,6 +950,42 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 		"challenge_type": s.ACMEChallengeType,
 	}).Debug("ACME certificate manager configured")
 	return tlsConfig, nil
+}
+
+// warnIgnoredDNS01Settings flags DNS-01 settings given with another
+// challenge type without failing startup. The wildcard setting is left out
+// because it is on by default.
+func (s *Server) warnIgnoredDNS01Settings() {
+	if s.ACMEDNSProvider != "" || len(s.ACMEDNSResolvers) > 0 || s.ACMEDNSFollowCNAME {
+		s.Logger.Warnf("DNS-01 settings are ignored with ACME challenge type %q", s.ACMEChallengeType)
+	}
+}
+
+// newDNS01Issuer builds the DNS-01 issuer from the server's ACME settings.
+func (s *Server) newDNS01Issuer() (*dns01.Issuer, error) {
+	provider, err := dns01.ParseProviderName(s.ACMEDNSProvider)
+	if err != nil {
+		return nil, fmt.Errorf("ACME challenge type %s: %w", challengeTypeDNS01, err)
+	}
+	issuer, err := dns01.NewIssuer(dns01.Config{
+		CertDir:      s.CertificateDirectory,
+		DirectoryURL: s.ACMEDirectory,
+		EABKID:       s.ACMEEABKID,
+		EABHMACKey:   s.ACMEEABHMACKey,
+		Provider:     provider,
+		Resolvers:    s.ACMEDNSResolvers,
+		FollowCNAME:  s.ACMEDNSFollowCNAME,
+		Logger:       s.Logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create DNS-01 issuer: %w", err)
+	}
+	s.Logger.WithFields(log.Fields{
+		"dns_provider": provider,
+		"wildcard":     s.ACMEDNSWildcard,
+		"follow_cname": s.ACMEDNSFollowCNAME,
+	}).Info("ACME DNS-01 challenge enabled")
+	return issuer, nil
 }
 
 // gracefulShutdown performs a zero-downtime shutdown sequence. It marks the
