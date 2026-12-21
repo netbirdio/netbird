@@ -292,19 +292,6 @@ func TestWGIface_UpdateAddr_FailureKeepsBothRanges(t *testing.T) {
 		"a later successful change must release the range that is no longer in use")
 }
 
-func TestWGIface_UpdateAddr_ReservationFailureRestoresTheAddress(t *testing.T) {
-	w, cfg, tun := newReservationTestIface(v4Addr("100.64.0.1/16"))
-	require.NoError(t, w.reserveOverlay(false))
-
-	cfg.updateErr = errors.New("busy")
-	require.Error(t, w.UpdateAddr(v4Addr("100.70.0.1/16")))
-
-	// the new range could not be reserved, so the interface must not run on it unprotected
-	assert.Equal(t, v4Addr("100.64.0.1/16"), tun.addr, "the previous address must be restored")
-	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("100.64.0.0/16")}, w.overlayRange,
-		"the reservation must still match the address in use")
-}
-
 func TestWGIface_UpdateAddr_ReservationFailureNeverChangesTheAddress(t *testing.T) {
 	w, cfg, tun := newReservationTestIface(v4Addr("100.64.0.1/16"))
 	require.NoError(t, w.reserveOverlay(false))
@@ -314,6 +301,8 @@ func TestWGIface_UpdateAddr_ReservationFailureNeverChangesTheAddress(t *testing.
 
 	// there is nothing to roll back, so no rollback can fail and leave the new address unprotected
 	assert.Zero(t, tun.addrUpdates, "the address must not change while the new range cannot be reserved")
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("100.64.0.0/16")}, w.overlayRange,
+		"the reservation must still match the address in use")
 }
 
 func TestWGIface_UpdateAddr_ReservesTheNewRangeBeforeTheSwitchAndKeepsTheOldOneUntilAfter(t *testing.T) {
