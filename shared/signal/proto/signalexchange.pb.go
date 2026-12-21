@@ -93,9 +93,11 @@ type EncryptedMessage struct {
 	RemoteKey string `protobuf:"bytes,3,opt,name=remoteKey,proto3" json:"remoteKey,omitempty"`
 	// encrypted message Body
 	Body []byte `protobuf:"bytes,4,opt,name=body,proto3" json:"body,omitempty"`
-	// peer auth credentials for Signal, keyed as the peer auth metadata. Only a
-	// self-addressed probe on a stream of version 1 or later carries them: the
-	// registration probe to register, a later one to renew the token.
+	// peer auth credentials for Signal, keyed by the gRPC metadata names in
+	// peerauth.MetadataKeys: x-netbird-auth-token-bin, x-netbird-auth-ts,
+	// x-netbird-auth-host and x-netbird-auth-sig-bin. Only a self-addressed probe on a
+	// stream of version 1 or later carries them: the registration probe to register,
+	// a later one to renew the token.
 	PeerAuth map[string][]byte `protobuf:"bytes,5,rep,name=peerAuth,proto3" json:"peerAuth,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
 }
 

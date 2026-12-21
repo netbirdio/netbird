@@ -26,9 +26,11 @@ message EncryptedMessage {
   // encrypted message Body
   bytes body = 4;
 
-  // peer auth credentials for Signal, keyed as the peer auth metadata. Only a
-  // self-addressed probe on a stream of version 1 or later carries them: the
-  // registration probe to register, a later one to renew the token.
+  // peer auth credentials for Signal, keyed by the gRPC metadata names in
+  // peerauth.MetadataKeys: x-netbird-auth-token-bin, x-netbird-auth-ts,
+  // x-netbird-auth-host and x-netbird-auth-sig-bin. Only a self-addressed probe on a
+  // stream of version 1 or later carries them: the registration probe to register,
+  // a later one to renew the token.
   map<string, bytes> peerAuth = 5;
 }
 
