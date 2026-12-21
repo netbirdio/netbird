@@ -1275,20 +1275,21 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 	}, nil
 }
 
+// requireUpStillAllowed repeats the gate's decision for an Up: it approved a plain
+// Up for the profile active then, and a named one while no other user's connection
+// ran. Both can have changed since. The caller holds s.mutex.
+func (s *Server) requireUpStillAllowed(ctx context.Context, msg *proto.UpRequest) error {
+	if msg == nil || msg.ProfileName == nil {
+		return s.requireTargetStillActive(ctx)
+	}
+	return s.requireNoOtherUsersSession(ctx)
+}
+
 // Up starts engine work in the daemon.
 func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpResponse, error) {
 	log.Infof("up request received")
 	s.mutex.Lock()
-	// The gate approved a plain Up for the profile active then, and a named one
-	// while no other user's connection ran. Both can have changed since, and the
-	// already-running path below would act on that other connection.
-	var err error
-	if msg == nil || msg.ProfileName == nil {
-		err = s.requireTargetStillActive(callerCtx)
-	} else {
-		err = s.requireNoOtherUsersSession(callerCtx)
-	}
-	if err != nil {
+	if err := s.requireUpStillAllowed(callerCtx, msg); err != nil {
 		s.mutex.Unlock()
 		return nil, err
 	}
@@ -2334,7 +2335,9 @@ func (s *Server) getJWTCacheTTL() time.Duration {
 
 // cachedJWT returns the cached SSH JWT to the identity that obtained it, and a
 // miss on a control channel that carries no caller identity.
-func (s *Server) cachedJWT(ctx context.Context) (string, bool) {
+// generation is the cache generation read with the profile the request was
+// checked against, so a token cached after a later switch is not served.
+func (s *Server) cachedJWT(ctx context.Context, generation uint64) (string, bool) {
 	caller, ok := ipcauth.CallerIdentity(ctx)
 	if !ok {
 		// Expected and handled on a control channel with no peer identity: the
@@ -2343,7 +2346,7 @@ func (s *Server) cachedJWT(ctx context.Context) (string, bool) {
 		log.Debug("not serving the cached SSH JWT: the caller's identity cannot be verified on this control channel")
 		return "", false
 	}
-	return s.jwtCache.get(caller)
+	return s.jwtCache.getAt(caller, generation)
 }
 
 // RequestJWTAuth initiates JWT authentication flow for SSH
@@ -2375,7 +2378,7 @@ func (s *Server) RequestJWTAuth(
 
 	jwtCacheTTL := s.getJWTCacheTTL()
 	if jwtCacheTTL > 0 {
-		if cachedToken, found := s.cachedJWT(ctx); found {
+		if cachedToken, found := s.cachedJWT(ctx, cacheGeneration); found {
 			log.Debugf("JWT token found in cache, returning cached token for SSH authentication")
 
 			return &proto.RequestJWTAuthResponse{
@@ -2472,7 +2475,9 @@ func (s *Server) WaitJWTToken(
 	}
 
 	s.mutex.Lock()
-	s.oauthAuthFlow = oauthAuthFlow{}
+	if s.oauthAuthFlow.flow == oAuthFlow {
+		s.oauthAuthFlow = oauthAuthFlow{}
+	}
 	s.mutex.Unlock()
 	return &proto.WaitJWTTokenResponse{
 		Token:     tokenInfo.GetTokenToUse(),
