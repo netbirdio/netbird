@@ -106,7 +106,7 @@ func (d *BindListener) setupLazyConn() error {
 		IP:   d.fakeIP.AsSlice(),
 		Port: lazyBindPort,
 	}
-	return d.wgIface.UpdatePeer(d.peerCfg.PublicKey, d.peerCfg.AllowedIPs, 0, endpoint, nil)
+	return d.wgIface.UpdatePeer(d.peerCfg.PublicKey, d.peerCfg.AllowedIPs, 0, endpoint, d.peerCfg.IdlePresharedKey())
 }
 
 // ReadPackets blocks until activity is detected on the LazyConn or the listener is closed.
@@ -120,7 +120,7 @@ func (d *BindListener) ReadPackets() {
 
 	d.peerCfg.Log.Debugf("removing lazy endpoint for peer %s", d.peerCfg.PublicKey)
 	_ = d.lazyConn.Close()
-	d.bind.RemoveEndpoint(d.fakeIP)
+	d.bind.RemoveEndpoint(d.fakeIP, d.lazyConn)
 	d.done.Done()
 }
 

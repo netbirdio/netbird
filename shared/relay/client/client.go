@@ -148,15 +148,6 @@ func (cc *connContainer) close(cause error) {
 	}
 }
 
-// transportConn is implemented by relay connections that know their transport.
-type transportConn interface {
-	Protocol() string
-}
-
-type sizedConn interface {
-	MaxMessageSize() int
-}
-
 // NetEvents is the OS network event view the relay consumes: availability
 // gating for the reconnect guard and dial registration for the network change
 // sweep.
@@ -346,7 +337,7 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 	mode := transportModeFromEnv()
 	dialers := c.getDialers(mode)
 
-	var conn net.Conn
+	var conn dialer.Conn
 	if c.serverIP.IsValid() {
 		var err error
 		conn, err = c.dialRaceDirect(ctx, mode, dialers)
@@ -367,18 +358,12 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 			return nil, fmt.Errorf("dial via FQDN: %w", err)
 		}
 	}
-	// Read the transport off the concrete connection: the sweeper's wrapper
-	// embeds net.Conn only, so it does not promote Protocol().
-	var transport string
-	if tc, ok := conn.(transportConn); ok {
-		transport = tc.Protocol()
-	}
-	maxMsgSize := maxMessageSize(conn)
 
-	conn, err := dial.WrapConn(conn)
+	release, err := dial.Register(conn)
 	if err != nil {
 		return nil, fmt.Errorf("register connection: %w", err)
 	}
+	conn = &registeredConn{Conn: conn, release: release}
 
 	instanceURL, version, err := c.handShake(ctx, conn)
 	if err != nil {
@@ -389,11 +374,11 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		return nil, err
 	}
 
-	return newSession(c, conn, instanceURL, transport, messages.NewEncoder(version, maxMsgSize)), nil
+	return newSession(c, conn, instanceURL, messages.NewEncoder(version, conn.MaxMessageSize())), nil
 }
 
 // dialRaceDirect dials c.serverIP, preserving the original FQDN as the TLS ServerName for SNI.
-func (c *Client) dialRaceDirect(ctx context.Context, mode TransportMode, dialers []dialer.DialeFn) (net.Conn, error) {
+func (c *Client) dialRaceDirect(ctx context.Context, mode TransportMode, dialers []dialer.DialeFn) (dialer.Conn, error) {
 	directURL, serverName, err := substituteHost(c.connectionURL, c.serverIP)
 	if err != nil {
 		return nil, fmt.Errorf("substitute host: %w", err)
@@ -441,7 +426,7 @@ func substituteHost(serverURL string, ip netip.Addr) (string, string, error) {
 	return u.String(), origHost, nil
 }
 
-func (c *Client) handShake(ctx context.Context, conn net.Conn) (*RelayAddr, messages.ProtocolVersion, error) {
+func (c *Client) handShake(ctx context.Context, conn dialer.Conn) (*RelayAddr, messages.ProtocolVersion, error) {
 	msg, advertised, err := c.authMsg()
 	if err != nil {
 		c.log.Errorf("failed to marshal auth message: %s", err)
@@ -520,30 +505,18 @@ func (c *Client) serverInstanceAddress() (string, netip.Addr, error) {
 	return s.instanceURL.String(), connectedIP(s.conn), nil
 }
 
-func (c *Client) readWithTimeout(ctx context.Context, conn net.Conn, buf []byte) (int, error) {
+func (c *Client) readWithTimeout(ctx context.Context, conn dialer.Conn, buf []byte) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, serverResponseTimeout)
 	defer cancel()
 
-	readDone := make(chan struct{})
-	var (
-		n   int
-		err error
-	)
-
-	go func() {
-		n, err = conn.Read(buf)
-		close(readDone)
-	}()
-
-	select {
-	case <-ctx.Done():
+	n, err := conn.Read(ctx, buf)
+	if err != nil && ctx.Err() != nil {
 		return 0, fmt.Errorf("read operation timed out")
-	case <-readDone:
-		return n, err
 	}
+	return n, err
 }
 
-func connectedIP(conn net.Conn) netip.Addr {
+func connectedIP(conn dialer.Conn) netip.Addr {
 	if conn == nil {
 		return netip.Addr{}
 	}
@@ -570,11 +543,4 @@ func extractIPLiteral(s string) netip.Addr {
 		return netip.Addr{}
 	}
 	return ip.Unmap()
-}
-
-func maxMessageSize(conn net.Conn) int {
-	if sc, ok := conn.(sizedConn); ok {
-		return sc.MaxMessageSize()
-	}
-	return messages.MaxMessageSize
 }

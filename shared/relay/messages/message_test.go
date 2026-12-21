@@ -195,6 +195,40 @@ func TestDetermineClientMessageTypeClassification(t *testing.T) {
 	}
 }
 
+func TestReadMsgType(t *testing.T) {
+	// Types of both directions and an unknown one are returned as they are.
+	for _, msgType := range []MsgType{MsgTypeAuth, MsgTypeAuthResponse, MsgTypeTransport, MsgType(200)} {
+		got, err := ReadMsgType([]byte{byte(CurrentProtocolVersion), byte(msgType)})
+		require.NoError(t, err)
+		assert.Equal(t, msgType, got, "the type in the header must be returned")
+	}
+
+	got, err := ReadMsgType([]byte{byte(CurrentProtocolVersion)})
+	assert.ErrorIs(t, err, ErrInvalidMessageLength)
+	assert.Equal(t, MsgTypeUnknown, got, "a message without a type has none to return")
+}
+
+func TestIsDatagramMsg(t *testing.T) {
+	datagram := []MsgType{MsgTypeTransport, MsgTypeHealthCheck}
+	for _, msgType := range datagram {
+		msg := []byte{byte(CurrentProtocolVersion), byte(msgType)}
+		assert.True(t, IsDatagramMsg(msg), "type %d must be sent as a datagram", msgType)
+	}
+
+	stream := []MsgType{
+		MsgTypeAuth, MsgTypeAuthResponse, MsgTypeClose,
+		MsgTypeSubscribePeerState, MsgTypeUnsubscribePeerState, MsgTypePeersOnline, MsgTypePeersWentOffline,
+		MsgTypeHello, MsgTypeHelloResponse, MsgTypeUnknown, MsgType(200),
+	}
+	for _, msgType := range stream {
+		msg := []byte{byte(CurrentProtocolVersion), byte(msgType)}
+		assert.False(t, IsDatagramMsg(msg), "type %d must be sent on the stream", msgType)
+	}
+
+	assert.False(t, IsDatagramMsg([]byte{byte(CurrentProtocolVersion)}), "a message without a type is not a datagram message")
+	assert.False(t, IsDatagramMsg(nil), "an empty message is not a datagram message")
+}
+
 func TestAuthEnvelopeRoundTrip(t *testing.T) {
 	peerID := HashID("future-client")
 	token := []byte("0123456789abcdef")

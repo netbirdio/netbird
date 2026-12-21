@@ -214,7 +214,7 @@ func TestDefaultAccountManager_CreateIdentityProvider_Validation(t *testing.T) {
 }
 
 func TestDefaultAccountManager_GetIdentityProviders(t *testing.T) {
-	manager, _ := createManagerWithNetworkMapStore(t)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	userID := "testingUser"
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})

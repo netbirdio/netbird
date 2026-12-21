@@ -118,6 +118,9 @@ func TestTimeBasedAuthSecretsManager_SetupRefresh(t *testing.T) {
 		TimeBasedCredentials: true,
 	}, rc, settingsMockManager, groupsManager)
 	require.NoError(t, err)
+	// Below the configurable minimum, so the refresh is observable within the test deadline.
+	tested.turnTTL = ttl.Duration
+	tested.relayTTL = ttl.Duration
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -474,6 +477,66 @@ func TestTimeBasedAuthSecretsManager_AuthTokenRefreshWithoutRelay(t *testing.T) 
 	assert.Nil(t, cfg.GetRelay(), "no relay config without a Relay")
 	assert.Empty(t, cfg.GetTurns(), "no TURN config without TURN")
 	verifyPeerAuthToken(t, mgmtPub, cfg.GetAuthToken())
+}
+
+// CredentialsTTL is optional in the Relay and TURN sections: when it is missing, the refresh
+// loops must tick on the 12h default rather than build a ticker from the zero config value,
+// which panics and takes Management down on the first peer sync. A TTL below a minute is raised
+// to a minute: a shorter one can truncate the refresh interval to zero (3ns/4*3 == 0) and leaves
+// no room for clock skew between Management and the Relay or Signal checking the token.
+func TestTimeBasedAuthSecretsManager_RefreshCredentialsTTL(t *testing.T) {
+	cases := []struct {
+		configured time.Duration
+		want       time.Duration
+	}{
+		{configured: 0, want: defaultDuration},
+		{configured: -time.Hour, want: defaultDuration},
+		{configured: 3 * time.Nanosecond, want: minCredentialsTTL},
+		{configured: 30 * time.Second, want: minCredentialsTTL},
+		{configured: 2 * time.Hour, want: 2 * time.Hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.configured.String(), func(t *testing.T) {
+			testRefreshCredentialsTTL(t, util.Duration{Duration: tc.configured}, tc.want)
+		})
+	}
+}
+
+func testRefreshCredentialsTTL(t *testing.T, ttl util.Duration, want time.Duration) {
+	t.Helper()
+	keyFile, _ := writePeerAuthSigningKey(t)
+	ctrl := gomock.NewController(t)
+	settingsMockManager := settings.NewMockManager(ctrl)
+	peersManager := update_channel.NewPeersUpdateManager(nil)
+
+	tested, err := NewTimeBasedAuthSecretsManager(peersManager, &config.TURNConfig{
+		CredentialsTTL:       ttl,
+		Secret:               "turn_secret",
+		Turns:                []*config.Host{TurnTestHost},
+		TimeBasedCredentials: true,
+	}, &config.Relay{
+		Addresses:      []string{"rels://relay.netbird.io:443"},
+		CredentialsTTL: ttl,
+		Secret:         peerAuthTestSecret,
+	}, settingsMockManager, groups.NewManagerMock(), WithPeerAuth(config.PeerAuth{SigningKeyFile: keyFile}))
+	require.NoError(t, err)
+
+	assert.Equal(t, want, tested.turnTTL, "TURN TTL")
+	assert.Equal(t, want, tested.relayTTL, "relay TTL")
+	assert.Equal(t, want, tested.peerAuth.ttl, "auth token TTL must match the relay refresh TTL")
+
+	// A closed cancel channel makes each loop return right after building its ticker, so the
+	// call is synchronous and a zero interval panics here instead of in a goroutine.
+	stopped := make(chan struct{})
+	close(stopped)
+	ctx := context.Background()
+
+	assert.NotPanics(t, func() {
+		tested.refreshRelayTokens(ctx, "account", "peer", PeerAuthKeys{}, stopped)
+	}, "relay refresh must tick on the resolved TTL")
+	assert.NotPanics(t, func() {
+		tested.refreshTURNTokens(ctx, "account", "peer", PeerAuthKeys{}, stopped)
+	}, "TURN refresh must tick on the resolved TTL")
 }
 
 func validateMAC(t *testing.T, algo func() hash.Hash, username string, actualMAC string, key []byte) {

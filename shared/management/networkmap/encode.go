@@ -291,6 +291,7 @@ func AppendRemotePeerConfig(dst []*proto.RemotePeerConfig, peers []*nmdata.Peer,
 			Fqdn:         rPeer.FQDN(dnsName),
 			AgentVersion: rPeer.Meta.WtVersion,
 			LazyState:    lazyStateFor(localIsProxy, rPeer),
+			PqMlkemMode:  proto.PQMLKEMMode(rPeer.PQMLKEMMode),
 		})
 	}
 	return dst

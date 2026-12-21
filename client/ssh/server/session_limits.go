@@ -315,6 +315,9 @@ func validPtyReqPayload(p []byte) bool {
 		return false
 	}
 	dims := p[4+termLen:]
-	return binary.BigEndian.Uint32(dims) <= math.MaxInt16 &&
-		binary.BigEndian.Uint32(dims[4:]) <= math.MaxInt16
+	if len(dims) < 8 {
+		return false
+	}
+	return binary.BigEndian.Uint32(dims[:4]) <= math.MaxInt16 &&
+		binary.BigEndian.Uint32(dims[4:8]) <= math.MaxInt16
 }

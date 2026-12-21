@@ -82,6 +82,8 @@ type ConfigInput struct {
 	CustomDNSAddress              []byte
 	RosenpassEnabled              *bool
 	RosenpassPermissive           *bool
+	MLKEMEnabled                  *bool
+	MLKEMStrict                   *bool
 	InterfaceName                 *string
 	WireguardPort                 *int
 	NetworkMonitor                *bool
@@ -156,6 +158,12 @@ type Config struct {
 	// ForceRelay skips direct connections and always uses a relay.
 	// NB_FORCE_RELAY in the daemon environment overrides it.
 	ForceRelay bool
+
+	// MLKEMEnabled and MLKEMStrict turn on the ML-KEM post-quantum PSK exchange
+	// and its fail-closed mode. NB_ENABLE_PQ_MLKEM and NB_PQ_MLKEM_STRICT in the
+	// daemon environment override them; read them through MLKEMInEffect.
+	MLKEMEnabled bool
+	MLKEMStrict  bool
 
 	DisableNotifications *bool
 
@@ -271,6 +279,19 @@ func (config *Config) Policy() *mdm.Policy {
 		return mdm.NewPolicy(nil)
 	}
 	return config.policy
+}
+
+// ManagementURLPinnedByMDM reports whether the config uses the Management URL
+// its MDM policy sets. An unusable policy URL leaves the previous one in
+// place, which does not count as pinned, and neither does a URL without a
+// host, which dials the local machine.
+func (config *Config) ManagementURLPinnedByMDM() bool {
+	v, ok := config.Policy().GetString(mdm.KeyManagementURL)
+	if !ok || config.ManagementURL == nil {
+		return false
+	}
+	u, err := parseURL("Management URL", v)
+	return err == nil && u.Hostname() != "" && u.String() == config.ManagementURL.String()
 }
 
 var ConfigDirOverride string
@@ -871,6 +892,10 @@ func (config *Config) apply(input ConfigInput) (updated bool, err error) {
 		updated = true
 	}
 
+	if config.applyMLKEMInput(input) {
+		updated = true
+	}
+
 	// Assigning the pointer, not writing through it: a config that carries no
 	// version yet would otherwise be a nil dereference, and a panic inside a
 	// request handler is not a way to fail.
@@ -999,6 +1024,8 @@ func (config *Config) applyMDMPolicy(policy *mdm.Policy) {
 	applyMDMBool(policy, mdm.KeyDisableAutoConnect, func(v bool) { config.DisableAutoConnect = v })
 	applyMDMBool(policy, mdm.KeyRosenpassEnabled, func(v bool) { config.RosenpassEnabled = v })
 	applyMDMBool(policy, mdm.KeyRosenpassPermissive, func(v bool) { config.RosenpassPermissive = v })
+	applyMDMBool(policy, mdm.KeyMLKEMEnabled, func(v bool) { config.MLKEMEnabled = v })
+	applyMDMBool(policy, mdm.KeyMLKEMStrict, func(v bool) { config.MLKEMStrict = v })
 	applyMDMBool(policy, mdm.KeyEnableLocalMetrics, func(v bool) { config.LocalMetricsEnabled = v })
 
 	if v, ok := policy.GetString(mdm.KeyLocalMetricsAddress); ok {

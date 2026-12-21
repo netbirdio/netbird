@@ -1195,7 +1195,7 @@ func (am *DefaultAccountManager) expirePeers(ctx context.Context, accountID stri
 // notifyPeersExpired sends the update for expired peers to the peers affected by them and by extraAffected.
 func (am *DefaultAccountManager) notifyPeersExpired(ctx context.Context, accountID string, peerIDs []string, extraAffected affectedPeerSet) error {
 	affected := make(affectedPeerSet)
-	affected.add(am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, peerIDs))
+	affected.add(affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(peerIDs))
 	affected.add(extraAffected.ids())
 	if err := am.networkMapController.OnPeersUpdated(ctx, accountID, peerIDs, affected.ids()); err != nil {
 		return fmt.Errorf("notify network map controller of peer update: %w", err)

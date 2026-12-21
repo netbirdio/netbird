@@ -184,7 +184,8 @@ type DefaultServer struct {
 	// warningDelayBase is the base grace window for health projection.
 	// Set at construction, mutated only by tests. Read by the
 	// refresher goroutine so never change it while one is running.
-	warningDelayBase time.Duration
+	warningDelayBase  time.Duration
+	keepUpstreamOrder bool
 	// healthRefresh is buffered=1; writers coalesce, senders never block.
 	// See refreshHealth for the lock-order rationale.
 	healthRefresh chan struct{}
@@ -303,6 +304,7 @@ func newDefaultServer(
 		mgmtCacheResolver: mgmtCacheResolver,
 		currentConfigHash: ^uint64(0), // Initialize to max uint64 to ensure first config is always applied
 		warningDelayBase:  warningDelayBaseFromEnv(),
+		keepUpstreamOrder: keepUpstreamOrderFromEnv(),
 		healthRefresh:     make(chan struct{}, 1),
 	}
 	// Wire the local resolver against the peer status recorder so it can
@@ -852,6 +854,7 @@ func (s *DefaultServer) registerFallback() {
 		s.statusRecorder,
 		s.hostsDNSHolder,
 		nbdns.RootZone,
+		s.keepUpstreamOrder,
 	)
 	if err != nil {
 		log.Errorf("failed to create upstream resolver for original nameservers: %v", err)
@@ -959,6 +962,7 @@ func (s *DefaultServer) buildMergedDomainHandler(domainGroup nsGroupsByDomain, p
 		s.statusRecorder,
 		s.hostsDNSHolder,
 		domain.Domain(domainGroup.domain),
+		s.keepUpstreamOrder,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create upstream resolver: %v", err)
