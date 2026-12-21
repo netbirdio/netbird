@@ -321,6 +321,23 @@ func TestAlignedSessionSetsKeepalive(t *testing.T) {
 	assert.NotEqual(t, stockIdle, idle, "the keepalive changed from the stock one")
 }
 
+// The connect path wraps the dialed connection for the network change sweep; the aligned
+// keepalive must still reach the TCP socket below that wrapper.
+func TestAlignedSessionSetsKeepaliveThroughRegisteredConn(t *testing.T) {
+	if _, err := keepalive.Idle(nil); errors.Is(err, errors.ErrUnsupported) {
+		t.Skip(err)
+	}
+	conn := tcpConn(t)
+	c := newAlignedTestClient(t, true)
+	registered := &registeredConn{Conn: testRelayConn{Conn: conn}, release: func() {}}
+	s := newSession(c, registered, &RelayAddr{addr: c.connectionURL}, messages.NewEncoder(messages.ProtocolV2, messages.MaxMessageSize), time.Minute)
+	t.Cleanup(s.hc.Stop)
+
+	idle, err := keepalive.Idle(conn)
+	require.NoError(t, err)
+	assert.Equal(t, keepalive.AlignedConfig(time.Minute).Idle, idle, "the registered connection passes the TCP socket through")
+}
+
 // setTestWatcher installs a fresh default hbwatch Watcher for the test.
 func setTestWatcher(t *testing.T) *hbwatch.Watcher {
 	t.Helper()
