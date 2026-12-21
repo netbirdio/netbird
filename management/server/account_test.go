@@ -2831,29 +2831,37 @@ func TestDefaultAccountManager_UpdateAccountSettings_PeerLoginSelectAccount(t *t
 		return settings.PeerLoginSelectAccountEnabled
 	}
 
+	selectAccountEvents := func() []*activity.Event {
+		events, err := manager.GetEvents(ctx, accountID, userID)
+		require.NoError(t, err)
+		var found []*activity.Event
+		for _, event := range events {
+			if event.Activity == activity.AccountPeerLoginSelectAccountEnabled ||
+				event.Activity == activity.AccountPeerLoginSelectAccountDisabled {
+				found = append(found, event)
+			}
+		}
+		return found
+	}
+
 	update(true)
 	assert.True(t, stored(), "the enabled setting must be stored")
+	// Events are saved asynchronously and stamped when saved, so wait for the enable
+	// event before disabling to keep the two timestamps in order.
+	require.Eventually(t, func() bool { return len(selectAccountEvents()) >= 1 }, time.Second, 10*time.Millisecond)
 	update(true)
 	update(false)
 	assert.False(t, stored(), "the disabled setting must be stored")
 
-	var selectAccountEvents []*activity.Event
+	var events []*activity.Event
 	require.Eventually(t, func() bool {
-		events, err := manager.GetEvents(ctx, accountID, userID)
-		require.NoError(t, err)
-		selectAccountEvents = selectAccountEvents[:0]
-		for _, event := range events {
-			if event.Activity == activity.AccountPeerLoginSelectAccountEnabled ||
-				event.Activity == activity.AccountPeerLoginSelectAccountDisabled {
-				selectAccountEvents = append(selectAccountEvents, event)
-			}
-		}
-		return len(selectAccountEvents) >= 2
+		events = selectAccountEvents()
+		return len(events) >= 2
 	}, time.Second, 10*time.Millisecond)
-	require.Len(t, selectAccountEvents, 2, "only the two real changes are recorded, not the repeated enable")
-	slices.SortFunc(selectAccountEvents, func(a, b *activity.Event) int { return a.Timestamp.Compare(b.Timestamp) })
-	assert.Equal(t, activity.AccountPeerLoginSelectAccountEnabled, selectAccountEvents[0].Activity, "first event")
-	assert.Equal(t, activity.AccountPeerLoginSelectAccountDisabled, selectAccountEvents[1].Activity, "second event")
+	require.Len(t, events, 2, "only the two real changes are recorded, not the repeated enable")
+	slices.SortFunc(events, func(a, b *activity.Event) int { return a.Timestamp.Compare(b.Timestamp) })
+	assert.Equal(t, activity.AccountPeerLoginSelectAccountEnabled, events[0].Activity, "first event")
+	assert.Equal(t, activity.AccountPeerLoginSelectAccountDisabled, events[1].Activity, "second event")
 }
 
 func TestDefaultAccountManager_UpdateAccountSettings_OmittedExtraSkipsIntegration(t *testing.T) {

@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	log "github.com/sirupsen/logrus"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/netbirdio/netbird/management/server/mock_server"
 	"github.com/netbirdio/netbird/management/server/store"
+	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/client/common"
 	"github.com/netbirdio/netbird/shared/management/proto"
 )
@@ -169,7 +171,10 @@ func TestApplyAccountLoginSettings(t *testing.T) {
 // failure for any peer is logged at warn, and the flow still goes out with the defaults
 // so the peer can log in.
 func TestApplyAccountLoginSettingsLookupFailures(t *testing.T) {
-	const unknownPeer = "Mhf6MZCdo9ufw9QBUozJ9HrxDiSeyXc9F5Zaiax1iR0="
+	const (
+		registeredPeer = "6kjbmVq1hmucVzvBXo5OucY5OYv+jSsB1jUTLq291Do="
+		unknownPeer    = "Mhf6MZCdo9ufw9QBUozJ9HrxDiSeyXc9F5Zaiax1iR0="
+	)
 
 	ctx := context.Background()
 	testStore, cleanup, err := store.NewTestStoreFromSQL(ctx, "../../../server/testdata/store.sql", t.TempDir())
@@ -198,6 +203,17 @@ func TestApplyAccountLoginSettingsLookupFailures(t *testing.T) {
 	assert.Equal(t, 0, warnings(hook), "an unregistered peer must not log a warning")
 	assert.False(t, flow.GetProviderConfig().GetSelectAccount(), "an unregistered peer keeps the default")
 
+	// The peer resolves to its account, but reading the account settings fails.
+	settingsFailure := &Server{accountManager: &mock_server.MockAccountManager{
+		GetStoreFunc: func() store.Store { return failingSettingsStore{Store: testStore} },
+	}}
+	flow = &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{}}
+	settingsFailure.applyAccountLoginSettings(ctx, registeredPeer, flow)
+	assert.Equal(t, 1, warnings(hook), "a settings lookup failure must be logged at warn")
+	assert.Contains(t, hook.LastEntry().Message, "settings", "the warning must come from the settings lookup")
+	hook.Reset()
+	assert.False(t, flow.GetProviderConfig().GetSelectAccount(), "a settings lookup failure keeps the default")
+
 	require.NoError(t, testStore.Close(ctx))
 	hook.Reset()
 
@@ -206,4 +222,14 @@ func TestApplyAccountLoginSettingsLookupFailures(t *testing.T) {
 	assert.Equal(t, 1, warnings(hook), "a store failure must be logged at warn")
 	assert.NotNil(t, flow.GetProviderConfig(), "the flow must still be returned to the peer")
 	assert.False(t, flow.GetProviderConfig().GetSelectAccount(), "a store failure keeps the default")
+}
+
+// failingSettingsStore serves every call from the wrapped store except the account
+// settings lookup, which fails.
+type failingSettingsStore struct {
+	store.Store
+}
+
+func (failingSettingsStore) GetAccountSettings(context.Context, store.LockingStrength, string) (*types.Settings, error) {
+	return nil, errors.New("settings unavailable")
 }
