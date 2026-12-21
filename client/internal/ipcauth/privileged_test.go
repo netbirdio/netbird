@@ -62,6 +62,12 @@ func TestIsPrivilegedCaller_SelfRule(t *testing.T) {
 			want:   false,
 		},
 		{
+			name:   "an elevated windows service account does not delegate to its own SID",
+			self:   Identity{known: true, SID: "S-1-5-21-1-2-3-1002", Elevated: true},
+			caller: Identity{known: true, SID: "S-1-5-21-1-2-3-1002", Elevated: true},
+			want:   false,
+		},
+		{
 			name:   "LocalSystem is privileged on its own merits, not by delegation",
 			self:   Identity{known: true, SID: sidLocalSystem},
 			caller: Identity{known: true, SID: sidLocalSystem},
@@ -87,7 +93,7 @@ func TestIsPrivilegedCaller_SelfRule(t *testing.T) {
 			t.Cleanup(func() { selfIdentity, selfMayDelegate = prevID, prevDelegate })
 
 			selfIdentity = tt.self
-			selfMayDelegate = tt.self.Known() && !tt.self.IsPrivileged()
+			selfMayDelegate = tt.self.Known() && mayDelegate(tt.self)
 
 			if got := IsPrivilegedCaller(tt.caller); got != tt.want {
 				t.Fatalf("IsPrivilegedCaller(%v) with daemon %v = %t, want %t",

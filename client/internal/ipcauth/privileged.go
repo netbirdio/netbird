@@ -102,12 +102,13 @@ func IsDaemonSelf(id Identity) bool {
 // cannot be evaluated by a client, which does not know what the daemon runs as.
 //
 // Beyond root/administrator it accepts a caller running as the daemon's own
-// identity when the daemon is itself unprivileged. That keeps a rootless container
-// working, where there is no uid 0 at all, and a Windows daemon in netstack mode,
-// which needs no administrator rights. In those setups a caller sharing the
-// daemon's identity can already rewrite the config files it reads and replace the
-// binary it runs, so refusing it a config change would protect nothing; and an
-// unprivileged daemon cannot hand out a root shell in the first place.
+// identity when mayDelegate allows it: the daemon is unprivileged and, on Windows,
+// runs neither elevated nor as a shared service account. That keeps a rootless
+// container working, where there is no uid 0 at all, and a Windows daemon in
+// netstack mode, which needs no administrator rights. In those setups a caller
+// sharing the daemon's identity can already rewrite the config files it reads and
+// replace the binary it runs, so refusing it a config change would protect nothing;
+// and an unprivileged daemon cannot hand out a root shell in the first place.
 func IsPrivilegedCaller(id Identity) bool {
 	if id.IsPrivileged() {
 		return true
@@ -116,8 +117,7 @@ func IsPrivilegedCaller(id Identity) bool {
 }
 
 // SelfDelegatesTo returns the identity this process delegates its authority to,
-// and whether it delegates at all. Only an unprivileged daemon does: see
-// IsPrivilegedCaller. It exists so a refusal can name who may actually perform the
+// and whether it delegates at all. See mayDelegate for which daemons do. It exists so a refusal can name who may actually perform the
 // operation, because on such a host root is neither required nor necessarily
 // available.
 func SelfDelegatesTo() (Identity, bool) {
