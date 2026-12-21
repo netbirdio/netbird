@@ -637,7 +637,8 @@ func (d *DnsInterceptor) rewriteToFakeIPs(reply *dns.Msg, accepted []netip.Prefi
 			}
 		case *dns.AAAA:
 			if realIP, fakeIP, ok := fakeFor(rr.AAAA); ok {
-				rr.AAAA = fakeIP.AsSlice()
+				// An IPv4-mapped answer gets an IPv4 fake IP, an AAAA record only packs 16 bytes
+				rr.AAAA = net.IP(fakeIP.AsSlice()).To16()
 				logger.Tracef("replaced real IP %s with fake IP %s in DNS response", realIP, fakeIP)
 			}
 		}

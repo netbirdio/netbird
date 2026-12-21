@@ -373,3 +373,30 @@ func TestUpdateDomainPrefixes_FailedRouteRemovalKeepsPrefix(t *testing.T) {
 	assert.Equal(t, []netip.Prefix{testRemoteAddr2}, d.interceptedDomains[resolved],
 		"once the removal succeeds the prefix is dropped")
 }
+
+// An IPv4-mapped AAAA answer is swapped for an IPv4 fake IP. The record has to carry it
+// in 16-byte form, otherwise the response cannot be packed and the client gets nothing.
+func TestRewriteToFakeIPs_MappedAAAAAnswerStaysPackable(t *testing.T) {
+	routeCounter := refcounter.New(
+		func(netip.Prefix, struct{}) (struct{}, error) { return struct{}{}, nil },
+		func(netip.Prefix, struct{}) error { return nil },
+	)
+	d := newTestInterceptor(t, routeCounter, &allowedIPsRecorder{})
+	d.fakeIPManager = fakeip.NewManager()
+
+	fake, err := d.fakeIPManager.AllocateFakeIP(testRemoteAddr.Addr())
+	require.NoError(t, err)
+
+	reply := new(dns.Msg)
+	reply.SetQuestion("app.corp.example.", dns.TypeAAAA)
+	reply.Answer = append(reply.Answer, &dns.AAAA{
+		Hdr:  dns.RR_Header{Name: "app.corp.example.", Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60},
+		AAAA: net.ParseIP("::ffff:203.0.113.5"),
+	})
+	d.rewriteToFakeIPs(reply, []netip.Prefix{testRemoteAddr}, log.NewEntry(log.StandardLogger()))
+
+	rr := reply.Answer[0].(*dns.AAAA)
+	assert.True(t, rr.AAAA.Equal(net.IP(fake.AsSlice())), "the answer must carry the fake IP, got %s", rr.AAAA)
+	_, err = reply.Pack()
+	assert.NoError(t, err, "the rewritten response must be packable")
+}
