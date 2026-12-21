@@ -88,6 +88,8 @@ type UInputInjector struct {
 	prevButtons uint16
 	screenW     int
 	screenH     int
+	// lockOn follows the presses of a Caps key bound to CtrlL_Lock.
+	lockOn bool
 	// capsLock reports whether the console has Caps Lock on.
 	capsLock func() bool
 }
@@ -135,7 +137,7 @@ func NewUInputInjector(w, h int) (*UInputInjector, error) {
 		return nil, err
 	}
 
-	console, err := readConsoleKeymap(consoleTTY)
+	console, ctrlLock, err := readConsoleKeymap(consoleTTY)
 	if err != nil {
 		log.Debugf("console keymap unavailable, assuming a US layout: %v", err)
 	}
@@ -183,6 +185,9 @@ func NewUInputInjector(w, h int) (*UInputInjector, error) {
 		screenW:     w,
 		screenH:     h,
 		capsLock:    consoleCapsLockOn,
+	}
+	if ctrlLock {
+		inj.followLockKey()
 	}
 	log.Infof("uinput injector ready: %dx%d, %d keys", w, h, len(inj.keysymToKey))
 	return inj, nil

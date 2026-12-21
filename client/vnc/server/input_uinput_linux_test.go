@@ -201,3 +201,31 @@ func TestUInputCapsLockInvertsShiftForLetters(t *testing.T) {
 
 	assert.Equal(t, [][2]int32{{16, 1}, {16, 0}, {16, 1}, {16, 0}}, read())
 }
+
+// Debian's console binds Caps Lock to CtrlL_Lock, which no query reports, so
+// the injector follows its own presses of the key.
+func TestUInputTracksCapsKeyBoundToCtrlLock(t *testing.T) {
+	u, read := consoleInjector(t)
+	u.console['Q'] = consoleKey{code: 16, shift: true, letter: true}
+	u.keysymToKey[0xffe5] = keyCapsLock
+	u.followLockKey()
+
+	u.InjectKey(0xffe5, true)
+	u.InjectKey(0xffe5, true)
+	u.InjectKey(0xffe5, false)
+	u.InjectKey('Q', true)
+	u.InjectKey('Q', false)
+	got := read()
+
+	require.NotEmpty(t, got)
+	assert.Equal(t, [][2]int32{{16, 1}, {16, 0}}, got[len(got)-2:], "no Shift while the lock is on")
+	assert.NotContains(t, got, [2]int32{keyLeftShift, 1}, "no Shift while the lock is on")
+}
+
+func TestCtrlLockSwapsCase(t *testing.T) {
+	const lowerA, upperA, two, at = 0x0b61, 0x0b41, 0x0032, 0x0040
+	assert.True(t, lockSwapsCase(lowerA, upperA, upperA), "a letter's plain entry")
+	assert.True(t, lockSwapsCase(upperA, lowerA, lowerA), "a letter's Shift entry")
+	assert.False(t, lockSwapsCase(two, two, at), "a digit is left alone")
+	assert.False(t, lockSwapsCase(lowerA, lowerA, upperA), "an entry the lock does not change")
+}

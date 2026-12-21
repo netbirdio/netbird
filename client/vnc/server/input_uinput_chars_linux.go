@@ -19,6 +19,9 @@ func (u *UInputInjector) emitKey(code uint16, down bool) {
 		u.down = make(map[uint16]bool)
 	}
 	if down {
+		if code == keyCapsLock && !u.down[code] {
+			u.lockOn = !u.lockOn
+		}
 		u.down[code] = true
 	} else {
 		delete(u.down, code)
@@ -184,6 +187,12 @@ func (u *UInputInjector) releaseChar(keysym uint32) bool {
 	u.releasePressed(cp)
 	u.restoreLifted(cp)
 	return true
+}
+
+// followLockKey takes the Caps Lock state from the presses of the Caps key,
+// for a console whose key sets a lock that cannot be queried. It starts off.
+func (u *UInputInjector) followLockKey() {
+	u.capsLock = func() bool { return u.lockOn }
 }
 
 // needsShift reports whether Shift is needed for key in the console's current
