@@ -33,7 +33,7 @@ func keyLocations(minKeycode byte, per int, keysyms []uint32) map[uint32]keyLoc 
 			if col == 2 || col == 3 {
 				continue
 			}
-			ks := keysyms[i*per+col]
+			ks := normalizeKeysym(keysyms[i*per+col])
 			if ks == 0 {
 				continue
 			}
@@ -132,6 +132,36 @@ func (x *X11InputInjector) firstKeyOf(mod modSet) byte {
 	return keys[0]
 }
 
+// hasModKeys reports whether the server has a key for every modifier of mods.
+func (x *X11InputInjector) hasModKeys(mods modSet) bool {
+	for _, m := range []modSet{modShift, modLevel3} {
+		if mods&m != 0 && x.firstKeyOf(m) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// pressModsLocked presses a key for each modifier of mods and returns them.
+func (x *X11InputInjector) pressModsLocked(mods modSet) []byte {
+	var pressed []byte
+	for _, m := range []modSet{modShift, modLevel3} {
+		if mods&m != 0 {
+			c := x.firstKeyOf(m)
+			pressed = append(pressed, c)
+			x.fakeKey(c, true)
+		}
+	}
+	return pressed
+}
+
+// casePaired implements casePaired for the server's keymap.
+func (x *X11InputInjector) casePaired(lower, upper rune) bool {
+	l, lok := x.locs[normalizeKeysym(unicodeKeysym(lower))]
+	u, uok := x.locs[normalizeKeysym(unicodeKeysym(upper))]
+	return lok && uok && l.code == u.code && l.need^modShift == u.need
+}
+
 // fakeKey sends a key event and records whether the key is down.
 func (x *X11InputInjector) fakeKey(keycode byte, down bool) {
 	if down {
@@ -149,10 +179,11 @@ func (x *X11InputInjector) fakeKey(keycode byte, down bool) {
 // has a key for, or when a shortcut is held, and the caller presses it as
 // sent. Caller holds inputMu.
 func (x *X11InputInjector) pressChar(keysym uint32) bool {
-	if !isCharKeysym(keysym) {
+	// Space keeps the viewer's modifiers: Shift+Space is a shortcut of its own.
+	if !isCharKeysym(keysym) || keysym == ' ' {
 		return false
 	}
-	loc, ok := x.locs[keysym]
+	loc, ok := x.locs[normalizeKeysym(keysym)]
 	if !ok {
 		return false
 	}
@@ -174,13 +205,11 @@ func (x *X11InputInjector) pressChar(keysym uint32) bool {
 	need := loc.need
 	// A letter's level is the one with Caps Lock off, and Caps Lock turns
 	// Shift into its opposite for it.
-	if capsInvertsShift(keysym, x.capsLockOn()) {
+	if capsInvertsShift(keysym, x.capsLockOn(), x.casePaired) {
 		need ^= modShift
 	}
-	for _, m := range []modSet{modShift, modLevel3} {
-		if need&m != 0 && x.firstKeyOf(m) == 0 {
-			return false
-		}
+	if !x.hasModKeys(need) {
+		return false
 	}
 	lift, press := planKeyMods(need, x.heldMods())
 	cp := x11CharPress{code: loc.code}
@@ -188,13 +217,7 @@ func (x *X11InputInjector) pressChar(keysym uint32) bool {
 	for _, c := range cp.lifted {
 		x.fakeKey(c, false)
 	}
-	for _, m := range []modSet{modShift, modLevel3} {
-		if press&m != 0 {
-			c := x.firstKeyOf(m)
-			cp.pressed = append(cp.pressed, c)
-			x.fakeKey(c, true)
-		}
-	}
+	cp.pressed = x.pressModsLocked(press)
 	x.fakeKey(loc.code, true)
 	if x.chars == nil {
 		x.chars = make(map[uint32]x11CharPress)
@@ -213,7 +236,7 @@ func (x *X11InputInjector) releaseChar(keysym uint32) bool {
 	cp, ok := x.chars[keysym]
 	if ok {
 		delete(x.chars, keysym)
-	} else if loc, found := x.locs[keysym]; found {
+	} else if loc, found := x.locs[normalizeKeysym(keysym)]; found {
 		for sym, p := range x.chars {
 			if p.code == loc.code {
 				cp, ok = p, true

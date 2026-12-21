@@ -4,11 +4,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -144,6 +146,9 @@ type PortalInjector struct {
 	// noLayoutKeysyms is set once the compositor refused a character keysym,
 	// so later characters go out by key position without lifting Shift first.
 	noLayoutKeysyms bool
+	// capsOn tracks the host's Caps Lock from the presses sent to it, shared by
+	// every viewer of the portal session.
+	capsOn *atomic.Bool
 }
 
 // symPress is how a keysym press was sent: its key code and whether Shift
@@ -334,7 +339,7 @@ const (
 )
 
 func newPortalInjector(session portalInput) *PortalInjector {
-	return &PortalInjector{session: session, layoutKeysyms: desktopAddsKeysymModifiers(), unicodeEntry: unicodeEntryEnabled()}
+	return &PortalInjector{session: session, capsOn: &atomic.Bool{}, layoutKeysyms: desktopAddsKeysymModifiers(), unicodeEntry: unicodeEntryEnabled()}
 }
 
 // gnomeShellOwner reports whether GNOME Shell is on the session bus. A variable
@@ -385,6 +390,9 @@ func (p *PortalInjector) track(k heldKey, down bool) bool {
 		if p.held == nil {
 			p.held = make(map[heldKey]struct{})
 		}
+		if _, repeat := p.held[k]; !repeat && k == (heldKey{code: keyCapsLock}) && p.capsOn != nil {
+			p.capsOn.Store(!p.capsOn.Load())
+		}
 		p.held[k] = struct{}{}
 		return true
 	}
@@ -409,16 +417,10 @@ func (p *PortalInjector) InjectKey(keysym uint32, down bool) {
 }
 
 func (p *PortalInjector) pressKeysym(keysym uint32) {
-	if p.pressKeymapChar(keysym) {
+	if p.pressAsCharacter(keysym) {
 		return
 	}
-	if p.pressUnicodeEntry(keysym) {
-		return
-	}
-	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.pressLayoutChar(keysym) {
-		return
-	}
-	code, shift, ok := keysymKey(keysym)
+	code, shift, ok := p.positionKey(keysym)
 	if !ok {
 		p.track(heldKey{code: int32(keysym), isSym: true}, true)
 		if err := p.session.KeySym(int32(keysym), true); err != nil {
@@ -449,6 +451,57 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 		p.sendRawCode(keyLeftShift, true)
 	}
 	p.sendCode(int32(code), true)
+}
+
+// pressAsCharacter presses keysym as the character it names, whatever key
+// that takes on the host. It reports false for a key that goes out by
+// position: Space, which keeps the viewer's modifiers, and a shortcut key the
+// host keymap does not have.
+func (p *PortalInjector) pressAsCharacter(keysym uint32) bool {
+	if keysym == ' ' {
+		return false
+	}
+	if p.pressKeymapChar(keysym) {
+		return true
+	}
+	if p.shortcutHeld() && !p.holdsLayoutChar(keysym) {
+		return false
+	}
+	if p.pressUnicodeEntry(keysym) {
+		return true
+	}
+	return isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.pressLayoutChar(keysym)
+}
+
+// shortcutHeld reports whether the viewer holds Control, Alt or the logo key,
+// which make the next key part of a shortcut.
+func (p *PortalInjector) shortcutHeld() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, code := range []int32{keyLeftCtrl, keyRightCtrl, keyLeftAlt, keyLeftMeta, keyRightMeta} {
+		if _, ok := p.held[heldKey{code: code}]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *PortalInjector) holdsLayoutChar(keysym uint32) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.layoutKeys[keysym]
+	return ok
+}
+
+func (p *PortalInjector) capsLockOn() bool {
+	return p.capsOn != nil && p.capsOn.Load()
+}
+
+// positionKey returns the US keyboard key for keysym and the Shift that types
+// it in the host's Caps Lock state.
+func (p *PortalInjector) positionKey(keysym uint32) (code uint16, shift, ok bool) {
+	code, shift, ok = keysymKey(keysym)
+	return code, shift != capsInvertsShift(keysym, p.capsLockOn(), nil), ok
 }
 
 func (p *PortalInjector) releaseKeysym(keysym uint32) {
@@ -531,6 +584,10 @@ func (p *PortalInjector) pressLayoutChar(keysym uint32) bool {
 		p.sendRawCode(code, false)
 	}
 	if err := p.session.KeySym(int32(keysym), true); err != nil {
+		if portalTimedOut(err) {
+			p.abandonKeysym(keysym, lifted)
+			return true
+		}
 		log.Infof("portal: the compositor does not take character keysyms (%v), typing by key position", err)
 		p.mu.Lock()
 		p.noLayoutKeysyms = true
@@ -547,6 +604,23 @@ func (p *PortalInjector) pressLayoutChar(keysym uint32) bool {
 	p.layoutKeys[keysym] = lifted
 	p.mu.Unlock()
 	return true
+}
+
+// portalTimedOut reports whether err means the portal did not answer in time,
+// so it may still apply the event.
+func portalTimedOut(err error) bool {
+	return errors.Is(err, portal.ErrPortalStalled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// abandonKeysym gives up on a character keysym press that got no answer. The
+// session keeps the release and sends it once the portal answers again.
+func (p *PortalInjector) abandonKeysym(keysym uint32, lifted []int32) {
+	if err := p.session.KeySym(int32(keysym), false); err != nil {
+		log.Debugf("portal key release: %v", err)
+	}
+	for _, code := range lifted {
+		p.sendRawCode(code, true)
+	}
 }
 
 // releaseLayoutChar ends a press made by pressLayoutChar. A viewer can release
@@ -804,11 +878,8 @@ func (p *PortalInjector) typeKeysym(keysym uint32) {
 	if p.enterUnicodeKeysym(keysym) {
 		return
 	}
-	code, shift, ok := keysymKey(keysym)
-	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.session.KeySym(int32(keysym), true) == nil {
-		_ = p.session.KeySym(int32(keysym), false)
-		p.sendRawCode(keyLeftShift, false)
-		p.sendRawCode(keyRightShift, false)
+	code, shift, ok := p.positionKey(keysym)
+	if isLayoutKeysym(keysym) && p.usesLayoutKeysyms() && p.typeLayoutKeysym(keysym) {
 		return
 	}
 	if !ok {
@@ -827,6 +898,23 @@ func (p *PortalInjector) typeKeysym(keysym uint32) {
 	if shift {
 		p.sendRawCode(keyLeftShift, false)
 	}
+}
+
+// typeLayoutKeysym taps a character keysym through the compositor. It reports
+// false when the compositor refuses it.
+func (p *PortalInjector) typeLayoutKeysym(keysym uint32) bool {
+	err := p.session.KeySym(int32(keysym), true)
+	if err != nil && !portalTimedOut(err) {
+		return false
+	}
+	if releaseErr := p.session.KeySym(int32(keysym), false); releaseErr != nil {
+		log.Debugf("portal key release: %v", releaseErr)
+	}
+	if err == nil {
+		p.sendRawCode(keyLeftShift, false)
+		p.sendRawCode(keyRightShift, false)
+	}
+	return true
 }
 
 // suspendedModifiers is what suspendModifiers lifted for TypeText.
@@ -881,6 +969,7 @@ func (p *PortalInjector) resumeModifiers(sm suspendedModifiers) {
 func (p *PortalInjector) ForSession() InputInjector {
 	inj := newPortalInjector(p.session)
 	inj.keymap = p.keymap
+	inj.capsOn = p.capsOn
 	return inj
 }
 

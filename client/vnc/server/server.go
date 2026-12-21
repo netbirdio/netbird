@@ -109,6 +109,34 @@ type capturePreparer interface {
 	PrepareCapture() error
 }
 
+// captureEnder is implemented by capturers whose capture can end for good.
+// Connections served from such a capture are closed when it does.
+type captureEnder interface {
+	CaptureEnded() <-chan struct{}
+}
+
+// closeOnCaptureEnd closes conn once capturer's capture ends. The returned
+// function stops watching.
+func closeOnCaptureEnd(conn net.Conn, capturer ScreenCapturer, connLog *log.Entry) (stop func()) {
+	e, ok := capturer.(captureEnder)
+	if !ok {
+		return func() {}
+	}
+	ended := e.CaptureEnded()
+	stopped := make(chan struct{})
+	go func() {
+		select {
+		case <-ended:
+			connLog.Info("VNC connection closed: screen capture ended")
+			if err := conn.Close(); err != nil {
+				connLog.Debugf("close connection: %v", err)
+			}
+		case <-stopped:
+		}
+	}()
+	return func() { close(stopped) }
+}
+
 // prepareCanceler is implemented by capture preparers whose PrepareCapture can
 // wait a long time, so Stop can end the wait instead of the handler drain
 // timing out on it.
@@ -1284,6 +1312,7 @@ func (s *Server) serveInProcess(conn net.Conn, header *connectionHeader, connLog
 	if view != nil {
 		sess.setView(view, displays)
 	}
+	defer closeOnCaptureEnd(conn, capturer, connLog)()
 	sess.serve()
 	return true
 }

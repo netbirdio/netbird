@@ -19,6 +19,8 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+
+	"github.com/netbirdio/netbird/client/internal/getent"
 )
 
 const (
@@ -327,7 +329,7 @@ func spawnAgentForSession(sess logindSession, socketPath, token string, tracker 
 	if err != nil {
 		return nil, fmt.Errorf("resolve own executable: %w", err)
 	}
-	u, err := user.LookupId(strconv.FormatUint(uint64(sess.UID), 10))
+	u, err := getent.LookupUserID(strconv.FormatUint(uint64(sess.UID), 10))
 	if err != nil {
 		return nil, fmt.Errorf("look up uid %d: %w", sess.UID, err)
 	}
@@ -468,7 +470,7 @@ func credentialFor(u *user.User) (*syscall.Credential, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse gid %q: %w", u.Gid, err)
 	}
-	groupIDs, err := u.GroupIds()
+	groupIDs, err := getent.GroupIDs(u)
 	if err != nil {
 		return nil, fmt.Errorf("list groups of %s: %w", u.Username, err)
 	}

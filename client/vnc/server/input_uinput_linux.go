@@ -88,6 +88,8 @@ type UInputInjector struct {
 	prevButtons uint16
 	screenW     int
 	screenH     int
+	// capsLock reports whether the console has Caps Lock on.
+	capsLock func() bool
 }
 
 // NewUInputInjector opens /dev/uinput and registers a virtual keyboard +
@@ -180,6 +182,7 @@ func NewUInputInjector(w, h int) (*UInputInjector, error) {
 		console:     console,
 		screenW:     w,
 		screenH:     h,
+		capsLock:    consoleCapsLockOn,
 	}
 	log.Infof("uinput injector ready: %dx%d, %d keys", w, h, len(inj.keysymToKey))
 	return inj, nil
@@ -360,7 +363,8 @@ func (u *UInputInjector) TypeText(text string) {
 		if !ok {
 			continue
 		}
-		if key.shift {
+		shift := u.needsShift(key)
+		if shift {
 			_ = u.emit(evKey, keyLeftShift, 1)
 		}
 		if key.altGr {
@@ -371,7 +375,7 @@ func (u *UInputInjector) TypeText(text string) {
 		if key.altGr {
 			_ = u.emit(evKey, keyRightAlt, 0)
 		}
-		if key.shift {
+		if shift {
 			_ = u.emit(evKey, keyLeftShift, 0)
 		}
 		u.sync()
@@ -389,7 +393,7 @@ func (u *UInputInjector) keyForTypedRune(r rune) (consoleKey, bool) {
 		return k, true
 	}
 	code, shift, ok := keyForRune(r)
-	return consoleKey{code: code, shift: shift}, ok
+	return consoleKey{code: code, shift: shift, letter: unicode.IsLetter(r)}, ok
 }
 
 // Close destroys the virtual uinput device and closes the file descriptor.
@@ -629,7 +633,10 @@ var punctShifted = map[rune]uint16{
 	'<': keyComma, '>': keyDot, '?': keySlash,
 }
 
-var _ InputInjector = (*UInputInjector)(nil)
+var (
+	_ InputInjector     = (*UInputInjector)(nil)
+	_ heldInputReleaser = (*UInputInjector)(nil)
+)
 
 // overlayConsoleKeymap replaces the US-table entry for every printable Latin-1
 // keysym with the key the console's layout uses for that character. X11 keysyms

@@ -219,3 +219,17 @@ func TestLazyPortalCancelPrepareEndsAPendingOpen(t *testing.T) {
 	l.mu.Unlock()
 	assert.False(t, closed, "cancelling a pending open must not close the backend")
 }
+
+// Connections watch the open session's capture, so they end with it.
+func TestLazyPortalCaptureEndedFollowsTheSession(t *testing.T) {
+	l := newLazyPortal(nil)
+	t.Cleanup(l.cancel)
+	c := &LazyPortalCapturer{portal: l}
+	assert.Nil(t, c.CaptureEnded(), "no session, nothing to end")
+
+	ended := make(chan struct{})
+	pc := &PortalCapturer{}
+	pc.doneOnce.Do(func() { pc.done = ended })
+	l.capturer = pc
+	assert.Equal(t, (<-chan struct{})(ended), c.CaptureEnded())
+}

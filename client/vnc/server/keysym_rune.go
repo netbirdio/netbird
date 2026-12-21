@@ -1,5 +1,15 @@
 package server
 
+import "sync"
+
+var legacyKeysymRunes = sync.OnceValue(func() map[uint32]rune {
+	m := make(map[uint32]rune, len(legacyKeysyms))
+	for _, k := range legacyKeysyms {
+		m[k.sym] = k.r
+	}
+	return m
+})
+
 // isTypeableRune reports whether r is a character to put in the layout table:
 // not a control character and not one of the private-use code points macOS
 // layouts give function and navigation keys.
@@ -17,8 +27,9 @@ func isValidRune(r rune) bool {
 }
 
 // keysymRune returns the character an X11 keysym types, for the Latin-1
-// keysyms, which equal their code point, and the Unicode keysyms
-// (0x01000000 plus the code point). Other keysyms report false.
+// keysyms, which equal their code point, the legacy keysyms of other scripts
+// and the Unicode keysyms (0x01000000 plus the code point). Other keysyms
+// report false.
 func keysymRune(keysym uint32) (rune, bool) {
 	switch {
 	case keysym >= 0x20 && keysym <= 0x7e, keysym >= 0xa0 && keysym <= 0xff:
@@ -30,5 +41,6 @@ func keysymRune(keysym uint32) (rune, bool) {
 		r := rune(keysym - 0x01000000)
 		return r, isValidRune(r)
 	}
-	return 0, false
+	r, ok := legacyKeysymRunes()[keysym]
+	return r, ok
 }

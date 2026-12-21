@@ -3,6 +3,8 @@
 package server
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -274,4 +276,90 @@ func TestPortalKeymapCharDoesNotInheritShiftHeldForAnotherCharacter(t *testing.T
 		{kcA, 0},
 		{kcLeftShift, 0},
 	}, f.codes)
+}
+
+// With Caps Lock on the host, a letter needs the opposite Shift. The state
+// follows the Caps Lock presses sent through any viewer's injector.
+func TestPortalKeymapCharFollowsHostCapsLock(t *testing.T) {
+	km := loadKeymap(t, "de")
+	f := &fakePortal{}
+	base := newPortalInjector(f)
+	base.keymap = func() *xkbKeymap { return km }
+	other := base.ForSession().(*PortalInjector)
+	p := base.ForSession().(*PortalInjector)
+
+	other.InjectKey(0xffe5, true)
+	other.InjectKey(0xffe5, false)
+	f.codes = nil
+	p.InjectKey('A', true)
+	p.InjectKey('A', false)
+	p.InjectKey(0xc4, true)
+	p.InjectKey(0xc4, false)
+	p.TypeText("A")
+
+	for _, c := range f.codes {
+		assert.NotEqual(t, int32(kcLeftShift), c[0], "Caps Lock already gives the upper case")
+	}
+	assert.Len(t, f.codes, 6)
+}
+
+func TestPortalPositionPathFollowsHostCapsLock(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey(0xffe5, true)
+	p.InjectKey(0xffe5, false)
+	f.codes = nil
+	p.InjectKey('A', true)
+	p.InjectKey('A', false)
+
+	assert.Equal(t, [][2]int32{{kcA, 1}, {kcA, 0}}, f.codes)
+}
+
+// In a shortcut the viewer's modifiers stand: Ctrl+Shift+c stays Ctrl+Shift+C.
+func TestPortalKeymapCharKeepsModifiersInShortcuts(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey(0xffe3, true)
+	p.InjectKey(0xffe1, true)
+	p.InjectKey('c', true)
+	p.InjectKey('c', false)
+
+	assert.Equal(t, [][2]int32{{29, 1}, {kcLeftShift, 1}, {46, 1}, {46, 0}}, f.codes)
+}
+
+func TestPortalSpaceKeepsViewerShift(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey(0xffe1, true)
+	p.InjectKey(' ', true)
+	p.InjectKey(' ', false)
+
+	assert.Equal(t, [][2]int32{{kcLeftShift, 1}, {kcSpace, 1}, {kcSpace, 0}}, f.codes)
+}
+
+type stallingPortal struct{ fakePortal }
+
+func (s *stallingPortal) KeySym(sym int32, down bool) error {
+	s.syms = append(s.syms, [2]int32{sym, btoi(down)})
+	return fmt.Errorf("NotifyKeyboardKeysym: %w", context.DeadlineExceeded)
+}
+
+// A keysym press that got no answer may still be applied, so it is released
+// and not typed a second time by position.
+func TestPortalTimedOutKeysymIsNotTypedTwice(t *testing.T) {
+	f := &stallingPortal{}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey('a', true)
+	p.InjectKey('a', false)
+
+	assert.Equal(t, [][2]int32{{'a', 1}, {'a', 0}}, f.syms)
+	assert.Empty(t, f.codes)
+	assert.False(t, p.noLayoutKeysyms)
+
+	f.syms = nil
+	p.TypeText("b")
+	assert.Equal(t, [][2]int32{{'b', 1}, {'b', 0}}, f.syms)
+	assert.Empty(t, f.codes)
 }

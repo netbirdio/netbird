@@ -17,6 +17,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/client/configs"
+	"github.com/netbirdio/netbird/client/internal/getent"
 )
 
 // VirtualSession manages a virtual X11 display (Xvfb) with a desktop session
@@ -75,7 +76,7 @@ func StartVirtualSession(username string, width, height uint16, logger *log.Entr
 		}
 	}
 
-	u, err := user.Lookup(username)
+	u, err := getent.LookupUser(username)
 	if err != nil {
 		return nil, fmt.Errorf("lookup user %s: %w", username, err)
 	}
@@ -738,7 +739,7 @@ func getUserShell(uid string) string {
 
 // supplementaryGroups returns the supplementary group IDs for a user.
 func supplementaryGroups(u *user.User) ([]uint32, error) {
-	gids, err := u.GroupIds()
+	gids, err := getent.GroupIDs(u)
 	if err != nil {
 		return nil, err
 	}

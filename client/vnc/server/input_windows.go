@@ -132,6 +132,7 @@ type inputCmd struct {
 	isScancode  bool
 	isClipboard bool
 	isType      bool
+	isRelease   bool
 	keysym      uint32
 	scancode    uint32
 	down        bool
@@ -164,6 +165,8 @@ type windowsInputState struct {
 	// chars records the character keys held, so a release goes to the key the
 	// press used and undoes the modifiers changed for it.
 	chars map[uint32]charPress
+	// held records the other keys sent down, so a disconnect can lift them.
+	held map[winKey]bool
 
 	// queueMu guards the enqueue-side bookkeeping, written on the caller's
 	// goroutine. lastQueuedButtonMask is the most recent buttonMask submitted
@@ -295,6 +298,8 @@ func (w *WindowsInputInjector) dispatch(cmd inputCmd) {
 	}
 
 	switch {
+	case cmd.isRelease:
+		cmd.st.releaseAll()
 	case cmd.isClipboard:
 		w.doSetClipboard(cmd.clipText)
 	case cmd.isType:
@@ -320,6 +325,15 @@ func (w *WindowsInputInjector) InjectKey(keysym uint32, down bool) {
 
 func (w *WindowsInputInjector) injectKey(st *windowsInputState, keysym uint32, down bool) {
 	w.enqueueReliable(inputCmd{isKey: true, keysym: keysym, down: down, st: st})
+}
+
+// ReleaseAllInput lifts every key held by callers without a session view.
+func (w *WindowsInputInjector) ReleaseAllInput() {
+	w.releaseAllInput(w.st)
+}
+
+func (w *WindowsInputInjector) releaseAllInput(st *windowsInputState) {
+	w.enqueueReliable(inputCmd{isRelease: true, st: st})
 }
 
 // InjectKeyScancode queues a raw-scancode key event. PC AT Set 1 maps
@@ -386,24 +400,14 @@ func (st *windowsInputState) doInjectKeyScancode(scancode, keysym uint32, down b
 		signalSAS()
 		return
 	}
-	flags := uint32(keyeventfScanCode)
-	if !down {
-		flags |= keyeventfKeyUp
+	if down {
+		st.endModified(keysym)
 	}
+	flags := uint32(keyeventfScanCode)
 	if qemuScancodeIsExtended(scancode) {
 		flags |= keyeventfExtendedKey
 	}
-	sendKeyInput(0, qemuScancodeLowByte(scancode), flags)
-}
-
-// charPress is how a character key was pressed: its virtual key and the
-// modifier events that restore the viewer's modifiers once it is released.
-type charPress struct {
-	vk    uint16
-	after []modKey
-	// dead is set when the key was a dead key settled with a space, which a
-	// repeat must not press again.
-	dead bool
+	st.sendHeld(winKey{scan: qemuScancodeLowByte(scancode), flags: flags}, down)
 }
 
 func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
@@ -420,6 +424,9 @@ func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 		signalSAS()
 		return
 	}
+	if down {
+		st.endModified(keysym)
+	}
 
 	if keysym >= 0x20 && keysym <= 0x7e && st.injectChar(keysym, down) {
 		return
@@ -430,16 +437,58 @@ func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 		return
 	}
 	var flags uint32
-	if !down {
-		flags |= keyeventfKeyUp
-	}
 	if extended {
 		flags |= keyeventfExtendedKey
 	}
-	sendKeyInput(vk, 0, flags)
+	st.sendHeld(winKey{vk: vk, flags: flags}, down)
 }
 
-// heldModifiers returns the viewer's held Shift, Ctrl and Alt as vkMod bits.
+// sendHeld presses or releases a key and records whether it is down.
+func (st *windowsInputState) sendHeld(k winKey, down bool) {
+	st.held = trackKey(st.held, k, down)
+	flags := k.flags
+	if !down {
+		flags |= keyeventfKeyUp
+	}
+	sendKeyInput(k.vk, k.scan, flags)
+}
+
+// endModified releases the held characters that changed modifiers, so those do
+// not apply to the key of keysym about to go down.
+func (st *windowsInputState) endModified(keysym uint32) {
+	if slices.Contains(stickyModifierKeysyms[:], keysym) {
+		return
+	}
+	for _, press := range endModifiedPresses(st.chars, keysym) {
+		st.liftPress(press)
+	}
+}
+
+// liftPress releases a character's key and undoes the modifiers changed for it.
+func (st *windowsInputState) liftPress(press charPress) {
+	sendKeyInput(press.vk, 0, keyeventfKeyUp)
+	for _, m := range press.after {
+		st.restoreModifier(m)
+	}
+}
+
+// releaseAll lifts every key this client holds.
+func (st *windowsInputState) releaseAll() {
+	for _, press := range st.chars {
+		if !press.ended {
+			st.liftPress(press)
+		}
+	}
+	st.chars = nil
+	for k := range st.held {
+		st.sendHeld(k, false)
+	}
+	for _, ks := range stickyModifierKeysyms {
+		st.doInjectKey(ks, false)
+	}
+}
+
+// setShift records which Shift keys the viewer holds.
 func (st *windowsInputState) setShift(keysym uint32, down bool) {
 	if keysym == 0xffe1 {
 		st.shiftL = down
@@ -449,6 +498,7 @@ func (st *windowsInputState) setShift(keysym uint32, down bool) {
 	st.shiftDown = st.shiftL || st.shiftR
 }
 
+// heldModifiers returns the viewer's held Shift, Ctrl and Alt as vkMod bits.
 func (st *windowsInputState) heldModifiers() byte {
 	var held byte
 	if st.shiftDown {
@@ -469,10 +519,14 @@ func (st *windowsInputState) heldModifiers() byte {
 // false when the layout has no key for the character, or for a release with no
 // press behind it, and the caller handles the keysym itself.
 func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
+	// Space keeps the viewer's modifiers: Shift+Space is a shortcut of its own.
+	if keysym == ' ' {
+		return false
+	}
 	if !down {
 		return st.releaseChar(keysym)
 	}
-	if press, held := st.chars[keysym]; held {
+	if press, held := st.chars[keysym]; held && !press.ended {
 		if !press.dead {
 			sendKeyInput(press.vk, 0, 0)
 		}
@@ -486,7 +540,7 @@ func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
 	// VkKeyScanA lists the Shift state with Caps Lock off, and Caps Lock
 	// inverts it for letters, except in a shortcut where Shift must not appear.
 	if need&(vkModCtrl|vkModAlt) == 0 && st.heldModifiers()&(vkModCtrl|vkModAlt) == 0 &&
-		capsInvertsShift(keysym, capsLockOn()) {
+		capsInvertsShift(keysym, capsLockOn(), nil) {
 		need ^= vkModShift
 	}
 	before, after := planModifiers(need, st.heldModifiers())
@@ -520,7 +574,7 @@ func (st *windowsInputState) releaseChar(keysym uint32) bool {
 		delete(st.chars, keysym)
 	} else if r, _, _ := procVkKeyScanA.Call(uintptr(keysym)); int16(r) != -1 {
 		for sym, p := range st.chars {
-			if p.vk == uint16(r&0xff) {
+			if p.vk == uint16(r&0xff) && !p.ended {
 				press, ok = p, true
 				delete(st.chars, sym)
 				break
@@ -530,9 +584,8 @@ func (st *windowsInputState) releaseChar(keysym uint32) bool {
 	if !ok {
 		return false
 	}
-	sendKeyInput(press.vk, 0, keyeventfKeyUp)
-	for _, m := range press.after {
-		st.restoreModifier(m)
+	if !press.ended {
+		st.liftPress(press)
 	}
 	return true
 }
@@ -1013,6 +1066,9 @@ func (s *windowsSessionInjector) InjectPointerOnDisplay(buttonMask uint16, x, y,
 	s.w.injectPointer(s.st, buttonMask, x, y, serverW, serverH, d)
 }
 
+// ReleaseAllInput lifts every key this session holds.
+func (s *windowsSessionInjector) ReleaseAllInput() { s.w.releaseAllInput(s.st) }
+
 // SetClipboard sets the shared clipboard; there is only one per desktop.
 func (s *windowsSessionInjector) SetClipboard(text string) { s.w.SetClipboard(text) }
 
@@ -1027,4 +1083,6 @@ var (
 	_ InputInjector          = (*windowsSessionInjector)(nil)
 	_ displayPointerInjector = (*windowsSessionInjector)(nil)
 	_ displayPointerInjector = (*WindowsInputInjector)(nil)
+	_ heldInputReleaser      = (*windowsSessionInjector)(nil)
+	_ heldInputReleaser      = (*WindowsInputInjector)(nil)
 )

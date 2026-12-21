@@ -465,6 +465,8 @@ func NewX11Capturer(display, cookieHex string) (*X11Capturer, error) {
 	}
 	c.rootW, c.rootH = c.w, c.h
 
+	go drainX11Events(conn)
+
 	if err := c.initSHM(); err != nil {
 		log.Debugf("X11 SHM not available, using slow GetImage: %v", err)
 	}
