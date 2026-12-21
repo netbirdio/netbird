@@ -249,15 +249,12 @@ func (w *WorkerICE) InProgress() bool {
 // agent is closed. A call while the same agent is watched extends that window
 // and returns at once. reason names what prompted the probe.
 func (w *WorkerICE) ConfirmPathAlive(reason string) {
-	w.muxAgent.Lock()
-	agent := w.agent
-	w.muxAgent.Unlock()
+	agent, claimed := w.claimProbe()
 	if agent == nil {
 		w.log.Debugf("ICE probe after %s skipped: no ICE agent", reason)
 		return
 	}
-
-	if !w.startProbe(agent) {
+	if !claimed {
 		w.log.Debugf("ICE probe already running, extended its window for %s", reason)
 		return
 	}
@@ -291,6 +288,10 @@ func (w *WorkerICE) ConfirmPathAlive(reason string) {
 		case <-ticker.C:
 		}
 
+		// read before the receive time: a reply that lowers the round trip time
+		// must not meet the silence measured before it arrived
+		limit := silenceLimit(agent)
+
 		received, ok := agent.SelectedPairLastReceived()
 		if !ok {
 			w.log.Debugf("ICE probe after %s ended: no selected pair", reason)
@@ -299,8 +300,7 @@ func (w *WorkerICE) ConfirmPathAlive(reason string) {
 		if received.After(last) {
 			last = received
 		}
-		// the limit is read here, not once, so it follows a change of the selected pair
-		if silence := time.Since(last); silence >= iceProbeSilence && silence >= silenceLimit(agent) {
+		if silence := time.Since(last); silence >= limit {
 			w.closeSilentAgent(agent, reason, silence)
 			return
 		}
@@ -310,6 +310,18 @@ func (w *WorkerICE) ConfirmPathAlive(reason string) {
 			return
 		}
 	}
+}
+
+// claimProbe records a hint for the current agent. It holds muxAgent across the
+// claim so that a caller cannot claim an agent that was already replaced.
+func (w *WorkerICE) claimProbe() (*icemaker.ThreadSafeAgent, bool) {
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+
+	if w.agent == nil {
+		return nil, false
+	}
+	return w.agent, w.startProbe(w.agent)
 }
 
 // startProbe records a hint and reports whether the caller has to run the probe
