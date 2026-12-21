@@ -184,8 +184,9 @@ func (mgr *Manager) notifyReady(d domain.Domain, cert *tls.Certificate, elapsed 
 	mgr.notifyIssued(ctx, accountID, serviceID, name, cert)
 }
 
-// markIssuedReady marks d ready when its certificate is issued and returns
-// the IDs of the registration it changed.
+// markIssuedReady marks d ready when its certificate is issued and not
+// expired, and returns the IDs of the registration it changed. Otherwise it
+// leaves d's state untouched.
 func (mgr *Manager) markIssuedReady(d domain.Domain) (types.AccountID, types.ServiceID, bool) {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
@@ -193,7 +194,7 @@ func (mgr *Manager) markIssuedReady(d domain.Domain) (types.AccountID, types.Ser
 	if info == nil || info.cert == "" {
 		return "", "", false
 	}
-	if mc := mgr.certs[info.cert]; mc == nil || mc.cert == nil {
+	if mc := mgr.certs[info.cert]; mc == nil || mc.cert == nil || certExpired(mc.cert, time.Now()) {
 		return "", "", false
 	}
 	info.state = domainReady
@@ -509,6 +510,7 @@ func (mgr *Manager) checkManagedCerts(ctx context.Context, now time.Time) {
 	}
 	mgr.mu.RUnlock()
 
+	started := time.Now()
 	for _, c := range candidates {
 		var cur *tls.Certificate
 		if c.foreign {
@@ -516,7 +518,9 @@ func (mgr *Manager) checkManagedCerts(ctx context.Context, now time.Time) {
 		} else {
 			cur = mgr.refreshManaged(ctx, c.name, c.cert, now)
 		}
-		mgr.reportManagedExpiry(c.name, cur, now)
+		// An order can run for minutes, so the time read before it may
+		// predate the certificate's expiry.
+		mgr.reportManagedExpiry(c.name, cur, now.Add(time.Since(started)))
 	}
 }
 
