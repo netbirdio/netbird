@@ -175,9 +175,6 @@ func (c *wlClient) run() error {
 		if perr := c.dispatch(&buf); perr != nil {
 			return perr
 		}
-		if len(buf) == 0 {
-			c.closeFDs()
-		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return errors.New("compositor closed the connection")

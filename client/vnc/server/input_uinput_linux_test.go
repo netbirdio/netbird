@@ -229,3 +229,30 @@ func TestCtrlLockSwapsCase(t *testing.T) {
 	assert.False(t, lockSwapsCase(two, two, at), "a digit is left alone")
 	assert.False(t, lockSwapsCase(lowerA, lowerA, upperA), "an entry the lock does not change")
 }
+
+// Either logo key makes the next key part of a shortcut.
+func TestUInputCharPassesRightMetaShortcutsThrough(t *testing.T) {
+	u, read := consoleInjector(t)
+	u.keysymToKey[0xffec] = keyRightMeta
+	u.keysymToKey['@'] = 3
+
+	u.InjectKey(0xffec, true)
+	u.InjectKey('@', true)
+	u.InjectKey('@', false)
+	u.InjectKey(0xffec, false)
+
+	assert.Equal(t, [][2]int32{{keyRightMeta, 1}, {3, 1}, {3, 0}, {keyRightMeta, 0}}, read())
+}
+
+// A dead key character is typed whole on the press, so a repeat must not press
+// the accent key again: nothing would release it.
+func TestUInputCharIgnoresDeadKeyRepeat(t *testing.T) {
+	u, read := consoleInjector(t)
+	u.console['^'] = consoleKey{code: 41, dead: true}
+
+	u.InjectKey('^', true)
+	u.InjectKey('^', true)
+	u.InjectKey('^', false)
+
+	assert.Equal(t, [][2]int32{{41, 1}, {41, 0}, {keySpace, 1}, {keySpace, 0}}, read())
+}

@@ -205,7 +205,7 @@ func (x *X11InputInjector) pressChar(keysym uint32) bool {
 	need := loc.need
 	// A letter's level is the one with Caps Lock off, and Caps Lock turns
 	// Shift into its opposite for it.
-	if capsInvertsShift(keysym, x.capsLockOn(), x.casePaired) {
+	if capsInvertsShift(keysym, true, x.casePaired) && x.capsLockOn() {
 		need ^= modShift
 	}
 	if !x.hasModKeys(need) {

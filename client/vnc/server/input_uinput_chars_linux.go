@@ -68,7 +68,7 @@ func (u *UInputInjector) heldMods() modSet {
 // shortcutHeld reports whether the viewer holds Control, Alt or the logo key,
 // which make the next key part of a shortcut.
 func (u *UInputInjector) shortcutHeld() bool {
-	return u.down[keyLeftCtrl] || u.down[keyRightCtrl] || u.down[keyLeftAlt] || u.down[keyLeftMeta]
+	return u.down[keyLeftCtrl] || u.down[keyRightCtrl] || u.down[keyLeftAlt] || u.down[keyLeftMeta] || u.down[keyRightMeta]
 }
 
 // pressChar presses the key that types keysym on the console's keymap, with
@@ -86,8 +86,10 @@ func (u *UInputInjector) pressChar(keysym uint32) bool {
 	if !ok {
 		return false
 	}
-	if _, repeat := u.chars[keysym]; repeat {
-		u.emitKeyCode(key.code, true)
+	if p, repeat := u.chars[keysym]; repeat {
+		if !p.tapped {
+			u.emitKeyCode(key.code, true)
+		}
 		return true
 	}
 	if u.shortcutHeld() {

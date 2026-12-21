@@ -84,10 +84,14 @@ func (p *PortalInjector) enterUnicode(r rune) bool {
 	p.sendRawCode(keyLeftCtrl, true)
 	p.sendRawCode(keyLeftShift, true)
 	umods := modKeysFor(km, uChord.mods&^xkbShift)
-	p.pressMods(umods)
+	for _, code := range umods {
+		p.sendRawCode(code, true)
+	}
 	p.sendRawCode(uChord.code, true)
 	p.sendRawCode(uChord.code, false)
-	p.releaseMods(umods)
+	for _, code := range umods {
+		p.sendRawCode(code, false)
+	}
 	p.sendRawCode(keyLeftShift, false)
 	p.sendRawCode(keyLeftCtrl, false)
 	for _, ch := range entry[1:] {

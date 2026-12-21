@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -24,16 +25,25 @@ type fakeCompositor struct {
 	conn *net.UnixConn
 }
 
+// check ends the compositor goroutine on an error. It is what require does,
+// which only the test goroutine may call.
+func (f *fakeCompositor) check(err error) {
+	f.t.Helper()
+	if !assert.NoError(f.t, err) {
+		runtime.Goexit()
+	}
+}
+
 func (f *fakeCompositor) read() (id uint32, op uint16, args []byte) {
 	f.t.Helper()
 	hdr := make([]byte, 8)
 	_, err := readFull(f.conn, hdr)
-	require.NoError(f.t, err)
+	f.check(err)
 	id = binary.NativeEndian.Uint32(hdr[0:4])
 	word := binary.NativeEndian.Uint32(hdr[4:8])
 	args = make([]byte, int(word>>16)-8)
 	_, err = readFull(f.conn, args)
-	require.NoError(f.t, err)
+	f.check(err)
 	return id, uint16(word & 0xffff), args
 }
 
@@ -62,16 +72,16 @@ func (f *fakeCompositor) event(id uint32, op uint16, fd int, args ...wlArg) {
 		oob = unix.UnixRights(fd)
 	}
 	_, _, err := f.conn.WriteMsgUnix(msg, oob, nil)
-	require.NoError(f.t, err)
+	f.check(err)
 }
 
 func (f *fakeCompositor) sendKeymap(keyboardID uint32, text string) {
 	f.t.Helper()
 	file, err := os.CreateTemp(f.t.TempDir(), "keymap")
-	require.NoError(f.t, err)
+	f.check(err)
 	defer file.Close()
 	_, err = file.WriteString(text + "\x00")
-	require.NoError(f.t, err)
+	f.check(err)
 	f.event(keyboardID, wlKeyboardKeymap, int(file.Fd()), wlUint(wlKeymapFormatV1), wlUint(uint32(len(text)+1)))
 }
 
@@ -147,6 +157,7 @@ func followFake(t *testing.T, layouts ...string) (*wlKeymapSource, chan struct{}
 		_ = src.follow(ctx, client)
 		src.current.Store(nil)
 	}()
+	t.Cleanup(src.Close)
 	return src, done
 }
 
@@ -267,4 +278,63 @@ func TestWaylandNoKeymapClearsTheCachedLayout(t *testing.T) {
 
 	assert.Nil(t, c.src.current.Load(), "the stale layout is dropped")
 	assert.True(t, descriptorClosed(fd), "the descriptor is closed")
+}
+
+// A read can end on a message boundary with a descriptor whose keymap event is
+// still in the socket, so the descriptor must stay queued.
+func TestWaylandKeymapDescriptorSurvivesAMessageBoundary(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	require.NoError(t, err)
+	server := fdConn(t, fds[0])
+	defer server.Close()
+	client := fdConn(t, fds[1])
+	f := &fakeCompositor{t: t, conn: server}
+
+	const keyboard = 9
+	fd, size := keymapFD(t, "de")
+	defer func() { _ = unix.Close(fd) }()
+	// The descriptor arrives with an unrelated message, which ends the read.
+	f.event(99, 0, fd)
+	f.event(keyboard, wlKeyboardKeymap, -1, wlUint(wlKeymapFormatV1), wlUint(size))
+
+	src := &wlKeymapSource{}
+	c := &wlClient{conn: client, src: src, nextID: 100, keyboardID: keyboard}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = c.run()
+		c.closeFDs()
+	}()
+	waitForKeymap(t, src, func(*xkbKeymap) bool { return true })
+	require.NoError(t, client.Close())
+	<-done
+}
+
+func TestWaylandKeymapRejectsMalformedInput(t *testing.T) {
+	file := func(content string) *os.File {
+		f, err := os.CreateTemp(t.TempDir(), "keymap")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = f.Close() })
+		_, err = f.WriteString(content)
+		require.NoError(t, err)
+		return f
+	}
+
+	_, err := readKeymap(file(""), 0)
+	assert.Error(t, err, "a zero size is refused")
+	_, err = readKeymap(file(""), wlMaxKeymap+1)
+	assert.Error(t, err, "an oversized keymap is refused")
+
+	text := readFixture(t, "us") + "\x00}}} garbage"
+	_, err = readKeymap(file(text), uint32(len(text)))
+	assert.NoError(t, err, "text after the NUL is ignored")
+
+	s, rest := wlReadString(append(wlUint(64), "wl_seat"...))
+	assert.Empty(t, s, "a truncated string is not read")
+	assert.Nil(t, rest, "nothing follows a truncated string")
+
+	for _, size := range []uint32{4, wlMaxMessage + 4} {
+		buf := []byte(append(wlUint(1), wlUint(size<<16)...))
+		assert.Error(t, (&wlClient{}).dispatch(&buf), "frame size %d", size)
+	}
 }

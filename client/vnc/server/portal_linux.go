@@ -118,11 +118,11 @@ type PortalInjector struct {
 	// chordKeys maps a character keysym the client holds, typed through the
 	// host keymap, to the keys it went out as.
 	chordKeys map[uint32]chordPress
-	// lifts counts the presses that lifted each viewer-held modifier key.
-	lifts map[int32]int
-	// modPress counts the characters holding each modifier key this injector
-	// pressed for them.
-	modPress map[int32]int
+	// chordSeq orders the presses in chordKeys.
+	chordSeq uint64
+	// forced holds the modifier keys that a held character leaves unlike the
+	// viewer holds them: true for down, false for up.
+	forced map[int32]bool
 	// noLayoutKeysyms is set once the compositor refused a character keysym,
 	// so later characters go out by key position without lifting Shift first.
 	noLayoutKeysyms bool
@@ -430,16 +430,19 @@ func (p *PortalInjector) track(k heldKey, down bool) bool {
 		if p.held == nil {
 			p.held = make(map[heldKey]struct{})
 		}
-		if _, repeat := p.held[k]; !repeat && k == (heldKey{code: keyCapsLock}) && p.capsOn != nil {
-			p.capsOn.Store(!p.capsOn.Load())
-		}
 		p.held[k] = struct{}{}
+		if !k.isSym {
+			delete(p.forced, k.code)
+		}
 		return true
 	}
 	if _, ok := p.held[k]; !ok {
 		return false
 	}
 	delete(p.held, k)
+	if !k.isSym {
+		delete(p.forced, k.code)
+	}
 	return true
 }
 
@@ -457,7 +460,7 @@ func (p *PortalInjector) InjectKey(keysym uint32, down bool) {
 }
 
 func (p *PortalInjector) pressKeysym(keysym uint32) {
-	if p.pressAsCharacter(keysym) {
+	if p.repeatPress(keysym) || p.pressAsCharacter(keysym) {
 		return
 	}
 	code, shift, ok := p.positionKey(keysym)
@@ -468,13 +471,11 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 		}
 		return
 	}
+	// Under Caps Lock a letter can need Shift up while the viewer holds it.
+	var lifted []int32
 	p.mu.Lock()
-	if sp, repeat := p.symKeys[keysym]; repeat {
-		// Auto-repeat arrives as further presses: repeat the key and keep the
-		// Shift decision of the first press.
-		p.mu.Unlock()
-		p.sendCode(sp.code, true)
-		return
+	if !shift && capsInvertsShift(keysym, p.capsLockOn(), nil) {
+		lifted = p.heldShiftsLocked()
 	}
 	addShift := shift && !p.clientHoldsShiftLocked()
 	pressShift := addShift && p.addedShift == 0
@@ -490,7 +491,51 @@ func (p *PortalInjector) pressKeysym(keysym uint32) {
 	if pressShift {
 		p.sendRawCode(keyLeftShift, true)
 	}
+	for _, shiftCode := range lifted {
+		p.sendRawCode(shiftCode, false)
+	}
 	p.sendCode(int32(code), true)
+	for _, shiftCode := range lifted {
+		p.sendRawCode(shiftCode, true)
+	}
+}
+
+// repeatPress handles a further press of a held keysym, which is how
+// auto-repeat arrives. The repeat goes the way the first press went, even if
+// the host layout became known since.
+func (p *PortalInjector) repeatPress(keysym uint32) bool {
+	p.mu.Lock()
+	_, chord := p.chordKeys[keysym]
+	_, layout := p.layoutKeys[keysym]
+	sp, position := p.symKeys[keysym]
+	_, raw := p.held[heldKey{code: int32(keysym), isSym: true}]
+	p.mu.Unlock()
+
+	switch {
+	case chord, layout:
+		// The held key repeats in the compositor.
+		return true
+	case position:
+		p.sendCode(sp.code, true)
+		return true
+	case raw:
+		if err := p.session.KeySym(int32(keysym), true); err != nil {
+			log.Tracef("portal key: %v", err)
+		}
+		return true
+	}
+	return false
+}
+
+// heldShiftsLocked returns the Shift keys the client holds.
+func (p *PortalInjector) heldShiftsLocked() []int32 {
+	var codes []int32
+	for _, code := range []int32{keyLeftShift, keyRightShift} {
+		if _, held := p.held[heldKey{code: code}]; held {
+			codes = append(codes, code)
+		}
+	}
+	return codes
 }
 
 // pressAsCharacter presses keysym as the character it names, whatever key
@@ -592,32 +637,19 @@ func isLayoutKeysym(keysym uint32) bool {
 // compositor does not take keysyms, so the key goes out by position instead.
 func (p *PortalInjector) pressLayoutChar(keysym uint32) bool {
 	p.mu.Lock()
-	var lifted []int32
-	_, repeat := p.layoutKeys[keysym]
+	lifted := p.heldShiftsLocked()
+	// The other case of a held letter is the same key. Its release may never
+	// come, as when 'K' is pressed under Shift and 'k' follows once Shift is
+	// up, so it ends here.
 	var sameKey []uint32
-	if !repeat {
-		for _, code := range []int32{keyLeftShift, keyRightShift} {
-			if _, held := p.held[heldKey{code: code}]; held {
-				lifted = append(lifted, code)
-			}
-		}
-		// The other case of a held letter is the same key. Its release may
-		// never come, as when 'K' is pressed under Shift and 'k' follows once
-		// Shift is up, so it ends here.
-		for sym := range p.layoutKeys {
-			if unicode.ToLower(rune(sym)) == unicode.ToLower(rune(keysym)) {
-				sameKey = append(sameKey, sym)
-			}
+	for sym := range p.layoutKeys {
+		if unicode.ToLower(rune(sym)) == unicode.ToLower(rune(keysym)) {
+			sameKey = append(sameKey, sym)
 		}
 	}
 	p.mu.Unlock()
 	for _, sym := range sameKey {
 		p.releaseLayoutChar(sym)
-	}
-	if repeat {
-		// A held key repeats in the compositor. Pressing it again would add
-		// a Shift press per repeat that the one release never undoes.
-		return true
 	}
 
 	for _, code := range lifted {
@@ -628,10 +660,7 @@ func (p *PortalInjector) pressLayoutChar(keysym uint32) bool {
 			p.abandonKeysym(keysym, lifted)
 			return true
 		}
-		log.Infof("portal: the compositor does not take character keysyms (%v), typing by key position", err)
-		p.mu.Lock()
-		p.noLayoutKeysyms = true
-		p.mu.Unlock()
+		p.refuseLayoutKeysyms(err)
 		for _, code := range lifted {
 			p.sendRawCode(code, true)
 		}
@@ -644,6 +673,14 @@ func (p *PortalInjector) pressLayoutChar(keysym uint32) bool {
 	p.layoutKeys[keysym] = lifted
 	p.mu.Unlock()
 	return true
+}
+
+// refuseLayoutKeysyms sends later characters by key position.
+func (p *PortalInjector) refuseLayoutKeysyms(err error) {
+	log.Infof("portal: the compositor does not take character keysyms (%v), typing by key position", err)
+	p.mu.Lock()
+	p.noLayoutKeysyms = true
+	p.mu.Unlock()
 }
 
 // portalTimedOut reports whether err means the portal did not answer in time,
@@ -777,11 +814,20 @@ func (p *PortalInjector) sendRawCode(code int32, down bool) {
 // sendCode presses or releases a Linux key code, dropping a release of a key
 // this injector does not hold.
 func (p *PortalInjector) sendCode(code int32, down bool) {
+	p.mu.Lock()
+	_, repeat := p.held[heldKey{code: code}]
+	p.mu.Unlock()
 	if !p.track(heldKey{code: code}, down) {
 		return
 	}
-	if err := p.session.KeyCode(code, down); err != nil {
+	err := p.session.KeyCode(code, down)
+	if err != nil {
 		log.Tracef("portal key code: %v", err)
+	}
+	// A press that ran out of time may still be applied.
+	applied := err == nil || errors.Is(err, context.DeadlineExceeded)
+	if code == keyCapsLock && down && !repeat && applied && p.capsOn != nil {
+		p.capsOn.Store(!p.capsOn.Load())
 	}
 }
 
@@ -796,6 +842,9 @@ func (p *PortalInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
 	}
 	if !down {
 		// A key pressed by keysym may be released by scancode.
+		if p.releaseKeymapChar(keysym) || p.releaseLayoutChar(keysym) {
+			return
+		}
 		p.mu.Lock()
 		sp, ok := p.takeSymPressByCodeLocked(int32(code))
 		releaseShift := ok && p.endSymPressLocked(sp)
@@ -922,6 +971,7 @@ func (p *PortalInjector) typeKeysym(keysym uint32) {
 func (p *PortalInjector) typeLayoutKeysym(keysym uint32) bool {
 	err := p.session.KeySym(int32(keysym), true)
 	if err != nil && !portalTimedOut(err) {
+		p.refuseLayoutKeysyms(err)
 		return false
 	}
 	if releaseErr := p.session.KeySym(int32(keysym), false); releaseErr != nil {
@@ -944,8 +994,9 @@ type suspendedModifiers struct {
 	rawShift   bool
 }
 
-// suspendModifiers releases every modifier key the client holds and the Shift
-// this injector added for held keysyms, so text types unmodified.
+// suspendModifiers releases every modifier key the client holds, the ones held
+// characters pressed and the Shift this injector added for held keysyms, so
+// text types unmodified.
 func (p *PortalInjector) suspendModifiers() suspendedModifiers {
 	var sm suspendedModifiers
 	p.mu.Lock()
@@ -954,12 +1005,24 @@ func (p *PortalInjector) suspendModifiers() suspendedModifiers {
 			sm.codes = append(sm.codes, code)
 		}
 	}
+	forced := p.forced
+	p.forced = nil
 	_, clientLeft := p.held[heldKey{code: keyLeftShift}]
 	sm.addedShift = p.addedShift
 	sm.rawShift = sm.addedShift > 0 && !clientLeft
 	p.addedShift = 0
 	p.mu.Unlock()
+	for code, down := range forced {
+		if down {
+			p.sendRawCode(code, false)
+		}
+	}
 	for _, code := range sm.codes {
+		if down, ok := forced[code]; ok && !down {
+			// Already up on the host.
+			p.track(heldKey{code: code}, false)
+			continue
+		}
 		p.sendCode(code, false)
 	}
 	if sm.rawShift {
@@ -979,6 +1042,7 @@ func (p *PortalInjector) resumeModifiers(sm suspendedModifiers) {
 	if sm.rawShift {
 		p.sendRawCode(keyLeftShift, true)
 	}
+	p.syncMods(p.hostKeymap(), p.latestChord())
 }
 
 // ForSession implements sessionInputFactory: each viewer gets its own record

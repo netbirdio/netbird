@@ -286,19 +286,22 @@ func (x *X11InputInjector) bindSpareLocked(keysym uint32) byte {
 	for i := range row {
 		row[i] = xproto.Keysym(keysym)
 	}
+	// Events already queued predate this change, so none of them is its notice.
+	x.drainEventsLocked(0)
 	cookie := xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(keycode), byte(x.keysymsPerKeycode), row)
 	if err := cookie.Check(); err != nil {
 		log.Debugf("X11 input: bind keycode %d to keysym %#x: %v", keycode, keysym, err)
 		x.dyn.unbind(keycode)
 		return 0
 	}
-	x.drainEventsLocked()
+	x.drainEventsLocked(keycode)
 	return keycode
 }
 
 // drainEventsLocked consumes the events queued on the injector's connection and
-// notes a keymap change made by another client. Caller holds inputMu.
-func (x *X11InputInjector) drainEventsLocked() {
+// notes a keymap change made by another client. own is the keycode the injector
+// has just bound, or 0, whose one notification is expected. Caller holds inputMu.
+func (x *X11InputInjector) drainEventsLocked(own byte) {
 	if x.conn == nil {
 		return
 	}
@@ -307,29 +310,28 @@ func (x *X11InputInjector) drainEventsLocked() {
 		if ev == nil && err == nil {
 			return
 		}
-		if m, ok := ev.(xproto.MappingNotifyEvent); ok && x.isForeignMappingChange(m) {
+		m, ok := ev.(xproto.MappingNotifyEvent)
+		switch {
+		case !ok:
+		case isOwnMappingNotify(m, own):
+			own = 0
+		case m.Request != xproto.MappingPointer:
 			x.keymapStale = true
 		}
 	}
 }
 
-// isForeignMappingChange reports whether m announces a keymap change other than
-// this injector binding one of its spare keycodes.
-func (x *X11InputInjector) isForeignMappingChange(m xproto.MappingNotifyEvent) bool {
-	switch m.Request {
-	case xproto.MappingModifier:
-		return true
-	case xproto.MappingKeyboard:
-		return m.Count != 1 || x.dyn == nil || !slices.Contains(x.dyn.spare, byte(m.FirstKeycode))
-	}
-	return false
+// isOwnMappingNotify reports whether m is the notification for binding the
+// keycode own.
+func isOwnMappingNotify(m xproto.MappingNotifyEvent, own byte) bool {
+	return own != 0 && m.Request == xproto.MappingKeyboard && m.Count == 1 && byte(m.FirstKeycode) == own
 }
 
 // refreshKeymapLocked re-reads the keymap when another client changed it, as a
 // desktop does when it applies a layout. Held keys stay recorded. Caller holds
 // inputMu.
 func (x *X11InputInjector) refreshKeymapLocked() {
-	x.drainEventsLocked()
+	x.drainEventsLocked(0)
 	if !x.keymapStale {
 		return
 	}

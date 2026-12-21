@@ -589,7 +589,7 @@ func (m *MacInputInjector) InjectKey(keysym uint32, down bool) {
 		return
 	}
 	// Space takes the keycode table, which keeps the viewer's modifiers.
-	if r, ok := keysymRune(keysym); ok && r != ' ' && isTypeableRune(r) && m.postCharDown(src, keysym, r) {
+	if r, ok := keysymRune(keysym); ok && r != ' ' && m.postCharDown(src, keysym, r) {
 		return
 	}
 
