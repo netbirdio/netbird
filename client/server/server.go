@@ -1268,8 +1268,8 @@ func (s *Server) admitIsolation(config *profilemanager.Config, profileID profile
 	return nil
 }
 
-// admitSwitch checks session isolation for the profile a connect is about to
-// switch to, so a refused connect leaves the active profile alone. The caller
+// admitSwitch checks session isolation for the profile about to be selected,
+// so a refused connect or select leaves the active profile alone. The caller
 // holds s.mutex.
 func (s *Server) admitSwitch(resolved *profilemanager.Profile, activeProf *profilemanager.ActiveProfileState) error {
 	if s.isolation == nil || s.isActiveProfile(activeProf, resolved) {
@@ -1557,6 +1557,9 @@ func (s *Server) SwitchProfile(callerCtx context.Context, msg *proto.SwitchProfi
 	if msg != nil && msg.ProfileName != nil {
 		resolved, err := s.targetProfile(callerCtx)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.admitSwitch(resolved, activeProf); err != nil {
 			return nil, err
 		}
 		if _, err := s.switchProfileIfNeeded(resolved, activeProf); err != nil {

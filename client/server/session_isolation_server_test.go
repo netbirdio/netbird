@@ -128,6 +128,22 @@ func TestRefusedUpKeepsTheActiveProfile(t *testing.T) {
 	assert.Equal(t, before.ID, after.ID, "a refused connect must not switch the profile")
 }
 
+// The CLI selects the profile before it connects, so selecting is gated too.
+func TestRefusedSwitchKeepsTheActiveProfile(t *testing.T) {
+	s, ctx, _, cfgPath := isolatedServer(t, profilemanager.RegistrationSetupKey)
+	other := addProfile(t, filepath.Dir(cfgPath), "work", profilemanager.RegistrationSSO)
+	before, err := s.profileManager.GetActiveProfileState()
+	require.NoError(t, err)
+
+	name := "work"
+	_, err = s.SwitchProfile(withTarget(ctx, other), &proto.SwitchProfileRequest{ProfileName: &name})
+	assert.Equal(t, codes.FailedPrecondition, gstatus.Code(err), "another user is at the console: %v", err)
+
+	after, err := s.profileManager.GetActiveProfileState()
+	require.NoError(t, err)
+	assert.Equal(t, before.ID, after.ID, "a refused select must not switch the profile")
+}
+
 func TestMDMRestartHonoursIsolation(t *testing.T) {
 	s, _, _, _ := isolatedServer(t, profilemanager.RegistrationSSO)
 	s.clientRunning = true
