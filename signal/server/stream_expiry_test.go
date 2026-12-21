@@ -255,6 +255,12 @@ func (c *streamAuthClient) open(t *testing.T, conn *grpc.ClientConn, headerCreds
 func serveAuthTestSignal(t *testing.T) (*Server, *grpc.ClientConn) {
 	t.Helper()
 	srv := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t)})
+	return srv, serveTestSignal(t, srv)
+}
+
+// serveTestSignal serves srv over loopback and returns a client connection to it.
+func serveTestSignal(t *testing.T, srv *Server) *grpc.ClientConn {
+	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	gs := grpc.NewServer()
@@ -264,7 +270,7 @@ func serveAuthTestSignal(t *testing.T) (*Server, *grpc.ClientConn) {
 	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
-	return srv, conn
+	return conn
 }
 
 func registeredAuthenticated(srv *Server, id string) bool {
