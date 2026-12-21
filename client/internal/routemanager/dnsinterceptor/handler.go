@@ -86,12 +86,18 @@ func (d *DnsInterceptor) RemoveRoute() error {
 	d.mu.Lock()
 
 	var merr *multierror.Error
+	var released []netip.Prefix
 	for domain, prefixes := range d.interceptedDomains {
 		for _, prefix := range prefixes {
 			// Routes should use fake IPs
 			routePrefix := d.transformRealToFakePrefix(prefix)
-			if _, err := d.routeRefCounter.Decrement(routePrefix); err != nil {
+			ref, err := d.routeRefCounter.Decrement(routePrefix)
+			if err != nil {
 				merr = multierror.Append(merr, fmt.Errorf("remove dynamic route for IP %s: %v", routePrefix, err))
+			}
+			// The count is the one before the call, above one another route still needs the DNAT mapping
+			if ref.Count <= 1 {
+				released = append(released, prefix)
 			}
 
 			// AllowedIPs should use real IPs
@@ -104,7 +110,7 @@ func (d *DnsInterceptor) RemoveRoute() error {
 		log.Debugf("removed dynamic route(s) for [%s]: %s", domain.SafeString(), strings.ReplaceAll(fmt.Sprintf("%s", prefixes), " ", ", "))
 	}
 
-	d.cleanupDNATMappings()
+	d.removeDNATMappings(released, log.NewEntry(log.StandardLogger()))
 
 	for _, domain := range d.route.Domains {
 		d.statusRecorder.DeleteResolvedDomainsStates(domain)
@@ -589,17 +595,6 @@ func (d *DnsInterceptor) addDNATMappings(mappings map[netip.Addr]netip.Addr, log
 		} else {
 			logger.Debugf("added DNAT mapping: %s -> %s", fakeIP, realIP)
 		}
-	}
-}
-
-// cleanupDNATMappings removes all DNAT mappings for this interceptor
-func (d *DnsInterceptor) cleanupDNATMappings() {
-	if _, ok := d.internalDnatFw(); !ok {
-		return
-	}
-
-	for _, prefixes := range d.interceptedDomains {
-		d.removeDNATMappings(prefixes, log.NewEntry(log.StandardLogger()))
 	}
 }
 
