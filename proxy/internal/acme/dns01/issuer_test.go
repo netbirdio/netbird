@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -164,6 +165,59 @@ func TestNewIssuer_DoesNotContactCA(t *testing.T) {
 	mu.Lock()
 	assert.GreaterOrEqual(t, hits, 2, "client setup must be retried after a failure")
 	mu.Unlock()
+}
+
+func TestNewIssuer_BadCACertificatesFile(t *testing.T) {
+	tests := []struct {
+		name  string
+		write bool
+	}{
+		{name: "missing file"},
+		{name: "no PEM certificate", write: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateCNAMEEnv(t)
+			caFile := filepath.Join(t.TempDir(), "ca.pem")
+			if tc.write {
+				require.NoError(t, os.WriteFile(caFile, []byte("not a certificate"), 0o600))
+			}
+			t.Setenv(envCACertificates, caFile)
+
+			dir := t.TempDir()
+			_, err := NewIssuer(Config{CertDir: dir}, withChallengeProvider(nopProvider{}))
+			require.Error(t, err, "an unloadable CA file must fail at construction")
+			assert.Contains(t, err.Error(), "LEGO_CA_CERTIFICATES", "the error must name the variable to fix")
+			assert.Contains(t, err.Error(), caFile, "the error must name the file")
+			assert.NoFileExists(t, filepath.Join(dir, accountKeyFile), "no account key may be created")
+		})
+	}
+}
+
+func TestNewIssuer_CACertificatesFileIsReadOnce(t *testing.T) {
+	isolateCNAMEEnv(t)
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	require.NoError(t, os.WriteFile(caFile, data, 0o600))
+	t.Setenv(envCACertificates, caFile)
+
+	issuer, err := NewIssuer(Config{CertDir: t.TempDir(), DirectoryURL: srv.URL + "/dir"},
+		withChallengeProvider(nopProvider{}))
+	require.NoError(t, err, "a valid CA file must be accepted")
+
+	// The file disappears between startup and the first order. setupClient is
+	// called directly because a panic inside Obtain would end the test binary.
+	require.NoError(t, os.Remove(caFile))
+	assert.NotPanics(t, func() { _, err = issuer.setupClient() }, "client setup must not load the CA file again")
+	assert.Error(t, err, "the CA's failure must be reported")
+	assert.Positive(t, hits.Load(), "the CA must be reached using the certificate loaded at construction")
 }
 
 func TestObtain_ReturnsOnContextCancel(t *testing.T) {

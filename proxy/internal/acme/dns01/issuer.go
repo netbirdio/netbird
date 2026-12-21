@@ -37,6 +37,10 @@ const (
 	// records at _acme-challenge names. lego reads it on every challenge.
 	envDisableCNAMESupport = "LEGO_DISABLE_CNAME_SUPPORT"
 
+	// envCACertificates lists PEM files lego trusts for the CA's own HTTPS
+	// certificate instead of the system roots.
+	envCACertificates = "LEGO_CA_CERTIFICATES"
+
 	// keptResultMaxAge is long enough for the caller's next retry to collect
 	// an unclaimed certificate and short enough that a renewal is never
 	// answered with an old one.
@@ -125,8 +129,9 @@ type Issuer struct {
 	kept   map[string]keptResult
 
 	// mu serializes client setup; client is nil until setup succeeded.
-	mu     sync.Mutex
-	client *lego.Client
+	mu         sync.Mutex
+	legoConfig *lego.Config
+	client     *lego.Client
 }
 
 // keptResult is an order's result and the time the order finished.
@@ -190,15 +195,33 @@ func NewIssuer(cfg Config, opts ...option) (*Issuer, error) {
 		i.provider = p
 	}
 
+	i.user = &acmeUser{}
+	i.legoConfig, err = newLegoConfig(i.user)
+	if err != nil {
+		return nil, err
+	}
+
 	key, err := loadOrCreateAccountKey(cfg.CertDir)
 	if err != nil {
 		return nil, fmt.Errorf("load ACME account key: %w", err)
 	}
+	i.user.key = key
 	if err := applyCNAMESetting(cfg.FollowCNAME, logger); err != nil {
 		return nil, err
 	}
-	i.user = &acmeUser{key: key}
 	return i, nil
+}
+
+// newLegoConfig returns lego's default configuration for user. lego panics
+// when it cannot load a file named in LEGO_CA_CERTIFICATES; that is returned
+// as an error, so a bad file fails startup instead of crashing the proxy.
+func newLegoConfig(user registration.User) (cfg *lego.Config, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			cfg, err = nil, fmt.Errorf("load CA certificates from %s: %v", envCACertificates, r)
+		}
+	}()
+	return lego.NewConfig(user), nil
 }
 
 // Authority returns the ACME directory URL certificates are ordered from.
@@ -402,7 +425,7 @@ func (i *Issuer) setupClient() (*lego.Client, error) {
 		return i.client, nil
 	}
 
-	cfg := lego.NewConfig(i.user)
+	cfg := i.legoConfig
 	cfg.CADirURL = i.directoryURL
 	cfg.UserAgent = userAgent
 	cfg.Certificate.KeyType = certcrypto.EC256
