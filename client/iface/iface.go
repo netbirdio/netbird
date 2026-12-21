@@ -171,6 +171,9 @@ func (w *WGIface) UpdateAddr(newAddr wgaddr.Address) error {
 
 	w.overlayRange = next
 	w.releaseOverlayRanges(previous, next)
+	if !slices.Equal(previous, next) {
+		log.Infof("moved overlay reservation on interface %s from %v to %v", w.tun.DeviceName(), previous, next)
+	}
 	return nil
 }
 

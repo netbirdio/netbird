@@ -50,7 +50,7 @@ func (w *WGIface) reserveOverlay(replace bool) error {
 	w.overlayRange = prefixes
 	w.releaseOverlayRanges(previous, prefixes)
 
-	log.Infof("reserved overlay range %v on interface %s for a placeholder peer", prefixes, w.tun.DeviceName())
+	log.Infof("reserved overlay range %v on interface %s for placeholder peer %s", prefixes, w.tun.DeviceName(), w.overlayPeerKey)
 	return nil
 }
 
