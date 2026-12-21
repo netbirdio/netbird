@@ -487,7 +487,7 @@ var legacyKeysyms = []struct {
 	{"horizlinescan7", 0x09f2, 0x23bc},
 	{"horizlinescan9", 0x09f3, 0x23bd},
 	{"leftt", 0x09f4, 0x251c},
-	{"rightt", 0x09f5, 0x2524},
+	{"rightt", 0x09f5, 0x2524}, // codespell:ignore rightt
 	{"bott", 0x09f6, 0x2534},
 	{"topt", 0x09f7, 0x252c},
 	{"vertbar", 0x09f8, 0x2502},
