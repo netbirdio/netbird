@@ -384,7 +384,9 @@ func TestDialContext_HTTPSProxy(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = brw.Flush()
-		go func() { _, _ = io.Copy(up, conn) }()
+		// Read through the hijacked buffer: it can already hold the first
+		// bytes the client sent behind the CONNECT response.
+		go func() { _, _ = io.Copy(up, brw) }()
 		_, _ = io.Copy(conn, up)
 	}))
 	// HTTP/1.1 only: CONNECT hijacking does not work over h2.
@@ -563,6 +565,71 @@ func TestDialContext_SuccessResponseBodyIsIgnored(t *testing.T) {
 	_, err = io.ReadFull(conn, buf)
 	require.NoError(t, err)
 	assert.Equal(t, "early", string(buf), "tunnel bytes must not be consumed as a response body")
+}
+
+// A conforming proxy sends no framing headers on a 2xx CONNECT response, but
+// a client ignores them when it does (RFC 9110 section 9.3.6), even malformed
+// ones that a general HTTP response parser rejects.
+func TestDialContext_SuccessWithMalformedFramingHeaders(t *testing.T) {
+	for name, header := range map[string]string{
+		"unsupported transfer encoding": "Transfer-Encoding: gzip\r\n",
+		"malformed content length":      "Content-Length: abc\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearProxyEnv(t)
+			proxy := startFakeProxy(t, http.StatusOK, startEcho(t))
+			proxy.extraHeader = header
+			proxy.early = "early"
+			t.Setenv(EnvProxyURL, "http://"+proxy.addr)
+
+			conn, err := DialContext(context.Background(), plainDial, "tcp", "host.test:443")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+
+			buf := make([]byte, 5)
+			_, err = io.ReadFull(conn, buf)
+			require.NoError(t, err)
+			assert.Equal(t, "early", string(buf), "bytes after the headers belong to the tunnel")
+		})
+	}
+}
+
+// http.Transport hands DialContext a context without the request's deadline,
+// so a proxy that never answers CONNECT must be cut off by the handshake
+// timeout of the dialer itself.
+func TestDialContext_HandshakeTimesOutWithoutContextDeadline(t *testing.T) {
+	clearProxyEnv(t)
+	prev := handshakeTimeout
+	handshakeTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { handshakeTimeout = prev })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		t.Cleanup(func() { _ = c.Close() })
+	}()
+	t.Setenv(EnvProxyURL, "http://"+ln.Addr().String())
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := DialContext(context.Background(), plainDial, "tcp", "host.test:443")
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.Error(t, err)
+		var netErr net.Error
+		require.ErrorAs(t, err, &netErr, "the timeout surfaces as a network error")
+		assert.True(t, netErr.Timeout(), "the error is a timeout")
+	case <-time.After(5 * time.Second):
+		t.Fatal("dial did not return although the proxy never answered")
+	}
 }
 
 func TestValidProxySetting(t *testing.T) {

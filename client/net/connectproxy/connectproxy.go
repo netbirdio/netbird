@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +28,11 @@ const EnvProxyURL = "NB_PROXY_URL"
 
 // systemCertPool supplies the roots used to verify an https proxy.
 var systemCertPool = x509.SystemCertPool
+
+// handshakeTimeout bounds the TLS and CONNECT exchange with the proxy when the
+// context carries no earlier deadline, for callers whose dial context is
+// detached from the request that started it.
+var handshakeTimeout = 30 * time.Second
 
 // announce limits the "proxy in use" log line to the first selection.
 var announce sync.Once
@@ -145,6 +152,11 @@ func tunnel(ctx context.Context, dial DialFunc, network string, proxyURL *url.UR
 		return nil, fmt.Errorf("dial proxy %s: %w", proxyAddr, err)
 	}
 
+	if err := conn.SetDeadline(handshakeDeadline(ctx)); err != nil {
+		closeConn(conn)
+		return nil, fmt.Errorf("set proxy deadline: %w", err)
+	}
+
 	if proxyURL.Scheme == "https" {
 		conn, err = tlsToProxy(ctx, conn, proxyURL.Hostname())
 		if err != nil {
@@ -216,29 +228,71 @@ func connect(ctx context.Context, conn net.Conn, proxyURL *url.URL, target strin
 	}
 
 	br := bufio.NewReader(conn)
-	//nolint:bodyclose // the body of a CONNECT response is never read, see below
-	resp, err := http.ReadResponse(br, req)
+	code, status, err := readConnectStatus(br)
 	if err != nil {
 		return nil, fmt.Errorf("read CONNECT %s response: %w", target, ctxErr(ctx, err))
 	}
-	// A 2xx response to CONNECT has no body and starts the tunnel: any
-	// Content-Length or Transfer-Encoding must be ignored (RFC 9110 section
-	// 9.3.6), so the body is left alone. On refusal the caller closes the
-	// connection.
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("proxy refused CONNECT %s: %s", target, resp.Status)
+	if code < 200 || code > 299 {
+		return nil, fmt.Errorf("proxy refused CONNECT %s: %s", target, status)
 	}
 
 	// The deadline hook already fired: the connection is unusable.
 	if !stop() {
 		return nil, ctx.Err()
 	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return nil, fmt.Errorf("clear proxy deadline: %w", err)
+	}
 	return &tunnelConn{Conn: conn, r: br, target: target}, nil
 }
 
+// readConnectStatus reads the status line and the header block of a CONNECT
+// response and leaves everything after it in br. The framing headers are not
+// interpreted: a 2xx response starts the tunnel and a client ignores any
+// Content-Length or Transfer-Encoding on it (RFC 9110 section 9.3.6), so a
+// general response parser, which validates them, would reject a proxy that
+// sends them.
+func readConnectStatus(br *bufio.Reader) (int, string, error) {
+	tp := textproto.NewReader(br)
+	line, err := tp.ReadLine()
+	if err != nil {
+		return 0, "", err
+	}
+	proto, status, ok := strings.Cut(line, " ")
+	if !ok || !strings.HasPrefix(proto, "HTTP/") {
+		return 0, "", fmt.Errorf("malformed status line %q", line)
+	}
+	status = strings.TrimSpace(status)
+	codeText, _, _ := strings.Cut(status, " ")
+	code, err := strconv.Atoi(codeText)
+	if err != nil || len(codeText) != 3 {
+		return 0, "", fmt.Errorf("malformed status code in %q", line)
+	}
+	if _, err := tp.ReadMIMEHeader(); err != nil {
+		return 0, "", fmt.Errorf("read headers: %w", err)
+	}
+	return code, status, nil
+}
+
+// handshakeDeadline is the earlier of the context deadline and the handshake
+// timeout.
+func handshakeDeadline(ctx context.Context) time.Time {
+	deadline := time.Now().Add(handshakeTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		return d
+	}
+	return deadline
+}
+
+// ctxErr reports the context error when the context is what ended the
+// exchange. The connection deadline can fire an instant before the context
+// timer, so a passed context deadline counts too.
 func ctxErr(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+		return context.DeadlineExceeded
 	}
 	return err
 }
