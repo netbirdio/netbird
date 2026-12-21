@@ -218,6 +218,12 @@ func (n *recordingNotifier) domains() []string {
 	return out
 }
 
+func (n *recordingNotifier) has(want notification) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Contains(n.seen, want)
+}
+
 type issuerTestEnv struct {
 	mgr      *Manager
 	issuer   *fakeIssuer
@@ -342,6 +348,17 @@ func (e *issuerTestEnv) waitReady(t *testing.T, domains ...string) {
 	}, 10*time.Second, 10*time.Millisecond, "domains %v should become ready", domains)
 }
 
+// waitNotified waits until the notifications received, sorted by domain,
+// are exactly domains. Readiness is set before the notifier is called, so a
+// notification can land after waitReady returns.
+func (e *issuerTestEnv) waitNotified(t *testing.T, domains ...string) {
+	t.Helper()
+	slices.Sort(domains)
+	require.Eventually(t, func() bool {
+		return slices.Equal(domains, e.notifier.domains())
+	}, 10*time.Second, 10*time.Millisecond, "the notifications should be exactly %v", domains)
+}
+
 func (e *issuerTestEnv) served(t *testing.T, serverName string) *x509.Certificate {
 	t.Helper()
 	cert, err := e.mgr.GetCertificate(&tls.ClientHelloInfo{ServerName: serverName})
@@ -358,7 +375,7 @@ func TestIssuer_ObtainThenServe(t *testing.T) {
 	leaf := env.served(t, "app.example.com")
 	assert.Equal(t, []string{"app.example.com"}, leaf.DNSNames, "served certificate must be the issued one")
 	assert.Equal(t, 1, env.issuer.callsFor("app.example.com"), "exactly one order")
-	assert.Equal(t, []string{"app.example.com"}, env.notifier.domains(), "the service must be notified once")
+	env.waitNotified(t, "app.example.com")
 
 	// The on-disk copy uses autocert's DirCache layout and key name.
 	path := filepath.Join(env.certDir, "app.example.com")
@@ -594,7 +611,7 @@ func TestIssuer_WildcardSharedBySiblings(t *testing.T) {
 
 	env.waitReady(t, siblings...)
 	assert.Equal(t, 1, env.issuer.totalCalls(), "siblings must share one order")
-	assert.Equal(t, siblings, env.notifier.domains(), "every waiting service must be notified")
+	env.waitNotified(t, siblings...)
 
 	for _, d := range siblings {
 		assert.Equal(t, []string{"*.proxy.example.com"}, env.served(t, d).DNSNames, "%s must be served the wildcard", d)
@@ -662,7 +679,7 @@ func TestIssuer_FailureIsRetried(t *testing.T) {
 	env.issuer.setFail(nil)
 	env.waitReady(t, "retry.example.com")
 	assert.Equal(t, []string{"retry.example.com"}, env.served(t, "retry.example.com").DNSNames)
-	assert.Equal(t, []string{"retry.example.com"}, env.notifier.domains(), "the service is notified once issuance succeeds")
+	env.waitNotified(t, "retry.example.com")
 
 	delaysMu.Lock()
 	defer delaysMu.Unlock()
@@ -830,4 +847,195 @@ func TestIssuer_ServerTLSConfig(t *testing.T) {
 
 	// autocert itself must refuse to order in issuer mode.
 	assert.ErrorIs(t, env.mgr.Manager.HostPolicy(context.Background(), "app.example.com"), errIssuerManaged)
+}
+
+func TestIssuer_ReRegistrationKeepsServedCertificate(t *testing.T) {
+	env := newIssuerTestEnv(t, false)
+	const d = "again.example.com"
+	env.add(t, d)
+	env.waitReady(t, d)
+	env.waitNotified(t, d)
+	issued := env.served(t, d)
+
+	// Neither a new order nor a reload from disk could restore the
+	// certificate if the registration dropped it.
+	env.issuer.setFail(errors.New("fake CA unavailable"))
+	require.NoError(t, os.Remove(filepath.Join(env.certDir, d)))
+
+	// Management resends every mapping after a stream reconnect.
+	wildcardHit := env.mgr.AddDomain(domain.Domain(d), types.AccountID("acc"), types.ServiceID("svc-new"))
+	require.False(t, wildcardHit)
+
+	cert, err := env.mgr.GetCertificate(&tls.ClientHelloInfo{ServerName: d})
+	require.NoError(t, err, "the certificate must be served without interruption")
+	assert.Equal(t, issued.SerialNumber, cert.Leaf.SerialNumber, "the issued certificate must stay served")
+	assert.Eventually(t, func() bool {
+		return env.notifier.has(notification{serviceID: "svc-new", domain: d})
+	}, 10*time.Second, 10*time.Millisecond, "the service of the new registration must be notified again")
+	env.waitReady(t, d)
+	assert.Never(t, func() bool { return env.issuer.totalCalls() > 1 }, 500*time.Millisecond, 20*time.Millisecond,
+		"a registered certificate must not be ordered again")
+}
+
+func TestIssuer_ReRegistrationKeepsRetryBackoff(t *testing.T) {
+	env := newIssuerTestEnv(t, false)
+	env.mgr.retryDelay = func(int) time.Duration { return time.Hour }
+	env.issuer.setFail(errors.New("fake DNS provider: zone not found"))
+	const d = "backoff.example.com"
+	t.Cleanup(func() { env.mgr.RemoveDomain(d) })
+
+	env.add(t, d)
+	require.Eventually(t, func() bool {
+		_, failed := env.mgr.FailedDomains()[d]
+		return failed
+	}, 10*time.Second, 10*time.Millisecond, "the first order must fail")
+	require.Equal(t, 1, env.issuer.totalCalls(), "one order before the retry delay")
+
+	env.add(t, d)
+	assert.Contains(t, env.mgr.FailedDomains()[d], "zone not found", "the domain must keep the failed state and error")
+	assert.Never(t, func() bool { return env.issuer.totalCalls() > 1 }, 500*time.Millisecond, 20*time.Millisecond,
+		"re-registration must wait for the scheduled retry")
+	assert.Contains(t, env.mgr.FailedDomains()[d], "zone not found", "the domain must stay failed until the retry")
+}
+
+// blockingNotifier holds the notification for one domain until released and
+// records whether each call's context carries a deadline.
+type blockingNotifier struct {
+	recordingNotifier
+	block    string
+	release  chan struct{}
+	entered  chan struct{}
+	deadline atomic.Bool
+}
+
+func (n *blockingNotifier) NotifyCertificateIssued(ctx context.Context, accountID types.AccountID, serviceID types.ServiceID, d string, issuedAt time.Time) error {
+	if _, ok := ctx.Deadline(); ok {
+		n.deadline.Store(true)
+	}
+	if d == n.block {
+		close(n.entered)
+		select {
+		case <-n.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return n.recordingNotifier.NotifyCertificateIssued(ctx, accountID, serviceID, d, issuedAt)
+}
+
+func TestIssuer_StuckNotificationDoesNotHoldBackSiblings(t *testing.T) {
+	env := newIssuerTestEnv(t, true)
+	notifier := &blockingNotifier{
+		block:   "a.proxy.example.com",
+		release: make(chan struct{}),
+		entered: make(chan struct{}),
+	}
+	env.mgr.certNotifier = notifier
+	t.Cleanup(func() { close(notifier.release) })
+	gate := make(chan struct{})
+	env.issuer.setGate(gate)
+
+	siblings := []string{"a.proxy.example.com", "b.proxy.example.com", "c.proxy.example.com"}
+	for _, d := range siblings {
+		env.add(t, d)
+	}
+	select {
+	case <-env.issuer.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no order was placed")
+	}
+	close(gate)
+
+	select {
+	case <-notifier.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the blocked domain was not notified")
+	}
+	env.waitReady(t, siblings...)
+	assert.Eventually(t, func() bool {
+		return slices.Equal([]string{"b.proxy.example.com", "c.proxy.example.com"}, notifier.domains())
+	}, 10*time.Second, 10*time.Millisecond, "the other siblings must be notified while one notification is stuck")
+	assert.True(t, notifier.deadline.Load(), "notifications must run with a deadline")
+}
+
+func TestIssuer_ExpiredSharedCertificateNotReportedToNewSibling(t *testing.T) {
+	env := newIssuerTestEnv(t, true)
+	env.add(t, "a.example.com")
+	env.waitReady(t, "a.example.com")
+	env.waitNotified(t, "a.example.com")
+
+	// Renewals failed until the shared certificate expired.
+	keyPEM, chainPEM, err := env.issuer.mint([]string{"*.example.com"}, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	expired, err := parseKeyPair(keyPEM, chainPEM)
+	require.NoError(t, err)
+	env.mgr.mu.Lock()
+	mc := env.mgr.certs["*.example.com"]
+	if mc != nil {
+		mc.cert = expired
+	}
+	env.mgr.mu.Unlock()
+	require.NotNil(t, mc, "the wildcard certificate must be managed")
+
+	env.add(t, "b.example.com")
+	assert.Equal(t, expiredCertMessage(expired.Leaf.NotAfter), env.mgr.FailedDomains()["b.example.com"],
+		"the new sibling must be failed with the expiry message")
+	assert.Never(t, func() bool { return slices.Contains(env.notifier.domains(), "b.example.com") },
+		500*time.Millisecond, 20*time.Millisecond, "an expired certificate must not be reported as issued")
+	assert.NotContains(t, env.mgr.ReadyDomains(), "b.example.com", "the new sibling must not be ready")
+}
+
+// renewingLocker stores a renewed certificate on its first Lock, as another
+// replica would just before releasing the lock this one waits for.
+type renewingLocker struct {
+	certLocker
+	once  sync.Once
+	write func()
+}
+
+func (l *renewingLocker) Lock(ctx context.Context, key string) (func(), error) {
+	l.once.Do(l.write)
+	return l.certLocker.Lock(ctx, key)
+}
+
+func TestIssuer_FailedRenewalReportsAdoptedCertificate(t *testing.T) {
+	env := newIssuerTestEnv(t, false)
+	const d = "adopt.example.com"
+	env.add(t, d)
+	env.waitReady(t, d)
+	env.waitIdle(t)
+
+	// The adopted certificate is valid at the check but itself due, so this
+	// replica still orders, and the order fails.
+	check := time.Now().Add(92 * 24 * time.Hour)
+	keyPEM, chainPEM, err := env.issuer.mint([]string{d}, time.Now(), time.Now().Add(100*24*time.Hour))
+	require.NoError(t, err)
+	var writeErr error
+	env.mgr.locker = &renewingLocker{
+		certLocker: env.mgr.locker,
+		write: func() {
+			writeErr = os.WriteFile(filepath.Join(env.certDir, d), slices.Concat(keyPEM, chainPEM), 0o600)
+		},
+	}
+	env.issuer.setFail(errors.New("fake CA unavailable"))
+
+	env.mgr.checkExpiry(context.Background(), check)
+	require.NoError(t, writeErr)
+
+	assert.Equal(t, 2, env.issuer.totalCalls(), "the due adopted certificate must still be renewed")
+	assert.True(t, env.served(t, d).NotAfter.After(check), "the adopted certificate must be served")
+	assert.Contains(t, env.mgr.ReadyDomains(), d, "the domain must be judged on the adopted certificate")
+	assert.NotContains(t, env.mgr.FailedDomains(), d, "the replaced expired certificate must not fail the domain")
+}
+
+func parseKeyPair(keyPEM, chainPEM []byte) (*tls.Certificate, error) {
+	cert, err := tls.X509KeyPair(chainPEM, keyPEM)
+	if err != nil {
+		return nil, err
+	}
+	cert.Leaf, err = x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	return &cert, nil
 }

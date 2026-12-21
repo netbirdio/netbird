@@ -22,6 +22,9 @@ const (
 	// issuances, keeping retries inside the CA's failed-validation limits.
 	issueRetryBase = 5 * time.Minute
 	issueRetryMax  = time.Hour
+	// notifyTimeout bounds one readiness notification, so a management call
+	// that hangs cannot hold a goroutine and the domain's status for good.
+	notifyTimeout = 30 * time.Second
 )
 
 var errIssuerManaged = errors.New("certificates are managed by the configured issuer")
@@ -95,7 +98,9 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 	cn, nameErr := certNameFor(name, mgr.issuerWildcard)
 
 	mgr.mu.Lock()
-	mgr.detachDomainLocked(d)
+	if nameErr != nil || !mgr.attachedLocked(d, cn) {
+		mgr.detachDomainLocked(d)
+	}
 	info := &domainInfo{
 		accountID: accountID,
 		serviceID: serviceID,
@@ -118,11 +123,14 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 	}
 	mc.refs[d] = struct{}{}
 
-	cert := mc.cert
+	var ready *tls.Certificate
 	var startIssue bool
 	switch {
-	case cert != nil:
-		// Already issued; marked ready below.
+	case mc.cert != nil && certExpired(mc.cert, time.Now()):
+		info.state = domainFailed
+		info.err = expiredCertMessage(mc.cert.Leaf.NotAfter)
+	case mc.cert != nil:
+		ready = mc.cert
 	case mc.issuing:
 		// finishIssue updates every domain waiting for this certificate.
 	case mc.retry != nil:
@@ -134,13 +142,37 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 	}
 	mgr.mu.Unlock()
 
-	if cert != nil {
-		go mgr.markReadyAndNotify(context.Background(), d, name, cert, 0)
+	if ready != nil {
+		go mgr.notifyReady(d, ready, 0)
 		return
 	}
 	if startIssue {
 		go mgr.issueCert(cn)
 	}
+}
+
+// attachedLocked reports whether d is registered for the certificate cn. A
+// repeated registration then keeps the entry, so the certificate in memory,
+// a pending retry and its backoff survive a mapping resync.
+func (mgr *Manager) attachedLocked(d domain.Domain, cn certName) bool {
+	prev := mgr.domains[d]
+	return prev != nil && prev.cert == cn
+}
+
+func certExpired(cert *tls.Certificate, now time.Time) bool {
+	return cert.Leaf != nil && now.After(cert.Leaf.NotAfter)
+}
+
+func expiredCertMessage(notAfter time.Time) string {
+	return fmt.Sprintf("certificate expired at %s and was not renewed", notAfter.UTC().Format(time.RFC3339))
+}
+
+// notifyReady marks d ready on cert and tells management, bounded by
+// notifyTimeout.
+func (mgr *Manager) notifyReady(d domain.Domain, cert *tls.Certificate, elapsed time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
+	defer cancel()
+	mgr.markReadyAndNotify(ctx, d, d.PunycodeString(), cert, elapsed)
 }
 
 // detachDomainLocked drops d from the certificate serving it and forgets a
@@ -315,8 +347,10 @@ func (mgr *Manager) finishIssue(cn certName, cert *tls.Certificate, foreign bool
 	if elapsed > 0 && mgr.metrics != nil {
 		mgr.metrics.RecordCertificateIssuance(elapsed)
 	}
+	// One goroutine per domain, so a stuck notification does not hold back
+	// the others.
 	for _, d := range waiting {
-		mgr.markReadyAndNotify(context.Background(), d, d.PunycodeString(), cert, elapsed)
+		go mgr.notifyReady(d, cert, elapsed)
 	}
 }
 
@@ -507,8 +541,9 @@ func (mgr *Manager) renewManaged(ctx context.Context, cn certName, cur *tls.Cert
 	defer unlock()
 
 	// Another replica may have renewed while this one waited for the lock.
-	if disk := mgr.adoptNewerFromDisk(ctx, cn, cur); disk != cur && !now.After(renewalDue(disk.Leaf)) {
-		return disk
+	cur = mgr.adoptNewerFromDisk(ctx, cn, cur)
+	if !now.After(renewalDue(cur.Leaf)) {
+		return cur
 	}
 
 	start := time.Now()
@@ -598,7 +633,7 @@ func (mgr *Manager) reportManagedExpiry(cn certName, cur *tls.Certificate, now t
 	switch {
 	case now.After(leaf.NotAfter):
 		state = domainFailed
-		msg = fmt.Sprintf("certificate expired at %s and was not renewed", leaf.NotAfter.UTC().Format(time.RFC3339))
+		msg = expiredCertMessage(leaf.NotAfter)
 		mgr.logger.Errorf("certificate %q: %s", cn, msg)
 	case now.After(renewalDue(leaf).Add(renewalGrace)):
 		mgr.logger.Warnf("certificate %q expires at %s; renewal due since %s has not succeeded",
