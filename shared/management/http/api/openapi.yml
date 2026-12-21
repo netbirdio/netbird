@@ -382,6 +382,10 @@ components:
           description: Enables or disables client metrics push for all peers in the account
           type: boolean
           example: false
+        peer_login_select_account_enabled:
+          description: When enabled, clients show the identity provider's account picker (prompt=select_account) during SSO login instead of sending a login hint. Use it for identity providers that reject both together, such as Microsoft Entra ID. Applies to clients that support it; older clients keep the default login behavior.
+          type: boolean
+          example: false
         peer_hostname_collision_rejected:
           description: When enabled, registering or renaming a peer to a hostname already used by another peer in the account fails instead of receiving an IP-based suffix. Applies to ephemeral peers as well.
           type: boolean
