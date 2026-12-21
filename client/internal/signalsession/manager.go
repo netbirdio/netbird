@@ -119,11 +119,26 @@ func (m *Manager) Accept(msg *sProto.Message) bool {
 		// A HELLO only moves a session, so with none it is meaningless here.
 		return msg.GetBody().GetType() != sProto.Body_HELLO
 	}
+	before := s.mine
 	v, reply := s.receive(msg.GetBody(), m.newNonce)
+	var waiting *sProto.Message
+	switched := s.mine != before
+	if switched {
+		waiting, s.waiting = s.waiting, nil
+	}
 	m.mu.Unlock()
 
+	if switched {
+		log.Debugf("Signal session with peer %s agreed", msg.GetKey())
+	}
 	if reply != nil {
 		m.queueHello(msg.GetKey(), reply)
+	}
+	if waiting != nil {
+		// Behind the confirmation, so the peer switches before it reads the OFFER.
+		if err := m.enqueue(waiting); err != nil {
+			log.Debugf("failed to queue the waiting Signal OFFER to peer %s: %v", msg.GetKey(), err)
+		}
 	}
 	if v == drop && msg.GetBody().GetType() != sProto.Body_HELLO {
 		log.Debugf("dropping a %s from peer %s outside its Signal session", msg.GetBody().GetType(), msg.GetKey())
@@ -177,7 +192,8 @@ func (m *Manager) run(ctx context.Context, done chan struct{}) {
 }
 
 // sendQueued stamps msg with the session to its peer and sends it. A message for a
-// peer without a session starts one with a HELLO and is dropped.
+// peer without a session starts one with a HELLO; an OFFER waits for it, anything
+// else is dropped.
 func (m *Manager) sendQueued(msg *sProto.Message) {
 	out, ok := m.stampQueued(msg)
 	if !ok {
@@ -207,7 +223,11 @@ func (m *Manager) stampQueued(msg *sProto.Message) (*sProto.Message, bool) {
 	if s.stamp(out.Body) {
 		return out, true
 	}
-	log.Debugf("no Signal session with peer %s yet, dropping a %s and proposing one", msg.GetRemoteKey(), msg.GetBody().GetType())
+	if msg.GetBody().GetType() == sProto.Body_OFFER {
+		s.waiting = msg
+	} else {
+		log.Debugf("no Signal session with peer %s yet, dropping a %s", msg.GetRemoteKey(), msg.GetBody().GetType())
+	}
 	return &sProto.Message{Key: m.localKey, RemoteKey: msg.GetRemoteKey(), Body: hello(s.propose(m.newNonce), s.theirs)}, true
 }
 

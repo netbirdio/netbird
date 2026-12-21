@@ -176,3 +176,58 @@ func (m *Manager) established(remoteKey string) bool {
 	s := m.sessions[remoteKey]
 	return s != nil && s.established()
 }
+
+// recorder is a Signal that only records what it is asked to send.
+type recorder struct {
+	signal.Client
+	mu   sync.Mutex
+	sent []*sProto.Message
+}
+
+func (r *recorder) Send(msg *sProto.Message) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, msg)
+	return nil
+}
+
+func (r *recorder) messages() []*sProto.Message {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]*sProto.Message(nil), r.sent...)
+}
+
+// TestOnlyTheFreshestOfferWaitsForTheSession sends two OFFERs before the session
+// exists: only the second goes out, once the session is agreed, behind the HELLO that
+// confirms it and stamped with the new session.
+func TestOnlyTheFreshestOfferWaitsForTheSession(t *testing.T) {
+	rec := &recorder{}
+	a := NewManager(rec, "a", sProto.MessageVersion2)
+	a.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "b", SignalMessageVersion: int32(sProto.MessageVersion2)}})
+
+	// Not started yet: drive the queue by hand so nothing races the session.
+	a.sendQueued(message("a", "b", sProto.Body_OFFER, "stale"))
+	a.sendQueued(message("a", "b", sProto.Body_OFFER, "fresh"))
+	a.sendQueued(message("a", "b", sProto.Body_CANDIDATE, "early"))
+	sent := rec.messages()
+	require.Len(t, sent, 3, "every message without a session must propose one")
+	for _, msg := range sent {
+		require.Equal(t, sProto.Body_HELLO, msg.GetBody().GetType(), "nothing but HELLOs may leave before the session")
+	}
+	pending := sent[0].GetBody().GetSessionNonce()
+	assert.Equal(t, pending, sent[2].GetBody().GetSessionNonce(), "repeated HELLOs must propose the same session")
+
+	// b answers the proposal.
+	require.False(t, a.Accept(&sProto.Message{Key: "b", RemoteKey: "a", Body: hello(22, pending)}), "a HELLO must never reach the engine")
+	a.Start(context.Background())
+	t.Cleanup(a.Stop)
+
+	require.Eventually(t, func() bool { return len(rec.messages()) == 5 }, 5*time.Second, time.Millisecond, "the confirmation and the waiting OFFER must go out")
+	sent = rec.messages()[3:]
+	assert.Equal(t, sProto.Body_HELLO, sent[0].GetBody().GetType(), "the confirmation must go first")
+	assert.Equal(t, sProto.Body_OFFER, sent[1].GetBody().GetType())
+	assert.Equal(t, "fresh", sent[1].GetBody().GetPayload(), "only the freshest OFFER may wait")
+	assert.Equal(t, pending, sent[1].GetBody().GetSessionNonce(), "the OFFER must carry the new session")
+	assert.Equal(t, uint64(22), sent[1].GetBody().GetEchoNonce())
+	assert.Equal(t, uint64(1), sent[1].GetBody().GetSeq(), "the OFFER must be the first body of the session")
+}

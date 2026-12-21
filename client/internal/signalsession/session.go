@@ -34,6 +34,9 @@ type peerSession struct {
 	// sendSeq is the last sequence number sent, recvSeq the last one accepted.
 	sendSeq uint64
 	recvSeq uint64
+	// waiting is the freshest OFFER sent while there was no session, sent once one is
+	// agreed. A newer OFFER replaces it, so the peer never gets a stale one.
+	waiting *sProto.Message
 }
 
 // established reports whether the two peers agreed a session.
