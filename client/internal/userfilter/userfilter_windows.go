@@ -6,8 +6,11 @@ import (
 	"sync"
 
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sys/windows/registry"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
+
+const profileListKey = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`
 
 type windowsManager struct {
 	mu sync.Mutex
@@ -41,6 +44,9 @@ func (m *windowsManager) Apply(ifaceName, ownerSID string) error {
 	if err != nil {
 		return err
 	}
+	if err := requireLocalProfile(ownerSID); err != nil {
+		return err
+	}
 	session, err := install(luid, sd)
 	if err != nil {
 		return fmt.Errorf("install filters on %s: %w", ifaceName, err)
@@ -53,6 +59,21 @@ func (m *windowsManager) Apply(ifaceName, ownerSID string) error {
 		m.stale = append(m.stale, old)
 	}
 	return m.closeStale()
+}
+
+// requireLocalProfile refuses an owner that has no user profile on this
+// machine. Groups and computer accounts share the SID authorities of users and
+// would admit their members, but only a user who signed in here has a profile.
+// The check needs no domain controller.
+func requireLocalProfile(sid string) error {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, profileListKey+sid, registry.QUERY_VALUE)
+	if err != nil {
+		return fmt.Errorf("owner %s has no user profile on this machine: %w", sid, err)
+	}
+	if err := key.Close(); err != nil {
+		log.Debugf("failed closing profile list key: %v", err)
+	}
+	return nil
 }
 
 // closeStale closes the sessions that were replaced or removed, and keeps the

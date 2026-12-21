@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/windows"
 )
 
 // The WFP structs are passed to fwpuclnt.dll by pointer, so their Go layout
@@ -65,4 +66,13 @@ func TestAccountsDescriptorRejectsNonSID(t *testing.T) {
 		require.NotNil(t, sd, "descriptor for %s", owner)
 		assert.Contains(t, sd.String(), owner, "the owner is granted access in the descriptor")
 	}
+}
+
+func TestRequireLocalProfile(t *testing.T) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	require.NoError(t, err)
+	assert.NoError(t, requireLocalProfile(user.User.Sid.String()), "the running account has a profile")
+
+	// Domain Users has the authority of a user account and no profile.
+	assert.Error(t, requireLocalProfile("S-1-5-21-1004336348-1177238915-682003330-513"), "a group is refused")
 }

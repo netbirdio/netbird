@@ -157,7 +157,8 @@ const (
 	KeyKeepConnectedOnQuit = "keepConnectedOnQuit"
 
 	// KeyStrictSessionIsolation opts a shared Windows device into strict
-	// session isolation: a user's connection also goes down when its owner
+	// session isolation: the NetBird interface is restricted to the owner and
+	// the service accounts, the connection also goes down when the owner
 	// leaves the console or signs out, and profiles registered before the
 	// registration kind was recorded are isolated too. Read by the daemon.
 	KeyStrictSessionIsolation = "strictSessionIsolation"
