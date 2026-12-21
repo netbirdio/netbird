@@ -427,6 +427,127 @@ func TestObtain_JoinsInFlightOrder(t *testing.T) {
 	assert.Equal(t, int32(1), order.calls.Load(), "callers for the same names must share one order")
 }
 
+// abandonOrder starts an order for names whose only caller stops waiting, then
+// lets the order finish and returns once singleflight has forgotten it.
+func abandonOrder(t *testing.T, issuer *Issuer, started <-chan []string, release chan<- struct{}, names []string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	first := obtainAsync(issuer, ctx, names)
+	<-started
+	cancel()
+	r := <-first
+	require.ErrorIs(t, r.err, context.Canceled, "the only caller must stop waiting on cancellation")
+
+	close(release)
+	// Do joins the order's flight while it is registered and returns only
+	// after singleflight removed it, so a later Obtain cannot join it.
+	_, _, _ = issuer.flights.Do(flightKey(names), func() (any, error) { return struct{}{}, nil })
+}
+
+func TestObtain_KeepsResultOfAbandonedOrder(t *testing.T) {
+	order := newBlockingOrder()
+	issuer := newOrderIssuer(t, order)
+	names := []string{"app.example.com", "www.example.com"}
+
+	abandonOrder(t, issuer, order.started, order.release, names)
+
+	// The certificate the CA issued for nobody is handed to the next caller,
+	// whose names may come in another order, instead of a second order.
+	key, cert, err := issuer.Obtain(context.Background(), []string{"www.example.com", "app.example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("key:app.example.com,www.example.com"), key, "the abandoned order's key must be returned")
+	assert.Equal(t, []byte("cert:app.example.com,www.example.com"), cert, "the abandoned order's chain must be returned")
+	assert.Equal(t, int32(1), order.calls.Load(), "the abandoned order's result must be reused, not ordered again")
+}
+
+func TestObtain_KeptResultIsHandedOutOnce(t *testing.T) {
+	order := newBlockingOrder()
+	issuer := newOrderIssuer(t, order)
+	names := []string{"app.example.com"}
+
+	abandonOrder(t, issuer, order.started, order.release, names)
+	_, _, err := issuer.Obtain(context.Background(), names)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), order.calls.Load(), "the kept result must serve the first later caller")
+
+	// Once collected, the kept result is gone and a renewal places a new order.
+	_, cert, err := issuer.Obtain(context.Background(), names)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("cert:app.example.com"), cert, "the new order's chain must be returned")
+	assert.Equal(t, int32(2), order.calls.Load(), "a collected result must not be handed out again")
+}
+
+// fakeClock is a clock the test advances; the order's flight reads it from
+// another goroutine.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func TestObtain_ExpiredKeptResultIsNotHandedOut(t *testing.T) {
+	isolateCNAMEEnv(t)
+	order := newBlockingOrder()
+	clock := &fakeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	issuer, err := NewIssuer(Config{CertDir: t.TempDir()},
+		withChallengeProvider(nopProvider{}), withOrder(order.order), withClock(clock.Now))
+	require.NoError(t, err)
+	names := []string{"app.example.com"}
+
+	abandonOrder(t, issuer, order.started, order.release, names)
+	issuer.keptMu.Lock()
+	require.Len(t, issuer.kept, 1, "the abandoned order's result must be kept at first")
+	issuer.keptMu.Unlock()
+
+	// Another replica's certificate served this one meanwhile, so the next
+	// Obtain is a renewal long after the order finished.
+	clock.Advance(keptResultMaxAge + time.Second)
+
+	_, cert, err := issuer.Obtain(context.Background(), names)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("cert:app.example.com"), cert, "the new order's chain must be returned")
+	assert.Equal(t, int32(2), order.calls.Load(), "an expired kept result must not answer a renewal")
+	issuer.keptMu.Lock()
+	assert.Empty(t, issuer.kept, "the expired result must be dropped and the new one collected")
+	issuer.keptMu.Unlock()
+}
+
+func TestObtain_FailedAbandonedOrderKeepsNothing(t *testing.T) {
+	isolateCNAMEEnv(t)
+	started := make(chan []string, 2)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	order := func(names []string) (*certificate.Resource, error) {
+		started <- names
+		if calls.Add(1) == 1 {
+			<-release
+			return nil, errors.New("CA rejected the order")
+		}
+		return &certificate.Resource{PrivateKey: []byte("key"), Certificate: []byte("cert")}, nil
+	}
+	issuer, err := NewIssuer(Config{CertDir: t.TempDir()}, withChallengeProvider(nopProvider{}), withOrder(order))
+	require.NoError(t, err)
+	names := []string{"app.example.com"}
+
+	abandonOrder(t, issuer, started, release, names)
+
+	_, cert, err := issuer.Obtain(context.Background(), names)
+	require.NoError(t, err, "the next caller must get a certificate from a new order")
+	assert.Equal(t, []byte("cert"), cert, "the new order's chain must be returned")
+	assert.Equal(t, int32(2), calls.Load(), "a failed abandoned order must not satisfy a later caller")
+}
+
 func TestObtain_DifferentNamesDoNotShareAnOrder(t *testing.T) {
 	order := newBlockingOrder()
 	issuer := newOrderIssuer(t, order)

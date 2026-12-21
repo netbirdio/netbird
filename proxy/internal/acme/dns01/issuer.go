@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-acme/lego/v4/acme"
 	"github.com/go-acme/lego/v4/certcrypto"
@@ -35,6 +36,11 @@ const (
 	// envDisableCNAMESupport is lego's only switch for following CNAME
 	// records at _acme-challenge names. lego reads it on every challenge.
 	envDisableCNAMESupport = "LEGO_DISABLE_CNAME_SUPPORT"
+
+	// keptResultMaxAge is long enough for the caller's next retry to collect
+	// an unclaimed certificate and short enough that a renewal is never
+	// answered with an old one.
+	keptResultMaxAge = 6 * time.Hour
 )
 
 // Config configures an Issuer.
@@ -51,9 +57,12 @@ type Config struct {
 	Provider ProviderName
 	// Resolvers are recursive resolvers (host or host:port) used to check
 	// that challenge records have propagated. Empty uses the system ones.
+	// lego keeps them process-wide: the last Issuer to place its first order
+	// decides them for every issuer in the process.
 	Resolvers []string
 	// FollowCNAME makes lego follow a CNAME at _acme-challenge.<name> and
-	// write the challenge record at its target.
+	// write the challenge record at its target. lego reads it from the
+	// process environment, so the last Issuer built decides it for all.
 	FollowCNAME bool
 	// Logger receives the issuer's and lego's log output.
 	Logger *log.Logger
@@ -82,6 +91,11 @@ func withOrder(order orderFunc) option {
 	return func(i *Issuer) { i.order = order }
 }
 
+// withClock replaces the clock that ages kept order results.
+func withClock(now func() time.Time) option {
+	return func(i *Issuer) { i.now = now }
+}
+
 // orderFunc places one certificate order for names and waits for its result.
 type orderFunc func(names []string) (*certificate.Resource, error)
 
@@ -98,14 +112,27 @@ type Issuer struct {
 	httpClient    *http.Client
 	logger        *log.Logger
 	order         orderFunc
+	now           func() time.Time
 
 	// flights shares an order between callers asking for the same names,
 	// since lego cannot abort one a caller has stopped waiting for.
 	flights singleflight.Group
 
+	// keptMu guards kept, which holds a successful order's result by flight
+	// key until an Obtain collects it or it ages out, so a result nobody
+	// waited for is not lost. Held across DoChan so no flight slips between.
+	keptMu sync.Mutex
+	kept   map[string]keptResult
+
 	// mu serializes client setup; client is nil until setup succeeded.
 	mu     sync.Mutex
 	client *lego.Client
+}
+
+// keptResult is an order's result and the time the order finished.
+type keptResult struct {
+	res      *certificate.Resource
+	finished time.Time
 }
 
 // NewIssuer validates cfg, builds the DNS provider and loads or creates the
@@ -128,6 +155,8 @@ func NewIssuer(cfg Config, opts ...option) (*Issuer, error) {
 	i := &Issuer{
 		directoryURL: cfg.DirectoryURL,
 		logger:       logger,
+		now:          time.Now,
+		kept:         make(map[string]keptResult),
 	}
 	i.order = i.obtain
 	if i.directoryURL == "" {
@@ -250,15 +279,17 @@ func checkResolverPort(port string) error {
 // bundled chain as PEM. It starts no order when ctx is already done. lego v4
 // takes no context: when ctx ends first, Obtain returns but the order cannot
 // be aborted and keeps running in the background. A later Obtain for the
-// same names joins that order and receives its result instead of starting a
-// second one that could race its challenge record cleanup.
+// same names joins that order while it runs, or receives its certificate
+// once if it succeeded with nobody waiting, instead of placing a new order.
 func (i *Issuer) Obtain(ctx context.Context, names []string) ([]byte, []byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, fmt.Errorf("wait for certificate: %w", err)
 	}
-	done := i.flights.DoChan(flightKey(names), func() (any, error) {
-		return i.order(names)
-	})
+	key := flightKey(names)
+	kept, done := i.collectOrJoin(key, names)
+	if kept != nil {
+		return kept.PrivateKey, kept.Certificate, nil
+	}
 
 	select {
 	case <-ctx.Done():
@@ -271,7 +302,51 @@ func (i *Issuer) Obtain(ctx context.Context, names []string) ([]byte, []byte, er
 		if !ok || res == nil {
 			return nil, nil, errors.New("CA returned no certificate")
 		}
+		i.dropKept(key, res)
 		return res.PrivateKey, res.Certificate, nil
+	}
+}
+
+// collectOrJoin takes the kept result for key, or else starts or joins the
+// order for names and returns the channel its result arrives on.
+func (i *Issuer) collectOrJoin(key string, names []string) (*certificate.Resource, <-chan singleflight.Result) {
+	i.keptMu.Lock()
+	defer i.keptMu.Unlock()
+	i.dropExpiredKept()
+	if k, ok := i.kept[key]; ok {
+		delete(i.kept, key)
+		return k.res, nil
+	}
+	return nil, i.flights.DoChan(key, func() (any, error) {
+		res, err := i.order(names)
+		if err == nil && res != nil {
+			finished := i.now()
+			i.keptMu.Lock()
+			i.kept[key] = keptResult{res: res, finished: finished}
+			i.keptMu.Unlock()
+		}
+		return res, err
+	})
+}
+
+// dropExpiredKept removes kept results older than keptResultMaxAge. The
+// caller holds keptMu.
+func (i *Issuer) dropExpiredKept() {
+	now := i.now()
+	for key, k := range i.kept {
+		if now.Sub(k.finished) > keptResultMaxAge {
+			delete(i.kept, key)
+		}
+	}
+}
+
+// dropKept forgets res once a waiting caller received it. A different
+// result stored under key since then belongs to a later order and stays.
+func (i *Issuer) dropKept(key string, res *certificate.Resource) {
+	i.keptMu.Lock()
+	defer i.keptMu.Unlock()
+	if i.kept[key].res == res {
+		delete(i.kept, key)
 	}
 }
 
