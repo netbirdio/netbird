@@ -146,7 +146,7 @@ func TestWGIface_OverlayReservation_RealDevice(t *testing.T) {
 				&net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 51820}, nil))
 			require.NoError(t, w.AddAllowedIP(exitNode, netip.MustParsePrefix("10.20.0.0/24")))
 			require.NoError(t, w.RemoveAllowedIP(exitNode, netip.MustParsePrefix("10.20.0.0/24")))
-			require.NoError(t, w.RemoveEndpointAddress(exitNode))
+			require.NoError(t, w.RemoveEndpointAddress(exitNode, nil))
 			psk, err := wgtypes.GenerateKey()
 			require.NoError(t, err)
 			require.NoError(t, w.SetPresharedKey(exitNode, psk, true))
