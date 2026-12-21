@@ -34,8 +34,12 @@ var (
 	accountKeyRetryWait   = time.Sleep
 )
 
-// writeAccountKeyFile lets tests make the fallback write fail.
-var writeAccountKeyFile = (*os.File).Write
+// These let tests make the steps of the fallback write fail.
+var (
+	writeAccountKeyFile = (*os.File).Write
+	syncAccountKeyFile  = (*os.File).Sync
+	closeAccountKeyFile = (*os.File).Close
+)
 
 // acmeUser implements lego's registration.User.
 type acmeUser struct {
@@ -130,7 +134,8 @@ func publishExclusive(dir, path string, data []byte) (bool, error) {
 
 // createExclusive is the fallback for filesystems without hard links. A
 // concurrent reader may briefly see a partly written file, which
-// readAccountKey tolerates by reading it again.
+// readAccountKey tolerates by reading it again. A key whose sync succeeded is
+// kept even if the close fails, since a replica may already use it.
 func createExclusive(path string, data []byte) (bool, error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
@@ -144,16 +149,20 @@ func createExclusive(path string, data []byte) (bool, error) {
 		removeCreatedKeyFile(path)
 		return false, fmt.Errorf("write account key file: %w", err)
 	}
-	if err := f.Close(); err != nil {
+	if err := syncAccountKeyFile(f); err != nil {
+		_ = f.Close()
 		removeCreatedKeyFile(path)
+		return false, fmt.Errorf("sync account key file: %w", err)
+	}
+	if err := closeAccountKeyFile(f); err != nil {
 		return false, fmt.Errorf("close account key file: %w", err)
 	}
 	return true, nil
 }
 
 // removeCreatedKeyFile removes a key file createExclusive created but could
-// not complete, since a partial key would fail every later start. The file
-// was created exclusively, so it cannot be another replica's key.
+// not write and sync, since a partial key would fail every later start. The
+// file was created exclusively, so it was not written by another replica.
 func removeCreatedKeyFile(path string) {
 	// A failed removal leaves the partial file, which readAccountKey reports.
 	_ = os.Remove(path)

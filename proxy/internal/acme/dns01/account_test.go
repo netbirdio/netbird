@@ -105,6 +105,71 @@ func TestAccountKey_FailedFallbackWriteLeavesNoFile(t *testing.T) {
 	assert.FileExists(t, path, "a later start must store the key it created")
 }
 
+func TestAccountKey_FailedFallbackSyncLeavesNoFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, accountKeyFile)
+	fastAccountKeyRetries(t, func(time.Duration) {})
+
+	// The write lands in the page cache but the disk rejects it, so nothing
+	// is known about what a restart would find at the final path.
+	prevSync := syncAccountKeyFile
+	t.Cleanup(func() { syncAccountKeyFile = prevSync })
+	errSync := errors.New("input/output error")
+	syncAccountKeyFile = func(*os.File) error { return errSync }
+
+	created, err := createExclusive(path, []byte("-----BEGIN EC PRIVATE KEY-----\nAAAA\n"))
+	assert.ErrorIs(t, err, errSync, "the sync error must be returned")
+	assert.False(t, created, "a failed sync must not report the file as created")
+	assert.NoFileExists(t, path, "a key file that may not be on disk must not be left behind")
+
+	syncAccountKeyFile = prevSync
+	key, err := loadOrCreateAccountKey(dir)
+	require.NoError(t, err, "a later start must create a key")
+	assert.NotNil(t, key, "a later start must return a usable key")
+	assert.FileExists(t, path, "a later start must store the key it created")
+}
+
+func TestAccountKey_FailedFallbackCloseKeepsSyncedKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, accountKeyFile)
+	fastAccountKeyRetries(t, func(time.Duration) {})
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	data := pem.EncodeToMemory(&pem.Block{Type: ecPrivateKeyType, Bytes: der})
+
+	// The descriptor is released, but the close still reports an error after
+	// the complete key was synced and a replica may have loaded it.
+	prevSync, prevClose := syncAccountKeyFile, closeAccountKeyFile
+	t.Cleanup(func() { syncAccountKeyFile, closeAccountKeyFile = prevSync, prevClose })
+	var synced bool
+	syncAccountKeyFile = func(f *os.File) error {
+		synced = true
+		return f.Sync()
+	}
+	errClose := errors.New("input/output error")
+	closeAccountKeyFile = func(f *os.File) error {
+		if err := f.Close(); err != nil {
+			return err
+		}
+		return errClose
+	}
+
+	created, err := createExclusive(path, data)
+	assert.ErrorIs(t, err, errClose, "the close error must be returned")
+	assert.False(t, created, "a failed close must not report the file as created")
+	assert.True(t, synced, "the key must be synced before the file is closed")
+	stored, err := os.ReadFile(path)
+	require.NoError(t, err, "a synced key must be kept, since a replica may already use it")
+	assert.Equal(t, data, stored, "the kept file must hold the complete key")
+
+	got, err := loadOrCreateAccountKey(dir)
+	require.NoError(t, err, "a later start must load the kept key")
+	assert.True(t, key.Equal(got), "a later start must return the same key, not a new one")
+}
+
 func TestAccountKey_MissingDirectoryIsNotRetried(t *testing.T) {
 	var waits int
 	fastAccountKeyRetries(t, func(time.Duration) { waits++ })
