@@ -348,3 +348,38 @@ func TestPickCursorModeHonoursTheContext(t *testing.T) {
 	cancel()
 	assert.Equal(t, cursorEmbedded, s.pickCursorMode(ctx))
 }
+
+// hookBus runs a hook while a method call is in flight.
+type hookBus struct {
+	dbus.BusObject
+	during func()
+}
+
+func (h *hookBus) CallWithContext(_ context.Context, method string, _ dbus.Flags, _ ...any) *dbus.Call {
+	h.during()
+	return &dbus.Call{Method: method}
+}
+
+// A desktop change announced while our offer is in flight, followed by the
+// signal for our own offer, leaves the offer as the clipboard: it took over last.
+func TestOwnSelectionAfterAnInFlightChangeKeepsTheOffer(t *testing.T) {
+	changed := func(owner bool) *dbus.Signal {
+		return &dbus.Signal{
+			Name: ifaceClipboard + "SelectionOwnerChanged",
+			Body: []any{dbus.ObjectPath("/s/1"), map[string]dbus.Variant{"session_is_owner": dbus.MakeVariant(owner)}},
+		}
+	}
+	bus := &hookBus{}
+	s := &Session{obj: bus, clipboard: true, path: "/s/1"}
+	require.True(t, s.storeRemoteClipboard(s.nextClipGen(), "old"))
+	bus.during = func() {
+		sigs := make(chan *dbus.Signal, 2)
+		sigs <- changed(false)
+		sigs <- changed(true)
+		close(sigs)
+		s.dispatch(sigs)
+	}
+
+	require.NoError(t, s.SetClipboard("new"))
+	assert.Equal(t, "new", s.Clipboard())
+}

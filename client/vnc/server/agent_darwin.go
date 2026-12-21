@@ -76,12 +76,15 @@ func (m *darwinAgentManager) watchConsoleUser(ctx context.Context) {
 			}
 			if err != nil || uid != m.uid {
 				prev := m.uid
-				_ = m.killLocked() // failure already logged
+				outcome := "agent stopped"
+				if m.killLocked() != nil {
+					outcome = "agent may still be running"
+				}
 				m.mu.Unlock()
 				if err != nil {
-					log.Infof("console user gone (was uid=%d): %v; agent stopped", prev, err)
+					log.Infof("console user gone (was uid=%d): %v; %s", prev, err, outcome)
 				} else {
-					log.Infof("console user changed %d -> %d; agent stopped, will respawn on next connect", prev, uid)
+					log.Infof("console user changed %d -> %d; %s", prev, uid, outcome)
 				}
 				continue
 			}
@@ -168,7 +171,10 @@ func (m *darwinAgentManager) Release() {
 	if m.users > 0 || !m.running {
 		return
 	}
-	_ = m.killLocked()
+	if m.killLocked() != nil {
+		// The failure is already logged.
+		return
+	}
 	log.Info("last VNC connection closed; agent stopped, a fresh one starts on the next connection")
 }
 
