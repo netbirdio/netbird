@@ -268,7 +268,6 @@ func (w *WorkerICE) ConfirmPathAlive(reason string) {
 		}
 	}()
 
-	limit := silenceLimit(agent)
 	start := time.Now()
 	last := start
 	var pinged time.Time
@@ -300,7 +299,8 @@ func (w *WorkerICE) ConfirmPathAlive(reason string) {
 		if received.After(last) {
 			last = received
 		}
-		if silence := time.Since(last); silence >= limit {
+		// the limit is read here, not once, so it follows a change of the selected pair
+		if silence := time.Since(last); silence >= iceProbeSilence && silence >= silenceLimit(agent) {
 			w.closeSilentAgent(agent, reason, silence)
 			return
 		}
@@ -887,13 +887,15 @@ func (s *latencySampler) sample() LatencySample {
 }
 
 // silenceLimit is how long the selected pair of agent may stay silent while
-// probed before it counts as dead.
+// probed before it counts as dead. It never exceeds iceSuspectWindow, past
+// which no probe would be left to act on it.
 func silenceLimit(agent *icemaker.ThreadSafeAgent) time.Duration {
 	stat, ok := agent.GetSelectedCandidatePairStats()
 	if !ok {
 		return iceProbeSilence
 	}
-	return iceProbeSilence + time.Duration(stat.CurrentRoundTripTime*float64(time.Second))
+	rtt := time.Duration(stat.CurrentRoundTripTime * float64(time.Second))
+	return min(iceProbeSilence+rtt, iceSuspectWindow)
 }
 
 func shouldAddExtraCandidate(candidate ice.Candidate) bool {
