@@ -338,7 +338,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 func envBoolOrDefault(key string, def bool) bool {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := strconv.ParseBool(v)

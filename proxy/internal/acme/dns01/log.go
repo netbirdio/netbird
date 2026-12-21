@@ -11,9 +11,13 @@ import (
 
 var routeLegoLogOnce sync.Once
 
-// routeLegoLog sends lego's package-level log output to logger at debug
-// level. lego logs domain names at info level through a process-wide
-// logger, so the first issuer constructed in a process wins.
+// legoWarnPrefix starts every format lego's log.Warnf passes to Printf.
+const legoWarnPrefix = "[WARN]"
+
+// routeLegoLog sends lego's package-level log output to logger: warnings at
+// warn level and everything else at debug level, since lego logs domain
+// names at info level. lego's logger is process-wide, so the first issuer
+// constructed in a process wins.
 func routeLegoLog(logger *log.Logger) {
 	routeLegoLogOnce.Do(func() {
 		legolog.Logger = &legoLogger{entry: logger.WithField("component", "lego")}
@@ -45,6 +49,12 @@ func (l *legoLogger) Println(args ...any) {
 	l.entry.Debug(strings.TrimSpace(fmt.Sprintln(args...)))
 }
 
+// Printf logs at warn level for lego's log.Warnf, which prefixes the format
+// with legoWarnPrefix, and at debug level otherwise.
 func (l *legoLogger) Printf(format string, args ...any) {
+	if strings.HasPrefix(format, legoWarnPrefix) {
+		l.entry.Warnf(format, args...)
+		return
+	}
 	l.entry.Debugf(format, args...)
 }

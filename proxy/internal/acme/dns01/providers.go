@@ -29,8 +29,11 @@ const (
 
 // providerFactories lists the providers explicitly, rather than through
 // lego's by-name lookup, which would link every provider lego ships into the
-// binary. Each factory reads the provider's credentials from lego's own
-// environment variables.
+// binary. Each factory takes credentials where the lego provider looks for
+// them: lego's environment variables, plus the platform's default
+// credentials where the provider supports them, such as the AWS SDK default
+// chain for Route 53 (environment, shared config and profiles, web
+// identity, IAM role).
 var providerFactories = map[ProviderName]func() (challenge.Provider, error){
 	ProviderCloudflare: func() (challenge.Provider, error) {
 		p, err := cloudflare.NewDNSProvider()

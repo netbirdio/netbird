@@ -72,7 +72,8 @@ type Config struct {
 	// "dns-01" record propagation.
 	ACMEDNSResolvers []string
 	// ACMEDNSWildcard makes "dns-01" order one wildcard certificate per
-	// parent domain instead of one per service domain.
+	// parent domain instead of one per service domain. The proxy command
+	// enables it by default; the zero value here leaves it off.
 	ACMEDNSWildcard bool
 	// ACMEDNSFollowCNAME makes "dns-01" follow a CNAME at the
 	// _acme-challenge name and publish the challenge record at its target.

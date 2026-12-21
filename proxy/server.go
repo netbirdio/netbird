@@ -871,13 +871,18 @@ func (s *Server) dialManagement() (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// challengeTypeDNS01 selects certificate issuance through the DNS-01 challenge.
-const challengeTypeDNS01 = "dns-01"
+// ACME challenge types accepted in ACMEChallengeType.
+const (
+	challengeTypeHTTP01    = "http-01"
+	challengeTypeTLSALPN01 = "tls-alpn-01"
+	challengeTypeDNS01     = "dns-01"
+)
 
 func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	tlsConfig := &tls.Config{}
 	if !s.GenerateACMECertificates {
 		s.Logger.Debug("ACME certificates disabled, using static certificates with file watching")
+		s.warnIgnoredDNS01Settings("ACME certificates are disabled")
 		certPath := filepath.Join(s.CertificateDirectory, s.CertificateFile)
 		keyPath := filepath.Join(s.CertificateDirectory, s.CertificateKeyFile)
 
@@ -892,8 +897,9 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	}
 
 	if s.ACMEChallengeType == "" {
-		s.ACMEChallengeType = "tls-alpn-01"
+		s.ACMEChallengeType = challengeTypeTLSALPN01
 	}
+	s.warnUnknownChallengeType()
 	s.Logger.WithFields(log.Fields{
 		"acme_server":    s.ACMEDirectory,
 		"challenge_type": s.ACMEChallengeType,
@@ -907,7 +913,7 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 		}
 		issuer = dnsIssuer
 	} else {
-		s.warnIgnoredDNS01Settings()
+		s.warnIgnoredDNS01Settings(fmt.Sprintf("ACME challenge type is %q", s.ACMEChallengeType))
 	}
 	var err error
 	s.acme, err = acme.NewManager(acme.ManagerConfig{
@@ -927,7 +933,7 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	go s.acme.WatchWildcards(ctx)
 	go s.acme.WatchExpiry(ctx)
 
-	if s.ACMEChallengeType == "http-01" {
+	if s.ACMEChallengeType == challengeTypeHTTP01 {
 		s.http = &http.Server{
 			Addr:     s.ACMEChallengeAddress,
 			Handler:  s.acme.HTTPHandler(nil),
@@ -952,13 +958,34 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	return tlsConfig, nil
 }
 
-// warnIgnoredDNS01Settings flags DNS-01 settings given with another
-// challenge type without failing startup. The wildcard setting is left out
-// because it is on by default.
-func (s *Server) warnIgnoredDNS01Settings() {
-	if s.ACMEDNSProvider != "" || len(s.ACMEDNSResolvers) > 0 || s.ACMEDNSFollowCNAME {
-		s.Logger.Warnf("DNS-01 settings are ignored with ACME challenge type %q", s.ACMEChallengeType)
+// warnIgnoredDNS01Settings flags DNS-01 settings that have no effect for
+// reason without failing startup. The wildcard setting is left out because
+// it is on by default.
+func (s *Server) warnIgnoredDNS01Settings(reason string) {
+	if !s.hasDNS01Settings() {
+		return
 	}
+	s.Logger.Warnf("DNS-01 settings are ignored because %s", reason)
+}
+
+func (s *Server) hasDNS01Settings() bool {
+	return s.ACMEChallengeType == challengeTypeDNS01 ||
+		s.ACMEDNSProvider != "" ||
+		len(s.ACMEDNSResolvers) > 0 ||
+		s.ACMEDNSFollowCNAME
+}
+
+// warnUnknownChallengeType reports a challenge type outside the supported
+// set. Such values have always fallen back to tls-alpn-01, and deployments
+// relying on that must keep starting, so this only warns.
+func (s *Server) warnUnknownChallengeType() {
+	switch s.ACMEChallengeType {
+	case challengeTypeHTTP01, challengeTypeTLSALPN01, challengeTypeDNS01:
+		return
+	}
+	s.Logger.Warnf("unknown ACME challenge type %q, using %s; supported types are %s, %s and %s",
+		s.ACMEChallengeType, challengeTypeTLSALPN01,
+		challengeTypeHTTP01, challengeTypeTLSALPN01, challengeTypeDNS01)
 }
 
 // newDNS01Issuer builds the DNS-01 issuer from the server's ACME settings.

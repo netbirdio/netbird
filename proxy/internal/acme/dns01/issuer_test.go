@@ -10,10 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-acme/lego/v4/certificate"
 	legodns01 "github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/lego"
 	log "github.com/sirupsen/logrus"
@@ -94,6 +97,7 @@ func TestAccountKey_ConcurrentCreationConverges(t *testing.T) {
 func TestAccountKey_CorruptFileIsAnError(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, accountKeyFile), []byte("garbage"), 0o600))
+	fastAccountKeyRetries(t, func(time.Duration) {})
 
 	_, err := loadOrCreateAccountKey(dir)
 	assert.Error(t, err, "a corrupt key must not be silently replaced")
@@ -104,7 +108,7 @@ func TestParseResolvers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"1.1.1.1", "8.8.8.8:53", "dns.example.com", "[2606:4700:4700::1111]:53", "2001:db8::1"}, got, "valid resolvers")
 
-	for _, bad := range []string{"1.1.1.1:notaport", "1.1.1.1:70000", ":53", "a:b:c"} {
+	for _, bad := range []string{"1.1.1.1:notaport", "1.1.1.1:70000", ":53", "a:b:c", "1.1.1.1:0", "[2001:db8::1]:0", "dns.example.com:00"} {
 		_, err := parseResolvers([]string{bad})
 		assert.Error(t, err, "resolver %q must be rejected", bad)
 	}
@@ -271,4 +275,176 @@ func TestSingleCause(t *testing.T) {
 
 	plain := errors.New("acme: error: 429")
 	assert.Same(t, plain, singleCause([]string{"app.example.com"}, plain), "an error without a cause list is returned unchanged")
+}
+
+func TestNewIssuer_EABPair(t *testing.T) {
+	tests := []struct {
+		name    string
+		kid     string
+		hmacKey string
+		wantErr bool
+	}{
+		{name: "neither set"},
+		{name: "both set", kid: "kid", hmacKey: "c2VjcmV0"},
+		{name: "key ID only", kid: "kid", wantErr: true},
+		{name: "HMAC key only", hmacKey: "c2VjcmV0", wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateCNAMEEnv(t)
+
+			issuer, err := NewIssuer(Config{CertDir: t.TempDir(), EABKID: tc.kid, EABHMACKey: tc.hmacKey},
+				withChallengeProvider(nopProvider{}))
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "must be set together", "a half-configured EAB pair must be rejected")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.kid, issuer.eabKID, "the EAB key ID must be kept")
+			assert.Equal(t, tc.hmacKey, issuer.eabHMACKey, "the EAB HMAC key must be kept")
+		})
+	}
+}
+
+// waitingContext reports when Obtain starts waiting on it, which happens only
+// after Obtain has joined or started the order for its names.
+type waitingContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func newWaitingContext(ctx context.Context) *waitingContext {
+	return &waitingContext{Context: ctx, waiting: make(chan struct{})}
+}
+
+func (c *waitingContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+// blockingOrder stands in for lego's order: it records each call and blocks
+// until release is closed, then returns a certificate naming its domains.
+type blockingOrder struct {
+	calls   atomic.Int32
+	started chan []string
+	release chan struct{}
+}
+
+func newBlockingOrder() *blockingOrder {
+	return &blockingOrder{started: make(chan []string, 8), release: make(chan struct{})}
+}
+
+func (o *blockingOrder) order(names []string) (*certificate.Resource, error) {
+	o.calls.Add(1)
+	o.started <- names
+	<-o.release
+	joined := strings.Join(names, ",")
+	return &certificate.Resource{PrivateKey: []byte("key:" + joined), Certificate: []byte("cert:" + joined)}, nil
+}
+
+type obtainResult struct {
+	key, cert []byte
+	err       error
+}
+
+func obtainAsync(issuer *Issuer, ctx context.Context, names []string) <-chan obtainResult {
+	out := make(chan obtainResult, 1)
+	go func() {
+		key, cert, err := issuer.Obtain(ctx, names)
+		out <- obtainResult{key: key, cert: cert, err: err}
+	}()
+	return out
+}
+
+func newOrderIssuer(t *testing.T, order *blockingOrder) *Issuer {
+	t.Helper()
+	isolateCNAMEEnv(t)
+	issuer, err := NewIssuer(Config{CertDir: t.TempDir()},
+		withChallengeProvider(nopProvider{}), withOrder(order.order))
+	require.NoError(t, err)
+	return issuer
+}
+
+func TestObtain_CancelledContextStartsNoOrder(t *testing.T) {
+	order := newBlockingOrder()
+	close(order.release)
+	issuer := newOrderIssuer(t, order)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err := issuer.Obtain(ctx, []string{"app.example.com"})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled, "the caller's cancellation must be returned")
+
+	// A follow-up order for other names completes, so an order started by the
+	// cancelled call would have been recorded before this one returns.
+	_, _, err = issuer.Obtain(context.Background(), []string{"other.example.com"})
+	require.NoError(t, err)
+	select {
+	case names := <-order.started:
+		assert.Equal(t, []string{"other.example.com"}, names, "only the live call may start an order")
+	default:
+		t.Fatal("the live call must start an order")
+	}
+	select {
+	case names := <-order.started:
+		t.Fatalf("a cancelled call started an order for %v", names)
+	case <-time.After(100 * time.Millisecond):
+	}
+	assert.Equal(t, int32(1), order.calls.Load(), "a cancelled context must not start an order")
+}
+
+func TestObtain_JoinsInFlightOrder(t *testing.T) {
+	order := newBlockingOrder()
+	issuer := newOrderIssuer(t, order)
+
+	// The first caller gives up while its order is still running.
+	ctx, cancel := context.WithCancel(context.Background())
+	first := obtainAsync(issuer, ctx, []string{"app.example.com", "www.example.com"})
+	<-order.started
+	cancel()
+	r := <-first
+	assert.ErrorIs(t, r.err, context.Canceled, "the first caller must stop waiting on cancellation")
+
+	// Two later callers ask for the same names, one in another order. Both
+	// are waiting before the running order is allowed to finish.
+	ctx2 := newWaitingContext(context.Background())
+	ctx3 := newWaitingContext(context.Background())
+	second := obtainAsync(issuer, ctx2, []string{"www.example.com", "app.example.com"})
+	third := obtainAsync(issuer, ctx3, []string{"app.example.com", "www.example.com"})
+	<-ctx2.waiting
+	<-ctx3.waiting
+	close(order.release)
+
+	for _, ch := range []<-chan obtainResult{second, third} {
+		r := <-ch
+		require.NoError(t, r.err)
+		assert.Equal(t, []byte("key:app.example.com,www.example.com"), r.key, "the in-flight order's key must be returned")
+		assert.Equal(t, []byte("cert:app.example.com,www.example.com"), r.cert, "the in-flight order's chain must be returned")
+	}
+	assert.Equal(t, int32(1), order.calls.Load(), "callers for the same names must share one order")
+}
+
+func TestObtain_DifferentNamesDoNotShareAnOrder(t *testing.T) {
+	order := newBlockingOrder()
+	issuer := newOrderIssuer(t, order)
+
+	ctxA := newWaitingContext(context.Background())
+	ctxB := newWaitingContext(context.Background())
+	a := obtainAsync(issuer, ctxA, []string{"a.example.com"})
+	b := obtainAsync(issuer, ctxB, []string{"b.example.com"})
+	<-ctxA.waiting
+	<-ctxB.waiting
+	<-order.started
+	<-order.started
+	close(order.release)
+
+	ra, rb := <-a, <-b
+	require.NoError(t, ra.err)
+	require.NoError(t, rb.err)
+	assert.Equal(t, []byte("cert:a.example.com"), ra.cert, "each caller must get its own certificate")
+	assert.Equal(t, []byte("cert:b.example.com"), rb.cert, "each caller must get its own certificate")
+	assert.Equal(t, int32(2), order.calls.Load(), "different names must place separate orders")
 }

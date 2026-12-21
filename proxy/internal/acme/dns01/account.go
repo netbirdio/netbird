@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-acme/lego/v4/registration"
 )
@@ -23,6 +24,15 @@ import (
 const accountKeyFile = "acme_dns01_account+key"
 
 const ecPrivateKeyType = "EC PRIVATE KEY"
+
+// A key file that exists but does not parse may still be being written by a
+// replica on a filesystem without hard links, so it is read again a few
+// times, for about a second in total, before the error is returned.
+var (
+	accountKeyReadRetries = 10
+	accountKeyRetryDelay  = 100 * time.Millisecond
+	accountKeyRetryWait   = time.Sleep
+)
 
 // acmeUser implements lego's registration.User.
 type acmeUser struct {
@@ -116,7 +126,8 @@ func publishExclusive(dir, path string, data []byte) (bool, error) {
 }
 
 // createExclusive is the fallback for filesystems without hard links. A
-// concurrent reader may briefly see a partly written file.
+// concurrent reader may briefly see a partly written file, which
+// readAccountKey tolerates by reading it again.
 func createExclusive(path string, data []byte) (bool, error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
@@ -135,11 +146,23 @@ func createExclusive(path string, data []byte) (bool, error) {
 	return true, nil
 }
 
+// readAccountKey reads the key at path. Read errors, including a missing
+// file, are returned at once; a file that does not parse is retried briefly.
 func readAccountKey(path string) (*ecdsa.PrivateKey, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
+	for attempt := 0; ; attempt++ {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		key, err := parseAccountKey(path, data)
+		if err == nil || attempt >= accountKeyReadRetries {
+			return key, err
+		}
+		accountKeyRetryWait(accountKeyRetryDelay)
 	}
+}
+
+func parseAccountKey(path string, data []byte) (*ecdsa.PrivateKey, error) {
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != ecPrivateKeyType {
 		return nil, fmt.Errorf("account key file %s holds no %s block", path, ecPrivateKeyType)

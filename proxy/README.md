@@ -88,15 +88,17 @@ Plain environment values are visible to anyone who can inspect the container; pr
 
 For a first test, use the Let's Encrypt staging directory (`--acme-dir https://acme-staging-v02.api.letsencrypt.org/directory`) to avoid production rate limits.
 
-The proxy refuses to start when `dns-01` is selected without a provider, with an unknown provider, or without credentials: Cloudflare checks that a token is set, Route 53 checks that AWS credentials resolve, and Google Cloud DNS checks that a project is set and credentials are found.
+The proxy refuses to start when `dns-01` is selected without a provider, with an unknown provider, or without credentials: Cloudflare checks that credentials are set (an API token, or an email with a global API key), Route 53 checks that AWS credentials resolve, and Google Cloud DNS checks that a project is set and credentials are found.
 None of them verifies permissions; those problems appear at the first order as a failed domain and a warning in the log.
 
 Certificates are only ordered for service domains received from management; a handshake for any other name never starts an order.
-Issuance runs in the background and usually takes 30 seconds to a few minutes. A failed order is retried with a backoff from 5 minutes up to 1 hour.
+Issuance runs in the background and usually takes 30 seconds to a few minutes.
+A failed first order is retried with a backoff from 5 minutes up to 1 hour; a failed renewal keeps the current certificate and is retried at the next hourly check.
 Certificates are renewed after two thirds of their lifetime (at most 30 days before expiry), and the old one is served until the new one is in place.
 Certificates are ECDSA P-256 only. Unlike `tls-alpn-01`, no RSA certificate is issued for clients without ECDSA support.
 
-The ACME account key is stored as `acme_dns01_account+key` in the certificate directory. `--acme-dir`, `--acme-eab-kid` and `--acme-eab-hmac-key` apply as for the other challenge types.
+The ACME account key is stored as `acme_dns01_account+key` in the certificate directory.
+`--acme-dir`, `--acme-eab-kid` and `--acme-eab-hmac-key` apply as for the other challenge types, except that with `dns-01` the two EAB flags must be set together or the proxy refuses to start.
 Certificates issued through DNS-01 record the directory they came from, so after `--acme-dir` changes (for example from staging to production) they are replaced automatically, with the old one served until the new one is issued.
 Certificates issued through `tls-alpn-01` or `http-01` carry no such record and are kept as they are: delete them from the certificate directory to force new ones.
 

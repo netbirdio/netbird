@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -42,7 +44,7 @@ type Config struct {
 	// DirectoryURL is the ACME directory. Empty means Let's Encrypt.
 	DirectoryURL string
 	// EABKID and EABHMACKey are optional External Account Binding
-	// credentials; both must be set for EAB to be used.
+	// credentials; they must be set together or not at all.
 	EABKID     string
 	EABHMACKey string
 	// Provider is the DNS provider that publishes the challenge records.
@@ -75,6 +77,14 @@ func withHTTPClient(c *http.Client) option {
 	return func(i *Issuer) { i.httpClient = c }
 }
 
+// withOrder replaces the function that places an order with the CA.
+func withOrder(order orderFunc) option {
+	return func(i *Issuer) { i.order = order }
+}
+
+// orderFunc places one certificate order for names and waits for its result.
+type orderFunc func(names []string) (*certificate.Resource, error)
+
 // Issuer obtains certificates from an ACME CA through the DNS-01 challenge.
 // The ACME account is resolved or registered on the first Obtain, so a CA
 // outage does not prevent the proxy from starting.
@@ -87,6 +97,11 @@ type Issuer struct {
 	challengeOpts []legodns01.ChallengeOption
 	httpClient    *http.Client
 	logger        *log.Logger
+	order         orderFunc
+
+	// flights shares an order between callers asking for the same names,
+	// since lego cannot abort one a caller has stopped waiting for.
+	flights singleflight.Group
 
 	// mu serializes client setup; client is nil until setup succeeded.
 	mu     sync.Mutex
@@ -106,10 +121,15 @@ func NewIssuer(cfg Config, opts ...option) (*Issuer, error) {
 		return nil, errors.New("certificate directory is required for the ACME account key")
 	}
 
+	if (cfg.EABKID == "") != (cfg.EABHMACKey == "") {
+		return nil, errors.New("ACME EAB key ID and HMAC key must be set together")
+	}
+
 	i := &Issuer{
 		directoryURL: cfg.DirectoryURL,
 		logger:       logger,
 	}
+	i.order = i.obtain
 	if i.directoryURL == "" {
 		i.directoryURL = lego.LEDirectoryProduction
 	}
@@ -117,7 +137,7 @@ func NewIssuer(cfg Config, opts ...option) (*Issuer, error) {
 		opt(i)
 	}
 
-	if cfg.EABKID != "" && cfg.EABHMACKey != "" {
+	if cfg.EABKID != "" {
 		if err := checkEABKey(cfg.EABHMACKey); err != nil {
 			return nil, err
 		}
@@ -204,7 +224,7 @@ func parseResolvers(entries []string) ([]string, error) {
 					return nil, fmt.Errorf("invalid DNS resolver %q: %w", raw, err)
 				}
 			}
-		} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		} else if err := checkResolverPort(port); err != nil {
 			return nil, fmt.Errorf("invalid port in DNS resolver %q: %w", raw, err)
 		}
 		if host == "" {
@@ -215,30 +235,51 @@ func parseResolvers(entries []string) ([]string, error) {
 	return out, nil
 }
 
-// Obtain orders one certificate for names and returns its private key and
-// bundled chain as PEM. lego v4 takes no context: when ctx ends first, Obtain
-// returns but the in-flight order cannot be aborted and finishes, or fails,
-// in the background with its result discarded.
-func (i *Issuer) Obtain(ctx context.Context, names []string) ([]byte, []byte, error) {
-	type result struct {
-		res *certificate.Resource
-		err error
+func checkResolverPort(port string) error {
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return err
 	}
-	done := make(chan result, 1)
-	go func() {
-		res, err := i.obtain(names)
-		done <- result{res: res, err: err}
-	}()
+	if n == 0 {
+		return errors.New("port 0 is not allowed")
+	}
+	return nil
+}
+
+// Obtain orders one certificate for names and returns its private key and
+// bundled chain as PEM. It starts no order when ctx is already done. lego v4
+// takes no context: when ctx ends first, Obtain returns but the order cannot
+// be aborted and keeps running in the background. A later Obtain for the
+// same names joins that order and receives its result instead of starting a
+// second one that could race its challenge record cleanup.
+func (i *Issuer) Obtain(ctx context.Context, names []string) ([]byte, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, fmt.Errorf("wait for certificate: %w", err)
+	}
+	done := i.flights.DoChan(flightKey(names), func() (any, error) {
+		return i.order(names)
+	})
 
 	select {
 	case <-ctx.Done():
 		return nil, nil, fmt.Errorf("wait for certificate: %w", ctx.Err())
 	case r := <-done:
-		if r.err != nil {
-			return nil, nil, r.err
+		if r.Err != nil {
+			return nil, nil, r.Err
 		}
-		return r.res.PrivateKey, r.res.Certificate, nil
+		res, ok := r.Val.(*certificate.Resource)
+		if !ok || res == nil {
+			return nil, nil, errors.New("CA returned no certificate")
+		}
+		return res.PrivateKey, res.Certificate, nil
 	}
+}
+
+// flightKey identifies an order by its names regardless of their order.
+func flightKey(names []string) string {
+	sorted := slices.Clone(names)
+	slices.Sort(sorted)
+	return strings.Join(sorted, "\n")
 }
 
 func (i *Issuer) obtain(names []string) (*certificate.Resource, error) {
