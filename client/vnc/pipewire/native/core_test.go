@@ -587,3 +587,52 @@ func TestRemoveIDOfUnknownProxyIsIgnored(t *testing.T) {
 	assert.False(t, seen[9], "an id the client never allocated is not handed out")
 	assert.False(t, seen[uint32(0xfffffffb)], "a negative id is not handed out")
 }
+
+// A RemoveId queued for the socket's previous owner must not take down the proxy
+// this client creates under the same number.
+func TestRemoveIDBeforeTheHandshakeSyncIsDropped(t *testing.T) {
+	uc, srv := newPair(t)
+	core, err := NewCore(uc, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = core.Close() })
+
+	require.Equal(t, uint8(coreMethodHello), srv.recv().Opcode)
+	require.Equal(t, uint8(clientMethodUpdateProperties), srv.recv().Opcode)
+	sync := srv.recv()
+	require.Equal(t, uint8(coreMethodSync), sync.Opcode)
+	sr, err := NewReader(sync.Payload)
+	require.NoError(t, err)
+	_, err = sr.Int()
+	require.NoError(t, err)
+	seq, err := sr.Int()
+	require.NoError(t, err)
+
+	got := make(chan struct{}, 1)
+	handler := func(*Message) error {
+		got <- struct{}{}
+		return nil
+	}
+	id, err := core.CreateObject("f", "t", 1, nil, func(uint32) proxyHandler { return handler })
+	require.NoError(t, err)
+	srv.recv() // CreateObject
+
+	var rm Msg
+	rm.PushStruct()
+	rm.Int(int32(id))
+	rm.Pop()
+	srv.send(0, coreEventRemoveID, &rm)
+	srv.sendDone(0, seq)
+	var ev Msg
+	ev.PushStruct()
+	ev.Pop()
+	srv.send(id, 0, &ev)
+
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy was removed by the early RemoveId")
+	}
+	next, err := core.CreateObject("f", "t", 1, nil, nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, id, next, "a live proxy's id must not be handed out again")
+}

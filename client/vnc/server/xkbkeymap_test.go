@@ -142,3 +142,38 @@ func TestXKBKeymapLibxkbcommonGerman(t *testing.T) {
 	assert.Equal(t, int32(kcRightAlt), km.modKeyFor(xkbMod5))
 	assert.Equal(t, xkbMod5, km.modOfKey(kcRightAlt))
 }
+
+// A media key below code 256 must not win over a regular key that carries the
+// character behind AltGr.
+func TestXKBKeymapPrefersARegularKeyToAMediaKey(t *testing.T) {
+	km, err := parseXKBKeymap(`xkb_keymap {
+xkb_keycodes { <AC01> = 38; <RALT> = 108; <I234> = 234; };
+xkb_types {
+	virtual_modifiers LevelThree=Mod5;
+	type "ONE_LEVEL" { modifiers= none; };
+	type "THREE" { modifiers= LevelThree; map[LevelThree]= 2; };
+};
+xkb_symbols {
+	key <AC01> { type= "THREE", [ a, at ] };
+	key <I234> { [ at ] };
+	key <RALT> { [ ISO_Level3_Shift ] };
+	modifier_map Mod5 { <RALT> };
+};
+};`)
+	require.NoError(t, err)
+
+	chord, ok := km.lookup('@')
+	require.True(t, ok)
+	assert.Equal(t, int32(30), chord.code, "the regular key behind AltGr")
+}
+
+// Keys that type no character stay out of the character table, so they keep the
+// viewer's modifiers.
+func TestXKBKeymapHasNoNavigationKeys(t *testing.T) {
+	km := loadKeymap(t, "libxkbcommon-us")
+
+	for _, sym := range []uint32{0xff51, 0xff15, 0xff0d} {
+		_, ok := km.lookup(sym)
+		assert.False(t, ok, "keysym %#x", sym)
+	}
+}

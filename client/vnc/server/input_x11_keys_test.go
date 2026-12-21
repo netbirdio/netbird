@@ -8,6 +8,7 @@ import (
 
 	"github.com/jezek/xgb/xproto"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -116,7 +117,7 @@ func TestX11KeymapChangeKeepsHeldKeysAndBindings(t *testing.T) {
 
 	// The layout now has z where q was; the binding is still in place.
 	changed := append([]uint32(nil), rows...)
-	changed[0], changed[1] = 'z', 'Z'
+	copy(changed, []uint32{'z', 'Z', 'z', 'Z'})
 	for i := len(changed) - x11KeysPer; i < len(changed); i++ {
 		changed[i] = 0x01000105
 	}
@@ -132,12 +133,28 @@ func TestX11KeymapChangeKeepsHeldKeysAndBindings(t *testing.T) {
 	assert.Equal(t, [][2]int{{x11Q, 0}}, *events, "the held key is still released")
 }
 
-func TestX11ForeignMappingChange(t *testing.T) {
-	x := &X11InputInjector{dyn: newDynamicKeys([]byte{200})}
-	own := xproto.MappingNotifyEvent{Request: xproto.MappingKeyboard, FirstKeycode: 200, Count: 1}
-	assert.False(t, x.isForeignMappingChange(own))
-	assert.True(t, x.isForeignMappingChange(xproto.MappingNotifyEvent{Request: xproto.MappingKeyboard, FirstKeycode: 8, Count: 248}))
-	assert.False(t, x.isForeignMappingChange(xproto.MappingNotifyEvent{Request: xproto.MappingPointer}))
+// Only the notice for a keycode the injector has just bound is its own. A later
+// one for the same keycode is another client remapping it.
+func TestX11OwnMappingNotify(t *testing.T) {
+	bound := xproto.MappingNotifyEvent{Request: xproto.MappingKeyboard, FirstKeycode: 200, Count: 1}
+	assert.True(t, isOwnMappingNotify(bound, 200))
+	assert.False(t, isOwnMappingNotify(bound, 0), "nothing was just bound")
+	assert.False(t, isOwnMappingNotify(bound, 201))
+	assert.False(t, isOwnMappingNotify(xproto.MappingNotifyEvent{Request: xproto.MappingKeyboard, FirstKeycode: 200, Count: 2}, 200))
+}
+
+// A re-read keymap keeps the bindings, and the free keycodes go out before one
+// of them is recycled.
+func TestRebindDynamicKeysAssignsFreeKeycodesFirst(t *testing.T) {
+	d := newDynamicKeys([]byte{9, 8})
+	code, ok := d.assign('a')
+	require.True(t, ok)
+
+	d = rebindDynamicKeys(d, 8, 1, []uint32{0, 'a'})
+	next, ok := d.assign('b')
+
+	require.True(t, ok)
+	assert.NotEqual(t, code, next, "the kept binding is not recycled yet")
 }
 
 func boolInt(b bool) int {
@@ -145,4 +162,51 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// Caps Lock state is a round trip to the server, so only a character it can
+// affect asks for it.
+func TestX11CapsLockQueriedForCasedCharactersOnly(t *testing.T) {
+	x, _ := x11TestInjector()
+	queries := 0
+	x.capsState = func() bool { queries++; return false }
+
+	x.InjectKey('2', true)
+	x.InjectKey('2', false)
+	assert.Zero(t, queries, "a digit is not affected by Caps Lock")
+
+	x.InjectKey('q', true)
+	x.InjectKey('q', false)
+	assert.Equal(t, 1, queries, "a letter is")
+}
+
+// A viewer's Shift is lifted for a character the host layout types without it,
+// and put back once that character is released.
+func TestX11CharLiftsViewerShift(t *testing.T) {
+	x, events := x11TestInjector()
+
+	x.InjectKey(0xffe1, true)
+	x.InjectKey('2', true)
+	x.InjectKey('2', false)
+
+	assert.Equal(t, [][2]int{
+		{x11Shift, 1}, {x11Shift, 0}, {x11Two, 1}, {x11Two, 0}, {x11Shift, 1},
+	}, *events)
+}
+
+// The other case of a held letter is the same key, so the first press ends
+// before the second, and the late release of the first one has nothing left.
+func TestX11CharHandsOverTheSameKey(t *testing.T) {
+	x, events := x11TestInjector()
+
+	x.InjectKey('Q', true)
+	x.InjectKey('q', true)
+	x.InjectKey('q', false)
+	x.InjectKey('Q', false)
+
+	assert.Equal(t, [][2]int{
+		{x11Shift, 1}, {x11Q, 1},
+		{x11Q, 0}, {x11Shift, 0},
+		{x11Q, 1}, {x11Q, 0},
+	}, (*events)[:6])
 }

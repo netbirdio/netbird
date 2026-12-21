@@ -35,9 +35,9 @@ func newDynamicKeys(spare []byte) *dynamicKeys {
 }
 
 // rebindDynamicKeys builds the table for a newly read keymap of per keysyms for
-// each keycode from minKeycode on. A keycode old bound that is still bound so
-// stays a spare one with its binding, and its row in keysyms is cleared to keep
-// it out of the lookup tables.
+// each keycode from minKeycode on. A keycode that old bound, and that still has
+// the same keysym, remains a spare one with its binding, and its row in keysyms
+// is cleared to keep it out of the lookup tables.
 func rebindDynamicKeys(old *dynamicKeys, minKeycode byte, per int, keysyms []uint32) *dynamicKeys {
 	var kept, free []byte
 	for i := len(keysyms)/per - 1; i >= 0; i-- {
@@ -53,6 +53,10 @@ func rebindDynamicKeys(old *dynamicKeys, minKeycode byte, per int, keysyms []uin
 	}
 	free = free[:min(len(free), max(maxDynamicKeycodes-len(kept), 0))]
 	d := newDynamicKeys(slices.Concat(kept, free))
+	// Hand out the free keycodes before recycling a kept one.
+	if len(free) > 0 {
+		d.next = len(kept)
+	}
 	for _, code := range kept {
 		keysym := old.owner[code]
 		d.bound[keysym], d.owner[code] = code, keysym
@@ -154,7 +158,7 @@ func (x *X11InputInjector) releaseDynamicKeysLocked() {
 			x.fakeKeyEvent(keycode, false)
 		}
 		if err := xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(keycode), byte(x.keysymsPerKeycode), empty).Check(); err != nil {
-			log.Debugf("X11 input: release keycode %d: %v", keycode, err)
+			log.Warnf("X11 input: keycode %d stays bound, restore keymap: %v", keycode, err)
 		}
 		x.dyn.unbind(keycode)
 	}

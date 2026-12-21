@@ -1,7 +1,5 @@
 package server
 
-import "maps"
-
 // AgentState records the per-session VNC agents the daemon has started and not
 // yet stopped, so a daemon that dies without stopping them can stop them on its
 // next start. An orphaned agent can no longer be reached, since its socket and
@@ -43,7 +41,8 @@ func (s *AgentState) Empty() bool {
 	return len(s.Units) == 0 && len(s.Processes) == 0 && !s.Spawned
 }
 
-// Merge adds the agents other records to s. The owner stays that of s.
+// Merge adds the agents other records to s. The owner stays that of s, as does
+// any entry both record.
 func (s *AgentState) Merge(other *AgentState) {
 	if other == nil {
 		return
@@ -52,13 +51,22 @@ func (s *AgentState) Merge(other *AgentState) {
 		if s.Units == nil {
 			s.Units = make(map[string]uint32, len(other.Units))
 		}
-		maps.Copy(s.Units, other.Units)
+		copyMissing(s.Units, other.Units)
 	}
 	if len(other.Processes) > 0 {
 		if s.Processes == nil {
 			s.Processes = make(map[string]sessionProcess, len(other.Processes))
 		}
-		maps.Copy(s.Processes, other.Processes)
+		copyMissing(s.Processes, other.Processes)
 	}
 	s.Spawned = s.Spawned || other.Spawned
+}
+
+// copyMissing adds to dst the entries of src whose key dst does not hold.
+func copyMissing[V any](dst, src map[string]V) {
+	for key, value := range src {
+		if _, ok := dst[key]; !ok {
+			dst[key] = value
+		}
+	}
 }

@@ -293,10 +293,11 @@ func (s *Stream) Close() error {
 func (s *Stream) removedByServer() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Recorded also while Close runs, which must not destroy the freed id.
+	s.nodeRemoved = true
 	if s.closed {
 		return
 	}
-	s.nodeRemoved = true
 	if s.closeErr == nil {
 		s.closeErr = errNodeRemoved
 	}

@@ -450,11 +450,11 @@ func (s *Session) dispatch(sigs <-chan *dbus.Signal) {
 		case ifaceClipboard + "SelectionTransfer":
 			go s.serveClipboard(sig)
 		case ifaceClipboard + "SelectionOwnerChanged":
-			var gen uint64
-			if !ownSelection(sig) {
-				gen = s.nextClipGen()
+			if ownSelection(sig) {
+				s.keepOwnSelection(sig)
+				continue
 			}
-			go s.readRemoteClipboard(sig, gen)
+			go s.readRemoteClipboard(sig, s.nextClipGen())
 		}
 	}
 }
@@ -468,6 +468,18 @@ func ownSelection(sig *dbus.Signal) bool {
 	opts, _ := sig.Body[1].(map[string]dbus.Variant)
 	owner, _ := opts["session_is_owner"].Value().(bool)
 	return owner
+}
+
+// keepOwnSelection makes the offered text the clipboard once the portal reports
+// the session as owner, overtaking any change announced before that.
+func (s *Session) keepOwnSelection(sig *dbus.Signal) {
+	if session, _ := sig.Body[0].(dbus.ObjectPath); session != s.sessionPath() {
+		return
+	}
+	s.clipMu.Lock()
+	defer s.clipMu.Unlock()
+	s.clipGen++
+	s.clipRemote = s.clipOffer
 }
 
 // registerAppID tells the portal which application this connection belongs
@@ -850,12 +862,8 @@ func (s *Session) readRemoteClipboard(sig *dbus.Signal, gen uint64) {
 	if session != s.sessionPath() {
 		return
 	}
-	owner, _ := opts["session_is_owner"].Value().(bool)
 	mimes, _ := opts["mime_types"].Value().([]string)
-	log.Debugf("portal: desktop clipboard changed (ours: %v, types %v)", owner, mimes)
-	if owner {
-		return
-	}
+	log.Debugf("portal: desktop clipboard changed (types %v)", mimes)
 	mime := pickTextMime(mimes)
 	if mime == "" {
 		return

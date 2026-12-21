@@ -400,3 +400,19 @@ func TestIsLeftoverAgentTreatsAGoneProcessAsNotOurs(t *testing.T) {
 	assert.NoError(t, err, "a process that is gone is not an inspection failure")
 	assert.False(t, ours, "a process that is gone is not the agent")
 }
+
+// A reused PID gives an earlier record the key of a live agent, whose start time
+// is the one cleanup has to match.
+func TestAgentStateMergeKeepsTheCurrentRecord(t *testing.T) {
+	current := &AgentState{
+		Units:     map[string]uint32{"a.service": 1001},
+		Processes: map[string]sessionProcess{"vnc-agent:42": {PID: 42, StartTime: 200}},
+	}
+	current.Merge(&AgentState{
+		Units:     map[string]uint32{"a.service": 1000, "b.service": 1000},
+		Processes: map[string]sessionProcess{"vnc-agent:42": {PID: 42, StartTime: 100}, "vnc-agent:7": {PID: 7}},
+	})
+
+	assert.Equal(t, map[string]uint32{"a.service": 1001, "b.service": 1000}, current.Units)
+	assert.Equal(t, map[string]sessionProcess{"vnc-agent:42": {PID: 42, StartTime: 200}, "vnc-agent:7": {PID: 7}}, current.Processes)
+}

@@ -1374,3 +1374,28 @@ func TestStreamEndsWhenTheServerRemovesItsNode(t *testing.T) {
 	}
 	assert.ErrorIs(t, st.Err(), errNodeRemoved)
 }
+
+// A removal that arrives while Close is still waiting for the data loop must
+// stop Close from destroying an id the server already freed.
+func TestStreamRemovalDuringCloseSkipsDestroy(t *testing.T) {
+	st, ns, _, _ := startStream(t, Config{})
+	ns.handshakeNode(t)
+
+	st.loopWG.Add(1)
+	closed := make(chan error, 1)
+	go func() { closed <- st.Close() }()
+	require.Eventually(t, func() bool {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.closed
+	}, 5*time.Second, time.Millisecond)
+
+	st.removedByServer()
+	st.loopWG.Done()
+	require.NoError(t, <-closed)
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	assert.True(t, st.nodeRemoved, "the removal must be recorded so Close skips DestroyObject")
+	assert.NoError(t, st.closeErr, "a closed stream reports no error")
+}

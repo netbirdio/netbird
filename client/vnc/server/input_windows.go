@@ -454,11 +454,9 @@ func (st *windowsInputState) sendHeld(k winKey, down bool) {
 }
 
 // endModified releases the held characters that changed modifiers, so those do
-// not apply to the key of keysym about to go down.
+// not apply to the key of keysym about to go down. That includes a modifier: a
+// later release of the character must not send up the one the viewer presses now.
 func (st *windowsInputState) endModified(keysym uint32) {
-	if slices.Contains(stickyModifierKeysyms[:], keysym) {
-		return
-	}
 	for _, press := range endModifiedPresses(st.chars, keysym) {
 		st.liftPress(press)
 	}

@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -362,4 +363,146 @@ func TestPortalTimedOutKeysymIsNotTypedTwice(t *testing.T) {
 	p.TypeText("b")
 	assert.Equal(t, [][2]int32{{'b', 1}, {'b', 0}}, f.syms)
 	assert.Empty(t, f.codes)
+}
+
+func TestPortalKeymapShiftLiftedForOneCharacterIsBackForTheNext(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey(0xffe1, true)
+	p.InjectKey('1', true) // lifts the viewer's Shift
+	f.codes = nil
+	p.InjectKey('B', true)
+
+	assert.Equal(t, [][2]int32{{kcLeftShift, 1}, {48, 1}}, f.codes)
+
+	p = &PortalInjector{session: f, keymap: p.keymap}
+	p.InjectKey('A', true)
+	p.InjectKey('b', true)
+	f.codes = nil
+	p.InjectKey('C', true)
+	assert.Equal(t, [][2]int32{{kcLeftShift, 1}, {46, 1}}, f.codes)
+}
+
+func TestPortalKeymapDeadKeyKeepsViewerShift(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+
+	p.InjectKey(0xffe1, true)
+	f.codes = nil
+	p.InjectKey('`', true)
+
+	assert.Equal(t, [][2]int32{
+		{13, 1}, {13, 0}, {kcLeftShift, 0}, {kcSpace, 1}, {kcSpace, 0}, {kcLeftShift, 1},
+	}, f.codes)
+}
+
+func TestPortalKeymapTypeTextSuspendsModifiersOfHeldCharacters(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey('A', true)
+	f.codes = nil
+	p.TypeText("b")
+
+	assert.Equal(t, [][2]int32{{kcLeftShift, 0}, {48, 1}, {48, 0}, {kcLeftShift, 1}}, f.codes)
+}
+
+func TestPortalKeymapShortcutDropsModifiersOfHeldCharacters(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+
+	p.InjectKey('A', true)
+	p.InjectKey(0xffe3, true)
+	f.codes = nil
+	p.InjectKey('c', true)
+
+	assert.Equal(t, [][2]int32{{kcLeftShift, 0}, {46, 1}}, f.codes)
+}
+
+func TestPortalKeymapReleaseAfterALayoutSwitch(t *testing.T) {
+	p, f := keymapInjector(t, "us")
+	us := p.hostKeymap()
+	de := loadKeymap(t, "de")
+	km := us
+	p.keymap = func() *xkbKeymap { return km }
+
+	p.InjectKey('Y', true)
+	km = de
+	f.codes = nil
+	p.InjectKey('y', false)
+
+	assert.Equal(t, [][2]int32{{kcY, 0}, {kcLeftShift, 0}}, f.codes)
+	assert.Empty(t, p.chordKeys)
+}
+
+func TestPortalRepeatKeepsThePathOfTheFirstPress(t *testing.T) {
+	p, f := keymapInjector(t, "de")
+	de := p.hostKeymap()
+	var km *xkbKeymap
+	p.keymap = func() *xkbKeymap { return km }
+
+	p.InjectKey('z', true)
+	km = de
+	p.InjectKey('z', true)
+	p.InjectKey('z', false)
+
+	assert.Equal(t, [][2]int32{{kcZ, 1}, {kcZ, 1}, {kcZ, 0}}, f.codes)
+}
+
+func TestPortalScancodeReleaseEndsALayoutPress(t *testing.T) {
+	f := &fakePortal{layoutKeysyms: true}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.InjectKey('A', true)
+	p.InjectKeyScancode(0x1e, 'a', false)
+
+	assert.Equal(t, [][2]int32{{'A', 1}, {'A', 0}}, f.syms)
+	assert.Empty(t, p.layoutKeys)
+}
+
+func TestPortalPositionPathLiftsShiftUnderCapsLock(t *testing.T) {
+	f := &fakePortal{}
+	p := newPortalInjector(f)
+
+	p.InjectKey(0xffe5, true)
+	p.InjectKey(0xffe5, false)
+	p.InjectKey(0xffe1, true)
+	f.codes = nil
+	p.InjectKey('A', true)
+
+	assert.Equal(t, [][2]int32{{kcLeftShift, 0}, {kcA, 1}, {kcLeftShift, 1}}, f.codes)
+}
+
+type refusingPortal struct {
+	fakePortal
+	keysyms, codeErrs int
+}
+
+func (r *refusingPortal) KeySym(int32, bool) error {
+	r.keysyms++
+	return errors.New("keysyms not supported")
+}
+
+func (r *refusingPortal) KeyCode(c int32, down bool) error {
+	if r.codeErrs > 0 {
+		r.codeErrs--
+		return errors.New("refused")
+	}
+	return r.fakePortal.KeyCode(c, down)
+}
+
+func TestPortalTypeTextStopsTryingARefusedKeysym(t *testing.T) {
+	f := &refusingPortal{}
+	p := &PortalInjector{session: f, layoutKeysyms: true}
+
+	p.TypeText("ab")
+
+	assert.Equal(t, 1, f.keysyms)
+	assert.Len(t, f.codes, 4)
+}
+
+func TestPortalFailedCapsLockPressLeavesItOff(t *testing.T) {
+	f := &refusingPortal{codeErrs: 1}
+	p := newPortalInjector(f)
+
+	p.InjectKey(0xffe5, true)
+
+	assert.False(t, p.capsLockOn())
 }

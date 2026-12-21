@@ -636,7 +636,7 @@ func (r *xkbRaw) offerKeyChords(picker *chordPicker, km *xkbKeymap, rs resolver,
 		return
 	}
 	exotic, keypad := 0, 0
-	if code > 255 {
+	if code > 255 || isNumberedKeyName(key.name) {
 		exotic = 1
 	}
 	if strings.HasPrefix(key.name, "KP") {
@@ -644,7 +644,7 @@ func (r *xkbRaw) offerKeyChords(picker *chordPicker, km *xkbKeymap, rs resolver,
 	}
 	for lvl, symName := range key.syms {
 		sym, spacing, dead := keysymFromName(symName)
-		if sym == 0 {
+		if sym == 0 || (!dead && !isTextKeysym(sym)) {
 			continue
 		}
 		for _, mask := range r.levelMasks(typ, lvl+1, rs, km) {
@@ -661,6 +661,24 @@ func (r *xkbRaw) offerKeyChords(picker *chordPicker, km *xkbKeymap, rs resolver,
 			}
 		}
 	}
+}
+
+// isTextKeysym reports whether keysym names a printable character. Other keys,
+// such as the arrows, keep the viewer's modifiers and are not looked up.
+func isTextKeysym(keysym uint32) bool {
+	r, ok := keysymRune(keysym)
+	return ok && !unicode.IsControl(r)
+}
+
+// isNumberedKeyName reports whether name is one of the <I123> names that xkb
+// gives the media and vendor keys outside the main block.
+func isNumberedKeyName(name string) bool {
+	n, ok := strings.CutPrefix(name, "I")
+	if !ok {
+		return false
+	}
+	_, err := strconv.Atoi(n)
+	return err == nil
 }
 
 // deadChars lists the characters a dead key produces when followed by Space.

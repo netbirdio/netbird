@@ -5,9 +5,9 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/user"
 	"strconv"
 
-	"github.com/netbirdio/netbird/client/internal/getent"
 	sshserver "github.com/netbirdio/netbird/client/ssh/server"
 )
 
@@ -52,7 +52,7 @@ func dropAgentPrivileges(targetUID uint32) error {
 // given uid. Fails closed: a lookup or parse error returns an error so the
 // caller never falls back to using uid as the gid.
 func primaryGroupID(targetUID uint32) (uint32, error) {
-	u, err := getent.LookupUserID(strconv.FormatUint(uint64(targetUID), 10))
+	u, err := user.LookupId(strconv.FormatUint(uint64(targetUID), 10))
 	if err != nil {
 		return 0, fmt.Errorf("look up uid %d: %w", targetUID, err)
 	}

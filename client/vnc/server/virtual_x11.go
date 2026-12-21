@@ -722,11 +722,27 @@ func waitForPath(path string, timeout time.Duration) error {
 	return fmt.Errorf("timeout waiting for %s", path)
 }
 
-// getUserShell returns the login shell for the given UID.
+// getUserShell returns the login shell for the given UID: from /etc/passwd, else
+// through getent for NSS users, else /bin/sh.
 func getUserShell(uid string) string {
+	if shell := passwdShell(uid); shell != "" {
+		return shell
+	}
+	shell, err := getent.UserShell(uid)
+	if err != nil {
+		log.Debugf("look up the shell for uid %s through getent: %v", uid, err)
+	}
+	if shell == "" {
+		return "/bin/sh"
+	}
+	return shell
+}
+
+// passwdShell returns the shell /etc/passwd lists for uid, or "".
+func passwdShell(uid string) string {
 	data, err := os.ReadFile("/etc/passwd")
 	if err != nil {
-		return "/bin/sh"
+		return ""
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Split(line, ":")
@@ -734,7 +750,7 @@ func getUserShell(uid string) string {
 			return fields[6]
 		}
 	}
-	return "/bin/sh"
+	return ""
 }
 
 // supplementaryGroups returns the supplementary group IDs for a user.

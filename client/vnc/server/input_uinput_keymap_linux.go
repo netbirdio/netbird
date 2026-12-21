@@ -92,7 +92,8 @@ func consoleCapsLockOn() bool {
 // printable character it can type, the key that types it. Tables are read from
 // fewest modifiers to most (plain, Shift, AltGr, Shift+AltGr), and the first
 // one to produce a character wins, so a character reachable more than one way
-// gets the simplest.
+// gets the simplest. A key that gives a character directly beats a dead key for
+// it, whichever table each is in.
 //
 // The kernel decodes uinput key codes with this same keymap, which is what makes
 // it the right source. A fixed US table types the wrong characters on any other
