@@ -1,0 +1,178 @@
+package signalsession
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
+	signal "github.com/netbirdio/netbird/shared/signal/client"
+	sProto "github.com/netbirdio/netbird/shared/signal/proto"
+)
+
+// wire is a Signal that hands every message to the Manager of its destination and
+// records what that Manager lets through to the engine.
+type wire struct {
+	mu        sync.Mutex
+	peers     map[string]*Manager
+	delivered map[string][]*sProto.Message
+	sent      []*sProto.Message
+}
+
+func newWire() *wire {
+	return &wire{peers: map[string]*Manager{}, delivered: map[string][]*sProto.Message{}}
+}
+
+// endpoint is one peer's view of the wire: the Signal client its Manager wraps.
+type endpoint struct {
+	signal.Client
+	w *wire
+}
+
+func (e endpoint) Send(msg *sProto.Message) error {
+	e.w.mu.Lock()
+	e.w.sent = append(e.w.sent, msg)
+	dst := e.w.peers[msg.GetRemoteKey()]
+	e.w.mu.Unlock()
+	if dst != nil && dst.Accept(msg) {
+		e.w.mu.Lock()
+		e.w.delivered[msg.GetRemoteKey()] = append(e.w.delivered[msg.GetRemoteKey()], msg)
+		e.w.mu.Unlock()
+	}
+	return nil
+}
+
+func (w *wire) deliveredTo(key string) []*sProto.Message {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]*sProto.Message(nil), w.delivered[key]...)
+}
+
+func (w *wire) sentOfType(kind sProto.Body_Type) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, msg := range w.sent {
+		if msg.GetBody().GetType() == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// join starts a Manager for key on w at localVersion, with the given peers reported
+// at their versions.
+func (w *wire) join(t *testing.T, key string, localVersion sProto.MessageVersion, peers map[string]sProto.MessageVersion) *Manager {
+	t.Helper()
+	m := NewManager(endpoint{w: w}, key, localVersion)
+	var remote []*mgmProto.RemotePeerConfig
+	for k, v := range peers {
+		remote = append(remote, &mgmProto.RemotePeerConfig{WgPubKey: k, SignalMessageVersion: int32(v)})
+	}
+	m.SetPeers(remote)
+	m.Start(context.Background())
+	t.Cleanup(m.Stop)
+	w.mu.Lock()
+	w.peers[key] = m
+	w.mu.Unlock()
+	return m
+}
+
+func message(from, to string, kind sProto.Body_Type, payload string) *sProto.Message {
+	return &sProto.Message{Key: from, RemoteKey: to, Body: &sProto.Body{Type: kind, Payload: payload}}
+}
+
+// TestSessionPeersExchangeOnlyStampedBodies sends a first message between two version
+// 2 peers: it starts the session and is dropped (holding it is the guard's job), the
+// next one arrives stamped, and its replay does not.
+func TestSessionPeersExchangeOnlyStampedBodies(t *testing.T) {
+	w := newWire()
+	a := w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion2})
+	w.join(t, "b", sProto.MessageVersion2, map[string]sProto.MessageVersion{"a": sProto.MessageVersion2})
+
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "early")))
+	require.Eventually(t, func() bool { return a.established("b") }, 5*time.Second, time.Millisecond, "the session must be agreed")
+	assert.Empty(t, w.deliveredTo("b"), "a body sent before the session must not arrive")
+
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "in session")))
+	require.Eventually(t, func() bool { return len(w.deliveredTo("b")) == 1 }, 5*time.Second, time.Millisecond, "a body in the session must arrive")
+	got := w.deliveredTo("b")[0]
+	assert.Equal(t, "in session", got.GetBody().GetPayload())
+	assert.NotZero(t, got.GetBody().GetSeq(), "a body in the session must carry its sequence number")
+
+	assert.False(t, w.peers["b"].Accept(got), "a replayed body must not reach the engine")
+	assert.Zero(t, len(w.deliveredTo("a")), "no HELLO may reach the engine")
+}
+
+// TestPeersOutsideVersion2PassThrough keeps the legacy path for a peer Management
+// does not report at version 2, and for a local peer that does not speak it.
+func TestPeersOutsideVersion2PassThrough(t *testing.T) {
+	w := newWire()
+	a := w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion1})
+	w.join(t, "b", sProto.MessageVersion1, map[string]sProto.MessageVersion{"a": sProto.MessageVersion2})
+
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_OFFER, "legacy")))
+	require.Len(t, w.deliveredTo("b"), 1, "a message to a version 1 peer must go out unchanged and at once")
+	assert.Nil(t, w.deliveredTo("b")[0].GetBody().Seq, "a legacy body must carry no session")
+	assert.Zero(t, w.sentOfType(sProto.Body_HELLO), "no HELLO may go to a peer outside version 2")
+}
+
+// A HELLO from a peer this side runs no session with, because one of the two sides is
+// below version 2 or the netmaps disagree for a moment, must still never reach the
+// engine, which would wake the lazy connection for it.
+func TestHelloWithoutSessionNeverReachesTheEngine(t *testing.T) {
+	nonce := uint64(7)
+	hello := &sProto.Message{Key: "b", Body: &sProto.Body{Type: sProto.Body_HELLO, SessionNonce: &nonce, EchoNonce: new(uint64)}}
+	offer := &sProto.Message{Key: "b", Body: &sProto.Body{Type: sProto.Body_OFFER}}
+
+	for _, tc := range []struct {
+		name          string
+		local, remote sProto.MessageVersion
+	}{
+		{"remote below version 2", sProto.MessageVersion2, sProto.MessageVersion1},
+		{"local below version 2", sProto.MessageVersion1, sProto.MessageVersion2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(nil, "a", tc.local)
+			m.SetPeers([]*mgmProto.RemotePeerConfig{{WgPubKey: "b", SignalMessageVersion: int32(tc.remote)}})
+
+			assert.False(t, m.Accept(hello), "a HELLO without a session must be dropped")
+			assert.True(t, m.Accept(offer), "an OFFER without a session passes through")
+		})
+	}
+}
+
+// TestRestartedPeerAgreesANewSession restarts one side and expects a new session,
+// with bodies of the old one dropped.
+func TestRestartedPeerAgreesANewSession(t *testing.T) {
+	w := newWire()
+	a := w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion2})
+	b := w.join(t, "b", sProto.MessageVersion2, map[string]sProto.MessageVersion{"a": sProto.MessageVersion2})
+
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "start")))
+	require.Eventually(t, func() bool { return a.established("b") && b.established("a") }, 5*time.Second, time.Millisecond)
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "old")))
+	require.Eventually(t, func() bool { return len(w.deliveredTo("b")) == 1 }, 5*time.Second, time.Millisecond)
+	old := w.deliveredTo("b")[0]
+
+	a.Stop()
+	a = w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion2})
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "restart")))
+	require.Eventually(t, func() bool { return a.established("b") }, 5*time.Second, time.Millisecond, "the restarted peer must agree a new session")
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "new")))
+	require.Eventually(t, func() bool { return len(w.deliveredTo("b")) == 2 }, 5*time.Second, time.Millisecond, "a body in the new session must arrive")
+
+	assert.False(t, b.Accept(old), "a body of the old session must be dropped")
+}
+
+// established reports whether m agreed a session with remoteKey.
+func (m *Manager) established(remoteKey string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sessions[remoteKey]
+	return s != nil && s.established()
+}
