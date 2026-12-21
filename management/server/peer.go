@@ -1111,7 +1111,7 @@ func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers
 	case updateAccountPeers:
 		reason = "update account peers"
 	case capabilityChanged:
-		reason = "ipv6 or ML-KEM capability changed"
+		reason = "ipv6, ML-KEM or Signal message version changed"
 	case metaDiff.VersionChanged():
 		reason = "version changed"
 	case metaDiff.HostnameChanged():
@@ -1139,10 +1139,12 @@ func (am *DefaultAccountManager) prepareSyncPeer(ctx context.Context, st store.S
 
 	oldHasIPv6Cap := peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay)
 	oldPQMLKEM := peer.PQMLKEMSetting()
+	oldSignalMessageVersion := peer.Meta.SignalMessageVersion
 	newLocation := am.resolvePeerLocation(ctx, peer, sync.RealIP)
 	metaDiff := peer.UpdateMetaIfNew(ctx, sync.Meta, newLocation)
 	capabilityChanged := oldHasIPv6Cap != peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay) ||
-		oldPQMLKEM != peer.PQMLKEMSetting()
+		oldPQMLKEM != peer.PQMLKEMSetting() ||
+		oldSignalMessageVersion != peer.Meta.SignalMessageVersion
 
 	return peer, metaDiff, capabilityChanged, nil
 }

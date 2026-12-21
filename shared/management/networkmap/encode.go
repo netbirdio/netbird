@@ -285,13 +285,14 @@ func AppendRemotePeerConfig(dst []*proto.RemotePeerConfig, peers []*nmdata.Peer,
 			allowedIPs = append(allowedIPs, rPeer.IPv6.String()+"/128")
 		}
 		dst = append(dst, &proto.RemotePeerConfig{
-			WgPubKey:     rPeer.Key,
-			AllowedIps:   allowedIPs,
-			SshConfig:    &proto.SSHConfig{SshPubKey: []byte(rPeer.SSHKey)},
-			Fqdn:         rPeer.FQDN(dnsName),
-			AgentVersion: rPeer.Meta.WtVersion,
-			LazyState:    lazyStateFor(localIsProxy, rPeer),
-			PqMlkemMode:  proto.PQMLKEMMode(rPeer.PQMLKEMMode),
+			WgPubKey:             rPeer.Key,
+			AllowedIps:           allowedIPs,
+			SshConfig:            &proto.SSHConfig{SshPubKey: []byte(rPeer.SSHKey)},
+			Fqdn:                 rPeer.FQDN(dnsName),
+			AgentVersion:         rPeer.Meta.WtVersion,
+			LazyState:            lazyStateFor(localIsProxy, rPeer),
+			PqMlkemMode:          proto.PQMLKEMMode(rPeer.PQMLKEMMode),
+			SignalMessageVersion: int32(rPeer.Meta.SignalMessageVersion),
 		})
 	}
 	return dst

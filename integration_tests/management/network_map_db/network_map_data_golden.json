@@ -48,7 +48,8 @@
           "PQMLKEMEnabled": false,
           "PQMLKEMStrict": false
         },
-        "SyncMessageVersion": 1
+        "SyncMessageVersion": 1,
+        "SignalMessageVersion": 0
       },
       "ProxyMeta": {
         "Embedded": true,
@@ -108,7 +109,8 @@
           "PQMLKEMEnabled": false,
           "PQMLKEMStrict": false
         },
-        "SyncMessageVersion": 0
+        "SyncMessageVersion": 0,
+        "SignalMessageVersion": 0
       },
       "ProxyMeta": {
         "Embedded": true,
@@ -168,7 +170,8 @@
           "PQMLKEMEnabled": false,
           "PQMLKEMStrict": false
         },
-        "SyncMessageVersion": 1
+        "SyncMessageVersion": 1,
+        "SignalMessageVersion": 0
       },
       "ProxyMeta": {
         "Embedded": true,

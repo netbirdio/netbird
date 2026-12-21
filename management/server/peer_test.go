@@ -2897,6 +2897,61 @@ func TestSyncPeer_PQMLKEMSettingChangePropagates(t *testing.T) {
 	})
 }
 
+func TestSyncPeer_SignalMessageVersionChangePropagates(t *testing.T) {
+	runPeerUpdateTest(t, func(t *testing.T) {
+		manager, _, _, _, peer2, _ := setupNetworkMapTest(t)
+
+		upgradedMeta := peer2.Meta
+		upgradedMeta.SignalMessageVersion = 1
+
+		storedVersion := func(t *testing.T) int {
+			t.Helper()
+			stored, err := manager.Store.GetPeerByID(context.Background(), nbstore.LockingStrengthNone, peer2.AccountID, peer2.ID)
+			require.NoError(t, err)
+			return stored.Meta.SignalMessageVersion
+		}
+
+		step(t, "a peer reporting a new Signal message version signals peer updates", func(t *testing.T) {
+			_, _, requiresPeerUpdate, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            upgradedMeta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+			assert.True(t, requiresPeerUpdate, "a new Signal message version must reach the other peers")
+			assert.Equal(t, 1, storedVersion(t), "the new version must be stored")
+		})
+
+		step(t, "no peer updates signal when the Signal message version is unchanged", func(t *testing.T) {
+			_, _, requiresPeerUpdate, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            upgradedMeta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+			assert.False(t, requiresPeerUpdate, "an unchanged version must not trigger peer updates")
+		})
+
+		step(t, "a downgrade back to version 0 signals peer updates", func(t *testing.T) {
+			// A downgraded client logs in first. LoginPeer keeps the meta in memory only,
+			// so the stored version stays 1 until the Sync that follows the login.
+			_, _, _, _, err := manager.LoginPeer(context.Background(), types.PeerLogin{
+				WireGuardPubKey: peer2.Key,
+				SSHKey:          peer2.SSHKey,
+				Meta:            peer2.Meta,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, 1, storedVersion(t), "login alone must not change the stored version")
+
+			_, _, requiresPeerUpdate, _, err := manager.SyncPeer(context.Background(), types.PeerSync{
+				WireGuardPubKey: peer2.Key,
+				Meta:            peer2.Meta,
+			}, peer2.AccountID)
+			require.NoError(t, err)
+			assert.True(t, requiresPeerUpdate, "a downgrade must reach the other peers")
+			assert.Equal(t, 0, storedVersion(t), "the downgrade must be stored")
+		})
+	})
+}
+
 func TestUpdatePeer_DnsLabelCollisionWithFQDN(t *testing.T) {
 	manager, _, _ := createManagerWithNetworkMapStore(t)
 

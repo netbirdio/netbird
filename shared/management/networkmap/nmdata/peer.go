@@ -53,16 +53,17 @@ type ProxyDomain struct {
 
 // PeerSystemMeta is the slim twin of peer.PeerSystemMeta.
 type PeerSystemMeta struct {
-	WtVersion          string
-	GoOS               string
-	OSVersion          string
-	KernelVersion      string
-	NetworkAddresses   []NetworkAddress
-	Files              []File
-	Certificates       []string
-	Capabilities       []int32
-	Flags              Flags
-	SyncMessageVersion int
+	WtVersion            string
+	GoOS                 string
+	OSVersion            string
+	KernelVersion        string
+	NetworkAddresses     []NetworkAddress
+	Files                []File
+	Certificates         []string
+	Capabilities         []int32
+	Flags                Flags
+	SyncMessageVersion   int
+	SignalMessageVersion int
 }
 
 // Flags is the slim twin of peer.Flags.

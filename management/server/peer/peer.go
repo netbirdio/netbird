@@ -200,6 +200,9 @@ type PeerSystemMeta struct { //nolint:revive
 	Certificates       []string    `gorm:"serializer:json"`
 	Capabilities       []int32     `gorm:"serializer:json"`
 	SyncMessageVersion int
+	// SignalMessageVersion is the version of the peer-to-peer Signal Body the peer
+	// supports, forwarded to the other peers so they can enforce it.
+	SignalMessageVersion int
 }
 
 func (p PeerSystemMeta) isEqual(other PeerSystemMeta) bool {
@@ -453,6 +456,9 @@ func diffMeta(oldMeta, newMeta PeerSystemMeta, oldLocation, newLocation Location
 	}
 	if oldMeta.SyncMessageVersion != newMeta.SyncMessageVersion {
 		add("sync_meta_version", fmt.Sprintf("%d", oldMeta.SyncMessageVersion), fmt.Sprintf("%d", newMeta.SyncMessageVersion))
+	}
+	if oldMeta.SignalMessageVersion != newMeta.SignalMessageVersion {
+		add("signal_message_version", fmt.Sprintf("%d", oldMeta.SignalMessageVersion), fmt.Sprintf("%d", newMeta.SignalMessageVersion))
 	}
 
 	if !oldLocation.Equal(newLocation) {

@@ -347,8 +347,9 @@ func decodePeerCompact(pc *proto.PeerCompact, peerID string) *nmdata.Peer {
 		ProxyMeta:              nmdata.ProxyMeta{Embedded: pc.ProxyEmbedded},
 		PQMLKEMMode:            int32(pc.PqMlkemMode),
 		Meta: nmdata.PeerSystemMeta{
-			WtVersion:    pc.AgentVersion,
-			Capabilities: caps,
+			WtVersion:            pc.AgentVersion,
+			Capabilities:         caps,
+			SignalMessageVersion: int(pc.SignalMessageVersion),
 			Flags: nmdata.Flags{
 				ServerSSHAllowed: pc.ServerSshAllowed,
 			},
