@@ -13,16 +13,20 @@ import (
 	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/update_channel"
+	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
+	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/cache"
+	"github.com/netbirdio/netbird/management/server/integrations/integrated_validator"
 	"github.com/netbirdio/netbird/management/server/job"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
-	"github.com/netbirdio/netbird/management/server/store"
+	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/management/server/types"
 )
@@ -232,7 +236,7 @@ func TestCreateNameServerGroup(t *testing.T) {
 			shouldCreate: false,
 		},
 		{
-			name: "Create A NS Group With More Than 3 Nameservers Should Fail",
+			name: "Create A NS Group With More Than 3 Nameservers",
 			inputArgs: input{
 				name:        "super",
 				description: "super",
@@ -262,8 +266,37 @@ func TestCreateNameServerGroup(t *testing.T) {
 				},
 				enabled: true,
 			},
-			errFunc:      require.Error,
-			shouldCreate: false,
+			errFunc:      require.NoError,
+			shouldCreate: true,
+			expectedNSGroup: &nbdns.NameServerGroup{
+				Name:        "super",
+				Description: "super",
+				Primary:     true,
+				Groups:      []string{group1ID},
+				NameServers: []nbdns.NameServer{
+					{
+						IP:     netip.MustParseAddr("1.1.1.1"),
+						NSType: nbdns.UDPNameServerType,
+						Port:   nbdns.DefaultDNSPort,
+					},
+					{
+						IP:     netip.MustParseAddr("1.1.2.2"),
+						NSType: nbdns.UDPNameServerType,
+						Port:   nbdns.DefaultDNSPort,
+					},
+					{
+						IP:     netip.MustParseAddr("1.1.3.3"),
+						NSType: nbdns.UDPNameServerType,
+						Port:   nbdns.DefaultDNSPort,
+					},
+					{
+						IP:     netip.MustParseAddr("1.1.4.4"),
+						NSType: nbdns.UDPNameServerType,
+						Port:   nbdns.DefaultDNSPort,
+					},
+				},
+				Enabled: true,
+			},
 		},
 		{
 			name: "Should Not Create If Groups Is Empty",
@@ -463,7 +496,7 @@ func TestSaveNameServerGroup(t *testing.T) {
 			Port:   nbdns.DefaultDNSPort,
 		},
 	}
-	invalidNameServerListLarge := []nbdns.NameServer{
+	validNameServerListLarge := []nbdns.NameServer{
 		{
 			IP:     netip.MustParseAddr("1.1.1.1"),
 			NSType: nbdns.UDPNameServerType,
@@ -562,11 +595,20 @@ func TestSaveNameServerGroup(t *testing.T) {
 			shouldCreate:    false,
 		},
 		{
-			name:            "Should Not Config If Nameserver List Is Large",
+			name:            "Should Config If Nameserver List Has More Than 3 Nameservers",
 			existingNSGroup: existingNSGroup,
-			newNSList:       invalidNameServerListLarge,
-			errFunc:         require.Error,
-			shouldCreate:    false,
+			newNSList:       validNameServerListLarge,
+			errFunc:         require.NoError,
+			shouldCreate:    true,
+			expectedNSGroup: &nbdns.NameServerGroup{
+				ID:          "testingNSGroup",
+				Name:        "super",
+				Description: "super",
+				Primary:     true,
+				NameServers: validNameServerListLarge,
+				Groups:      []string{group1ID},
+				Enabled:     true,
+			},
 		},
 		{
 			name:            "Should Not Config If Groups List Is Empty",
@@ -772,7 +814,8 @@ func TestGetNameServerGroup(t *testing.T) {
 func createNSManager(t *testing.T) (*DefaultAccountManager, error) {
 	t.Helper()
 
-	store, err := createNSStore(t)
+	dataDir := t.TempDir()
+	store, err := createNSStore(t, dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -791,7 +834,8 @@ func createNSManager(t *testing.T) (*DefaultAccountManager, error) {
 		AnyTimes()
 
 	permissionsManager := permissions.NewManager(store)
-	peersManager := peers.NewManager(store, permissionsManager)
+	peerLiveness := peerlivenesstest.NewStarted(t, store)
+	peersManager := peers.NewManager(store, permissionsManager, peerLiveness)
 
 	ctx := context.Background()
 
@@ -802,15 +846,35 @@ func createNSManager(t *testing.T) (*DefaultAccountManager, error) {
 
 	updateManager := update_channel.NewPeersUpdateManager(metrics)
 	requestBuffer := NewAccountRequestBuffer(ctx, store)
-	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeral_manager.NewEphemeralManager(store, peers.NewManager(store, permissionsManager)), &config.Config{}, nil)
 
-	return BuildManager(context.Background(), nil, store, networkMapController, job.NewJobManager(nil, store, peersManager), nil, "", eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore)
+	nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+		WithKind(nbstore.GetStoreEngineFromEnv()).
+		WithSqliteDataDir(dataDir).
+		WithPostgresDSNFromSQLStore(store).
+		Finish()
+	require.NoError(t, err)
+
+	nmapDbStore, err := networkmapdbfactory.NewNetworkMapDBStore(
+		context.Background(),
+		nmapStoreConfig,
+		&integrated_validator.MockIntegratedValidator{},
+		settingsMockManager,
+		nil,
+		metrics.GetMeter(),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create networkmap db store: %v", err)
+	}
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
+
+	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeral_manager.NewEphemeralManager(store, peers.NewManager(store, permissionsManager, peerLiveness)), &config.Config{}, nmapDbStore)
+
+	return BuildManager(context.Background(), nil, store, networkMapController, job.NewJobManager(nil, store, peersManager), nil, "", eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 }
 
-func createNSStore(t *testing.T) (store.Store, error) {
+func createNSStore(t *testing.T, dataDir string) (*nbstore.SqlStore, error) {
 	t.Helper()
-	dataDir := t.TempDir()
-	store, cleanUp, err := store.NewTestStoreFromSQL(context.Background(), "", dataDir)
+	store, cleanUp, err := nbstore.NewTestStoreFromSQL(context.Background(), "", dataDir)
 	if err != nil {
 		return nil, err
 	}

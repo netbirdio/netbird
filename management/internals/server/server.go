@@ -38,6 +38,10 @@ const (
 	// DefaultSelfHostedDomain is the default domain used for self-hosted fresh installs.
 	DefaultSelfHostedDomain = "netbird.selfhosted"
 
+	// h2cMaxReadFrameSize lowers the advertised HTTP/2 max frame size from Go's
+	// 1 MiB default to 16 KiB. Go-based proxies size their per-stream buffer from it.
+	h2cMaxReadFrameSize = 16 << 10
+
 	ContainerKeyBaseServer = "baseServer"
 
 	applicationName = "management"
@@ -46,7 +50,7 @@ const (
 	// before killing the process.
 	shutdownTimeout = 9 * time.Second
 	grpcStopTimeout = 3 * time.Second
-	// shutdownCloseReserve is kept from the flush for closing the stores.
+	// shutdownCloseReserve is kept from the release for closing the stores.
 	shutdownCloseReserve = 2 * time.Second
 	// shutdownIdPReserve is kept from the extension shutdown hooks for stopping the embedded IdP.
 	shutdownIdPReserve = 1 * time.Second
@@ -159,7 +163,7 @@ func (s *BaseServer) Start(ctx context.Context) error {
 	return nil
 }
 
-func (s *BaseServer) start(ctx context.Context) error {
+func (s *BaseServer) start(ctx context.Context) (err error) {
 	srvCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 	s.errCh = make(chan error, 4)
@@ -171,10 +175,18 @@ func (s *BaseServer) start(ctx context.Context) error {
 	s.PeersManager()
 	s.GeoLocationManager()
 
-	err := s.Metrics().Expose(srvCtx, s.mgmtMetricsPort, "/metrics")
+	err = s.Metrics().Expose(srvCtx, s.mgmtMetricsPort, "/metrics")
 	if err != nil {
 		return fmt.Errorf("failed to expose metrics: %v", err)
 	}
+	if err := s.PeerLiveness().Start(srvCtx); err != nil {
+		return fmt.Errorf("start peer liveness: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			s.releasePeerLiveness(ctx)
+		}
+	}()
 	s.EphemeralManager().LoadInitialPeers(srvCtx)
 
 	tlsEnabled, err := s.setupTLS(srvCtx)
@@ -198,7 +210,7 @@ func (s *BaseServer) start(ctx context.Context) error {
 			idpManager = metrics.EmbeddedType
 		}
 
-		metricsWorker := metrics.NewWorker(srvCtx, installationID, s.Store(), s.PeersUpdateManager(), idpManager)
+		metricsWorker := metrics.NewWorker(srvCtx, installationID, s.Store(), s.PeersUpdateManager(), idpManager, s.mcpMetrics())
 		go metricsWorker.Run(srvCtx)
 	}
 
@@ -215,7 +227,7 @@ func (s *BaseServer) start(ctx context.Context) error {
 
 	var compatListener net.Listener
 	if s.mgmtPort != ManagementLegacyPort && !s.disableLegacyManagementPort {
-		// The Management gRPC server was running on port 33073 previously. Old agents that are already connected to it
+		// The Management gRPC server was running on port 33073 previously. Old clients that are already connected to it
 		// are using port 33073. For compatibility purposes we keep running a 2nd gRPC server on port 33073.
 		compatListener, err = s.serveGRPC(srvCtx, s.GRPCServer(), ManagementLegacyPort)
 		if err != nil {
@@ -307,11 +319,21 @@ func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 	}
 }
 
-// Stop attempts a graceful shutdown within shutdownTimeout. Writing the disconnects of the
-// drained streams may use the budget left after stopping the services and gRPC streams,
+// releasePeerLiveness retires the liveness instance after a failed start, so its peers do
+// not stay connected until the instance row goes stale.
+func (s *BaseServer) releasePeerLiveness(ctx context.Context) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout-shutdownCloseReserve)
+	defer cancel()
+	if err := s.PeerLiveness().Release(releaseCtx); err != nil {
+		log.WithContext(ctx).Errorf("release peer liveness after failed start: %v", err)
+	}
+}
+
+// Stop attempts a graceful shutdown within shutdownTimeout. Releasing the peer liveness
+// instance may use the budget left after stopping the services and gRPC streams,
 // except for shutdownCloseReserve, which stays for closing the stores; the extension hooks
 // leave shutdownIdPReserve for stopping the embedded IdP. It returns an error when the
-// disconnects could not all be written or the shutdown ran out of time.
+// instance could not be released or the shutdown ran out of time.
 func (s *BaseServer) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
@@ -335,9 +357,9 @@ func (s *BaseServer) Stop() error {
 	s.ManagementGRPCServer().StartDraining()
 	s.stopGRPCServer()
 	deadline, _ := ctx.Deadline()
-	flushCtx, cancelFlush := context.WithDeadline(ctx, deadline.Add(-shutdownCloseReserve))
-	flushErr := s.ManagementGRPCServer().FlushDisconnects(flushCtx)
-	cancelFlush()
+	releaseCtx, cancelRelease := context.WithDeadline(ctx, deadline.Add(-shutdownCloseReserve))
+	releaseErr := s.PeerLiveness().Release(releaseCtx)
+	cancelRelease()
 
 	if s.proxyAuthClose != nil {
 		s.proxyAuthClose()
@@ -360,12 +382,12 @@ func (s *BaseServer) Stop() error {
 	case err := <-s.Errors():
 		if err != nil {
 			log.WithContext(ctx).Infof("stopped Management Service: %v", err)
-			return flushErr
+			return releaseErr
 		}
 		log.WithContext(ctx).Infof("stopped Management Service")
-		return flushErr
+		return releaseErr
 	case <-ctx.Done():
-		return errors.Join(flushErr, ctx.Err())
+		return errors.Join(releaseErr, ctx.Err())
 	}
 }
 
@@ -513,7 +535,7 @@ func (s *BaseServer) serveGRPCWithHTTP(ctx context.Context, listener net.Listene
 			// and still share a single port between gRPC and HTTP APIs
 			h1s := &http.Server{
 				//nolint:staticcheck // h2c also handles the HTTP/1 Upgrade mechanism, which http.Server's UnencryptedHTTP2 does not
-				Handler: h2c.NewHandler(handler, &http2.Server{}),
+				Handler: h2c.NewHandler(handler, &http2.Server{MaxReadFrameSize: h2cMaxReadFrameSize}),
 			}
 			err = h1s.Serve(listener)
 		}

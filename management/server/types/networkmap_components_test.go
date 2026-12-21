@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	nbdns "github.com/netbirdio/netbird/dns"
+	"github.com/netbirdio/netbird/management/internals/controllers/network_map/nmaptest"
+	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
@@ -26,7 +28,7 @@ func networkMapFromComponents(t *testing.T, account *types.Account, peerID strin
 	return account.GetPeerNetworkMapFromComponents(
 		context.Background(),
 		peerID,
-		account.GetPeersCustomZone(context.Background(), "netbird.io"),
+		"netbird.io",
 		nil,
 		validatedPeers,
 		account.GetResourcePoliciesMap(),
@@ -121,6 +123,49 @@ func TestNetworkMapComponents_LoginExpiration(t *testing.T) {
 	assert.NotContains(t, peerIDs(nm.Peers), "peer-dst-1", "expired peer should NOT be in active Peers")
 }
 
+func TestNetworkMapComponents_LoginExpiredFlag(t *testing.T) {
+	account := createComponentTestAccount()
+	account.Settings.PeerLoginExpirationEnabled = false
+	account.Peers["peer-dst-1"].Status.LoginExpired = true
+
+	nm := networkMapFromComponents(t, account, "peer-src-1", allPeersValidated(account))
+
+	assert.Contains(t, peerIDs(nm.OfflinePeers), "peer-dst-1", "peer flagged login-expired should be in OfflinePeers")
+	assert.NotContains(t, peerIDs(nm.Peers), "peer-dst-1", "peer flagged login-expired should NOT be in active Peers")
+}
+
+func TestNetworkMapComponents_LoginExpiredResourceSourcePeer(t *testing.T) {
+	account := createComponentTestAccount()
+	account.Peers["peer-src-2"].Status.LoginExpired = true
+
+	nm := networkMapFromComponents(t, account, "peer-router-1", allPeersValidated(account))
+
+	assert.NotContains(t, peerIDs(nm.Peers), "peer-src-2", "expired resource source peer should NOT be in the router's Peers")
+	assert.Contains(t, peerIDs(nm.OfflinePeers), "peer-src-2", "expired resource source peer should be in OfflinePeers")
+	assert.Contains(t, peerIDs(nm.Peers), "peer-src-1", "valid resource source peer should stay in the router's Peers")
+
+	expiredRange := account.Peers["peer-src-2"].IP.String() + "/32"
+	validRange := account.Peers["peer-src-1"].IP.String() + "/32"
+	var sources []string
+	for _, rule := range nm.RoutesFirewallRules {
+		sources = append(sources, rule.SourceRanges...)
+	}
+	assert.NotContains(t, sources, expiredRange, "expired peer should not be a route firewall rule source")
+	assert.Contains(t, sources, validRange, "valid peer should remain a route firewall rule source")
+}
+
+func TestNetworkMapComponents_LoginExpiredRoutingPeerIsOffline(t *testing.T) {
+	account := createComponentTestAccount()
+	account.Settings.PeerLoginExpirationEnabled = false
+	account.Peers["peer-router-1"].Status.LoginExpired = true
+	account.Groups["group-src"].Peers = append(account.Groups["group-src"].Peers, "peer-router-1")
+
+	nm := networkMapFromComponents(t, account, "peer-src-1", allPeersValidated(account))
+
+	assert.Contains(t, peerIDs(nm.OfflinePeers), "peer-router-1", "expired routing peer should be in OfflinePeers")
+	assert.NotContains(t, peerIDs(nm.Peers), "peer-router-1", "expired routing peer should NOT be in active Peers")
+}
+
 func TestNetworkMapComponents_InvalidatedPeerExcluded(t *testing.T) {
 	account := createComponentTestAccount()
 	validated := allPeersValidated(account, "peer-dst-1")
@@ -200,7 +245,7 @@ func TestNetworkMapComponents_SkipRouteFirewallRules(t *testing.T) {
 	components := account.GetPeerNetworkMapComponents(
 		ctx,
 		"peer-router-1",
-		account.GetPeersCustomZone(ctx, "netbird.io"),
+		"netbird.io",
 		nil,
 		validated,
 		account.GetResourcePoliciesMap(),
@@ -517,6 +562,104 @@ func TestNetworkMapComponents_SSHAuthorizedUsers(t *testing.T) {
 
 	nm := networkMapFromComponents(t, account, "peer-dst-1", validated)
 	assert.True(t, nm.EnableSSH, "SSH-enabled peer with matching policy should have EnableSSH")
+}
+
+func TestNetworkMapComponents_SSHAuthorizedUserBlocked(t *testing.T) {
+	account := createComponentTestAccount()
+	account.Peers["peer-dst-1"].SSHEnabled = true
+	account.Users["user-2"].Blocked = true
+
+	account.Policies = append(account.Policies, &types.Policy{
+		ID: "policy-ssh-temp", Name: "Temporary SSH", Enabled: true, AccountID: account.Id,
+		Rules: []*types.PolicyRule{
+			{
+				ID: "rule-ssh-blocked", Name: "SSH blocked user", Enabled: true,
+				Action: types.PolicyTrafficActionAccept, Protocol: types.PolicyRuleProtocolNetbirdSSH,
+				Sources: []string{"group-src"}, Destinations: []string{"group-dst"},
+				AuthorizedUser: "user-2",
+			},
+			{
+				ID: "rule-ssh-active", Name: "SSH active user", Enabled: true,
+				Action: types.PolicyTrafficActionAccept, Protocol: types.PolicyRuleProtocolNetbirdSSH,
+				Sources: []string{"group-src"}, Destinations: []string{"group-dst"},
+				AuthorizedUser: "user-1",
+			},
+		},
+	})
+
+	nm := networkMapFromComponents(t, account, "peer-dst-1", allPeersValidated(account))
+
+	assert.Contains(t, nm.AuthorizedUsers["*"], "user-1", "active authorized user should be allowed")
+	assert.NotContains(t, nm.AuthorizedUsers["*"], "user-2", "blocked authorized user must not be allowed")
+	assert.True(t, nm.EnableSSH, "the active user's rule enables SSH")
+
+	t.Run("blocked user rule alone does not enable SSH", func(t *testing.T) {
+		account.Policies = []*types.Policy{sshPolicy(account.Id, &types.PolicyRule{
+			ID: "rule-ssh-only-blocked", Action: types.PolicyTrafficActionAccept, AuthorizedUser: "user-2",
+		})}
+
+		nm := networkMapFromComponents(t, account, "peer-dst-1", allPeersValidated(account))
+
+		assert.False(t, nm.EnableSSH, "a blocked-user rule must not enable SSH")
+		assert.Empty(t, nm.AuthorizedUsers)
+	})
+}
+
+func sshPolicy(accountID string, rule *types.PolicyRule) *types.Policy {
+	rule.Enabled = true
+	rule.Protocol = types.PolicyRuleProtocolNetbirdSSH
+	rule.Sources = []string{"group-src"}
+	rule.Destinations = []string{"group-dst"}
+	return &types.Policy{ID: "policy-" + rule.ID, Name: rule.ID, Enabled: true, AccountID: accountID, Rules: []*types.PolicyRule{rule}}
+}
+
+func TestNetworkMapComponents_DropSSHRuleDoesNotEnableSSH(t *testing.T) {
+	cases := map[string]*types.PolicyRule{
+		"no authorized groups":    {ID: "rule-drop-all", Action: types.PolicyTrafficActionDrop},
+		"authorized groups":       {ID: "rule-drop-groups", Action: types.PolicyTrafficActionDrop, AuthorizedGroups: map[string][]string{"group-all": {"root"}}},
+		"authorized user":         {ID: "rule-drop-user", Action: types.PolicyTrafficActionDrop, AuthorizedUser: "user-1"},
+		"legacy drop tcp port 22": {ID: "rule-drop-legacy", Action: types.PolicyTrafficActionDrop},
+	}
+	for name, rule := range cases {
+		t.Run(name, func(t *testing.T) {
+			account := createComponentTestAccount()
+			account.Peers["peer-dst-1"].SSHEnabled = true
+			p := sshPolicy(account.Id, rule)
+			if name == "legacy drop tcp port 22" {
+				rule.Protocol = types.PolicyRuleProtocolTCP
+				rule.Ports = []string{"22"}
+			}
+			account.Policies = []*types.Policy{p}
+
+			nm := networkMapFromComponents(t, account, "peer-dst-1", allPeersValidated(account))
+
+			assert.False(t, nm.EnableSSH, "drop rule must not enable SSH")
+			assert.Empty(t, nm.AuthorizedUsers, "drop rule must not authorize users")
+			assert.False(t, types.PeerSSHEnabledFromPolicies([]*types.Policy{p}, "peer-dst-1", map[string]struct{}{"group-dst": {}}, true),
+				"PeerSSHEnabledFromPolicies must ignore drop rules")
+		})
+	}
+}
+
+func TestNetworkMapComponents_SSHRuleWithoutPortsIsPort22(t *testing.T) {
+	account := createComponentTestAccount()
+	account.Peers["peer-dst-1"].SSHEnabled = true
+	account.Policies = append(account.Policies, sshPolicy(account.Id, &types.PolicyRule{
+		ID: "rule-ssh-noports", Action: types.PolicyTrafficActionAccept,
+	}))
+
+	nm := networkMapFromComponents(t, account, "peer-dst-1", allPeersValidated(account))
+
+	srcIP := account.Peers["peer-src-1"].IP.String()
+	var ports []string
+	for _, fr := range nm.FirewallRules {
+		if fr.PolicyID == "rule-ssh-noports" && fr.PeerIP == srcIP && fr.Direction == types.FirewallRuleDirectionIN {
+			assert.Equal(t, "tcp", fr.Protocol)
+			assert.NotEmpty(t, fr.Port, "port-less netbird-ssh rule must not open all TCP ports")
+			ports = append(ports, fr.Port)
+		}
+	}
+	assert.Contains(t, ports, "22")
 }
 
 func TestNetworkMapComponents_DisabledPolicyIgnored(t *testing.T) {
@@ -842,4 +985,76 @@ func createComponentTestAccount() *types.Account {
 	}
 
 	return account
+}
+
+func TestForcesRoutingPeerDNSResolution(t *testing.T) {
+	buildAccountRes := func(serviceEnabled, targetEnabled, resourceEnabled bool, targetType service.TargetType, resType resourceTypes.NetworkResourceType) *types.Account {
+		return &types.Account{
+			Id: "accountID",
+			Groups: map[string]*types.Group{
+				"router-group": {ID: "router-group", Peers: []string{"router-peer-grp"}},
+			},
+			NetworkRouters: []*routerTypes.NetworkRouter{
+				{ID: "r1", NetworkID: "net-1", AccountID: "accountID", Peer: "router-peer", Enabled: true},
+				{ID: "r2", NetworkID: "net-1", AccountID: "accountID", PeerGroups: []string{"router-group"}, Enabled: true},
+			},
+			NetworkResources: []*resourceTypes.NetworkResource{
+				{ID: "res-domain", AccountID: "accountID", NetworkID: "net-1", Type: resType, Domain: "example.org", Enabled: resourceEnabled},
+			},
+			Services: []*service.Service{
+				{
+					ID: "svc-1", AccountID: "accountID", Enabled: serviceEnabled,
+					Targets: []*service.Target{
+						{TargetId: "res-domain", TargetType: targetType, Enabled: targetEnabled},
+					},
+				},
+			},
+		}
+	}
+
+	buildAccount := func(serviceEnabled, targetEnabled, resourceEnabled bool, targetType service.TargetType) *types.Account {
+		return buildAccountRes(serviceEnabled, targetEnabled, resourceEnabled, targetType, resourceTypes.Domain)
+	}
+
+	forced := func(account *types.Account, peerID string) bool {
+		nmd := nmaptest.StoreNetworkMapData(t, account)
+		return nmd.GetPeerNetworkMapComponents(peerID, nmdata.CustomZone{}).ForceRoutingPeerDNSResolution
+	}
+
+	t.Run("router peer for RP-targeted domain resource is forced", func(t *testing.T) {
+		account := buildAccount(true, true, true, service.TargetTypeDomain)
+		assert.True(t, forced(account, "router-peer"), "direct router peer should be forced")
+		assert.True(t, forced(account, "router-peer-grp"), "group-member router peer should be forced")
+	})
+
+	t.Run("non-router peer is not forced", func(t *testing.T) {
+		account := buildAccount(true, true, true, service.TargetTypeDomain)
+		assert.False(t, forced(account, "other-peer"))
+	})
+
+	t.Run("not forced when service disabled", func(t *testing.T) {
+		account := buildAccount(false, true, true, service.TargetTypeDomain)
+		assert.False(t, forced(account, "router-peer"))
+	})
+
+	t.Run("not forced when target disabled", func(t *testing.T) {
+		account := buildAccount(true, false, true, service.TargetTypeDomain)
+		assert.False(t, forced(account, "router-peer"))
+	})
+
+	t.Run("not forced when resource disabled", func(t *testing.T) {
+		account := buildAccount(true, true, false, service.TargetTypeDomain)
+		assert.False(t, forced(account, "router-peer"))
+	})
+
+	t.Run("not forced for non-domain target type", func(t *testing.T) {
+		account := buildAccount(true, true, true, service.TargetTypePeer)
+		assert.False(t, forced(account, "router-peer"))
+	})
+
+	t.Run("not forced when targeted resource is not a domain", func(t *testing.T) {
+		account := buildAccountRes(true, true, true, service.TargetTypeDomain, resourceTypes.Host)
+		assert.False(t, forced(account, "router-peer"),
+			"a domain target pointing at a non-domain resource must not force resolution")
+	})
 }

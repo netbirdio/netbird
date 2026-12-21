@@ -9,9 +9,10 @@ import { ConfirmDialog } from "@/components/dialog/ConfirmDialog";
 import { DialogActions } from "@/components/dialog/DialogActions";
 import { DialogDescription } from "@/components/dialog/DialogDescription";
 import { DialogHeading } from "@/components/dialog/DialogHeading";
+import { Input } from "@/components/inputs/Input";
 import { SquareIcon } from "@/components/SquareIcon";
 import { useAutoSizeWindow } from "@/hooks/useAutoSizeWindow";
-import { errorDialog, formatErrorMessage } from "@/lib/errors";
+import { errorDialogFor } from "@/lib/errors";
 
 const EVENT_CANCEL = "browser-login:cancel";
 const WINDOW_WIDTH = 360;
@@ -24,10 +25,7 @@ export default function LoginWaitingForBrowserDialog() {
 
     const reportOpenFailure = useCallback(
         (e: unknown) => {
-            void errorDialog({
-                Title: t("browserLogin.openFailedTitle"),
-                Message: formatErrorMessage(e),
-            });
+            void errorDialogFor(t("browserLogin.openFailedTitle"), e);
         },
         [t],
     );
@@ -65,6 +63,12 @@ export default function LoginWaitingForBrowserDialog() {
                     </button>
                 </DialogDescription>
             </div>
+
+            {uri && (
+                <div className={"wails-no-draggable w-full select-text"}>
+                    <Input dir={"ltr"} value={uri} readOnly copy />
+                </div>
+            )}
 
             <DialogActions>
                 <Button

@@ -77,6 +77,7 @@ type Server interface {
 	DnsIP() netip.Addr
 	UpdateDNSServer(serial uint64, update nbdns.Config) error
 	OnUpdatedHostDNSServer(addrs []netip.AddrPort)
+	RefreshHostFallback()
 	SearchDomains() []string
 	UpdateServerConfig(domains dnsconfig.ServerDomains) error
 	PopulateManagementDomain(mgmtURL *url.URL) error
@@ -183,7 +184,8 @@ type DefaultServer struct {
 	// warningDelayBase is the base grace window for health projection.
 	// Set at construction, mutated only by tests. Read by the
 	// refresher goroutine so never change it while one is running.
-	warningDelayBase time.Duration
+	warningDelayBase  time.Duration
+	keepUpstreamOrder bool
 	// healthRefresh is buffered=1; writers coalesce, senders never block.
 	// See refreshHealth for the lock-order rationale.
 	healthRefresh chan struct{}
@@ -302,6 +304,7 @@ func newDefaultServer(
 		mgmtCacheResolver: mgmtCacheResolver,
 		currentConfigHash: ^uint64(0), // Initialize to max uint64 to ensure first config is always applied
 		warningDelayBase:  warningDelayBaseFromEnv(),
+		keepUpstreamOrder: keepUpstreamOrderFromEnv(),
 		healthRefresh:     make(chan struct{}, 1),
 	}
 	// Wire the local resolver against the peer status recorder so it can
@@ -557,6 +560,39 @@ func (s *DefaultServer) OnUpdatedHostDNSServer(hostsDnsList []netip.AddrPort) {
 
 	s.mux.Lock()
 	defer s.mux.Unlock()
+	s.registerFallback()
+}
+
+// RefreshHostFallback reads the host resolvers again and re-registers them as
+// the fallback upstreams. Called after the underlay changed without a client
+// restart, since the resolvers captured on the previous network may be
+// unreachable from the new one. A failed or empty capture keeps the previous
+// resolvers: the new link may not publish its DNS yet, and they may still answer.
+func (s *DefaultServer) RefreshHostFallback() {
+	s.mux.Lock()
+	defer s.mux.Unlock()
+
+	if s.ctx.Err() != nil {
+		return
+	}
+	refresher, ok := s.hostManager.(originalNameserversRefresher)
+	if !ok {
+		return
+	}
+
+	captured, err := refresher.captureOriginalNameservers()
+	switch {
+	case err != nil:
+		log.Warnf("capture host nameservers after a network change, keeping the previous fallback: %v", err)
+		return
+	case len(captured) == 0:
+		log.Warnf("no host nameservers found after a network change, keeping the previous fallback")
+		return
+	case slices.Equal(captured, s.hostManager.getOriginalNameservers()):
+		return
+	}
+
+	refresher.setOriginalNameservers(captured)
 	s.registerFallback()
 }
 
@@ -818,6 +854,7 @@ func (s *DefaultServer) registerFallback() {
 		s.statusRecorder,
 		s.hostsDNSHolder,
 		nbdns.RootZone,
+		s.keepUpstreamOrder,
 	)
 	if err != nil {
 		log.Errorf("failed to create upstream resolver for original nameservers: %v", err)
@@ -925,6 +962,7 @@ func (s *DefaultServer) buildMergedDomainHandler(domainGroup nsGroupsByDomain, p
 		s.statusRecorder,
 		s.hostsDNSHolder,
 		domain.Domain(domainGroup.domain),
+		s.keepUpstreamOrder,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create upstream resolver: %v", err)

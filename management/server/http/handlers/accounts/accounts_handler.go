@@ -241,6 +241,9 @@ func (h *handler) updateAccountRequestSettings(req api.PutApiAccountsAccountIdJS
 			FlowGroups:               req.Settings.Extra.NetworkTrafficLogsGroups,
 			FlowPacketCounterEnabled: req.Settings.Extra.NetworkTrafficPacketCounterEnabled,
 		}
+		if req.Settings.Extra.UserEmailMappingEnabled != nil {
+			returnSettings.Extra.UserEmailMappingEnabled = *req.Settings.Extra.UserEmailMappingEnabled
+		}
 	}
 
 	if req.Settings.JwtGroupsEnabled != nil {
@@ -286,8 +289,17 @@ func (h *handler) updateAccountRequestSettings(req api.PutApiAccountsAccountIdJS
 	if req.Settings.MetricsPushEnabled != nil {
 		returnSettings.MetricsPushEnabled = *req.Settings.MetricsPushEnabled
 	}
+	if req.Settings.PqMlkemMode != nil {
+		if !req.Settings.PqMlkemMode.Valid() {
+			return nil, status.Errorf(status.InvalidArgument, "invalid pq_mlkem_mode %q", *req.Settings.PqMlkemMode)
+		}
+		returnSettings.PQMLKEMMode = types.PQMLKEMMode(*req.Settings.PqMlkemMode)
+	}
 	if req.Settings.PeerHostnameCollisionRejected != nil {
 		returnSettings.PeerHostnameCollisionRejected = *req.Settings.PeerHostnameCollisionRejected
+	}
+	if req.Settings.PeerLoginSelectAccountEnabled != nil {
+		returnSettings.PeerLoginSelectAccountEnabled = *req.Settings.PeerLoginSelectAccountEnabled
 	}
 	if req.Settings.AgentNetworkOnly != nil {
 		returnSettings.AgentNetworkOnly = *req.Settings.AgentNetworkOnly
@@ -436,10 +448,12 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 		Ipv6EnabledGroups:               &settings.IPv6EnabledGroups,
 		MetricsPushEnabled:              &settings.MetricsPushEnabled,
 		PeerHostnameCollisionRejected:   &settings.PeerHostnameCollisionRejected,
+		PeerLoginSelectAccountEnabled:   &settings.PeerLoginSelectAccountEnabled,
 		AgentNetworkOnly:                &settings.AgentNetworkOnly,
 		EmbeddedIdpEnabled:              &settings.EmbeddedIdpEnabled,
 		LocalAuthDisabled:               &settings.LocalAuthDisabled,
 		LocalMfaEnabled:                 &settings.LocalMfaEnabled,
+		PqMlkemMode:                     toAPIPQMLKEMMode(settings.PQMLKEMMode),
 	}
 
 	if settings.NetworkRange.IsValid() {
@@ -468,6 +482,7 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 			NetworkTrafficLogsEnabled:          settings.Extra.FlowEnabled,
 			NetworkTrafficLogsGroups:           settings.Extra.FlowGroups,
 			NetworkTrafficPacketCounterEnabled: settings.Extra.FlowPacketCounterEnabled,
+			UserEmailMappingEnabled:            &settings.Extra.UserEmailMappingEnabled,
 		}
 	}
 
@@ -480,4 +495,12 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 		DomainCategory: meta.DomainCategory,
 		Onboarding:     apiOnboarding,
 	}
+}
+
+func toAPIPQMLKEMMode(mode types.PQMLKEMMode) *api.AccountSettingsPqMlkemMode {
+	if mode == "" {
+		mode = types.PQMLKEMModeOff
+	}
+	apiMode := api.AccountSettingsPqMlkemMode(mode)
+	return &apiMode
 }

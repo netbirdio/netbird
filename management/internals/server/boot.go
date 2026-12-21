@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"net/http"
 	"net/netip"
 	"os"
@@ -49,6 +48,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/types"
 	mgmtProto "github.com/netbirdio/netbird/shared/management/proto"
 	"github.com/netbirdio/netbird/shared/ratelimit"
+	"github.com/netbirdio/netbird/trustedproxy"
 	"github.com/netbirdio/netbird/util/crypt"
 )
 
@@ -127,19 +127,25 @@ func (s *BaseServer) Store() store.Store {
 // this way we don't need to spread defensive checks throughout the codebase
 func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 	return Create(s, func() *networkmapdb.NetworkMapDBStoreImpl {
+		nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+			WithKind(s.DBConn().Engine()).
+			WithSqliteDataDir(s.Config.Datadir).
+			WithPostgresDSNFromEnv().
+			Finish()
+		if err != nil {
+			log.Fatalf("failed to create network map store config: %v", err)
+		}
+
 		store, err := networkmapdbfactory.NewNetworkMapDBStore(
 			context.Background(),
-			s.Config.StoreConfig.Engine,
-			s.Config.Datadir,
+			nmapStoreConfig,
 			s.IntegratedValidator(),
 			s.SettingsManager(),
 			s.NetworkMapReplicaPool(),
 			s.Metrics().GetMeter(),
 		)
-		// networkmap db store supports postgres and sqlite backends only
-		// for other backends a fallback is used, so NotSupportedStoreEngineError
-		// is not a fatal error
-		if err != nil && !errors.Is(err, networkmapdbfactory.ErrNotSupportedStoreEngine) {
+
+		if err != nil {
 			log.Fatalf("failed to create network map store: %v", err)
 		}
 		return store
@@ -152,7 +158,7 @@ func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 func (s *BaseServer) NetworkMapReplicaPool() *pgxpool.Pool {
 	return CreateNamed(s, "NetworkMapReplica", func() *pgxpool.Pool {
 		dsn := os.Getenv(networkmapdbfactory.ReplicaDsnEnv)
-		if dsn == "" || s.Config.StoreConfig.Engine != types.PostgresStoreEngine {
+		if dsn == "" || s.DBConn().Engine() != types.PostgresStoreEngine {
 			return nil
 		}
 		pool, err := db.OpenPgxPool(context.Background(), dsn, db.DefaultPoolConfig)
@@ -204,10 +210,19 @@ func (s *BaseServer) APIHandler() http.Handler {
 			s.GroupsManager(), s.GeoLocationManager(), s.PermissionsManager(), s.SettingsManager(), s.ZonesManager(),
 			s.RecordsManager(), s.NetworkMapController(), s.IdpManager(), s.ServiceManager(), s.ReverseProxyDomainManager(),
 			s.AccessLogsManager(), s.ReverseProxyGRPCServer(), s.Config.ReverseProxy.TrustedHTTPProxies,
-			s.AgentNetworkManager(), nil,
+			s.AgentNetworkManager(), nil, s.ExitNodesManager(),
 		)
 		if err != nil {
 			log.Fatalf("failed to create API handler: %v", err)
+		}
+		return apiRouter
+	})
+
+	// A block of its own: a server embedding BaseServer may build the v0 API above itself.
+	_ = CreateNamed(s, "http_mcp", func() http.Handler {
+		apiRouter := s.ApiRouter()
+		if err := s.registerMCPEndpoints(apiRouter); err != nil {
+			log.Fatalf("failed to register MCP endpoints: %v", err)
 		}
 		return apiRouter
 	})
@@ -225,11 +240,23 @@ func (s *BaseServer) IDPHandler() http.Handler {
 	return cors.AllowAll().Handler(embeddedIdP.Handler())
 }
 
-// Router returns the root HTTP router with the shared API middleware applied.
+// Router returns the root HTTP router with the shared API middleware applied. With the MCP
+// OAuth broker running, a challenge sits ahead of that middleware, since only a wrapper
+// outside the auth middleware can add the RFC 9728 pointer to its 401, and the auth
+// middleware also accepts the broker's tokens on the MCP endpoint.
 func (s *BaseServer) Router() *mux.Router {
 	return Create(s, func() *mux.Router {
 		router := mux.NewRouter()
-		router.Use(middleware.BuildMiddleware(s.RateLimiter(), s.AuthManager(), s.AccountManager(), s.Metrics())...)
+		chain := middleware.BuildMiddleware(s.RateLimiter(), s.AuthManager(), s.AccountManager(), s.Metrics(),
+			trustedproxy.FromPrefixes(s.Config.ReverseProxy.TrustedHTTPProxies))
+		if broker := s.MCPBroker(); broker != nil {
+			router.Use(broker.ChallengeMiddleware())
+			// BuildMiddleware ends with the auth middleware. The MCP server tests fail if that
+			// ever changes, because broker tokens would then reach the plain auth middleware.
+			last := len(chain) - 1
+			chain[last] = broker.AuthMiddleware(chain[last])
+		}
+		router.Use(chain...)
 		return router
 	})
 }
@@ -269,8 +296,8 @@ func (s *BaseServer) GRPCServer() *grpc.Server {
 			grpc.KeepaliveParams(kasp),
 			grpc.ChainUnaryInterceptor(realip.UnaryServerInterceptorOpts(realipOpts...), unaryInterceptor, proxyUnary),
 			grpc.ChainStreamInterceptor(realip.StreamServerInterceptorOpts(realipOpts...), streamInterceptor, proxyStream),
-			// Stop waits for the sync handlers, so their teardown has queued every
-			// disconnect before FlushDisconnects writes them.
+			// Stop waits for the sync handlers, but only up to grpcStopTimeout; a
+			// handler still running then is covered by the instance release.
 			grpc.WaitForHandlers(true),
 		}
 

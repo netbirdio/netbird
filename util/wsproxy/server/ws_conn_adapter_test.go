@@ -69,9 +69,9 @@ func TestAdapterHandlingConnectionClosures(t *testing.T) {
 
 			clientCtx, cancel := context.WithCancel(context.Background()) //nolint:govet
 			h2client := &http.Client{
-				Transport: &http2.Transport{
-					AllowHTTP: true,
-					DialTLSContext: func(_ context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
+				Transport: &http2.Transport{ //nolint:staticcheck // deprecated API, to be replaced in a follow-up PR
+					AllowHTTP: true, //nolint:staticcheck // deprecated API, to be replaced in a follow-up PR
+					DialTLSContext: func(_ context.Context, _, _ string, _ *tls.Config) (net.Conn, error) { //nolint:staticcheck // deprecated API, to be replaced in a follow-up PR
 						return &wsConnAdapter{
 							prefix: "test-client",
 							ctx:    clientCtx,
@@ -144,9 +144,9 @@ func TestAdapterHandlingHttpConnection_NoHeadersSent(t *testing.T) {
 	assert.NoError(t, err)
 
 	h2client := &http.Client{
-		Transport: &http2.Transport{
-			AllowHTTP: true,
-			DialTLSContext: func(_ context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
+		Transport: &http2.Transport{ //nolint:staticcheck // deprecated API, to be replaced in a follow-up PR
+			AllowHTTP: true, //nolint:staticcheck // deprecated API, to be replaced in a follow-up PR
+			DialTLSContext: func(_ context.Context, _, _ string, _ *tls.Config) (net.Conn, error) { //nolint:staticcheck // deprecated API, to be replaced in a follow-up PR
 				return &h2ConnectionSnooper{wrappedConn: &wsConnAdapter{
 					prefix: "test-client",
 					ctx:    context.Background(),

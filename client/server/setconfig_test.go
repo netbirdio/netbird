@@ -59,10 +59,19 @@ func TestSetConfig_AllFieldsSaved(t *testing.T) {
 	ctx := privilegedTestCtx()
 	s := New(ctx, "console", "", false, false, false, false)
 
+	// The gate resolves the handle and hands the profile down in the context;
+	// driving the handler directly skips it, so the test stands in for it.
+	ctx = withTarget(ctx, ic.ConfigPath)
+
 	rosenpassEnabled := true
 	rosenpassPermissive := true
 	serverSSHAllowed := true
 	remoteJobsAllowed := true
+	serverVNCAllowed := true
+	disableVNCApproval := true
+	forceRelay := true
+	pqMlkemEnabled := true
+	pqMlkemStrict := true
 	interfaceName := "utun100"
 	wireguardPort := int64(51820)
 	preSharedKey := "test-psk"
@@ -90,6 +99,8 @@ func TestSetConfig_AllFieldsSaved(t *testing.T) {
 		RosenpassPermissive:  &rosenpassPermissive,
 		ServerSSHAllowed:     &serverSSHAllowed,
 		RemoteJobsAllowed:    &remoteJobsAllowed,
+		ServerVNCAllowed:     &serverVNCAllowed,
+		DisableVNCApproval:   &disableVNCApproval,
 		InterfaceName:        &interfaceName,
 		WireguardPort:        &wireguardPort,
 		OptionalPreSharedKey: &preSharedKey,
@@ -103,6 +114,9 @@ func TestSetConfig_AllFieldsSaved(t *testing.T) {
 		DisableNotifications: &disableNotifications,
 		BlockInbound:         &blockInbound,
 		DisableIpv6:          &disableIPv6,
+		ForceRelay:           &forceRelay,
+		PqMlkemEnabled:       &pqMlkemEnabled,
+		PqMlkemStrict:        &pqMlkemStrict,
 		NatExternalIPs:       []string{"1.2.3.4", "5.6.7.8"},
 		CleanNATExternalIPs:  false,
 		CustomDNSAddress:     []byte("1.1.1.1:53"),
@@ -140,6 +154,10 @@ func TestSetConfig_AllFieldsSaved(t *testing.T) {
 	require.Equal(t, serverSSHAllowed, *cfg.ServerSSHAllowed)
 	require.NotNil(t, cfg.RemoteJobsAllowed)
 	require.Equal(t, remoteJobsAllowed, *cfg.RemoteJobsAllowed)
+	require.NotNil(t, cfg.ServerVNCAllowed)
+	require.Equal(t, serverVNCAllowed, *cfg.ServerVNCAllowed)
+	require.NotNil(t, cfg.DisableVNCApproval)
+	require.Equal(t, disableVNCApproval, *cfg.DisableVNCApproval)
 	require.Equal(t, interfaceName, cfg.WgIface)
 	require.Equal(t, int(wireguardPort), cfg.WgPort)
 	require.Equal(t, preSharedKey, cfg.PreSharedKey)
@@ -155,6 +173,9 @@ func TestSetConfig_AllFieldsSaved(t *testing.T) {
 	require.Equal(t, disableNotifications, *cfg.DisableNotifications)
 	require.Equal(t, blockInbound, cfg.BlockInbound)
 	require.Equal(t, disableIPv6, cfg.DisableIPv6)
+	require.Equal(t, forceRelay, cfg.ForceRelay)
+	require.Equal(t, pqMlkemEnabled, cfg.MLKEMEnabled)
+	require.Equal(t, pqMlkemStrict, cfg.MLKEMStrict)
 	require.Equal(t, []string{"1.2.3.4", "5.6.7.8"}, cfg.NATExternalIPs)
 	require.Equal(t, "1.1.1.1:53", cfg.CustomDNSAddress)
 	// IFaceBlackList contains defaults + extras
@@ -195,6 +216,8 @@ func verifyAllFieldsCovered(t *testing.T, req *proto.SetConfigRequest) {
 		"RosenpassPermissive":           true,
 		"ServerSSHAllowed":              true,
 		"RemoteJobsAllowed":             true,
+		"ServerVNCAllowed":              true,
+		"DisableVNCApproval":            true,
 		"InterfaceName":                 true,
 		"WireguardPort":                 true,
 		"OptionalPreSharedKey":          true,
@@ -208,6 +231,9 @@ func verifyAllFieldsCovered(t *testing.T, req *proto.SetConfigRequest) {
 		"DisableNotifications":          true,
 		"BlockInbound":                  true,
 		"DisableIpv6":                   true,
+		"ForceRelay":                    true,
+		"PqMlkemEnabled":                true,
+		"PqMlkemStrict":                 true,
 		"NatExternalIPs":                true,
 		"CustomDNSAddress":              true,
 		"ExtraIFaceBlacklist":           true,
@@ -257,6 +283,8 @@ func TestCLIFlags_MappedToSetConfig(t *testing.T) {
 		"rosenpass-permissive":              "RosenpassPermissive",
 		"allow-server-ssh":                  "ServerSSHAllowed",
 		"allow-remote-jobs":                 "RemoteJobsAllowed",
+		"allow-server-vnc":                  "ServerVNCAllowed",
+		"disable-vnc-approval":              "DisableVNCApproval",
 		"interface-name":                    "InterfaceName",
 		"wireguard-port":                    "WireguardPort",
 		"preshared-key":                     "OptionalPreSharedKey",
@@ -269,6 +297,9 @@ func TestCLIFlags_MappedToSetConfig(t *testing.T) {
 		"block-lan-access":                  "BlockLanAccess",
 		"block-inbound":                     "BlockInbound",
 		"disable-ipv6":                      "DisableIpv6",
+		"force-relay":                       "ForceRelay",
+		"enable-pq-mlkem":                   "PqMlkemEnabled",
+		"pq-mlkem-strict":                   "PqMlkemStrict",
 		"external-ip-map":                   "NatExternalIPs",
 		"dns-resolver-address":              "CustomDNSAddress",
 		"extra-iface-blacklist":             "ExtraIFaceBlacklist",

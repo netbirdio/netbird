@@ -103,6 +103,8 @@ service DaemonService {
 
   rpc RemoveProfile(RemoveProfileRequest) returns (RemoveProfileResponse) {}
 
+  rpc ClaimProfile(ClaimProfileRequest) returns (ClaimProfileResponse) {}
+
   rpc ListProfiles(ListProfilesRequest) returns (ListProfilesResponse) {}
 
   rpc GetActiveProfile(GetActiveProfileRequest) returns (GetActiveProfileResponse) {}
@@ -154,6 +156,14 @@ service DaemonService {
 
   // ExposeService exposes a local port via the NetBird reverse proxy
   rpc ExposeService(ExposeServiceRequest) returns (stream ExposeServiceEvent) {}
+
+  // RespondApproval delivers the user's accept/deny decision for a
+  // pending user-approval prompt. The daemon pushes the prompt as a
+  // SystemEvent with category APPROVAL and metadata key "request_id";
+  // the UI calls this RPC with the same request_id to unblock whichever
+  // subsystem (VNC, SSH, ...) is waiting. The "kind" metadata key tells
+  // the UI which subsystem the prompt belongs to.
+  rpc RespondApproval(RespondApprovalRequest) returns (RespondApprovalResponse) {}
 
   // WailsUIReady is a no-op probe the Wails UI calls once at startup. The UI
   // only cares whether the daemon implements it: an Unimplemented response
@@ -251,6 +261,21 @@ message LoginRequest {
   // remoteJobsAllowed opts the peer into management-requested remote jobs
   // (e.g. debug bundles). Absent leaves the stored value unchanged.
   optional bool remoteJobsAllowed = 43;
+
+  optional bool serverVNCAllowed = 44;
+
+  optional bool disableVNCApproval = 45;
+
+  // force_relay skips direct connections and always uses a relay. Absent
+  // leaves the stored value unchanged.
+  optional bool force_relay = 46;
+
+  // pqMlkemEnabled turns on the ML-KEM post-quantum PSK exchange and
+  // pqMlkemStrict blocks peer traffic until its key is established. Strict
+  // applies only while ML-KEM is enabled. Absent leaves the stored value
+  // unchanged.
+  optional bool pqMlkemEnabled = 47;
+  optional bool pqMlkemStrict = 48;
 }
 
 message LoginResponse {
@@ -300,6 +325,31 @@ message StatusResponse{
   // Unset when the peer is not SSO-registered or login expiration is disabled.
   // The UI derives "warning active" from this value and its own clock.
   google.protobuf.Timestamp sessionExpiresAt = 4;
+  optional bool clientRoutesDisabled = 5;
+  RunningConfig runningConfig = 6;
+}
+
+message RunningConfig {
+  string interfaceName = 1;
+  int64 wireguardPort = 2;
+  int64 mtu = 3;
+  bool networkMonitor = 4;
+  bool disableDns = 5;
+  bool disableClientRoutes = 6;
+  bool disableServerRoutes = 7;
+  bool disableIpv6 = 8;
+  bool blockInbound = 9;
+  bool blockLanAccess = 10;
+  bool rosenpassEnabled = 11;
+  bool rosenpassPermissive = 12;
+  bool serverSSHAllowed = 13;
+  bool enableSSHRoot = 14;
+  bool enableSSHSFTP = 15;
+  bool enableSSHLocalPortForwarding = 16;
+  bool enableSSHRemotePortForwarding = 17;
+  bool disableSSHAuth = 18;
+  bool serverVNCAllowed = 19;
+  bool disableVNCApproval = 20;
 }
 
 message DownRequest {}
@@ -373,12 +423,24 @@ message GetConfigResponse {
 
   bool remoteJobsAllowed = 29;
 
+  bool serverVNCAllowed = 30;
+
+  bool disableVNCApproval = 31;
+
   // mDMManagedFields lists the names of configuration keys whose value is
   // currently enforced by an MDM policy. Names match mdm.Key* constants
   // (e.g. "managementURL", "disableClientRoutes"). UI/CLI clients should
   // render the corresponding inputs as read-only and display a "managed
   // by MDM" indicator.
   repeated string mDMManagedFields = 28;
+
+  bool force_relay = 32;
+
+  // pqMlkemEnabled and pqMlkemStrict are the stored profile values, after any
+  // MDM override. The NB_ENABLE_PQ_MLKEM and NB_PQ_MLKEM_STRICT environment
+  // variables of the daemon are not reflected here.
+  bool pqMlkemEnabled = 33;
+  bool pqMlkemStrict = 34;
 }
 
 // PeerState contains the latest state of a peer
@@ -415,6 +477,8 @@ message LocalPeerState {
   repeated string networks = 7;
   string ipv6 = 8;
   int32 wgPort = 9;
+  bool mlkemEnabled = 10;
+  bool mlkemStrict = 11;
 }
 
 // SignalState contains the latest state of a signal connection
@@ -463,6 +527,25 @@ message SSHServerState {
   repeated SSHSessionInfo sessions = 2;
 }
 
+// VNCSessionInfo contains information about an active VNC session
+message VNCSessionInfo {
+  string remoteAddress = 1;
+  string mode = 2;
+  string username = 3;
+  // userID is the Noise-verified session identity (hashed user ID from
+  // the ACL session-key entry), empty when auth is disabled.
+  string userID = 4;
+  // initiator is the human-readable display name of the dashboard user
+  // who minted the SessionPubKey, when known.
+  string initiator = 5;
+}
+
+// VNCServerState contains the latest state of the VNC server
+message VNCServerState {
+  bool enabled = 1;
+  repeated VNCSessionInfo sessions = 2;
+}
+
 // FullStatus contains the full state held by the Status instance
 message FullStatus {
   ManagementState managementState = 1;
@@ -484,6 +567,7 @@ message FullStatus {
   // on it to know when to re-fetch ListNetworks via the push stream, instead
   // of polling on every status snapshot.
   uint64 networksRevision = 11;
+  VNCServerState vncServerState = 12;
 }
 
 // Networks
@@ -694,6 +778,7 @@ message SystemEvent {
     AUTHENTICATION = 2;
     CONNECTIVITY = 3;
     SYSTEM = 4;
+    APPROVAL = 5;
   }
 
   string id = 1;
@@ -790,6 +875,21 @@ message SetConfigRequest {
   // remoteJobsAllowed opts the peer into management-requested remote jobs
   // (e.g. debug bundles). Absent leaves the stored value unchanged.
   optional bool remoteJobsAllowed = 38;
+
+  optional bool serverVNCAllowed = 39;
+
+  optional bool disableVNCApproval = 40;
+
+  // force_relay skips direct connections and always uses a relay. Absent
+  // leaves the stored value unchanged.
+  optional bool force_relay = 41;
+
+  // pqMlkemEnabled turns on the ML-KEM post-quantum PSK exchange and
+  // pqMlkemStrict blocks peer traffic until its key is established. Strict
+  // applies only while ML-KEM is enabled. Absent leaves the stored value
+  // unchanged.
+  optional bool pqMlkemEnabled = 42;
+  optional bool pqMlkemStrict = 43;
 }
 
 message SetConfigResponse{}
@@ -833,6 +933,21 @@ message RemoveProfileResponse {
   string id = 1;
 }
 
+message ClaimProfileRequest {
+  // handle is an exact ID, a unique ID prefix, or a unique display name.
+  // Resolution happens server-side.
+  string handle = 1;
+  // owner is the principal to record ("uid:1000" or "sid:S-1-5-21-...").
+  string owner = 2;
+}
+
+message ClaimProfileResponse {
+  // id is the full resolved ID of the claimed profile.
+  string id = 1;
+  // owner is the principal recorded, echoed back for confirmation.
+  string owner = 2;
+}
+
 message ListProfilesRequest {
   string username = 1;
 }
@@ -845,6 +960,7 @@ message Profile {
   string name = 1;
   bool is_active = 2;
   string id = 3;
+  repeated string owners = 4;
 }
 
 message GetActiveProfileRequest {}
@@ -1087,3 +1203,27 @@ message StartBundleCaptureRequest {
 message StartBundleCaptureResponse {}
 message StopBundleCaptureRequest {}
 message StopBundleCaptureResponse {}
+
+message RespondApprovalRequest {
+  // request_id matches the SystemEvent metadata key emitted by the daemon
+  // when a subsystem awaits user approval for an inbound connection.
+  string request_id = 1;
+  // accept is true if the user approved the request, false if they
+  // denied it. An unknown request_id is not an error; the response reports
+  // it as unmatched.
+  bool accept = 2;
+  // view_only signals that the user granted the connection but withheld
+  // input control. Only meaningful when accept is true; ignored when
+  // accept is false.
+  bool view_only = 3;
+}
+
+message RespondApprovalResponse {
+  // matched is true when request_id named a prompt that was still waiting.
+  // False means it was not, for any reason and without saying which: never
+  // known, already answered, expired, or abandoned because the prompt never
+  // reached a UI or the daemon shut the request down. What they share is that
+  // this call changed nothing, so the UI must not report the outcome the user
+  // picked as having taken effect.
+  bool matched = 1;
+}

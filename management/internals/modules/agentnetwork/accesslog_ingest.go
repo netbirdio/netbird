@@ -1,6 +1,7 @@
 package agentnetwork
 
 import (
+	"cmp"
 	"context"
 	"math"
 	"strconv"
@@ -24,6 +25,10 @@ const (
 	metaKeySelectedPolicyID    = "llm.selected_policy_id"
 	metaKeyPolicyDecision      = "llm_policy.decision"
 	metaKeyPolicyReason        = "llm_policy.reason"
+	metaKeyPolicyBlockedBy     = "llm_policy.blocked_by"
+	metaKeyPolicyDetail        = "llm_policy.detail"
+	metaKeyErrorSource         = "error.source"
+	metaKeyProxyError          = "proxy.error"
 	metaKeyInputTokens         = "llm.input_tokens"          //nolint:gosec // metadata key name, not a credential
 	metaKeyOutputTokens        = "llm.output_tokens"         //nolint:gosec // metadata key name, not a credential
 	metaKeyTotalTokens         = "llm.total_tokens"          //nolint:gosec // metadata key name, not a credential
@@ -51,7 +56,7 @@ const (
 //     when the account's EnableLogCollection setting is on. This setting read
 //     is the authoritative gate; the proxy-side strip is defense in depth.
 func IngestAccessLog(ctx context.Context, s store.Store, logEntry *accesslogs.AccessLogEntry) error {
-	entry, groups := flattenAccessLog(logEntry)
+	entry, groups := FlattenAccessLog(logEntry)
 
 	usage, usageGroups := usageFromFlattenedLog(entry, groups)
 	if err := s.CreateAgentNetworkUsage(ctx, usage, usageGroups); err != nil {
@@ -86,10 +91,10 @@ func IngestAccessLog(ctx context.Context, s store.Store, logEntry *accesslogs.Ac
 	return nil
 }
 
-// flattenAccessLog converts a reverse-proxy AccessLogEntry (whose LLM
+// FlattenAccessLog converts a reverse-proxy AccessLogEntry (whose LLM
 // dimensions live in the opaque Metadata map) into the flattened
 // agent-network row + authorising-group child rows.
-func flattenAccessLog(e *accesslogs.AccessLogEntry) (*types.AgentNetworkAccessLog, []types.AgentNetworkAccessLogGroup) {
+func FlattenAccessLog(e *accesslogs.AccessLogEntry) (*types.AgentNetworkAccessLog, []types.AgentNetworkAccessLogGroup) {
 	meta := e.Metadata
 
 	var sourceIP string
@@ -120,6 +125,9 @@ func flattenAccessLog(e *accesslogs.AccessLogEntry) (*types.AgentNetworkAccessLo
 		SelectedPolicyID:     meta[metaKeySelectedPolicyID],
 		Decision:             meta[metaKeyPolicyDecision],
 		DenyReason:           meta[metaKeyPolicyReason],
+		BlockedBy:            meta[metaKeyPolicyBlockedBy],
+		ErrorSource:          meta[metaKeyErrorSource],
+		ErrorDetail:          cmp.Or(meta[metaKeyProxyError], meta[metaKeyPolicyDetail]),
 		InputTokens:          parseMetaInt(meta, metaKeyInputTokens),
 		OutputTokens:         parseMetaInt(meta, metaKeyOutputTokens),
 		TotalTokens:          parseMetaInt(meta, metaKeyTotalTokens),

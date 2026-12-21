@@ -245,7 +245,7 @@ The tray also reads a tray-only synthetic `"Error"` for icon purposes; the front
 { managementUrl, configFile, logFile, preSharedKey, interfaceName: string;
   wireguardPort, mtu, sshJwtCacheTtl: number;
   disableAutoConnect, serverSshAllowed,
-  rosenpassEnabled, rosenpassPermissive,
+  rosenpassEnabled, rosenpassPermissive, pqMlkemEnabled, pqMlkemStrict,
   disableNotifications, lazyConnectionEnabled, blockInbound,
   networkMonitor, disableClientRoutes, disableServerRoutes,
   disableDns, disableIpv6, blockLanAccess,

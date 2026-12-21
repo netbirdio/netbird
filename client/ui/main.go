@@ -16,6 +16,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"github.com/netbirdio/netbird/client/mdm"
 	"github.com/netbirdio/netbird/client/ui/authsession"
 	"github.com/netbirdio/netbird/client/ui/i18n"
 	"github.com/netbirdio/netbird/client/ui/preferences"
@@ -105,11 +106,9 @@ func main() {
 		}
 	})
 
-	profiles := services.NewProfiles(conn)
 	// updater.Holder owns the typed update State; DaemonFeed feeds it and the
 	// Update service is a thin Wails-bound facade over it plus the install RPCs.
 	updaterHolder := updater.NewHolder(app.Event)
-	update := services.NewUpdate(conn, updaterHolder)
 	daemonFeed := services.NewDaemonFeed(conn, app.Event, updaterHolder, debugLog)
 	notifier := newNotifier()
 	compat := services.NewCompat(conn)
@@ -124,11 +123,20 @@ func main() {
 
 	bundle, prefStore, localizer := buildI18n(app)
 
+	// Before any window exists so the first render already uses them. The
+	// ticker takes its baseline first, so a change in between is not missed.
+	mdmLoader := mdm.NewLoader(nil)
+	mdmTicker := mdm.NewTicker(mdm.DefaultReloadInterval, mdmLoader)
+	applyMDMDefaults(prefStore, mdmLoader.Load())
+	go watchMDMDefaults(context.Background(), prefStore, mdmTicker)
+
 	// Before any window exists so creation-time backgrounds are already themed.
 	app.RegisterService(application.NewService(services.NewTheme(app, prefStore)))
 
 	// After bundle + prefStore: both are used to localise daemon errors.
-	settings := services.NewSettings(conn, bundle, prefStore, daemonAddr)
+	profiles := services.NewProfiles(conn, bundle, prefStore)
+	update := services.NewUpdate(conn, updaterHolder, bundle, prefStore)
+	settings := services.NewSettings(conn, bundle, prefStore, daemonAddr, app.Event)
 	connection := services.NewConnection(conn, bundle, prefStore)
 	profileSwitcher := services.NewProfileSwitcher(profiles, connection, daemonFeed)
 	// authsession.Session owns the full extend + dismiss surface the tray
@@ -192,6 +200,7 @@ func main() {
 		Session:         authSession,
 		Localizer:       localizer,
 		Preferences:     prefStore,
+		MDMLoader:       mdmLoader,
 	})
 	listenForShowSignal(context.Background(), tray)
 
@@ -242,7 +251,7 @@ func requestNotificationAuthorization(notifier *Notifier) {
 // "no flag" and an explicit "--log-file console" stay distinguishable; empty
 // falls back to console for InitLog.
 func parseFlagsAndInitLog() (string, bool) {
-	daemonAddr := flag.String("daemon-addr", DaemonAddr(), "Daemon gRPC address: unix:///path or tcp://host:port")
+	daemonAddr := flag.String("daemon-addr", DaemonAddr(), "Daemon gRPC address: unix:///path, npipe://name or tcp://host:port (deprecated)")
 	logFiles := &stringList{}
 	flag.Var(logFiles, "log-file", "Log destination. Repeat to log to multiple targets at once, e.g. `--log-file console --log-file Y:/netbird-ui.log`. Each value is one of: console, syslog, or a file path. File destinations are rotated by lumberjack (same as the daemon). Defaults to console. Passing any value disables the daemon-debug-driven gui-client.log.")
 	logLevel := flag.String("log-level", "info", "Log level: trace|debug|info|warn|error.")
@@ -336,8 +345,9 @@ func registerServices(app *application.App, conn *Conn, s registeredServices) {
 	app.RegisterService(application.NewService(services.NewSession(s.authSession, s.bundle, s.prefStore)))
 	app.RegisterService(application.NewService(s.settings))
 	app.RegisterService(application.NewService(s.networks))
+	app.RegisterService(application.NewService(services.NewApproval(conn)))
 	app.RegisterService(application.NewService(s.profiles))
-	app.RegisterService(application.NewService(services.NewDebug(conn)))
+	app.RegisterService(application.NewService(services.NewDebug(conn, s.bundle, s.prefStore)))
 	app.RegisterService(application.NewService(s.update))
 	app.RegisterService(application.NewService(s.daemonFeed))
 	app.RegisterService(application.NewService(s.notifier))

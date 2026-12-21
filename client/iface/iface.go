@@ -67,6 +67,7 @@ type WGIFaceOpts struct {
 type WGIface struct {
 	tun           WGTunDevice
 	userspaceBind bool
+	tunOwnedByOS  bool // the OS keeps the interface after the tun is closed
 	mu            sync.Mutex
 
 	configurer     device.WGConfigurer
@@ -152,7 +153,10 @@ func (w *WGIface) UpdatePeer(peerKey string, allowedIps []netip.Prefix, keepAliv
 	return w.configurer.UpdatePeer(peerKey, allowedIps, keepAlive, endpoint, preSharedKey)
 }
 
-func (w *WGIface) RemoveEndpointAddress(peerKey string) error {
+// RemoveEndpointAddress clears the endpoint of a peer while keeping it configured with
+// its current preshared key. A backend that has to recreate the peer to do so gives it
+// psk instead when psk is non-nil.
+func (w *WGIface) RemoveEndpointAddress(peerKey string, psk *wgtypes.Key) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.configurer == nil {
@@ -160,7 +164,7 @@ func (w *WGIface) RemoveEndpointAddress(peerKey string) error {
 	}
 
 	log.Debugf("Removing endpoint address: %s", peerKey)
-	return w.configurer.RemoveEndpointAddress(peerKey)
+	return w.configurer.RemoveEndpointAddress(peerKey, psk)
 }
 
 // RemovePeer removes a Wireguard Peer from the interface iface
@@ -221,7 +225,9 @@ func (w *WGIface) Close() error {
 		result = multierror.Append(result, fmt.Errorf("failed to close wireguard interface %s: %w", w.Name(), err))
 	}
 
-	if nbnetstack.IsEnabled() {
+	// The OS owns this interface (iOS utun) and the next start reuses it, so do not wait
+	// for its removal or destroy it.
+	if nbnetstack.IsEnabled() || w.tunOwnedByOS {
 		return errors.FormatErrorOrNil(result)
 	}
 

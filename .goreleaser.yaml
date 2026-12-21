@@ -1,6 +1,7 @@
 version: 2
 env:
   - SKIP_PUBLISH={{ if index .Env "SKIP_PUBLISH" }}{{ .Env.SKIP_PUBLISH }}{{ else }}true{{ end }}
+  - SKIP_LATEST={{ if index .Env "SKIP_LATEST" }}{{ .Env.SKIP_LATEST }}{{ else }}true{{ end }}
   - SKIP_DOCKER_PUSH={{ if index .Env "SKIP_DOCKER_PUSH" }}{{ .Env.SKIP_DOCKER_PUSH }}{{ else }}false{{ end }}
 project_name: netbird
 builds:
@@ -344,6 +345,10 @@ nfpms:
     # rejects packages that declare no dependencies at all.
     dependencies:
       - ca-certificates
+    # A weak dependency: dnf installs the SELinux policy alongside the client by default,
+    # and the client stays installable without it (--setopt=install_weak_deps=False).
+    recommends:
+      - netbird-selinux
     # Generated in CI by chglog from git tags; Red Hat certification requires an
     # RPM changelog (RPM Version Handling subtest).
     changelog: changelog.yml
@@ -392,6 +397,43 @@ nfpms:
       - netbird-rpm-386
     provides:
       - "netbird(x86-32) = @RPM_EVR@"
+
+  # SELinux policy for the client. The module is compiled by
+  # release_files/selinux/build.sh before GoReleaser runs. The package carries no
+  # binary, so GoReleaser builds it as a single noarch meta package.
+  - id: netbird_selinux_rpm
+    maintainer: Netbird <dev@netbird.io>
+    description: SELinux policy for the NetBird client.
+    homepage: https://netbird.io/
+    license: BSD-3-Clause
+    vendor: NetBird
+    package_name: netbird-selinux
+    meta: true
+    formats:
+      - rpm
+    dependencies:
+      - netbird >= @RPM_EVR@
+      - selinux-policy-targeted
+      - policycoreutils
+    changelog: changelog.yml
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/netbird-selinux/LICENSE
+        type: license
+      - src: release_files/selinux/netbird.pp.bz2
+        dst: /usr/share/selinux/packages/netbird.pp.bz2
+      - src: release_files/selinux/netbird.if
+        dst: /usr/share/selinux/devel/include/contrib/netbird.if
+    scripts:
+      postinstall: "release_files/selinux/post_install.sh"
+      preremove: "release_files/selinux/pre_remove.sh"
+    rpm:
+      summary: SELinux policy for the NetBird client
+      group: Applications/Internet
+      packager: NetBird <dev@netbird.io>
+      signature:
+        key_file: '{{ if index .Env "GPG_RPM_KEY_FILE" }}{{ .Env.GPG_RPM_KEY_FILE }}{{ end }}'
+
 dockers_v2:
    - id: netbird
      disable: "{{ .Env.SKIP_DOCKER_PUSH }}"
@@ -402,7 +444,7 @@ dockers_v2:
        - ghcr.io/netbirdio/netbird
      tags:
        - "{{ .Version }}"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}latest{{ end }}"
      dockerfile: client/Dockerfile
      extra_files:
        - client/netbird-entrypoint.sh
@@ -410,6 +452,11 @@ dockers_v2:
        - linux/amd64
        - linux/arm64
        - linux/arm/6
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "{{.ProjectName}}"
@@ -426,7 +473,7 @@ dockers_v2:
        - ghcr.io/netbirdio/netbird
      tags:
        - "{{ .Version }}-rootless"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}rootless-latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}rootless-latest{{ end }}"
      dockerfile: client/Dockerfile-rootless
      extra_files:
        - client/netbird-entrypoint.sh
@@ -434,6 +481,11 @@ dockers_v2:
        - linux/amd64
        - linux/arm64
        - linux/arm/6
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "{{.ProjectName}}"
@@ -450,7 +502,7 @@ dockers_v2:
        - ghcr.io/netbirdio/netbird
      tags:
        - "{{ .Version }}-rootless-ubi"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}rootless-ubi-latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}rootless-ubi-latest{{ end }}"
      dockerfile: client/Dockerfile-rootless.ubi
      extra_files:
        - client/netbird-entrypoint.sh
@@ -487,12 +539,17 @@ dockers_v2:
        - ghcr.io/netbirdio/relay
      tags:
        - "{{ .Version }}"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}latest{{ end }}"
      dockerfile: relay/Dockerfile
      platforms:
        - linux/amd64
        - linux/arm64
        - linux/arm
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "{{.ProjectName}}"
@@ -509,7 +566,7 @@ dockers_v2:
        - ghcr.io/netbirdio/relay
      tags:
        - "{{ .Version }}-ubi"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}ubi-latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}ubi-latest{{ end }}"
      dockerfile: relay/Dockerfile.ubi
      platforms:
        - linux/amd64
@@ -544,12 +601,17 @@ dockers_v2:
        - ghcr.io/netbirdio/signal
      tags:
        - "{{ .Version }}"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}latest{{ end }}"
      dockerfile: signal/Dockerfile
      platforms:
        - linux/amd64
        - linux/arm64
        - linux/arm
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "{{.ProjectName}}"
@@ -566,7 +628,7 @@ dockers_v2:
        - ghcr.io/netbirdio/signal
      tags:
        - "{{ .Version }}-ubi"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}ubi-latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}ubi-latest{{ end }}"
      dockerfile: signal/Dockerfile.ubi
      platforms:
        - linux/amd64
@@ -601,12 +663,17 @@ dockers_v2:
        - ghcr.io/netbirdio/management
      tags:
        - "{{ .Version }}"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}latest{{ end }}"
      dockerfile: management/Dockerfile
      platforms:
        - linux/amd64
        - linux/arm64
        - linux/arm
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "{{.ProjectName}}"
@@ -623,7 +690,7 @@ dockers_v2:
        - ghcr.io/netbirdio/management
      tags:
        - "{{ .Version }}-ubi"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}ubi-latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}ubi-latest{{ end }}"
      dockerfile: management/Dockerfile.ubi
      platforms:
        - linux/amd64
@@ -658,12 +725,17 @@ dockers_v2:
        - ghcr.io/netbirdio/upload
      tags:
        - "{{ .Version }}"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}latest{{ end }}"
      dockerfile: upload-server/Dockerfile.release
      platforms:
        - linux/amd64
        - linux/arm64
        - linux/arm
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "{{.ProjectName}}"
@@ -680,12 +752,17 @@ dockers_v2:
        - ghcr.io/netbirdio/netbird-server
      tags:
        - "{{ .Version }}"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}latest{{ end }}"
      dockerfile: combined/Dockerfile
      platforms:
        - linux/amd64
        - linux/arm64
        - linux/arm
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "{{.ProjectName}}"
@@ -702,7 +779,7 @@ dockers_v2:
        - ghcr.io/netbirdio/netbird-server
      tags:
        - "{{ .Version }}-ubi"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}ubi-latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}ubi-latest{{ end }}"
      dockerfile: combined/Dockerfile.ubi
      platforms:
        - linux/amd64
@@ -737,12 +814,17 @@ dockers_v2:
        - ghcr.io/netbirdio/reverse-proxy
      tags:
        - "{{ .Version }}"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}latest{{ end }}"
      dockerfile: proxy/Dockerfile
      platforms:
        - linux/amd64
        - linux/arm64
        - linux/arm
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "{{.ProjectName}}"
@@ -759,12 +841,17 @@ dockers_v2:
        - ghcr.io/netbirdio/nblink
      tags:
        - "{{ .Version }}"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}latest{{ end }}"
      dockerfile: client/Dockerfile-nblink
      platforms:
        - linux/amd64
        - linux/arm64
        - linux/arm
+     labels:
+       "org.opencontainers.image.created": "{{.Date}}"
+       "org.opencontainers.image.version": "{{.Version}}"
+       "org.opencontainers.image.revision": "{{.FullCommit}}"
+       "org.opencontainers.image.source": "{{.GitURL}}"
      annotations:
        "org.opencontainers.image.created": "{{.Date}}"
        "org.opencontainers.image.title": "nblink"
@@ -781,7 +868,7 @@ dockers_v2:
        - ghcr.io/netbirdio/reverse-proxy
      tags:
        - "{{ .Version }}-ubi"
-       - "{{ if eq .Env.SKIP_PUBLISH \"false\" }}ubi-latest{{ end }}"
+       - "{{ if eq .Env.SKIP_LATEST \"false\" }}ubi-latest{{ end }}"
      dockerfile: proxy/Dockerfile.ubi
      platforms:
        - linux/amd64
@@ -811,7 +898,8 @@ dockers_v2:
 brews:
   - ids:
       - default
-    skip_upload: "{{ .Env.SKIP_PUBLISH }}"
+    # The tap holds one version, so a patch on an older line must not overwrite it.
+    skip_upload: "{{ .Env.SKIP_LATEST }}"
     repository:
       owner: netbirdio
       name: homebrew-tap
@@ -845,6 +933,26 @@ uploads:
       - netbird_rpm_386
     mode: archive
     target: https://pkgs.wiretrustee.com/yum/{{ .Arch }}{{ if .Arm }}{{ .Arm }}{{ end }}
+    username: dev@wiretrustee.com
+    method: PUT
+
+  # The policy package is noarch. The yum repository is laid out per arch, so the same
+  # file goes to each arch the policy is useful on.
+  - name: yum-selinux-amd64
+    skip: "{{ .Env.SKIP_PUBLISH }}"
+    ids:
+      - netbird_selinux_rpm
+    mode: archive
+    target: https://pkgs.wiretrustee.com/yum/amd64
+    username: dev@wiretrustee.com
+    method: PUT
+
+  - name: yum-selinux-arm64
+    skip: "{{ .Env.SKIP_PUBLISH }}"
+    ids:
+      - netbird_selinux_rpm
+    mode: archive
+    target: https://pkgs.wiretrustee.com/yum/arm64
     username: dev@wiretrustee.com
     method: PUT
 

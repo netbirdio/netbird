@@ -18,6 +18,7 @@ import (
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/networkmap"
+	"github.com/netbirdio/netbird/shared/management/proto"
 )
 
 func TestToProtocolDNSConfigWithCache(t *testing.T) {
@@ -332,6 +333,40 @@ func TestToPeerConfig_RoutingPeerDNSResolution(t *testing.T) {
 			cfg := toPeerConfig(types.TwinPeer(newPeer(tt.embedded)), types.TwinNetwork(network), "netbird.selfhosted", types.TwinAccountSettings(settings), nil, nil, false, tt.forceParam)
 			assert.Equal(t, tt.wantEnabled, cfg.RoutingPeerDnsResolutionEnabled,
 				"RoutingPeerDnsResolutionEnabled should reflect global || embedded || forced")
+		})
+	}
+}
+
+func TestToPeerConfig_PQMLKEMMode(t *testing.T) {
+	network := &types.Network{Net: net.IPNet{IP: net.IPv4(100, 0, 0, 0), Mask: net.CIDRMask(8, 32)}}
+
+	tests := []struct {
+		name     string
+		mode     types.PQMLKEMMode
+		capable  bool
+		embedded bool
+		want     proto.PQMLKEMMode
+	}{
+		{name: "peer without the capability gets no mode", mode: types.PQMLKEMModeStrict, want: proto.PQMLKEMMode_PQMLKEMModeUnspecified},
+		{name: "unset account mode", capable: true, want: proto.PQMLKEMMode_PQMLKEMModeUnspecified},
+		{name: "off", mode: types.PQMLKEMModeOff, capable: true, want: proto.PQMLKEMMode_PQMLKEMModeUnspecified},
+		{name: "permissive", mode: types.PQMLKEMModePermissive, capable: true, want: proto.PQMLKEMMode_PQMLKEMModePermissive},
+		{name: "strict", mode: types.PQMLKEMModeStrict, capable: true, want: proto.PQMLKEMMode_PQMLKEMModeStrict},
+		{name: "embedded proxy peer is capped at permissive", mode: types.PQMLKEMModeStrict, capable: true, embedded: true, want: proto.PQMLKEMMode_PQMLKEMModePermissive},
+		{name: "unknown stored mode", mode: "bogus", capable: true, want: proto.PQMLKEMMode_PQMLKEMModeUnspecified},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			peer := &nbpeer.Peer{IP: netip.MustParseAddr("100.0.0.1")}
+			peer.ProxyMeta.Embedded = tt.embedded
+			if tt.capable {
+				peer.Meta.Capabilities = []int32{nbpeer.PeerCapabilityPQMLKEM}
+			}
+			settings := &types.Settings{PQMLKEMMode: tt.mode}
+
+			cfg := toPeerConfig(types.TwinPeer(peer), types.TwinNetwork(network), "netbird.selfhosted", types.TwinAccountSettings(settings), nil, nil, false, false)
+			assert.Equal(t, tt.want, cfg.PqMlkemMode)
 		})
 	}
 }
