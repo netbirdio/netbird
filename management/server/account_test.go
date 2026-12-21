@@ -2831,9 +2831,13 @@ func TestDefaultAccountManager_UpdateAccountSettings_PeerLoginSelectAccount(t *t
 		return settings.PeerLoginSelectAccountEnabled
 	}
 
-	selectAccountEvents := func() []*activity.Event {
+	// Called from require.Eventually conditions, which run outside the test goroutine,
+	// so a lookup error makes the poll retry instead of failing the test there.
+	selectAccountEvents := func() ([]*activity.Event, error) {
 		events, err := manager.GetEvents(ctx, accountID, userID)
-		require.NoError(t, err)
+		if err != nil {
+			return nil, err
+		}
 		var found []*activity.Event
 		for _, event := range events {
 			if event.Activity == activity.AccountPeerLoginSelectAccountEnabled ||
@@ -2841,22 +2845,26 @@ func TestDefaultAccountManager_UpdateAccountSettings_PeerLoginSelectAccount(t *t
 				found = append(found, event)
 			}
 		}
-		return found
+		return found, nil
 	}
 
 	update(true)
 	assert.True(t, stored(), "the enabled setting must be stored")
 	// Events are saved asynchronously and stamped when saved, so wait for the enable
 	// event before disabling to keep the two timestamps in order.
-	require.Eventually(t, func() bool { return len(selectAccountEvents()) >= 1 }, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool {
+		found, err := selectAccountEvents()
+		return err == nil && len(found) >= 1
+	}, time.Second, 10*time.Millisecond)
 	update(true)
 	update(false)
 	assert.False(t, stored(), "the disabled setting must be stored")
 
 	var events []*activity.Event
 	require.Eventually(t, func() bool {
-		events = selectAccountEvents()
-		return len(events) >= 2
+		found, err := selectAccountEvents()
+		events = found
+		return err == nil && len(events) >= 2
 	}, time.Second, 10*time.Millisecond)
 	require.Len(t, events, 2, "only the two real changes are recorded, not the repeated enable")
 	slices.SortFunc(events, func(a, b *activity.Event) int { return a.Timestamp.Compare(b.Timestamp) })
