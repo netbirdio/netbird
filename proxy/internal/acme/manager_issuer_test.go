@@ -1109,6 +1109,111 @@ func TestIssuer_NotifyReadyWithoutIssuedCertificateDoesNothing(t *testing.T) {
 	})
 }
 
+func TestIssuer_NotifyReadyWithExpiredCertificateDoesNothing(t *testing.T) {
+	env := newIssuerTestEnv(t, false)
+	const d = "expired.example.com"
+	env.add(t, d)
+	env.waitReady(t, d)
+	env.waitNotified(t, d)
+	env.waitIdle(t)
+
+	// The certificate expired and the domain was failed for it, when a
+	// notification queued while it was still valid runs.
+	keyPEM, chainPEM, err := env.issuer.mint([]string{d}, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	expired, err := parseKeyPair(keyPEM, chainPEM)
+	require.NoError(t, err)
+	msg := expiredCertMessage(expired.Leaf.NotAfter)
+	env.mgr.mu.Lock()
+	mc := env.mgr.certs[d]
+	if mc != nil {
+		mc.cert = expired
+		env.mgr.domains[d].state = domainFailed
+		env.mgr.domains[d].err = msg
+	}
+	env.mgr.mu.Unlock()
+	require.NotNil(t, mc, "the certificate must be managed")
+
+	env.mgr.notifyReady(d, expired, 0)
+
+	assert.NotContains(t, env.mgr.ReadyDomains(), d, "a domain on an expired certificate must not be ready")
+	assert.Equal(t, msg, env.mgr.FailedDomains()[d], "the domain must keep its failed state and error")
+	assert.Equal(t, []string{d}, env.notifier.domains(), "an expired certificate must not be reported as issued")
+}
+
+func TestIssuer_CertificateExpiringDuringRenewalKeepsNewSiblingFailed(t *testing.T) {
+	env := newIssuerTestEnv(t, true)
+	env.add(t, "a.example.com")
+	env.waitReady(t, "a.example.com")
+	env.waitNotified(t, "a.example.com")
+	env.waitIdle(t)
+
+	// The shared certificate is expired on disk as well as in memory, so the
+	// check does not adopt the earlier valid copy and does order a renewal.
+	keyPEM, chainPEM, err := env.issuer.mint([]string{"*.example.com"}, time.Now().Add(-48*time.Hour), time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	expired, err := parseKeyPair(keyPEM, chainPEM)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(env.certDir, "example.com+wildcard"), slices.Concat(keyPEM, chainPEM), 0o600))
+	env.mgr.mu.Lock()
+	mc := env.mgr.certs["*.example.com"]
+	if mc != nil {
+		mc.cert = expired
+	}
+	env.mgr.mu.Unlock()
+	require.NotNil(t, mc, "the wildcard certificate must be managed")
+
+	// Obtain reads the failure before it waits on the gate.
+	env.issuer.setFail(errors.New("fake CA unavailable"))
+	gate := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	env.issuer.setGate(gate)
+	for len(env.issuer.entered) > 0 {
+		<-env.issuer.entered
+	}
+
+	// The check reads its clock just before the certificate's expiry, so the
+	// renewal is due, and real time passes the expiry while the order runs.
+	stale := expired.Leaf.NotAfter.Add(-50 * time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		env.mgr.checkExpiry(context.Background(), stale)
+	}()
+	select {
+	case <-env.issuer.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no renewal was ordered")
+	}
+
+	env.add(t, "b.example.com")
+	msg := expiredCertMessage(expired.Leaf.NotAfter)
+	require.Equal(t, msg, env.mgr.FailedDomains()["b.example.com"],
+		"the new sibling must be failed with the expiry message")
+
+	time.Sleep(100 * time.Millisecond)
+	release()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the expiry check did not finish")
+	}
+	env.mgr.mu.RLock()
+	served := mc.cert
+	env.mgr.mu.RUnlock()
+	require.Same(t, expired, served, "the failed renewal must leave the expired certificate in place")
+
+	assert.Equal(t, msg, env.mgr.FailedDomains()["b.example.com"],
+		"the sibling must stay failed after the renewal failed")
+	assert.NotContains(t, env.mgr.ReadyDomains(), "b.example.com", "the sibling must not be ready")
+	assert.Never(t, func() bool { return slices.Contains(env.notifier.domains(), "b.example.com") },
+		500*time.Millisecond, 20*time.Millisecond, "an expired certificate must not be reported as issued")
+	assert.Equal(t, msg, env.mgr.FailedDomains()["a.example.com"],
+		"the first domain must be failed on the expired certificate")
+}
+
 // renewingLocker stores a renewed certificate on its first Lock, as another
 // replica would just before releasing the lock this one waits for.
 type renewingLocker struct {
