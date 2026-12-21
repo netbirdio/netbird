@@ -192,6 +192,7 @@ func TestPortalGoneMonitorIsOfferedAgainAfterTheRetryDelay(t *testing.T) {
 	c, _ := newTestPortalCapturer()
 	granted := []portal.Stream{{NodeID: 1}, {NodeID: 2}}
 	c.mu.Lock()
+	c.countOpenFailureLocked(2)
 	c.markGoneLocked(2)
 	c.mu.Unlock()
 	assert.Len(t, c.liveStreams(slices.Clone(granted)), 1, "the monitor is left out at first")
