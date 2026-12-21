@@ -3,6 +3,7 @@ package inactivity
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -18,6 +19,11 @@ const (
 	// check waits, so a tick that arrives a little late still runs the
 	// check.
 	tickSlack = 10 * time.Second
+
+	// connectTimeout is how long a watched peer may go without a connection and without
+	// receiving data before it is reported inactive, so a wake that cannot connect stops
+	// retrying instead of waiting out the inactivity threshold.
+	connectTimeout = 1 * time.Minute
 
 	DefaultInactivityThreshold = 15 * time.Minute
 	MinimumInactivityThreshold = 1 * time.Minute
@@ -40,35 +46,38 @@ type WgInterface interface {
 	LastActivities() map[string]monotime.Time
 }
 
+// ConnStateFunc reports whether the connection to the peer with the given public key is
+// up. It is called from the manager's check goroutine without any manager lock held.
+type ConnStateFunc func(peerKey string) bool
+
 // TickSubscriber registers f to run on every aligned heartbeat tick, with
 // the heartbeat period. f must not block. The returned func unregisters it.
 type TickSubscriber func(f func(period time.Duration)) (unsubscribe func())
 
+type interestedPeer struct {
+	cfg *lazyconn.PeerConfig
+	// addedAt is when the peer started being watched. Activity older than this does not
+	// count against the peer, so it gets a full threshold from the moment it is added.
+	addedAt monotime.Time
+}
+
 type Manager struct {
 	inactivePeersChan chan map[string]struct{}
 
-	iface WgInterface
+	iface       WgInterface
+	isConnected ConnStateFunc
+	// interestedPeers is guarded by interestedPeersMu: AddPeer and RemovePeer may run on any
+	// goroutine, and checkStats reads it on the ticker goroutine.
+	interestedPeers   map[string]interestedPeer
+	interestedPeersMu sync.Mutex
 	// inactivityThreshold applies to the timer check, tickThreshold to the
 	// check on the aligned heartbeat tick.
 	inactivityThreshold time.Duration
 	tickThreshold       time.Duration
 	subscribeTick       TickSubscriber
 
-	// peersMu guards interestedPeers: the engine adds and removes peers
-	// while the Start loop checks them.
-	peersMu         sync.Mutex
-	interestedPeers map[string]*watchedPeer
-
 	// now is the clock for add times and idle checks, replaced in tests.
 	now func() monotime.Time
-}
-
-// watchedPeer is a peer under inactivity watch. addedAt counts as activity:
-// the interface keeps the last activity of a peer across a lazy close, so
-// right after a reopen it still reports the traffic of the previous session.
-type watchedPeer struct {
-	cfg     *lazyconn.PeerConfig
-	addedAt monotime.Time
 }
 
 // tickFeed carries the aligned heartbeat ticks into the Start loop. A nil c
@@ -83,13 +92,13 @@ type thresholdLimits struct {
 	min time.Duration
 }
 
-// NewManager returns an inactivity manager that checks once per
-// checkInterval with the stock threshold. With a subscribeTick it also
-// checks on each aligned heartbeat tick, inside a wake the device has
-// anyway, with the short aligned threshold. The timer then fires only
-// while no tick arrives, so a client whose servers send no aligned
-// heartbeat behaves as stock.
-func NewManager(iface WgInterface, configuredThreshold *time.Duration, subscribeTick TickSubscriber) *Manager {
+// NewManager creates an inactivity manager that checks once per
+// checkInterval with the stock threshold. isConnected must not be nil.
+// With a subscribeTick it also checks on each aligned heartbeat tick,
+// inside a wake the device has anyway, with the short aligned threshold.
+// The timer then fires only while no tick arrives, so a client whose
+// servers send no aligned heartbeat behaves as stock.
+func NewManager(iface WgInterface, configuredThreshold *time.Duration, isConnected ConnStateFunc, subscribeTick TickSubscriber) *Manager {
 	inactivityThreshold := stockLimits.resolve(configuredThreshold)
 	var tickThreshold time.Duration
 	if subscribeTick != nil {
@@ -100,7 +109,8 @@ func NewManager(iface WgInterface, configuredThreshold *time.Duration, subscribe
 	return &Manager{
 		inactivePeersChan:   make(chan map[string]struct{}, 1),
 		iface:               iface,
-		interestedPeers:     make(map[string]*watchedPeer),
+		isConnected:         isConnected,
+		interestedPeers:     make(map[string]interestedPeer),
 		inactivityThreshold: inactivityThreshold,
 		tickThreshold:       tickThreshold,
 		subscribeTick:       subscribeTick,
@@ -122,15 +132,15 @@ func (m *Manager) AddPeer(peerCfg *lazyconn.PeerConfig) {
 		return
 	}
 
-	m.peersMu.Lock()
-	defer m.peersMu.Unlock()
+	m.interestedPeersMu.Lock()
+	defer m.interestedPeersMu.Unlock()
 
 	if _, exists := m.interestedPeers[peerCfg.PublicKey]; exists {
 		return
 	}
 
 	peerCfg.Log.Infof("adding peer to inactivity manager")
-	m.interestedPeers[peerCfg.PublicKey] = &watchedPeer{cfg: peerCfg, addedAt: m.now()}
+	m.interestedPeers[peerCfg.PublicKey] = interestedPeer{cfg: peerCfg, addedAt: m.now()}
 }
 
 func (m *Manager) RemovePeer(peer string) {
@@ -138,8 +148,8 @@ func (m *Manager) RemovePeer(peer string) {
 		return
 	}
 
-	m.peersMu.Lock()
-	defer m.peersMu.Unlock()
+	m.interestedPeersMu.Lock()
+	defer m.interestedPeersMu.Unlock()
 
 	pi, ok := m.interestedPeers[peer]
 	if !ok {
@@ -163,7 +173,6 @@ func (m *Manager) Start(ctx context.Context) {
 
 	for {
 		threshold := m.inactivityThreshold
-		onTick := false
 		select {
 		case <-ctx.Done():
 			return
@@ -173,10 +182,9 @@ func (m *Manager) Start(ctx context.Context) {
 			// it only fires while the ticks stop.
 			ticker.Reset(period + tickSlack)
 			threshold = m.tickThreshold
-			onTick = true
 		}
 
-		idlePeers, err := m.checkStats(threshold, onTick)
+		idlePeers, err := m.checkStats(threshold)
 		if err != nil {
 			log.Errorf("error checking stats: %v", err)
 			return
@@ -218,25 +226,36 @@ func (m *Manager) notifyInactivePeers(ctx context.Context, inactivePeers map[str
 	}
 }
 
-func (m *Manager) checkStats(threshold time.Duration, onTick bool) (map[string]struct{}, error) {
+func (m *Manager) checkStats(threshold time.Duration) (map[string]struct{}, error) {
 	lastActivities := m.iface.LastActivities()
+
+	m.interestedPeersMu.Lock()
+	peers := maps.Clone(m.interestedPeers)
+	m.interestedPeersMu.Unlock()
 
 	idlePeers := make(map[string]struct{})
 
-	m.peersMu.Lock()
-	defer m.peersMu.Unlock()
-
 	checkTime := time.Now()
 	checkMono := m.now()
-	for peerID, peer := range m.interestedPeers {
+	for peerID, peer := range peers {
 		lastActive, ok := lastActivities[peerID]
+		if (!ok || lastActive < peer.addedAt) && m.connectTimedOut(peerID, peer, checkMono) {
+			idlePeers[peerID] = struct{}{}
+			continue
+		}
+
 		if !ok {
 			// when peer is in connecting state
 			peer.cfg.Log.Warnf("peer not found in wg stats")
 			continue
 		}
 
-		since := time.Duration(checkMono - idleFrom(lastActive, peer, onTick))
+		if lastActive < peer.addedAt {
+			peer.cfg.Log.Tracef("last activity predates watch start, measuring inactivity from watch start")
+			lastActive = peer.addedAt
+		}
+
+		since := time.Duration(checkMono - lastActive)
 		if since > threshold {
 			peer.cfg.Log.Infof("peer is inactive since time: %s", checkTime.Add(-since).String())
 			idlePeers[peerID] = struct{}{}
@@ -246,15 +265,16 @@ func (m *Manager) checkStats(threshold time.Duration, onTick bool) (map[string]s
 	return idlePeers, nil
 }
 
-// idleFrom returns when the idle time of peer starts. On the aligned tick it
-// is the later of the last activity and the open, so a freshly opened link
-// gets the full short threshold; the timer check keeps the last activity
-// alone, as stock.
-func idleFrom(lastActive monotime.Time, peer *watchedPeer, onTick bool) monotime.Time {
-	if !onTick {
-		return lastActive
+// connectTimedOut reports whether a peer that has received no data since it started being
+// watched has also gone without a connection for longer than connectTimeout at now.
+func (m *Manager) connectTimedOut(peerID string, peer interestedPeer, now monotime.Time) bool {
+	waited := time.Duration(now - peer.addedAt)
+	if waited <= connectTimeout || m.isConnected(peerID) {
+		return false
 	}
-	return max(lastActive, peer.addedAt)
+
+	peer.cfg.Log.Infof("peer not connected and no traffic received %s after watch start, marking inactive", waited.Round(time.Second))
+	return true
 }
 
 // resolve validates a configured threshold against the limits, falling back

@@ -11,6 +11,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/netbirdio/netbird/relay/metrics"
 	"github.com/netbirdio/netbird/shared/alignedhb"
 	"github.com/netbirdio/netbird/shared/relay/auth/allow"
 	"github.com/netbirdio/netbird/shared/relay/healthcheck"
@@ -25,7 +26,7 @@ func alignedTestPeer(t *testing.T, ctx context.Context, name string, period time
 	conn := newScriptedConn()
 	writes := make(chan time.Time, 16)
 	conn.onWrite = func([]byte) { writes <- time.Now() }
-	p := NewPeer(nil, messages.HashID(name), messages.ProtocolV2, conn, nil, nil)
+	p := NewPeer(nil, metrics.NewPeerActivity(), messages.HashID(name), messages.ProtocolV2, conn, nil, nil)
 	p.alignedPeriod = period
 	hc := p.newHealthcheckSender()
 	go hc.StartHealthCheck(ctx)

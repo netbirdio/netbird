@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/shared/alignedhb/keepalive"
+	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
 func TestPrepareURL(t *testing.T) {
@@ -258,10 +260,14 @@ func TestDialedConnExposesTCPKeepalive(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 
-	if err := keepalive.SetAligned(conn, time.Minute); err != nil {
+	wsConn, ok := conn.(*Conn)
+	if !ok {
+		t.Fatalf("dial returned %T, want *Conn", conn)
+	}
+	if err := keepalive.SetAligned(wsConn.NetConn(), time.Minute); err != nil {
 		t.Fatalf("switch the keepalive of the relay connection: %v", err)
 	}
-	tcp, ok := keepalive.TCPConn(conn)
+	tcp, ok := keepalive.TCPConn(wsConn.NetConn())
 	if !ok {
 		t.Fatal("no TCP socket below the relay connection")
 	}
@@ -272,4 +278,32 @@ func TestDialedConnExposesTCPKeepalive(t *testing.T) {
 	if idle != 2*time.Minute {
 		t.Errorf("idle = %s, want 2m0s at a 60 s period", idle)
 	}
+}
+
+// The relay TLS policy variables configure the relay server only. With both set, the
+// dialer must still negotiate TLS 1.2 with classical key exchange; the handshake then
+// fails on the test server's self-signed certificate, not on version or key exchange.
+func TestDialIgnoresRelayServerTLSPolicy(t *testing.T) {
+	t.Setenv(relaytls.EnvForceTLS13, "true")
+	t.Setenv(relaytls.EnvForcePQ, "true")
+
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{
+		MaxVersion:       tls.VersionTLS12,
+		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := (Dialer{}).Dial(ctx, "rels://"+srv.Listener.Addr().String(), "")
+	require.Error(t, err, "dial must fail on the untrusted test certificate")
+	assert.Contains(t, err.Error(), "certificate", "the handshake must get past version and key exchange")
+
+	transport, ok := httpClientNbDialer("relay.example.com", nil).Transport.(*http.Transport)
+	require.True(t, ok, "the HTTP client must use an *http.Transport")
+	assert.Zero(t, transport.TLSClientConfig.MinVersion, "client WS MinVersion must keep the default")
+	assert.Nil(t, transport.TLSClientConfig.CurvePreferences, "client WS curves must keep the defaults")
 }

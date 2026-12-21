@@ -14,6 +14,8 @@ import (
 	"github.com/netbirdio/netbird/client/hbwatch"
 	"github.com/netbirdio/netbird/shared/alignedhb"
 	"github.com/netbirdio/netbird/shared/alignedhb/keepalive"
+	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
 	"github.com/netbirdio/netbird/shared/relay/healthcheck"
 	"github.com/netbirdio/netbird/shared/relay/messages"
@@ -29,7 +31,7 @@ type session struct {
 	client *Client
 	log    *log.Entry
 
-	conn        net.Conn
+	conn        dialer.Conn
 	instanceURL *RelayAddr
 	transport   string
 	// encoder stamps the protocol version the relay selected for this connection.
@@ -63,13 +65,13 @@ type session struct {
 	done chan struct{}
 }
 
-func newSession(c *Client, conn net.Conn, instanceURL *RelayAddr, transport string, encoder messages.Encoder, alignedPeriod time.Duration) *session {
+func newSession(c *Client, conn dialer.Conn, instanceURL *RelayAddr, encoder messages.Encoder, alignedPeriod time.Duration) *session {
 	s := &session{
 		client:            c,
 		log:               c.log.WithField("relay", instanceURL.String()),
 		conn:              conn,
 		instanceURL:       instanceURL,
-		transport:         transport,
+		transport:         conn.Protocol(),
 		encoder:           encoder,
 		internallyStopped: newInternalStopFlag(),
 		conns:             make(map[messages.PeerID]*connContainer),
@@ -153,7 +155,7 @@ func (s *session) ReadLoop() {
 	for {
 		bufPtr := s.client.bufPool.Get().(*[]byte)
 		buf := *bufPtr
-		n, errExit = s.conn.Read(buf)
+		n, errExit = s.conn.Read(context.Background(), buf)
 		if errExit != nil {
 			s.log.Infof("start to Relay read loop exit")
 			if !s.stopping() {
@@ -276,11 +278,20 @@ func (s *session) handleHealthCheck() {
 
 // startAligned sets the aligned TCP keepalive on the connection of an aligned session.
 func (s *session) startAligned() {
-	if err := keepalive.SetAligned(s.conn, s.alignedPeriod); err != nil && !errors.Is(err, keepalive.ErrNotTCP) {
+	if err := keepalive.SetAligned(rawConn(s.conn), s.alignedPeriod); err != nil && !errors.Is(err, keepalive.ErrNotTCP) {
 		s.log.Debugf("failed to set TCP keepalive for heartbeat period %s: %v", s.alignedPeriod, err)
 	}
 	phase := alignedhb.Phase(s.client.hashedID, s.alignedPeriod)
 	s.log.Infof("aligned heartbeat on, period %s, phase %d ms", s.alignedPeriod, phase.Milliseconds())
+}
+
+// rawConn returns the connection below a relay connection, so the aligned heartbeat can tune
+// its TCP keepalive; nil when the transport has none below it.
+func rawConn(conn dialer.Conn) net.Conn {
+	if nc, ok := conn.(interface{ NetConn() net.Conn }); ok {
+		return nc.NetConn()
+	}
+	return nil
 }
 
 // seenAligned records a server health check of an aligned session with hbwatch while the
@@ -525,10 +536,16 @@ func (s *session) teardown(gracefullyExit bool) error {
 	}
 	s.earlyMsgs.close()
 
-	if gracefullyExit {
-		s.writeCloseMsg()
+	if !gracefullyExit {
+		return s.conn.Close()
 	}
-	return s.conn.Close()
+
+	s.writeCloseMsg()
+
+	ctx, cancel := context.WithTimeout(context.Background(), nbRelay.GracefulCloseTimeout)
+	defer cancel()
+
+	return s.conn.CloseGracefully(ctx)
 }
 
 func (s *session) writeCloseMsg() {

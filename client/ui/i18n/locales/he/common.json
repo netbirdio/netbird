@@ -672,7 +672,7 @@
         "message": "למנוע מעמיתים להגיע לרשת המקומית שלך או המכשירים שבה כאשר המכשיר הזה מנתב את התעבורה שלהם."
     },
     "settings.security.rosenpass.label": {
-        "message": "הפעלת עמידות לפיענוח צפנים קוונטי"
+        "message": "הפעלת Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "הוספת החלפת מפתחות עמידה לפיענוח צפנים קוונטי דרך Rosenpass על גבי WireGuard®."

@@ -2,6 +2,7 @@ package inactivity
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func TestTickClosesIdlePeerAfterThreshold(t *testing.T) {
 
 	tick, subscribe := fakeTickSubscriber(t)
 
-	manager := NewManager(wgMock, nil, subscribe)
+	manager := NewManager(wgMock, nil, alwaysConnected, subscribe)
 	peerLog := log.WithField("peer", peerID)
 	manager.AddPeer(&lazyconn.PeerConfig{PublicKey: peerID, Log: peerLog})
 	// One second past the threshold after the open, on the manager clock.
@@ -54,7 +55,7 @@ func TestTickNeverClosesBeforeThresholdAfterOpen(t *testing.T) {
 
 	tick, subscribe := fakeTickSubscriber(t)
 
-	manager := NewManager(wgMock, nil, subscribe)
+	manager := NewManager(wgMock, nil, alwaysConnected, subscribe)
 	opened := monotime.Now()
 	manager.now = func() monotime.Time { return opened }
 	peerLog := log.WithField("peer", peerID)
@@ -75,9 +76,9 @@ func TestTickNeverClosesBeforeThresholdAfterOpen(t *testing.T) {
 }
 
 // TestTimerCheckKeepsStockIdleTime covers the fallback timer on mobile, which
-// runs while no aligned tick arrives: it must judge a peer by its last
-// activity alone, as stock, so a reopened link with an old activity stamp
-// closes on the timer and is not held 15 min past the open.
+// runs while no aligned tick arrives: it must judge a peer as stock, with the
+// stock threshold from the later of its last activity and its open, so a link
+// idle past the short aligned threshold stays open on the timer.
 func TestTimerCheckKeepsStockIdleTime(t *testing.T) {
 	peerID := "peer1"
 	wgMock := &mockWgInterface{lastActivities: map[string]monotime.Time{
@@ -90,18 +91,32 @@ func TestTimerCheckKeepsStockIdleTime(t *testing.T) {
 	t.Cleanup(func() { newTicker = prev })
 	noTicks := func(func(time.Duration)) func() { return func() {} }
 
-	manager := NewManager(wgMock, nil, noTicks)
+	manager := NewManager(wgMock, nil, alwaysConnected, noTicks)
+	opened := monotime.Now()
+	var clock atomic.Int64
+	clock.Store(int64(opened))
+	manager.now = func() monotime.Time { return monotime.Time(clock.Load()) }
 	manager.AddPeer(&lazyconn.PeerConfig{PublicKey: peerID, Log: log.WithField("peer", peerID)})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go manager.Start(ctx)
+
+	clock.Store(int64(opened) + int64(DefaultInactivityThreshold-time.Second))
 	timer <- time.Now()
 	select {
 	case inactivePeers := <-manager.inactivePeersChan:
-		assert.Contains(t, inactivePeers, peerID, "the timer check uses the last activity alone")
+		t.Fatalf("the timer check must keep the stock threshold from the open, got %v", inactivePeers)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	clock.Store(int64(opened) + int64(DefaultInactivityThreshold+time.Second))
+	timer <- time.Now()
+	select {
+	case inactivePeers := <-manager.inactivePeersChan:
+		assert.Contains(t, inactivePeers, peerID, "the timer check closes the peer after the stock threshold")
 	case <-time.After(5 * time.Second):
-		t.Fatal("expected the peer idle for an hour to close on the timer check")
+		t.Fatal("expected the peer to close on the timer check after the stock threshold")
 	}
 }
 
