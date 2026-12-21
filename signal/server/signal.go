@@ -269,11 +269,17 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 		go s.readStream(p, registrationProbe, renewed)
 	}
 	tokenExpired, stopExpiry := streamExpiry(p, version)
+	return holdStream(p, stream.Context(), ctx, renewed, tokenExpired, stopExpiry)
+}
+
+// holdStream keeps the stream of p open until it ends, the peer registers again, or
+// its token expires without a renewal.
+func holdStream(p *peer.Peer, streamCtx, ctx context.Context, renewed <-chan time.Time, tokenExpired <-chan time.Time, stopExpiry func()) error {
 	defer func() { stopExpiry() }()
 
 	for {
 		select {
-		case <-stream.Context().Done():
+		case <-streamCtx.Done():
 			log.Debugf("peer stream closing [%s] [streamID %d] ", p.Id, p.StreamID)
 			return nil
 		case <-ctx.Done():
