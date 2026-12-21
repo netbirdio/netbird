@@ -1095,7 +1095,7 @@ func infoToMetaData(info *system.Info) *proto.PeerSystemMeta {
 		Capabilities: peerCapabilities(*info),
 
 		SyncMessageVersion:   syncMessageVersion(*info),
-		SignalMessageVersion: int32(sProto.MessageVersion1),
+		SignalMessageVersion: int32(sProto.SupportedMessageVersion),
 	}
 }
 
