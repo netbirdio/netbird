@@ -10,14 +10,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/netbirdio/netbird/management/server/telemetry"
-
 	log "github.com/sirupsen/logrus"
+
+	"github.com/netbirdio/netbird/management/server/telemetry"
 )
 
 // Auth0Manager auth0 manager client instance
@@ -276,7 +277,7 @@ func (c *Auth0Credentials) Authenticate(ctx context.Context) (JWTToken, error) {
 	return c.jwtToken, nil
 }
 
-func batchRequestUsersURL(authIssuer, accountID string, page int, perPage int) (string, url.Values, error) {
+func batchRequestUsersURL(authIssuer, accountID string, page, perPage int) (string, url.Values, error) {
 	u, err := url.Parse(authIssuer + "/api/v2/users")
 	if err != nil {
 		return "", nil, err
@@ -422,7 +423,6 @@ func (am *Auth0Manager) GetUserDataByID(ctx context.Context, userID string, appM
 
 // UpdateUserAppMetadata updates user app metadata based on userId and metadata map
 func (am *Auth0Manager) UpdateUserAppMetadata(ctx context.Context, userID string, appMetadata AppMetadata) error {
-
 	jwtToken, err := am.credentials.Authenticate(ctx)
 	if err != nil {
 		return err
@@ -525,7 +525,7 @@ func buildUserExportRequest() (string, error) {
 }
 
 func (am *Auth0Manager) createRequest(
-	ctx context.Context, method string, endpoint string, body io.Reader,
+	ctx context.Context, method, endpoint string, body io.Reader,
 ) (*http.Request, error) {
 	jwtToken, err := am.credentials.Authenticate(ctx)
 	if err != nil {
@@ -543,7 +543,7 @@ func (am *Auth0Manager) createRequest(
 	return req, nil
 }
 
-func (am *Auth0Manager) createPostRequest(ctx context.Context, endpoint string, payloadStr string) (*http.Request, error) {
+func (am *Auth0Manager) createPostRequest(ctx context.Context, endpoint, payloadStr string) (*http.Request, error) {
 	req, err := am.createRequest(ctx, "POST", endpoint, strings.NewReader(payloadStr))
 	if err != nil {
 		return nil, err
@@ -655,7 +655,6 @@ func (am *Auth0Manager) GetUserByEmail(ctx context.Context, email string) ([]*Us
 
 // CreateUser creates a new user in Auth0 Idp and sends an invite
 func (am *Auth0Manager) CreateUser(ctx context.Context, email, name, accountID, invitedByEmail string) (*UserData, error) {
-
 	payloadString, err := buildCreateUserRequestPayload(email, name, accountID, invitedByEmail)
 	if err != nil {
 		return nil, err
@@ -838,10 +837,28 @@ func (am *Auth0Manager) GetAllConnections(ctx context.Context, strategy []string
 	return connections, err
 }
 
+const (
+	auth0ExportTimeoutEnv     = "NB_IDP_AUTH0_EXPORT_TIMEOUT"
+	defaultAuth0ExportTimeout = 10 * time.Minute
+)
+
+func auth0ExportTimeout() time.Duration {
+	val := os.Getenv(auth0ExportTimeoutEnv)
+	if val == "" {
+		return defaultAuth0ExportTimeout
+	}
+	timeout, err := time.ParseDuration(val)
+	if err != nil || timeout <= 0 {
+		log.Warnf("invalid %s %q, using %s", auth0ExportTimeoutEnv, val, defaultAuth0ExportTimeout)
+		return defaultAuth0ExportTimeout
+	}
+	return timeout
+}
+
 // checkExportJobStatus checks the status of the job created at CreateExportUsersJob.
 // If the status is "completed", then return the downloadLink
 func (am *Auth0Manager) checkExportJobStatus(ctx context.Context, jobID string) (bool, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, auth0ExportTimeout())
 	defer cancel()
 	retry := time.NewTicker(10 * time.Second)
 	for {
