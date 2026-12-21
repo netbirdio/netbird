@@ -181,9 +181,13 @@ type Server struct {
 	// loginAttemptFn stands in for the Management login round trip. Tests set
 	// it to drive the login outcomes that need a server on the other end;
 	// production leaves it nil, and every login goes through loginAttempt.
-	loginAttemptFn func(ctx context.Context, setupKey, jwtToken string) (internal.StatusType, error)
+	loginAttemptFn func(ctx context.Context, cfg *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error)
 
 	isLoginRequiredFn func(ctx context.Context) (bool, error)
+	// connectFn stands in for one engine run. Tests set it.
+	connectFn func(ctx context.Context) error
+	// mdmEnrollFn stands in for the setup-key registration with Management.
+	mdmEnrollFn func(ctx context.Context, cfg *profilemanager.Config, setupKey string) error
 }
 
 type oauthAuthFlow struct {
@@ -372,9 +376,12 @@ func (s *Server) Start() error {
 	}
 
 	if !existingConfig {
-		log.Warnf("not trying to connect when configuration was just created")
-		state.Set(internal.StatusNeedsLogin)
-		return nil
+		if _, ok := mdmSetupKey(config); !ok {
+			log.Warnf("not trying to connect when configuration was just created")
+			state.Set(internal.StatusNeedsLogin)
+			return nil
+		}
+		log.Info("MDM setup key present, enrolling the new profile")
 	}
 
 	s.clientRunning = true
@@ -409,7 +416,11 @@ func (s *Server) connectWithRetryRuns(ctx context.Context, profileConfig *profil
 	}()
 
 	if s.config.DisableAutoConnect {
-		if err := s.connect(ctx, s.config, s.statusRecorder, runningChan); err != nil {
+		var enrollment mdmEnrollment
+		err := s.connectOnce(ctx, s.config, &enrollment, func() error {
+			return s.connect(ctx, s.config, s.statusRecorder, runningChan)
+		})
+		if err != nil {
 			log.Debugf("run client connection exited with error: %v", err)
 		}
 		log.Tracef("client connection exited")
@@ -437,30 +448,50 @@ func (s *Server) connectWithRetryRuns(ctx context.Context, profileConfig *profil
 		}
 	}()
 
+	var enrollment mdmEnrollment
 	runOperation := func() error {
-		err := s.connect(ctx, profileConfig, statusRecorder, runningChan)
-		if err != nil {
-			// PermissionDenied means the daemon transitioned to NeedsLogin
-			// inside connect(). Without backoff.Permanent the outer retry
-			// re-enters connect(), which resets the state to Connecting and
-			// makes the tray flicker between NeedsLogin and Connecting until
-			// the user logs in. Stop retrying and let the state stick.
-			if s, ok := gstatus.FromError(err); ok && s.Code() == codes.PermissionDenied {
-				log.Debugf("run client connection exited with PermissionDenied, waiting for login")
-				return backoff.Permanent(err)
-			}
-			log.Debugf("run client connection exited with error: %v. Will retry in the background", err)
-			return err
-		}
-
-		log.Tracef("client connection exited gracefully, do not need to retry")
-		return nil
+		return s.connectOnce(ctx, profileConfig, &enrollment, func() error {
+			return s.connect(ctx, profileConfig, statusRecorder, runningChan)
+		})
 	}
 
 	if err := backoff.Retry(runOperation, backOff); err != nil {
 		log.Errorf("operation failed: %v", err)
 	}
 	// giveUpChan is closed by the function-scope defer.
+}
+
+// connectOnce runs one connection attempt for connectWithRetryRuns. After an
+// MDM enrollment it connects again at once instead of waiting for the outer
+// backoff, whose first interval is measured in minutes.
+func (s *Server) connectOnce(ctx context.Context, cfg *profilemanager.Config, e *mdmEnrollment, connect func() error) error {
+	for {
+		err := connect()
+		if err == nil {
+			log.Tracef("client connection exited gracefully, do not need to retry")
+			return nil
+		}
+
+		// PermissionDenied means the daemon transitioned to NeedsLogin
+		// inside connect(). Without backoff.Permanent the outer retry
+		// re-enters connect(), which resets the state to Connecting and
+		// makes the tray flicker between NeedsLogin and Connecting until
+		// the user logs in. Stop retrying and let the state stick, unless
+		// the MDM setup key can enroll the peer.
+		st, ok := gstatus.FromError(err)
+		if !ok || st.Code() != codes.PermissionDenied {
+			log.Debugf("run client connection exited with error: %v. Will retry in the background", err)
+			return err
+		}
+		if err := s.afterPermissionDenied(ctx, cfg, e, err); !errors.Is(err, errMDMEnrolled) {
+			return err
+		}
+		// A Down during the enrollment round trip has already torn the run
+		// down; connecting now would bring back what it removed.
+		if err := ctx.Err(); err != nil {
+			return backoff.Permanent(err)
+		}
+	}
 }
 
 // connectionGoroutineRunning reports whether the connectWithRetryRuns goroutine is
@@ -485,11 +516,11 @@ func (s *Server) connectionGoroutineRunning() bool {
 
 // attemptLogin runs a login round trip against Management, or the stand-in a
 // test installed in place of it.
-func (s *Server) attemptLogin(ctx context.Context, setupKey, jwtToken string) (internal.StatusType, error) {
+func (s *Server) attemptLogin(ctx context.Context, cfg *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
 	if s.loginAttemptFn != nil {
-		return s.loginAttemptFn(ctx, setupKey, jwtToken)
+		return s.loginAttemptFn(ctx, cfg, setupKey, jwtToken)
 	}
-	return s.loginAttempt(ctx, setupKey, jwtToken)
+	return s.loginAttempt(ctx, cfg, setupKey, jwtToken)
 }
 
 func (s *Server) isLoginRequired(ctx context.Context) (bool, error) {
@@ -511,8 +542,8 @@ func (s *Server) isLoginRequired(ctx context.Context) (bool, error) {
 // StatusNeedsLogin when Management refused the peer's credentials and
 // StatusLoginFailed for every other failure, so callers can tell an
 // authentication decision apart from a login that never got made.
-func (s *Server) loginAttempt(ctx context.Context, setupKey, jwtToken string) (internal.StatusType, error) {
-	authClient, err := auth.NewAuth(ctx, s.config.PrivateKey, s.config.ManagementURL, s.config)
+func (s *Server) loginAttempt(ctx context.Context, cfg *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
+	authClient, err := auth.NewAuth(ctx, cfg.PrivateKey, cfg.ManagementURL, cfg)
 	if err != nil {
 		log.Errorf("failed to create auth client: %v", err)
 		return internal.StatusLoginFailed, err
@@ -818,6 +849,9 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	}
 
 	if msg.SetupKey == "" {
+		if resp, done, err := s.loginWithMDMSetupKey(ctx, config, state); done {
+			return resp, err
+		}
 		return s.startSSOLogin(ctx, msg, config, state)
 	}
 
@@ -826,12 +860,40 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	// which returns NeedsLogin and parks on the browser leg.
 	state.Set(internal.StatusConnecting)
 
-	if loginStatus, err := s.attemptLogin(ctx, msg.SetupKey, ""); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, config, msg.SetupKey, ""); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}
 
 	return &proto.LoginResponse{}, nil
+}
+
+// loginWithMDMSetupKey logs in with the MDM setup key in place of a browser
+// sign-in. done is false when there is no key or Management refused it, so
+// the caller falls back to SSO; a transport failure is returned for the
+// caller to retry, as SSO could not reach Management either.
+func (s *Server) loginWithMDMSetupKey(ctx context.Context, config *profilemanager.Config, state statusSetter) (*proto.LoginResponse, bool, error) {
+	setupKey, ok := mdmSetupKey(config)
+	if !ok {
+		return nil, false, nil
+	}
+
+	state.Set(internal.StatusConnecting)
+	loginStatus, err := s.attemptLogin(ctx, config, setupKey, "")
+	switch {
+	case err == nil:
+		log.Info("MDM setup key logged the peer in")
+		return &proto.LoginResponse{}, true, nil
+	case isTransientEnrollError(err):
+		state.Set(loginStatus)
+		return nil, true, err
+	case auth.IsPeerLoginExpired(err):
+		log.Debug("peer login expired, the MDM setup key cannot renew it, falling back to SSO")
+		return nil, false, nil
+	default:
+		log.Warnf("MDM setup key refused by Management, falling back to SSO: %v", err)
+		return nil, false, nil
+	}
 }
 
 // startSSOLogin opens the interactive leg of a login: it reuses the in-flight
@@ -1140,7 +1202,7 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 		log.Warnf("login still returned a different account after the prompt, continuing with it")
 	}
 
-	if loginStatus, err := s.attemptLogin(ctx, "", tokenInfo.GetTokenToUse()); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, s.config, "", tokenInfo.GetTokenToUse()); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}
@@ -3002,6 +3064,9 @@ func profileOwner(config *profilemanager.Config) (string, bool) {
 }
 
 func (s *Server) connect(ctx context.Context, config *profilemanager.Config, statusRecorder *peer.Status, runningChan chan struct{}) error {
+	if s.connectFn != nil {
+		return s.connectFn(ctx)
+	}
 	log.Tracef("running client connection")
 	client := internal.NewConnectClient(ctx, config, statusRecorder, profileOwnerOption(config), internal.WithNetEventsWhenUsed(s.netEvents))
 	client.SetUpdateManager(s.updateManager)
