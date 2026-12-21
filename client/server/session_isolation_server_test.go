@@ -63,6 +63,11 @@ func TestLearnRegistrationFromEnrollment(t *testing.T) {
 	s.clientRunning = true
 
 	s.noteEnrollment(config, profilemanager.RegistrationSetupKey)
+	other := *config
+	other.PrivateKey = "another peer"
+	s.running.config = &other
+	s.learnRegistration()
+	s.running.config = config
 	s.learnRegistration()
 
 	owner, _, _ := s.sessionOwner(true)

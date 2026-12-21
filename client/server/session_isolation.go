@@ -670,7 +670,8 @@ func (s *Server) learnRegistration() {
 		return
 	}
 	var kind profilemanager.RegistrationKind
-	if e := s.enrolled.Swap(nil); e != nil && e.key == running.config.PrivateKey {
+	// Another peer's result stays until its profile is connected again.
+	if e := s.enrolled.Load(); e != nil && e.key == running.config.PrivateKey && s.enrolled.CompareAndSwap(e, nil) {
 		kind = e.kind
 	} else if running.config.Registration == profilemanager.RegistrationUnknown &&
 		!s.statusRecorder.GetSessionExpiresAt().IsZero() {
