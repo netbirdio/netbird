@@ -144,6 +144,25 @@ func TestRefusedSwitchKeepsTheActiveProfile(t *testing.T) {
 	assert.Equal(t, before.ID, after.ID, "a refused select must not switch the profile")
 }
 
+// `netbird up` logs in before it connects, and a login switches profiles too.
+func TestRefusedLoginKeepsTheActiveProfile(t *testing.T) {
+	s, ctx, _, cfgPath := isolatedServer(t, profilemanager.RegistrationSetupKey)
+	other := addProfile(t, filepath.Dir(cfgPath), "work", profilemanager.RegistrationSSO)
+	before, err := s.profileManager.GetActiveProfileState()
+	require.NoError(t, err)
+	cancelled := false
+	s.actCancel = func() { cancelled = true }
+
+	name := "work"
+	_, err = s.Login(withTarget(ctx, other), &proto.LoginRequest{ProfileName: &name})
+	assert.Equal(t, codes.FailedPrecondition, gstatus.Code(err), "another user is at the console: %v", err)
+
+	after, err := s.profileManager.GetActiveProfileState()
+	require.NoError(t, err)
+	assert.Equal(t, before.ID, after.ID, "a refused login must not switch the profile")
+	assert.False(t, cancelled, "nor cancel what is running")
+}
+
 func TestMDMRestartHonoursIsolation(t *testing.T) {
 	s, _, _, _ := isolatedServer(t, profilemanager.RegistrationSSO)
 	s.clientRunning = true

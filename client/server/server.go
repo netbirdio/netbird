@@ -3325,6 +3325,10 @@ func (s *Server) authorizeAndPrepareLogin(callerCtx context.Context, msg *proto.
 		return nil, nil, false, gstatus.Errorf(codes.FailedPrecondition, errUpdateSettingsDisabled)
 	}
 
+	if err := s.admitLoginSwitch(callerCtx, msg, activeProf); err != nil {
+		return nil, nil, false, err
+	}
+
 	s.mutex.Lock()
 	if s.actCancel != nil {
 		s.actCancel()
@@ -3376,6 +3380,21 @@ func (s *Server) authorizeAndPrepareLogin(callerCtx context.Context, msg *proto.
 	}
 
 	return ctx, activeProf, switched, nil
+}
+
+// admitLoginSwitch is admitSwitch for the profile a login names, checked
+// before the login changes any daemon state.
+func (s *Server) admitLoginSwitch(ctx context.Context, msg *proto.LoginRequest, activeProf *profilemanager.ActiveProfileState) error {
+	if msg.ProfileName == nil {
+		return nil
+	}
+	resolved, err := s.targetProfile(ctx)
+	if err != nil {
+		return err
+	}
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	return s.admitSwitch(resolved, activeProf)
 }
 
 // SessionHolder returns the principal that owns the active profile while it is
