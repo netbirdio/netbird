@@ -97,6 +97,12 @@ type runningProfile struct {
 	config *profilemanager.Config
 }
 
+// enrollment is a registration learned outside s.mutex, for the peer with key.
+type enrollment struct {
+	key  string
+	kind profilemanager.RegistrationKind
+}
+
 // isolationOwner is the owner recorded on a profile. Owned with a zero
 // Principal is an owner that cannot be parsed, which isolation treats as
 // nobody's: the profile stays down.
@@ -642,26 +648,45 @@ func (s *Server) runningProfileID() (profilemanager.ID, bool) {
 	return s.running.id, s.clientRunning
 }
 
-// learnRegistration records an SSO registration for a connected profile that
-// has none on record, from the session deadline Management sends only for such
-// a peer. It covers a profile that connects on its own and never logs in
-// through the daemon.
+// noteEnrollment keeps a registration made with cfg for the isolation loop to
+// record. It takes no lock, so the connect goroutine may call it.
+func (s *Server) noteEnrollment(cfg *profilemanager.Config, kind profilemanager.RegistrationKind) {
+	if kind == profilemanager.RegistrationUnknown {
+		return
+	}
+	s.enrolled.Store(&enrollment{key: cfg.PrivateKey, kind: kind})
+}
+
+// learnRegistration records a registration on the connected profile that the
+// daemon's login handlers did not see: one the connect goroutine made with the
+// MDM setup key, or an SSO registration told by the session deadline
+// Management sends only for such a peer. The latter covers a profile that
+// connects on its own and never logs in through the daemon.
 func (s *Server) learnRegistration() {
 	s.mutex.Lock()
 	running := s.running
-	unknown := s.clientRunning && running.config != nil && running.path != "" &&
-		running.config.Registration == profilemanager.RegistrationUnknown
-	if !unknown || s.statusRecorder.GetSessionExpiresAt().IsZero() {
+	if !s.clientRunning || running.config == nil || running.path == "" {
+		s.mutex.Unlock()
+		return
+	}
+	var kind profilemanager.RegistrationKind
+	if e := s.enrolled.Swap(nil); e != nil && e.key == running.config.PrivateKey {
+		kind = e.kind
+	} else if running.config.Registration == profilemanager.RegistrationUnknown &&
+		!s.statusRecorder.GetSessionExpiresAt().IsZero() {
+		kind = profilemanager.RegistrationSSO
+	}
+	if kind == profilemanager.RegistrationUnknown {
 		s.mutex.Unlock()
 		return
 	}
 	// A copy, as the engine reads the original without the lock.
 	config := *running.config
-	config.Registration = profilemanager.RegistrationSSO
+	config.Registration = kind
 	s.running.config = &config
 	s.mutex.Unlock()
 
-	s.recordRegistration(registrationTarget{id: running.id, configPath: running.path}, profilemanager.RegistrationSSO)
+	s.recordRegistration(registrationTarget{id: running.id, configPath: running.path}, kind)
 }
 
 // sessionOwner returns the owner session isolation keeps the connected

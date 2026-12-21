@@ -230,3 +230,8 @@ func TestLoaderLogsEnrolledOnlyOnChange(t *testing.T) {
 	l.logEnrolled(map[string]any{KeyBlockInbound: true, KeyDisableDNS: true})
 	assert.Len(t, hook.AllEntries(), 2, "a changed key set is logged again")
 }
+
+func TestSetupKeyIsRedactedInLog(t *testing.T) {
+	assert.Equal(t, "********** (secret)", loggableValue(KeySetupKey, "A1B2-KEY"),
+		"the MDM setup key grants enrollment and must never reach the log")
+}

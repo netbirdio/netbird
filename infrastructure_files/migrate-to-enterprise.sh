@@ -137,25 +137,30 @@ read_secret() {
   echo "$value"
 }
 
+# read_yes_no "<prompt>" [<default y|n|"">]. Anything but y or n asks again, as
+# does an empty line with an empty default, so stray pasted input cannot answer.
 read_yes_no() {
   local prompt="$1"
-  local default="${2:-n}"
-  local hint
+  local default="${2-n}"
+  local hint="[y/N]"
   if [[ "$default" == "y" ]]; then
     hint="[Y/n]"
-  else
-    hint="[y/N]"
+  elif [[ -z "$default" ]]; then
+    hint="[y/n]"
   fi
-  echo -n "${prompt} ${hint}: " > /dev/stderr
-  local ans=""
-  read -r ans < /dev/tty
-  if [[ -z "$ans" ]]; then
-    ans="$default"
-  fi
-  case "$ans" in
-    [Yy] | [Yy][Ee][Ss]) echo "yes" ;;
-    *) echo "no" ;;
-  esac
+  local ans
+  while :; do
+    echo -n "${prompt} ${hint}: " > /dev/stderr
+    ans=""
+    if ! read -r ans < /dev/tty && [[ -z "$ans" ]]; then
+      ans="${default:-n}"
+    fi
+    case "${ans:-$default}" in
+      [Yy] | [Yy][Ee][Ss]) echo "yes"; return ;;
+      [Nn] | [Nn][Oo]) echo "no"; return ;;
+      *) echo "Please answer y or n." > /dev/stderr ;;
+    esac
+  done
 }
 
 # Gate the migration on explicit acceptance of the NetBird On-Premise EULA.
@@ -665,9 +670,21 @@ backup_sqlite() {
   echo "  done"
 }
 
+# The schema bootstrap runs before any identity provider is copied, so it
+# cannot start with local auth disabled. Re-enable it for the run only.
 run_migrate_store() {
+  local local_auth_disabled
+  local_auth_disabled=$(yq eval '.server.auth.localAuthDisabled' "$ENTERPRISE_CONFIG_FILE")
+  if [[ "$local_auth_disabled" != "null" ]]; then
+    yq eval -i '.server.auth.localAuthDisabled = false' "$ENTERPRISE_CONFIG_FILE"
+  fi
+
   echo "Running migrate-store (SQLite → Postgres) ..."
   $DOCKER_COMPOSE_COMMAND run --rm "$COMBINED_SERVICE" migrate-store --config /etc/netbird/config.yaml.enterprise --verify
+
+  if [[ "$local_auth_disabled" != "null" ]]; then
+    LOCAL_AUTH_DISABLED="$local_auth_disabled" yq eval -i '.server.auth.localAuthDisabled = env(LOCAL_AUTH_DISABLED)' "$ENTERPRISE_CONFIG_FILE"
+  fi
   echo "  done"
 }
 
@@ -836,7 +853,7 @@ configure_existing_postgres() {
 }
 
 configure_sqlite_store() {
-  MIGRATE_POSTGRES=$(read_yes_no "Step 2: Migrate storage from SQLite to Postgres? (recommended)" "n")
+  MIGRATE_POSTGRES=$(read_yes_no "Step 2: Migrate storage from SQLite to Postgres? (recommended)" "")
   [[ "$MIGRATE_POSTGRES" == "yes" ]] || return 0
 
   # The override would otherwise merge into a service of the same name and
@@ -882,8 +899,33 @@ configure_unsupported_store() {
   echo "     unavailable here. The store configuration will be left untouched."
   echo ""
   local proceed
-  proceed=$(read_yes_no "Step 2 skipped. Continue with the image swap only?" "n")
+  proceed=$(read_yes_no "Step 2 skipped. Continue with the image swap only?" "")
   if [[ "$proceed" != "yes" ]]; then
+    echo "Aborted."
+    exit 0
+  fi
+}
+
+confirm_plan() {
+  local storage="$STORE_ENGINE (unchanged)"
+  if [[ "$MIGRATE_POSTGRES" == "yes" ]]; then
+    storage="Postgres (data migrated from SQLite)"
+  elif [[ "$EXISTING_POSTGRES" == "yes" ]]; then
+    storage="Postgres (pre-existing, configuration unchanged)"
+  fi
+  local flow="disabled"
+  if [[ "$ENABLE_FLOW" == "yes" ]]; then
+    flow="enabled"
+  fi
+
+  echo ""
+  echo "Planned changes:"
+  echo "  Images:        swap to enterprise"
+  echo "  Storage:       $storage"
+  echo "  Traffic flow:  $flow"
+  local apply
+  apply=$(read_yes_no "Apply these changes?" "")
+  if [[ "$apply" != "yes" ]]; then
     echo "Aborted."
     exit 0
   fi
@@ -976,7 +1018,7 @@ init_migration() {
   # Step 3 — optional, only if Postgres is on (flow requires Postgres)
   echo ""
   if [[ "$MIGRATE_POSTGRES" == "yes" ]] || [[ "$EXISTING_POSTGRES" == "yes" ]]; then
-    ENABLE_FLOW=$(read_yes_no "Step 3: Enable traffic flow? (requires Postgres)" "n")
+    ENABLE_FLOW=$(read_yes_no "Step 3: Enable traffic flow? (requires Postgres)" "")
     if [[ "$ENABLE_FLOW" == "yes" ]]; then
       NB_FLOW_AUTH_SECRET=$(detect_relay_auth_secret)
       if [[ -z "$NB_FLOW_AUTH_SECRET" ]] || [[ "$NB_FLOW_AUTH_SECRET" == "null" ]]; then
@@ -1038,6 +1080,7 @@ init_migration() {
     ENTERPRISE_CONFIG="yes"
   fi
 
+  confirm_plan
   check_data_directory
   check_stale_postgres_volume
 }

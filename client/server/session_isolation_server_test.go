@@ -53,6 +53,25 @@ func TestLearnRegistrationFromSessionDeadline(t *testing.T) {
 	assert.Equal(t, profilemanager.RegistrationSSO, stored.Registration, "and it is persisted")
 }
 
+// The MDM setup key enrolls from the connect goroutine; the peer it registers
+// is the machine's, so strict mode must not take it for a user's.
+func TestLearnRegistrationFromEnrollment(t *testing.T) {
+	s, _, config, cfgPath := isolatedServer(t, profilemanager.RegistrationUnknown)
+	active, err := s.profileManager.GetActiveProfileState()
+	require.NoError(t, err)
+	s.running = s.newRunningProfile(config, active)
+	s.clientRunning = true
+
+	s.noteEnrollment(config, profilemanager.RegistrationSetupKey)
+	s.learnRegistration()
+
+	owner, _, _ := s.sessionOwner(true)
+	assert.False(t, owner.owned, "a setup-key connection is not isolated")
+	stored, err := profilemanager.GetExistingConfig(cfgPath)
+	require.NoError(t, err)
+	assert.Equal(t, profilemanager.RegistrationSetupKey, stored.Registration, "and it is persisted")
+}
+
 type flakyObserver struct{ failures, calls int }
 
 func (o *flakyObserver) observe() (consoleState, error) {

@@ -48,7 +48,12 @@ const (
 	// MDM-managed. UI-only: NOT stored on Config and not applied by
 	// applyMDMPolicy; the GUI reads it directly and it appears in
 	// GetConfigResponse.mDMManagedFields when set.
-	KeyDisableAutostart    = "disableAutostart"
+	KeyDisableAutostart = "disableAutostart"
+	// KeySetupKey enrolls the peer without user interaction: when Management
+	// does not know the peer, the daemon registers with this key instead of
+	// waiting for a login. A peer Management already knows never spends a use.
+	// Ignored unless the same policy sets KeyManagementURL.
+	KeySetupKey            = "setupKey"
 	KeyPreSharedKey        = "preSharedKey"
 	KeyRosenpassEnabled    = "rosenpassEnabled"
 	KeyRosenpassPermissive = "rosenpassPermissive"
@@ -181,6 +186,8 @@ const (
 // SecretKeys lists keys whose values must be redacted in logs.
 var SecretKeys = map[string]struct{}{
 	KeyPreSharedKey: {},
+	// A setup key grants enrollment into the account.
+	KeySetupKey: {},
 	// The upload URL can embed credentials or signed query tokens.
 	KeyBundleUploadURL: {},
 }

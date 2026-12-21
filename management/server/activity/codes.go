@@ -305,6 +305,18 @@ const (
 	// AccountPQMLKEMModeUpdated indicates that a user changed the minimum ML-KEM post-quantum mode of the account
 	AccountPQMLKEMModeUpdated Activity = 149
 
+	// ExitNodeCreated indicates that a user created an exit node
+	ExitNodeCreated Activity = 150
+	// ExitNodeUpdated indicates that a user updated an exit node
+	ExitNodeUpdated Activity = 151
+	// ExitNodeDeleted indicates that a user deleted an exit node
+	ExitNodeDeleted Activity = 152
+
+	// AccountPeerLoginSelectAccountEnabled indicates that a user enabled the IdP account picker for peer SSO login
+	AccountPeerLoginSelectAccountEnabled Activity = 153
+	// AccountPeerLoginSelectAccountDisabled indicates that a user disabled the IdP account picker for peer SSO login
+	AccountPeerLoginSelectAccountDisabled Activity = 154
+
 	AccountDeleted Activity = 99999
 )
 
@@ -494,6 +506,13 @@ var activityMap = map[Activity]Code{
 	MCPSessionRevokedOnTokenReuse: {"MCP session revoked after token reuse", "mcp.session.replay"},
 
 	AccountPQMLKEMModeUpdated: {"Account post-quantum ML-KEM mode updated", "account.setting.pq.mlkem.mode.update"},
+
+	ExitNodeCreated: {"Exit node created", "exit.node.create"},
+	ExitNodeUpdated: {"Exit node updated", "exit.node.update"},
+	ExitNodeDeleted: {"Exit node deleted", "exit.node.delete"},
+
+	AccountPeerLoginSelectAccountEnabled:  {"Account peer login account selection enabled", "account.setting.peer.login.select.account.enable"},
+	AccountPeerLoginSelectAccountDisabled: {"Account peer login account selection disabled", "account.setting.peer.login.select.account.disable"},
 }
 
 // StringCode returns a string code of the activity

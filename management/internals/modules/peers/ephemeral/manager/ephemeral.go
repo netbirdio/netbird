@@ -154,9 +154,15 @@ func (e *EphemeralManager) OnPeerDisconnected(ctx context.Context, peer *nbpeer.
 // over, which would make every deletion of the cleanup fail. Its values are
 // kept, for the logs.
 func (e *EphemeralManager) scheduleCleanup(ctx context.Context, delay time.Duration) {
-	cleanupCtx := context.WithoutCancel(ctx)
+	e.scheduleNextCleanup(context.WithoutCancel(ctx), delay)
+}
+
+// scheduleNextCleanup runs the cleanup after delay on ctx as it is. A cleanup
+// reschedules itself on its own context, which is already detached: wrapping
+// it again would nest one more layer for every run.
+func (e *EphemeralManager) scheduleNextCleanup(ctx context.Context, delay time.Duration) {
 	e.timer = time.AfterFunc(delay, func() {
-		e.cleanup(cleanupCtx)
+		e.cleanup(ctx)
 	})
 }
 
@@ -199,7 +205,7 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 		if delay < 0 {
 			delay = 0
 		}
-		e.scheduleCleanup(ctx, delay)
+		e.scheduleNextCleanup(ctx, delay)
 	} else {
 		e.timer = nil
 	}

@@ -273,6 +273,7 @@ func (a *Auth) getPKCEFlow(client *mgm.GrpcClient, sessionExtend bool) (*PKCEAut
 		ClientCertPair:        a.config.ClientCertKeyPair,
 		DisablePromptLogin:    protoConfig.GetDisablePromptLogin(),
 		LoginFlag:             common.LoginFlag(protoConfig.GetLoginFlag()),
+		SelectAccount:         protoConfig.GetSelectAccount(),
 	}
 
 	if err := validatePKCEConfig(config); err != nil {
@@ -562,6 +563,17 @@ func hasSessionDeadline(resp *mgmProto.LoginResponse) bool {
 
 func isRegistrationNeeded(err error) bool {
 	return isPermissionDenied(err)
+}
+
+// IsPeerLoginExpired reports whether Management refused a peer it knows
+// because the peer's login has expired, including the setup-key login that
+// Login rewrites into errSetupKeyOnSSOExpiredPeer.
+func IsPeerLoginExpired(err error) bool {
+	if isPeerLoginExpired(err) {
+		return true
+	}
+	s, ok := status.FromError(err)
+	return ok && s.Code() == codes.PermissionDenied && s.Message() == status.Convert(errSetupKeyOnSSOExpiredPeer).Message()
 }
 
 // isPeerLoginExpired reports whether err is the management server's

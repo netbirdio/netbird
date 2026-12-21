@@ -93,6 +93,8 @@ type targetResult struct {
 	stripAuthHeaders   []string
 	middlewareRevision middleware.Revision
 	requirePinned      bool
+	// hostMapped reports a mapping for the host even when no path matched.
+	hostMapped bool
 }
 
 func (p *ReverseProxy) findTargetForRequest(req *http.Request) (targetResult, bool) {
@@ -110,7 +112,7 @@ func (p *ReverseProxy) findTargetForRequest(req *http.Request) (targetResult, bo
 		p.logger.Debugf("no mapping found for host: %s", host)
 		return targetResult{}, false
 	}
-	baseResult := targetResult{requirePinned: m.requirePinnedResolution}
+	baseResult := targetResult{requirePinned: m.requirePinnedResolution, hostMapped: true}
 
 	for _, path := range m.sortedPaths {
 		if strings.HasPrefix(req.URL.Path, path) {
