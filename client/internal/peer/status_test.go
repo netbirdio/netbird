@@ -721,3 +721,19 @@ func TestStatus_PQArmClearedOnUnmarkAndRemove(t *testing.T) {
 		})
 	}
 }
+
+// TestGetFullStatusDoesNotShareLocalRoutes verifies that the local peer routes returned by
+// GetFullStatus are a copy. Callers read them after the recorder lock is released, while
+// adding or removing a local route writes the live map.
+func TestGetFullStatusDoesNotShareLocalRoutes(t *testing.T) {
+	status := NewRecorder("https://mgm")
+	status.AddLocalPeerStateRoute("10.0.0.0/24", "res1")
+
+	got := status.GetFullStatus().LocalPeerState.Routes
+
+	status.AddLocalPeerStateRoute("10.0.1.0/24", "res2")
+	status.RemoveLocalPeerStateRoute("10.0.0.0/24")
+
+	assert.Equal(t, map[string]struct{}{"10.0.0.0/24": {}}, got,
+		"route changes must not change a status already returned to a caller")
+}

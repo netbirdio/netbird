@@ -1407,7 +1407,7 @@ func (d *Status) GetFullStatus() FullStatus {
 	d.mux.RLock()
 	defer d.mux.RUnlock()
 
-	fullStatus.LocalPeerState = d.localPeer
+	fullStatus.LocalPeerState = d.localPeer.Clone()
 
 	for _, status := range d.peers {
 		fullStatus.Peers = append(fullStatus.Peers, status)
