@@ -48,9 +48,9 @@ func TestFilterFieldOffsets(t *testing.T) {
 func TestAccountsDescriptorRejectsNonSID(t *testing.T) {
 	// The owner goes into SDDL; anything but a SID must be refused so it
 	// cannot add ACEs of its own.
-	// "WD", "BU" and "SY" are SDDL aliases StringToSid accepts; S-1-1-0 is
+	// "WD", "BA" and "SY" are SDDL aliases StringToSid accepts; S-1-1-0 is
 	// Everyone and S-1-5-32-545 is Users.
-	for _, owner := range []string{"", "WD", "BU", "SY", "S-1-1-0", "S-1-5-32-545", "S-1-5-18", "S-1-5-21-1)(A;;0x1;;;WD", "nbuser"} {
+	for _, owner := range []string{"", "WD", "BA", "SY", "S-1-1-0", "S-1-5-32-545", "S-1-5-18", "S-1-5-21-1)(A;;0x1;;;WD", "nbuser"} {
 		_, err := accountsDescriptor(owner)
 		assert.Error(t, err, "owner %q must be rejected", owner)
 	}
