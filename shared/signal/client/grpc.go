@@ -53,7 +53,7 @@ const (
 	// connected together does not give up together.
 	registrationTimeoutJitter = 10 * time.Second
 	// defaultStreamWriteTimeout bounds a message write on the stream before the
-	// message falls back to Send.
+	// message fails.
 	defaultStreamWriteTimeout = 5 * time.Second
 )
 
@@ -67,6 +67,10 @@ func jitteredRegistrationTimeout() time.Duration {
 var errReceiveStreamStalled = errors.New("signal receive stream stalled")
 
 var errStreamWriteTimeout = errors.New("signal stream write timed out")
+
+// errNoMessageStream fails a message while a Signal that speaks the stream has none
+// registered: it waits for the next stream instead of taking unary Send.
+var errNoMessageStream = errors.New("no signal stream to write on")
 
 // watchdogTimings holds the receive watchdog's thresholds. A zero field takes
 // its package default.
@@ -152,8 +156,13 @@ type GrpcClient struct {
 	// messageStream is the stream messages are written on, nil when there is none
 	// or Signal did not confirm stream version 1. Guarded by mux.
 	messageStream *registeredStream
+	// signalStreamVersion is the stream version Signal confirmed at the last
+	// registration, kept across stream ends; valid once signalVersionKnown is set.
+	// Guarded by mux.
+	signalStreamVersion int
+	signalVersionKnown  bool
 	// streamWriteTimeout bounds a message write on the stream before the message
-	// falls back to Send.
+	// fails.
 	streamWriteTimeout time.Duration
 }
 
@@ -279,6 +288,25 @@ func (c *GrpcClient) currentMessageStream() *registeredStream {
 	return c.messageStream
 }
 
+// setSignalStreamVersion records the stream version Signal confirmed at registration.
+func (c *GrpcClient) setSignalStreamVersion(version int) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	c.signalStreamVersion = version
+	c.signalVersionKnown = true
+}
+
+// messageRoute returns the stream to write a message on, or whether the message goes
+// through unary Send, which only a Signal that confirmed no stream version gets.
+func (c *GrpcClient) messageRoute() (stream *registeredStream, unary bool) {
+	c.mux.Lock()
+	defer c.mux.Unlock()
+	if c.messageStream != nil {
+		return c.messageStream, false
+	}
+	return nil, c.signalVersionKnown && c.signalStreamVersion == 0
+}
+
 func (c *GrpcClient) setCancelStream(cancel context.CancelFunc) {
 	c.mux.Lock()
 	defer c.mux.Unlock()
@@ -358,6 +386,7 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 			return err
 		}
 
+		c.setSignalStreamVersion(stream.version)
 		if stream.version >= 1 {
 			c.setMessageStream(stream)
 			defer c.setMessageStream(nil)
@@ -719,19 +748,21 @@ func (c *GrpcClient) send(parentCtx context.Context, msg *proto.Message) error {
 		return err
 	}
 
-	if stream := c.currentMessageStream(); stream != nil {
-		err := writeWithin(parentCtx, stream, encryptedMessage, c.streamWriteTimeout)
-		if err == nil || parentCtx.Err() != nil {
-			return err
-		}
-		if errors.Is(err, errStreamWriteTimeout) {
-			// The stream is cancelled; Send carries the rest until the next stream.
-			c.retireMessageStream(stream)
-		}
-		log.Debugf("failed to write a signal message on the stream, sending it through Send: %v", err)
+	stream, unary := c.messageRoute()
+	if unary {
+		return c.sendEncrypted(parentCtx, encryptedMessage)
 	}
-
-	return c.sendEncrypted(parentCtx, encryptedMessage)
+	// A Signal that speaks the stream never gets Send: it could deliver a message out
+	// of order with the next stream. The guard resends once that stream registers.
+	if stream == nil {
+		return errNoMessageStream
+	}
+	err = writeWithin(parentCtx, stream, encryptedMessage, c.streamWriteTimeout)
+	if errors.Is(err, errStreamWriteTimeout) {
+		// The stream is cancelled; later messages wait for the next one.
+		c.retireMessageStream(stream)
+	}
+	return err
 }
 
 // sendUnary delivers a message through Send even when the stream could carry it.
@@ -796,13 +827,13 @@ func writeWithin(ctx context.Context, stream *registeredStream, msg *proto.Encry
 	case err := <-done:
 		return err
 	case <-timer.C:
-		// A write released after the Send fallback would deliver the message twice,
-		// or out of order: end the stream and wait for the write to give up.
+		// A write released after the caller saw it fail would deliver the message
+		// late, behind later ones: end the stream and wait for the write to give up.
 		stream.abort()
 		select {
 		case err := <-done:
 			if err == nil {
-				// The write landed before the cancel: falling back would send it twice.
+				// The write landed before the cancel: it was delivered.
 				return nil
 			}
 		case <-ctx.Done():

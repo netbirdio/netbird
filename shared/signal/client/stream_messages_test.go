@@ -122,14 +122,16 @@ func (s *stuckClientStream) Send(*sigProto.EncryptedMessage) error {
 	}
 }
 
-// TestSendFallsBackToSendWhenTheStreamWriteIsStuck covers a stream write that does
-// not complete: the message must still arrive through Send, and later messages must
-// skip the stuck stream instead of waiting the same timeout again. The stuck write
-// must be over before the fallback, or a late release would deliver a second copy.
-func TestSendFallsBackToSendWhenTheStreamWriteIsStuck(t *testing.T) {
+// TestSendNeverFallsBackToSendOnAStreamSignal covers a stream write that does not
+// complete against a Signal that speaks stream version 1: the message fails instead of
+// taking Send, which could deliver it out of order with the next stream. Later messages
+// fail at once until the next stream registers, and Signal never sees a unary Send.
+// The stuck write must be over when Send returns, or a late release would deliver it.
+func TestSendNeverFallsBackToSendOnAStreamSignal(t *testing.T) {
 	realServer, err := server.NewServer(context.Background(), otel.Meter(""))
 	require.NoError(t, err)
-	addr := serveTestSignalExchange(t, &probeTestSignal{Server: realServer})
+	srv := &probeTestSignal{Server: realServer}
+	addr := serveTestSignalExchange(t, srv)
 	a, b := connectMessagePeer(t, addr), connectMessagePeer(t, addr)
 
 	stuck := &stuckClientStream{release: make(chan struct{}), cancelled: make(chan struct{})}
@@ -142,20 +144,18 @@ func TestSendFallsBackToSendWhenTheStreamWriteIsStuck(t *testing.T) {
 	})
 	a.client.streamWriteTimeout = 50 * time.Millisecond
 
-	bodies := []struct {
-		kind    sigProto.Body_Type
-		payload string
-	}{{sigProto.Body_OFFER, "offer"}, {sigProto.Body_CANDIDATE, "candidate"}}
-	for _, body := range bodies {
-		require.NoError(t, a.client.Send(&sigProto.Message{
+	send := func(kind sigProto.Body_Type, payload string) error {
+		return a.client.Send(&sigProto.Message{
 			Key:       a.key.PublicKey().String(),
 			RemoteKey: b.key.PublicKey().String(),
-			Body:      &sigProto.Body{Type: body.kind, Payload: body.payload},
-		}))
-		assert.Zero(t, stuck.inFlight.Load(), "the stuck write must be over once Send returns")
+			Body:      &sigProto.Body{Type: kind, Payload: payload},
+		})
 	}
+	assert.ErrorIs(t, send(sigProto.Body_OFFER, "offer"), errStreamWriteTimeout, "a stuck write must fail the message")
+	assert.Zero(t, stuck.inFlight.Load(), "the stuck write must be over once Send returns")
 	assert.Nil(t, a.client.currentMessageStream(), "a stuck stream must stop carrying messages")
-	assert.Eventually(t, func() bool { return len(b.received()) == 2 }, 10*time.Second, 20*time.Millisecond,
-		"both messages must arrive through Send")
-	assert.Equal(t, []string{"offer", "candidate"}, b.received(), "the fallback must keep the order")
+
+	assert.ErrorIs(t, send(sigProto.Body_CANDIDATE, "candidate"), errNoMessageStream, "without a stream the message must fail at once")
+	assert.Zero(t, srv.sends.Load(), "a Signal that speaks the stream must never get a unary Send")
+	assert.Empty(t, b.received(), "no message may arrive through another path")
 }

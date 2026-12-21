@@ -26,9 +26,11 @@ type probeTestSignal struct {
 	hideStreamEcho bool
 	dropSend       bool
 	streams        atomic.Int32
+	sends          atomic.Int32
 }
 
 func (s *probeTestSignal) Send(ctx context.Context, msg *sigProto.EncryptedMessage) (*sigProto.EncryptedMessage, error) {
+	s.sends.Add(1)
 	if s.dropSend {
 		return &sigProto.EncryptedMessage{}, nil
 	}
