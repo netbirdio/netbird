@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/client/internal"
+	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/proto"
 )
 
@@ -75,7 +76,7 @@ func TestLogin_SetupKeyStillRunsWhenPeerNeedsLogin(t *testing.T) {
 	}
 
 	var keysTried []string
-	s.loginAttemptFn = func(_ context.Context, setupKey, _ string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(_ context.Context, _ *profilemanager.Config, setupKey, _ string) (internal.StatusType, error) {
 		keysTried = append(keysTried, setupKey)
 		return "", nil
 	}

@@ -129,6 +129,12 @@ type Config struct {
 	// CrowdSecAPIKey is the CrowdSec bouncer API key. Empty disables
 	// CrowdSec.
 	CrowdSecAPIKey string
+	// CredentialRateLimits bounds PIN, password and header credential
+	// guessing per service. Zero fields keep the built-in defaults.
+	CredentialRateLimits CredentialRateLimits
+	// SourceRateLimits bounds what one client source may do across every
+	// service on the instance. The zero value is off.
+	SourceRateLimits SourceRateLimits
 }
 
 // New builds a Server from cfg without performing any I/O. No goroutines
@@ -176,5 +182,7 @@ func New(ctx context.Context, cfg Config) *Server {
 		GeoDataDir:               cfg.GeoDataDir,
 		CrowdSecAPIURL:           cfg.CrowdSecAPIURL,
 		CrowdSecAPIKey:           cfg.CrowdSecAPIKey,
+		CredentialRateLimits:     cfg.CredentialRateLimits,
+		SourceRateLimits:         cfg.SourceRateLimits,
 	}
 }

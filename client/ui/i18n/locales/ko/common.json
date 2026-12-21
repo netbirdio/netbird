@@ -672,7 +672,7 @@
         "message": "이 장치가 트래픽을 라우팅할 때 피어가 로컬 네트워크 또는 해당 장치에 액세스하지 못하도록 차단합니다."
     },
     "settings.security.rosenpass.label": {
-        "message": "양자 내성 활성화"
+        "message": "Rosenpass 활성화"
     },
     "settings.security.rosenpass.help": {
         "message": "WireGuard® 위에 Rosenpass를 통한 양자 후 키 교환을 추가합니다."
@@ -920,8 +920,8 @@
     "settings.about.community.github": {
         "message": "GitHub"
     },
-    "settings.about.community.slack": {
-        "message": "Slack"
+    "settings.about.community.discord": {
+        "message": "Discord"
     },
     "settings.about.community.forum": {
         "message": "포럼"
@@ -1391,22 +1391,22 @@
     "error.elevation_failed": {
         "message": "이 변경 사항은 상승된 권한으로 적용될 수 없습니다. 대신 다음을 실행하세요:"
     },
-    "settings.ssh.privilege.actorRoot": {
+    "settings.privilege.actorRoot": {
         "message": "루트"
     },
-    "settings.ssh.privilege.actorAdministrator": {
+    "settings.privilege.actorAdministrator": {
         "message": "관리자 권한"
     },
-    "settings.ssh.privilege.hint": {
+    "settings.privilege.hint": {
         "message": "{actor}이(가) 필요합니다. 대신 이것을 실행하세요:"
     },
-    "settings.ssh.privilege.oneWay": {
+    "settings.privilege.oneWay": {
         "message": "이것을 끌 수 있지만, 다시 켜려면 {actor}이(가) 필요합니다:"
     },
-    "settings.ssh.privilege.oneWayInverted": {
+    "settings.privilege.oneWayInverted": {
         "message": "이것을 켤 수 있지만, 다시 끄려면 {actor}이(가) 필요합니다:"
     },
-    "settings.ssh.privilege.authorizePending": {
+    "settings.privilege.authorizePending": {
         "message": "인증 대기 중…"
     },
     "profile.ownedByAnother.name": {

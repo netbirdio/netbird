@@ -197,6 +197,29 @@ func Test_Nameservers_Create(t *testing.T) {
 			},
 		},
 		{
+			name: "Create nameserver group with more than three nameservers",
+			requestBody: &api.PostApiDnsNameserversJSONRequestBody{
+				Name:        "manyNS",
+				Description: "more than three nameservers",
+				Nameservers: []api.Nameserver{
+					{Ip: "1.1.1.1", NsType: "udp", Port: 53},
+					{Ip: "1.0.0.1", NsType: "udp", Port: 53},
+					{Ip: "8.8.8.8", NsType: "udp", Port: 53},
+					{Ip: "8.8.4.4", NsType: "udp", Port: 53},
+					{Ip: "9.9.9.9", NsType: "udp", Port: 53},
+				},
+				Groups:  []string{testing_tools.TestGroupId},
+				Primary: true,
+				Domains: []string{},
+				Enabled: true,
+			},
+			expectedStatus: http.StatusOK,
+			verifyResponse: func(t *testing.T, nsGroup *api.NameserverGroup) {
+				t.Helper()
+				assert.Equal(t, 5, len(nsGroup.Nameservers))
+			},
+		},
+		{
 			name: "Create nameserver group with empty groups",
 			requestBody: &api.PostApiDnsNameserversJSONRequestBody{
 				Name:        "emptyGroupsNS",

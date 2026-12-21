@@ -9,6 +9,7 @@ import { ConfirmDialog } from "@/components/dialog/ConfirmDialog";
 import { DialogActions } from "@/components/dialog/DialogActions";
 import { DialogDescription } from "@/components/dialog/DialogDescription";
 import { DialogHeading } from "@/components/dialog/DialogHeading";
+import { Input } from "@/components/inputs/Input";
 import { SquareIcon } from "@/components/SquareIcon";
 import { useAutoSizeWindow } from "@/hooks/useAutoSizeWindow";
 import { errorDialogFor } from "@/lib/errors";
@@ -62,6 +63,12 @@ export default function LoginWaitingForBrowserDialog() {
                     </button>
                 </DialogDescription>
             </div>
+
+            {uri && (
+                <div className={"wails-no-draggable w-full select-text"}>
+                    <Input dir={"ltr"} value={uri} readOnly copy />
+                </div>
+            )}
 
             <DialogActions>
                 <Button
