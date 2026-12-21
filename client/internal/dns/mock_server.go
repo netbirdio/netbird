@@ -16,13 +16,13 @@ import (
 
 // MockServer is the mock instance of a dns server
 type MockServer struct {
-	InitializeFunc         func() error
-	StopFunc               func()
-	UpdateDNSServerFunc    func(serial uint64, update nbdns.Config) error
-	RegisterHandlerFunc    func(domain.List, dns.Handler, int)
-	DeregisterHandlerFunc  func(domain.List, int)
-	UpdateServerConfigFunc func(domains dnsconfig.ServerDomains) error
-
+	InitializeFunc          func() error
+	StopFunc                func()
+	UpdateDNSServerFunc     func(serial uint64, update nbdns.Config) error
+	RegisterHandlerFunc     func(domain.List, dns.Handler, int)
+	DeregisterHandlerFunc   func(domain.List, int)
+	UpdateServerConfigFunc  func(domains dnsconfig.ServerDomains) error
+	ResolverAddressFunc     func() (netip.AddrPort, bool)
 	RefreshHostFallbackFunc func()
 }
 
@@ -55,6 +55,14 @@ func (m *MockServer) Stop() {
 
 func (m *MockServer) DnsIP() netip.Addr {
 	return netip.MustParseAddr("100.10.254.255")
+}
+
+// ResolverAddress returns the configured resolver endpoint, when available.
+func (m *MockServer) ResolverAddress() (netip.AddrPort, bool) {
+	if m.ResolverAddressFunc != nil {
+		return m.ResolverAddressFunc()
+	}
+	return netip.AddrPort{}, false
 }
 
 func (m *MockServer) OnUpdatedHostDNSServer(addrs []netip.AddrPort) {

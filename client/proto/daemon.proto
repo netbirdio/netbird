@@ -327,6 +327,8 @@ message StatusResponse{
   google.protobuf.Timestamp sessionExpiresAt = 4;
   optional bool clientRoutesDisabled = 5;
   RunningConfig runningConfig = 6;
+  // Active local NetBird DNS resolver in ip:port format.
+  string dnsResolverAddress = 7;
 }
 
 message RunningConfig {
