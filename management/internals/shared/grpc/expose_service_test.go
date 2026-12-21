@@ -65,9 +65,14 @@ func (f *peerGateFixture) request(t *testing.T, msg pb.Message) *proto.Encrypted
 	return &proto.EncryptedMessage{WgPubKey: f.peerKey.PublicKey().String(), Body: body}
 }
 
-func TestExposeRPCs_RejectBlockedOrExpiredPeer(t *testing.T) {
-	blocked := internalStatus.Errorf(internalStatus.PermissionDenied, "user is blocked")
+func peerGateErrors() map[string]error {
+	return map[string]error{
+		"blocked owner": internalStatus.Errorf(internalStatus.PermissionDenied, "user is blocked"),
+		"login expired": internalStatus.NewPeerLoginExpiredError(),
+	}
+}
 
+func TestExposeRPCs_RejectBlockedOrExpiredPeer(t *testing.T) {
 	tests := []struct {
 		name string
 		call func(context.Context, *Server, *proto.EncryptedMessage) error
@@ -92,13 +97,15 @@ func TestExposeRPCs_RejectBlockedOrExpiredPeer(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newPeerGateFixture(t, blocked)
+		for reason, gateErr := range peerGateErrors() {
+			t.Run(tt.name+"/"+reason, func(t *testing.T) {
+				f := newPeerGateFixture(t, gateErr)
 
-			err := tt.call(context.Background(), f.server, f.request(t, tt.msg))
-			require.Error(t, err)
-			assert.Equal(t, codes.PermissionDenied, status.Code(err))
-		})
+				err := tt.call(context.Background(), f.server, f.request(t, tt.msg))
+				require.Error(t, err)
+				assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			})
+		}
 	}
 }
 
@@ -122,9 +129,13 @@ func (s *jobStreamStub) Recv() (*proto.EncryptedMessage, error) {
 }
 
 func TestJob_RejectsBlockedOrExpiredPeer(t *testing.T) {
-	f := newPeerGateFixture(t, internalStatus.Errorf(internalStatus.PermissionDenied, "user is blocked"))
+	for reason, gateErr := range peerGateErrors() {
+		t.Run(reason, func(t *testing.T) {
+			f := newPeerGateFixture(t, gateErr)
 
-	err := f.server.Job(&jobStreamStub{ctx: context.Background(), hello: f.request(t, &proto.JobRequest{})})
-	require.Error(t, err)
-	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			err := f.server.Job(&jobStreamStub{ctx: context.Background(), hello: f.request(t, &proto.JobRequest{})})
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		})
+	}
 }

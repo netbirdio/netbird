@@ -2640,7 +2640,9 @@ func TestBlockedPeerOwnerCannotReadmitPeer(t *testing.T) {
 		requirePermissionDenied(t, err)
 
 		_, err = manager.Store.GetPeerByPeerPubKey(ctx, nbstore.LockingStrengthNone, newKey.PublicKey().String())
-		require.Error(t, err, "the refused peer must not be stored")
+		e, ok := status.FromError(err)
+		require.True(t, ok, "error is not a status error: %v", err)
+		assert.Equal(t, status.NotFound, e.Type(), "the refused peer must not be stored")
 	})
 
 	t.Run("unblocked user extends the session again", func(t *testing.T) {
