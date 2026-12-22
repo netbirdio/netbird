@@ -274,7 +274,7 @@ func TestAfterPermissionDenied_KeyComesFromTheRunsConfig(t *testing.T) {
 }
 
 func TestLogin_MDMSetupKeyReplacesSSO(t *testing.T) {
-	s, _, _, username, _ := setupServerWithProfile(t)
+	s, _, _, username, cfgPath := setupServerWithProfile(t)
 	s.rootCtx = internal.CtxInitState(context.Background())
 	s.mdmLoader = mdm.NewLoader(&fakeMDMFetcher{values: map[string]any{mdm.KeyManagementURL: testMDMManagementURL, mdm.KeySetupKey: "A1B2-KEY"}})
 	s.isLoginRequiredFn = func(context.Context) (bool, error) {
@@ -286,7 +286,7 @@ func TestLogin_MDMSetupKeyReplacesSSO(t *testing.T) {
 		return "", nil
 	}
 
-	resp, err := s.Login(userCtx(), &proto.LoginRequest{Username: &username})
+	resp, err := s.Login(withTarget(userCtx(), cfgPath), &proto.LoginRequest{Username: &username})
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 	assert.Equal(t, []string{"A1B2-KEY"}, keysTried, "a login without a key must use the MDM setup key")
@@ -296,7 +296,7 @@ func TestLogin_MDMSetupKeyReplacesSSO(t *testing.T) {
 // An MDM restart during the login probe replaces s.config; the key must still
 // go to the Management URL of the config it was read from.
 func TestLogin_MDMSetupKeyGoesToTheURLItWasReadWith(t *testing.T) {
-	s, _, _, username, _ := setupServerWithProfile(t)
+	s, _, _, username, cfgPath := setupServerWithProfile(t)
 	s.rootCtx = internal.CtxInitState(context.Background())
 	s.mdmLoader = mdm.NewLoader(&fakeMDMFetcher{values: map[string]any{mdm.KeyManagementURL: testMDMManagementURL, mdm.KeySetupKey: "A1B2-KEY"}})
 	s.isLoginRequiredFn = func(context.Context) (bool, error) {
@@ -313,7 +313,7 @@ func TestLogin_MDMSetupKeyGoesToTheURLItWasReadWith(t *testing.T) {
 		return "", nil
 	}
 
-	_, err := s.Login(userCtx(), &proto.LoginRequest{Username: &username})
+	_, err := s.Login(withTarget(userCtx(), cfgPath), &proto.LoginRequest{Username: &username})
 	require.NoError(t, err)
 	assert.Equal(t, []string{testMDMManagementURL}, sentTo, "the key must go to the Management URL pinned by its own policy")
 }
@@ -335,7 +335,7 @@ func TestLogin_RefusedMDMSetupKeyFallsBackToSSO(t *testing.T) {
 		return internal.StatusNeedsLogin, gstatus.Error(codes.PermissionDenied, "setup key is expired")
 	}
 
-	_, err := s.Login(userCtx(), &proto.LoginRequest{Username: &username})
+	_, err := s.Login(withTarget(userCtx(), cfgPath), &proto.LoginRequest{Username: &username})
 	require.Error(t, err)
 	assert.Equal(t, 1, attempts, "the MDM setup key must be tried once")
 
@@ -388,7 +388,7 @@ func TestOnMDMPolicyChange_KeyWhileWaitingForLoginEnrolls(t *testing.T) {
 func TestLogin_UnreachableManagementWithMDMSetupKeyReturnsTheError(t *testing.T) {
 	// SSO could not reach Management either, so the login reports the failure
 	// instead of opening a browser flow.
-	s, _, _, username, _ := setupServerWithProfile(t)
+	s, _, _, username, cfgPath := setupServerWithProfile(t)
 	s.rootCtx = internal.CtxInitState(context.Background())
 	s.mdmLoader = mdm.NewLoader(&fakeMDMFetcher{values: map[string]any{mdm.KeyManagementURL: testMDMManagementURL, mdm.KeySetupKey: "A1B2-KEY"}})
 	s.isLoginRequiredFn = func(context.Context) (bool, error) {
@@ -398,7 +398,7 @@ func TestLogin_UnreachableManagementWithMDMSetupKeyReturnsTheError(t *testing.T)
 		return internal.StatusLoginFailed, gstatus.Error(codes.Unavailable, "connection refused")
 	}
 
-	_, err := s.Login(userCtx(), &proto.LoginRequest{Username: &username})
+	_, err := s.Login(withTarget(userCtx(), cfgPath), &proto.LoginRequest{Username: &username})
 	require.Error(t, err)
 	assert.Equal(t, codes.Unavailable, gstatus.Code(err), "the transport failure must reach the caller")
 	assert.Nil(t, s.oauthAuthFlow.flow, "an unreachable Management must not start an SSO flow")

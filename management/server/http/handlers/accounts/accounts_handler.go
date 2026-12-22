@@ -298,6 +298,9 @@ func (h *handler) updateAccountRequestSettings(req api.PutApiAccountsAccountIdJS
 	if req.Settings.PeerHostnameCollisionRejected != nil {
 		returnSettings.PeerHostnameCollisionRejected = *req.Settings.PeerHostnameCollisionRejected
 	}
+	if req.Settings.PeerLoginSelectAccountEnabled != nil {
+		returnSettings.PeerLoginSelectAccountEnabled = *req.Settings.PeerLoginSelectAccountEnabled
+	}
 	if req.Settings.AgentNetworkOnly != nil {
 		returnSettings.AgentNetworkOnly = *req.Settings.AgentNetworkOnly
 	}
@@ -445,6 +448,7 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 		Ipv6EnabledGroups:               &settings.IPv6EnabledGroups,
 		MetricsPushEnabled:              &settings.MetricsPushEnabled,
 		PeerHostnameCollisionRejected:   &settings.PeerHostnameCollisionRejected,
+		PeerLoginSelectAccountEnabled:   &settings.PeerLoginSelectAccountEnabled,
 		AgentNetworkOnly:                &settings.AgentNetworkOnly,
 		EmbeddedIdpEnabled:              &settings.EmbeddedIdpEnabled,
 		LocalAuthDisabled:               &settings.LocalAuthDisabled,
