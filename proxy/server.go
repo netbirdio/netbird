@@ -648,11 +648,21 @@ func (s *Server) initNetBirdClient() error {
 // proxy host's resolver instead of the tunnel's DNS.
 func (s *Server) initReverseProxy() {
 	upstreamRT := roundtrip.NewMultiTransport(s.netbird, s.Logger)
-	var rpOpts []proxy.Option
+	rpOpts := []proxy.Option{proxy.WithPassthroughLookup(s.hasPassthroughRoute)}
 	if s.middlewareManager != nil {
 		rpOpts = append(rpOpts, proxy.WithMiddlewareManager(s.middlewareManager))
 	}
 	s.proxy = proxy.NewReverseProxy(s.meter.RoundTripper(upstreamRT), s.ForwardedProto, s.TrustedProxies, s.Logger, rpOpts...)
+}
+
+// hasPassthroughRoute reports whether the main listener relays TLS connections
+// for host to a backend. The main router is created after the reverse proxy, so
+// it is read per request.
+func (s *Server) hasPassthroughRoute(host string) bool {
+	if s.mainRouter == nil {
+		return false
+	}
+	return s.mainRouter.HasPassthroughRoute(nbtcp.SNIHost(host))
 }
 
 // initGeoLookup configures the GeoLite2 lookup used for country-based
