@@ -49,6 +49,22 @@ func TestConn_LegacyServerUsesDatagramsOnly(t *testing.T) {
 	assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "without a stream there is nothing to wait for")
 }
 
+func TestConn_WriteBatchSkipsDatagramsTooLargeForThePath(t *testing.T) {
+	conn, session := dialTestConn(t, quictls.NBalpn)
+
+	first := testTransportMsg(t)
+	tooLarge, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, messages.HashID("bob"), make([]byte, 4000))
+	require.NoError(t, err)
+	last, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, messages.HashID("carol"), []byte("last"))
+	require.NoError(t, err)
+
+	err = conn.WriteBatch([][]byte{first, tooLarge, last})
+
+	assert.ErrorIs(t, err, netErr.ErrDatagramTooLarge, "the batch must report the datagram it could not send")
+	assert.Equal(t, first, receiveDatagram(t, session), "the datagram before the too large one must arrive")
+	assert.Equal(t, last, receiveDatagram(t, session), "the datagram after the too large one must arrive")
+}
+
 func TestConn_RoutesMessagesBetweenStreamAndDatagrams(t *testing.T) {
 	conn, session := dialTestConn(t, quictls.NBalpnCtrl, quictls.NBalpn)
 	require.NotNil(t, conn.ctrl, "the control stream protocol must be used when the server offers it")

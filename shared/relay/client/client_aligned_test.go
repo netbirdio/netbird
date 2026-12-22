@@ -92,6 +92,15 @@ func (c testRelayConn) Protocol() string                              { return w
 func (c testRelayConn) MaxMessageSize() int                           { return messages.MaxMessageSize }
 func (c testRelayConn) NetConn() net.Conn                             { return c.Conn }
 
+func (c testRelayConn) WriteBatch(bufs [][]byte) error {
+	for _, b := range bufs {
+		if _, err := c.Write(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // newAlignedTestSession returns a session of a new test client on conn, at
 // protocol version, with the period the relay confirmed at the handshake.
 func newAlignedTestSession(t *testing.T, period time.Duration, conn net.Conn, version messages.ProtocolVersion) *session {
