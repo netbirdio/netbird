@@ -54,7 +54,7 @@ func (aph *AffectedPeersHelper) SyncPeerAffectedPeers(peerID string, nmapData *n
 	}
 
 	if requiresPeerUpdate {
-		nmap := nmapData.GetPeerNetworkMap(context.Background(), peerID, nmdata.CustomZone{}, nil)
+		nmap := nmapData.GetPeerNetworkMap(context.Background(), peerID, nmdata.CustomZone{})
 		return nmap.AffectedPeerIDs(peerID)
 	}
 
@@ -72,7 +72,7 @@ func (aph *AffectedPeersHelper) MarkConnectedAffectedPeers(peerID string, nmapDa
 		return aph.ResolveAffectedPeersForPeerChanges([]string{peerID})
 	}
 
-	nmap := nmapData.GetPeerNetworkMap(context.Background(), peerID, nmdata.CustomZone{}, nil)
+	nmap := nmapData.GetPeerNetworkMap(context.Background(), peerID, nmdata.CustomZone{})
 	if len(nmap.Peers)+len(nmap.OfflinePeers) == 0 { // an empty nmap contains no peers or offlinepeers, only network is set
 		return aph.ResolveAffectedPeersForPeerChanges([]string{peerID})
 	}

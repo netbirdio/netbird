@@ -677,8 +677,14 @@ message ProviderConfig {
   repeated string RedirectURLs = 10;
   // DisablePromptLogin makes the PKCE flow to not prompt the user for login
   bool DisablePromptLogin = 11;
-  // LoginFlags sets the PKCE flow login details 
+  // LoginFlags sets the PKCE flow login details. SelectAccount takes
+  // precedence over it on clients that support that field.
   uint32 LoginFlag = 12;
+  // SelectAccount makes the PKCE flow send prompt=select_account and omit
+  // login_hint, for IdPs that reject the two together (Microsoft Entra ID).
+  // Clients that do not know this field keep applying LoginFlag, so the server
+  // sets LoginFlag as the fallback. Ignored by the device authorization flow.
+  bool SelectAccount = 13;
 }
 
 // Route represents a route.Route object
