@@ -3,7 +3,7 @@
 package ws
 
 import (
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 )
 
