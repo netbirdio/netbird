@@ -92,8 +92,10 @@ func (mgr *Manager) ServerTLSConfig() *tls.Config {
 }
 
 // addIssuedDomain registers d for a certificate from the Issuer and starts
-// issuance when no other domain already waits for the same certificate.
-func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, serviceID types.ServiceID) {
+// issuance when no other domain already waits for the same certificate. It
+// returns true when that certificate is in memory and valid, which leaves
+// reporting d to the caller.
+func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, serviceID types.ServiceID) (ready bool) {
 	name := d.PunycodeString()
 	cn, nameErr := certNameFor(name, mgr.issuerWildcard)
 
@@ -112,7 +114,7 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 		info.err = nameErr.Error()
 		mgr.mu.Unlock()
 		mgr.logger.Warnf("domain %q: %v", name, nameErr)
-		return
+		return false
 	}
 
 	info.cert = cn
@@ -122,14 +124,29 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 		mgr.certs[cn] = mc
 	}
 	mc.refs[d] = struct{}{}
+	startIssue := mc.admitLocked(info)
+	ready = info.state == domainReady
+	mgr.mu.Unlock()
 
-	var ready, startIssue bool
+	if ready {
+		mgr.logger.Debugf("domain %q matches issued certificate %q, already in memory", name, cn)
+	}
+	if startIssue {
+		go mgr.issueCert(cn)
+	}
+	return ready
+}
+
+// admitLocked sets the state of a newly registered domain from the state of
+// its certificate. It returns true when the caller must start the first
+// issuance, which it has then claimed by setting issuing.
+func (mc *managedCert) admitLocked(info *domainInfo) (startIssue bool) {
 	switch {
 	case mc.cert != nil && certExpired(mc.cert, time.Now()):
 		info.state = domainFailed
 		info.err = expiredCertMessage(mc.cert.Leaf.NotAfter)
 	case mc.cert != nil:
-		ready = true
+		info.state = domainReady
 	case mc.issuing:
 		// finishIssue updates every domain waiting for this certificate.
 	case mc.retry != nil:
@@ -137,17 +154,9 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 		info.err = mc.lastErr
 	default:
 		mc.issuing = true
-		startIssue = true
+		return true
 	}
-	mgr.mu.Unlock()
-
-	if ready {
-		go mgr.notifyReady(d, 0)
-		return
-	}
-	if startIssue {
-		go mgr.issueCert(cn)
-	}
+	return false
 }
 
 // attachedLocked reports whether d is registered for the certificate cn. A

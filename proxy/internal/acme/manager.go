@@ -305,6 +305,22 @@ func (mgr *Manager) WildcardLeaf(d domain.Domain) *x509.Certificate {
 	return e.watcher.Leaf()
 }
 
+// CertificateLeaf returns the leaf of the certificate in memory that serves
+// d: the static wildcard covering it, or else its issuer-managed certificate.
+// It returns nil when neither is loaded.
+func (mgr *Manager) CertificateLeaf(d domain.Domain) *x509.Certificate {
+	if leaf := mgr.WildcardLeaf(d); leaf != nil {
+		return leaf
+	}
+	mgr.mu.RLock()
+	defer mgr.mu.RUnlock()
+	_, cert := mgr.lookupManagedLocked(d.PunycodeString())
+	if cert == nil {
+		return nil
+	}
+	return cert.Leaf
+}
+
 // WildcardPatterns returns the wildcard patterns that are currently loaded.
 func (mgr *Manager) WildcardPatterns() []string {
 	patterns := make([]string, len(mgr.wildcards))
@@ -363,15 +379,16 @@ func ecdsaHello(ctx context.Context, name string) *tls.ClientHelloInfo {
 	}
 }
 
-// AddDomain registers a domain for certificate management. Domains that
-// match a loaded wildcard are marked ready immediately (they use the
-// static wildcard certificate) and the method returns true. All other
-// domains go through ACME prefetch and the method returns false.
+// AddDomain registers a domain for certificate management. It returns true
+// when the domain's certificate is already loaded, either a static wildcard
+// or a valid certificate from the Issuer, and marks the domain ready. All
+// other domains get their certificate in the background and the method
+// returns false; the manager reports those itself.
 //
 // When AddDomain returns true the caller is responsible for sending any
 // certificate-ready notifications after the surrounding operation (e.g.
 // mapping update) has committed successfully.
-func (mgr *Manager) AddDomain(d domain.Domain, accountID types.AccountID, serviceID types.ServiceID) (wildcardHit bool) {
+func (mgr *Manager) AddDomain(d domain.Domain, accountID types.AccountID, serviceID types.ServiceID) (ready bool) {
 	name := d.PunycodeString()
 	if e := mgr.findWildcardEntry(name); e != nil {
 		mgr.mu.Lock()
@@ -387,8 +404,7 @@ func (mgr *Manager) AddDomain(d domain.Domain, accountID types.AccountID, servic
 	}
 
 	if mgr.issuer != nil {
-		mgr.addIssuedDomain(d, accountID, serviceID)
-		return false
+		return mgr.addIssuedDomain(d, accountID, serviceID)
 	}
 
 	mgr.mu.Lock()
