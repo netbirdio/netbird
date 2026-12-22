@@ -1320,7 +1320,7 @@ func (am *DefaultAccountManager) lookupUserInCacheByEmail(ctx context.Context, e
 	return nil, nil //nolint:nilnil
 }
 
-// lookupUserInCache looks up user in the IdP cache and returns it. If the user wasn't found, the function returns nil
+// lookupUserInCache looks up user in the IdP cache and returns it. If the user wasn't found or belongs to another account, the function returns nil
 func (am *DefaultAccountManager) lookupUserInCache(ctx context.Context, userID string, accountID string) (*idp.UserData, error) {
 	accountUsers, err := am.Store.GetAccountUsers(ctx, store.LockingStrengthNone, accountID)
 	if err != nil {
@@ -1359,7 +1359,7 @@ func (am *DefaultAccountManager) lookupUserInCache(ctx context.Context, userID s
 	}
 
 	if user.AccountID != accountID {
-		return nil, fmt.Errorf("user %s does not belong to account %s", userID, accountID)
+		return nil, nil //nolint:nilnil
 	}
 
 	key := user.IntegrationReference.CacheKey(accountID, userID)

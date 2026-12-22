@@ -1432,6 +1432,48 @@ func TestDefaultAccountManager_ExternalCache(t *testing.T) {
 	assert.Equal(t, "user@example.com", user.Email)
 }
 
+func TestDefaultAccountManager_UserInfoForForeignAccount(t *testing.T) {
+	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	tenant := newAccountWithId(context.Background(), "tenant", "tenantOwner", "", "", "", false)
+	//nolint:staticcheck
+	require.NoError(t, s.SaveAccount(context.Background(), tenant))
+
+	msp := newAccountWithId(context.Background(), "msp", "mspOwner", "", "", "", false)
+	msp.Users["mspOwner"].Email = "owner@msp.example"
+	//nolint:staticcheck
+	require.NoError(t, s.SaveAccount(context.Background(), msp))
+
+	am := DefaultAccountManager{
+		Store:              s,
+		eventStore:         &activity.InMemoryEventStore{},
+		idpManager:         &idp.GoogleWorkspaceManager{},
+		cacheLoading:       map[string]chan struct{}{},
+		permissionsManager: permissions.NewManager(s),
+	}
+
+	cacheStore, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
+	require.NoError(t, err)
+	am.externalCacheManager = nbcache.NewUserDataCache(cacheStore)
+	am.cacheManager = nbcache.NewAccountUserDataCache(am.loadAccount, cacheStore)
+	require.NoError(t, am.cacheManager.Set(am.ctx, tenant.Id, []*idp.UserData{{ID: "tenantOwner", Name: "tenantOwner"}}, time.Minute))
+
+	mspOwner, err := s.GetUserByUserID(context.Background(), store.LockingStrengthNone, "mspOwner")
+	require.NoError(t, err)
+
+	info, err := am.getUserInfo(context.Background(), mspOwner, tenant.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "mspOwner", info.ID)
+	assert.Equal(t, "owner@msp.example", info.Email)
+
+	err = am.InviteUser(context.Background(), tenant.Id, "tenantOwner", "mspOwner")
+	sErr, ok := status.FromError(err)
+	require.True(t, ok, "expected a status error, got %v", err)
+	assert.Equal(t, status.NotFound, sErr.Type())
+}
+
 func TestUser_IsAdmin(t *testing.T) {
 
 	user := types.NewAdminUser(mockUserID)
