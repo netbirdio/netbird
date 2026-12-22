@@ -338,9 +338,9 @@ func (m *Manager) dropExchangeLocked(remoteID RemoteID, ex *exchangeCtl) {
 }
 
 // dropFailedExchangeLocked drops the peer's exchange id after it failed and reports
-// whether it was still the current one. It is not once a newer exchange has replaced it,
-// or it was dropped already; the failure then says nothing about the exchange in flight
-// and must not count against the peer or trigger recovery. Assumes m.mu is held.
+// whether it was still the current one. It returns false once a newer exchange has
+// replaced it, or it was dropped already; the failure then says nothing about the exchange
+// in flight and must not count against the peer or trigger recovery. Assumes m.mu is held.
 func (m *Manager) dropFailedExchangeLocked(remoteID RemoteID, id ExchangeID) bool {
 	ex := m.exchanges[remoteID]
 	if ex == nil || ex.id != id {
