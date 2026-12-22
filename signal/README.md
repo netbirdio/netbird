@@ -106,6 +106,11 @@ The Signal Server exposes the following metrics in Prometheus format:
 - **message_forward_latency_milliseconds**: A Histogram metric that measures the
   latency of message forwarding between
   peers in milliseconds.
+- **stream_token_events_total**: A Counter metric that counts peer auth token
+  events on peer streams. Possible labels:
+  - `event`: `renewed` (a probe renewed the token), `renewal_rejected` (a probe
+    carried a token that did not verify) or `expired` (the stream ended at its
+    token's expiry).
 
 ### Endpoint
 
