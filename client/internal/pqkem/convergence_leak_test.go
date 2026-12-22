@@ -36,28 +36,45 @@ func TestTimedOutExchangesDoNotRetainContexts(t *testing.T) {
 	t.Cleanup(m.Stop)
 
 	const (
-		peers      = 345
-		exchanges  = 20000
-		maxGrowth  = 2 << 20
-		settleWait = 100 * time.Millisecond
+		peers     = 345
+		exchanges = 20000
+		maxGrowth = 2 << 20
 	)
+
+	// SignalOffer returns the stored offer while a bootstrap awaits its answer, so a peer
+	// is only offered again once its previous exchange has timed out and been dropped.
+	exchangeGone := func(id RemoteID) bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.exchanges[id] == nil
+	}
 
 	// "zzz" sorts after every peer ID below, so the local side is always the initiator.
 	offer := func(i int) {
-		_, err := m.SignalOffer(RemoteID(fmt.Sprintf("a%d", i%peers)))
+		id := RemoteID(fmt.Sprintf("a%d", i%peers))
+		require.Eventually(t, func() bool { return exchangeGone(id) }, 5*time.Second, time.Millisecond,
+			"exchange for %s must time out before it is offered again", id)
+		_, err := m.SignalOffer(id)
 		require.NoError(t, err)
+	}
+
+	settle := func() {
+		for i := 0; i < peers; i++ {
+			id := RemoteID(fmt.Sprintf("a%d", i))
+			require.Eventually(t, func() bool { return exchangeGone(id) }, 5*time.Second, time.Millisecond)
+		}
 	}
 
 	for i := 0; i < peers; i++ {
 		offer(i)
 	}
-	time.Sleep(settleWait)
+	settle()
 	before := settledHeapBytes()
 
 	for i := 0; i < exchanges; i++ {
 		offer(i)
 	}
-	time.Sleep(settleWait)
+	settle()
 	after := settledHeapBytes()
 
 	growth := int64(after) - int64(before)
