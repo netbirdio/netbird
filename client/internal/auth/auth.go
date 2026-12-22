@@ -269,6 +269,7 @@ func (a *Auth) getPKCEFlow(client *mgm.GrpcClient, sessionExtend bool) (*PKCEAut
 		ClientCertPair:        a.config.ClientCertKeyPair,
 		DisablePromptLogin:    protoConfig.GetDisablePromptLogin(),
 		LoginFlag:             common.LoginFlag(protoConfig.GetLoginFlag()),
+		SelectAccount:         protoConfig.GetSelectAccount(),
 	}
 
 	if err := validatePKCEConfig(config); err != nil {
