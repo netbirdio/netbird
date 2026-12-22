@@ -49,7 +49,6 @@ import (
 // Manager is a route manager interface
 type Manager interface {
 	Init() error
-	InitRouteSelector()
 	UpdateRoutes(updateSerial uint64, serverRoutes map[route.ID]*route.Route, clientRoutes route.HAMap, useNewDNSRoute bool) error
 	ClassifyRoutes(newRoutes []*route.Route) (map[route.ID]*route.Route, route.HAMap)
 	TriggerSelection(route.HAMap)
@@ -144,6 +143,7 @@ func NewManager(config ManagerConfig) *DefaultManager {
 		activeRoutes:        make(map[route.HAUniqueID]client.RouteHandler),
 	}
 	dm.dnsForwarderPort.Store(uint32(nbdns.ForwarderClientPort))
+	dm.routeSelector = dm.initSelector()
 
 	useNoop := netstack.IsEnabled() || config.DisableClientRoutes
 	dm.setupRefCounters(useNoop)
@@ -225,11 +225,6 @@ func (m *DefaultManager) ReconcilePeerAllowedIPs(peerKey string) error {
 			return nil
 		},
 	)
-}
-
-// InitRouteSelector sets up the route selector
-func (m *DefaultManager) InitRouteSelector() {
-	m.routeSelector = m.initSelector()
 }
 
 // Init sets up the routing

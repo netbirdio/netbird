@@ -595,7 +595,6 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 
 	wgIface, err := e.newWgIface()
 	if err != nil {
-		log.Errorf("failed creating wireguard interface instance %s: [%s]", e.config.WgIfaceName, err)
 		return fmt.Errorf("new wg interface: %w", err)
 	}
 	e.wgInterface = wgIface
@@ -647,10 +646,7 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 		DisableServerRoutes: e.config.DisableServerRoutes,
 	})
 
-	// Android needs routeSelector initialized before creating the interface
-	e.routeManager.InitRouteSelector()
-
-	// Create interface so routeManager can target it.
+	// Create interface so routeManager can target it and configure per-interface sysctls.
 	if err = e.wgInterfaceCreate(); err != nil {
 		log.Errorf("failed creating tunnel interface %s: [%s]", e.config.WgIfaceName, err.Error())
 		return fmt.Errorf("create wg interface: %w", err)
