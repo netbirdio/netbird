@@ -507,6 +507,9 @@ func TestStreamTokenEventsAreCounted(t *testing.T) {
 		return metricstest.SumByAttribute(t, metricstest.Collect(t, reader), "stream_token_events_total", "event")
 	}
 	// The expiry is counted as the handler returns, which can trail the client's error.
-	require.Eventually(t, func() bool { return tokenEvents()["expired"] > 0 }, 5*time.Second, 10*time.Millisecond, "the expiry must be counted")
+	deadline := time.Now().Add(5 * time.Second)
+	for tokenEvents()["expired"] == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	assert.Equal(t, map[string]int64{"renewed": 1, "renewal_rejected": 1, "expired": 1}, tokenEvents(), "stream token events must be counted once each")
 }
