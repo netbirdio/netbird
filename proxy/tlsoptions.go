@@ -3,6 +3,7 @@ package proxy
 import (
 	"crypto/tls"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -32,21 +33,9 @@ func (o TLSOptions) apply(cfg *tls.Config) error {
 	}
 
 	if o.CipherSuites != "" {
-		known := make(map[string]uint16)
-		for _, s := range tls.CipherSuites() {
-			known[s.Name] = s.ID
-		}
-		var ids []uint16
-		for _, name := range strings.Split(o.CipherSuites, ",") {
-			name = strings.TrimSpace(name)
-			if name == "" {
-				continue
-			}
-			id, ok := known[name]
-			if !ok {
-				return fmt.Errorf("unknown or insecure TLS cipher suite %q", name)
-			}
-			ids = append(ids, id)
+		ids, err := parseCipherSuites(o.CipherSuites)
+		if err != nil {
+			return err
 		}
 		cfg.CipherSuites = ids
 	}
@@ -55,4 +44,35 @@ func (o TLSOptions) apply(cfg *tls.Config) error {
 		cfg.SessionTicketsDisabled = true
 	}
 	return nil
+}
+
+// parseCipherSuites resolves a comma-separated list of TLS 1.2 suite names.
+// It fails on a list without any name, because a nil Config.CipherSuites
+// would silently select Go's defaults.
+func parseCipherSuites(list string) ([]uint16, error) {
+	known := make(map[string]*tls.CipherSuite)
+	for _, s := range tls.CipherSuites() {
+		known[s.Name] = s
+	}
+
+	var ids []uint16
+	for _, name := range strings.Split(list, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		suite, ok := known[name]
+		if !ok {
+			return nil, fmt.Errorf("unknown or insecure TLS cipher suite %q", name)
+		}
+		// Config.CipherSuites has no effect on TLS 1.3.
+		if !slices.Contains(suite.SupportedVersions, tls.VersionTLS12) {
+			return nil, fmt.Errorf("TLS cipher suite %q is a TLS 1.3 suite, which cannot be configured", name)
+		}
+		ids = append(ids, suite.ID)
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("no TLS cipher suite in %q", list)
+	}
+	return ids, nil
 }
