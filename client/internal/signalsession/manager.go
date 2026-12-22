@@ -53,6 +53,8 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*peer
 	stopped  bool
+	// onRenewed is told the key of a peer whose session was agreed again.
+	onRenewed func(remoteKey string)
 }
 
 // NewManager returns a Manager sending through client as localKey, which speaks
@@ -67,6 +69,15 @@ func NewManager(client signal.Client, localKey string, localVersion sProto.Messa
 		async:        func(f func()) { go f() },
 		sessions:     make(map[string]*peer),
 	}
+}
+
+// SetOnRenewed sets the function told about a peer whose session was agreed again
+// after an earlier one, a sign the peer lost the bodies sent in the old session. It
+// runs off the Signal receive path.
+func (m *Manager) SetOnRenewed(f func(remoteKey string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onRenewed = f
 }
 
 // Stop drops every session and refuses session sends from then on. It does not wait
@@ -159,6 +170,10 @@ func (m *Manager) Accept(msg *sProto.Message) bool {
 	if start {
 		p.answering = true
 	}
+	var onRenewed func(string)
+	if switched && before != 0 {
+		onRenewed = m.onRenewed
+	}
 	m.mu.Unlock()
 
 	if switched {
@@ -166,6 +181,9 @@ func (m *Manager) Accept(msg *sProto.Message) bool {
 	}
 	if start {
 		m.async(func() { m.answer(p, msg.GetKey()) })
+	}
+	if onRenewed != nil {
+		m.async(func() { onRenewed(msg.GetKey()) })
 	}
 	if v == drop && msg.GetBody().GetType() != sProto.Body_HELLO {
 		log.Debugf("dropping a %s from peer %s outside its Signal session", msg.GetBody().GetType(), msg.GetKey())

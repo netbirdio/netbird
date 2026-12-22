@@ -174,6 +174,58 @@ func TestRestartedPeerAgreesANewSession(t *testing.T) {
 	assert.False(t, b.Accept(old), "a body of the old session must be dropped")
 }
 
+// renewals records the peers a Manager reports as renewed.
+type renewals struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+func (r *renewals) add(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.keys = append(r.keys, key)
+}
+
+func (r *renewals) get() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.keys...)
+}
+
+// TestARenewedSessionIsReported covers the lazy connection waking a restarted peer:
+// a still holds the old session and sends its OFFER in it, b drops it, and the two
+// agree a new session. Nothing resends that OFFER on its own, so a must report the
+// renewal for the guard to offer again. b only agreed its first session and reports
+// nothing.
+func TestARenewedSessionIsReported(t *testing.T) {
+	w := newWire()
+	a := w.join(t, "a", sProto.MessageVersion2, map[string]sProto.MessageVersion{"b": sProto.MessageVersion2})
+	b := w.join(t, "b", sProto.MessageVersion2, map[string]sProto.MessageVersion{"a": sProto.MessageVersion2})
+	var aRenewed, bRenewed renewals
+	a.SetOnRenewed(aRenewed.add)
+	b.SetOnRenewed(bRenewed.add)
+
+	require.ErrorIs(t, a.Send(message("a", "b", sProto.Body_CANDIDATE, "start")), errNoSession)
+	require.Eventually(t, func() bool { return a.established("b") && b.established("a") }, 5*time.Second, time.Millisecond)
+	require.Empty(t, aRenewed.get(), "a first session is not a renewal")
+
+	b.Stop()
+	w.clock.advance(proposalInterval)
+	b = w.join(t, "b", sProto.MessageVersion2, map[string]sProto.MessageVersion{"a": sProto.MessageVersion2})
+	b.SetOnRenewed(bRenewed.add)
+
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_OFFER, "stale session")), "a still sends in the old session")
+	require.Eventually(t, func() bool { return len(aRenewed.get()) == 1 }, 5*time.Second, time.Millisecond, "a must report the renewed session")
+	assert.Equal(t, []string{"b"}, aRenewed.get(), "the renewal must name the peer")
+	assert.Empty(t, w.deliveredTo("b"), "the OFFER of the old session must have been dropped")
+
+	// b would have started its report before sending the confirmation a switched on,
+	// so a body delivered now gives that report time to land.
+	require.NoError(t, a.Send(message("a", "b", sProto.Body_OFFER, "fresh")))
+	require.Eventually(t, func() bool { return len(w.deliveredTo("b")) == 1 }, 5*time.Second, time.Millisecond, "the fresh OFFER must arrive")
+	assert.Empty(t, bRenewed.get(), "a peer agreeing its first session reports no renewal")
+}
+
 // established reports whether m agreed a session with remoteKey.
 func (m *Manager) established(remoteKey string) bool {
 	m.mu.Lock()

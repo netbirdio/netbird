@@ -465,6 +465,7 @@ func NewEngine(
 	//   - T-FinalWarningLead → auto-opened SessionAboutToExpire dialog,
 	//     suppressed when the user dismissed the earlier warning
 	engine.sessionWatcher = newSessionWatcher(engine.statusRecorder)
+	sessions.SetOnRenewed(engine.onSignalSessionRenewed)
 
 	log.Infof("I am: %s", config.WgPrivateKey.PublicKey().String())
 	return engine
@@ -2371,6 +2372,14 @@ func (e *Engine) skipSignalMessage(msg *sProto.Message) bool {
 		return true
 	}
 	return e.signalSessions != nil && !e.signalSessions.Accept(msg)
+}
+
+// onSignalSessionRenewed lets the connection to a peer that agreed a new Signal
+// session offer again, since the peer dropped what was sent in the old one.
+func (e *Engine) onSignalSessionRenewed(remoteKey string) {
+	if conn, ok := e.peerStore.PeerConn(remoteKey); ok {
+		conn.OnSignalSessionRenewed()
+	}
 }
 
 func (e *Engine) parseNATExternalIPMappings() []string {
