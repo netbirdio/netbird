@@ -8,7 +8,6 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/client/internal/peer/ice"
 )
@@ -69,8 +68,9 @@ func renewAndWait(t *testing.T, ctx context.Context, g *Guard, checks *atomic.In
 	}
 }
 
-// startCounting starts g with status and waits for its first check at start.
-func startCounting(t *testing.T, status ConnStatus) (*Guard, context.Context, *atomic.Int32, *atomic.Int32) {
+// startCounting starts g with status and waits until it handled its first tick,
+// which offers when status calls for it.
+func startCounting(t *testing.T, status ConnStatus, wantAttempts int32) (*Guard, context.Context, *atomic.Int32, *atomic.Int32) {
 	t.Helper()
 	checks, attempts := new(atomic.Int32), new(atomic.Int32)
 	g := newSessionTestGuard(func() ConnStatus {
@@ -85,8 +85,8 @@ func startCounting(t *testing.T, status ConnStatus) (*Guard, context.Context, *a
 	defer stop()
 	select {
 	case <-startCtx.Done():
-		t.Fatal("the guard did not check the connection at start")
-	case <-pollUntil(startCtx, func() bool { return checks.Load() == 1 }):
+		t.Fatal("the guard did not handle its first tick")
+	case <-pollUntil(startCtx, func() bool { return checks.Load() == 1 && attempts.Load() == wantAttempts }):
 	}
 	return g, ctx, checks, attempts
 }
@@ -94,7 +94,7 @@ func startCounting(t *testing.T, status ConnStatus) (*Guard, context.Context, *a
 // TestGuard_SignalSessionRenewalLeavesAConnectedPeerAlone checks that a renewal does
 // not offer to a peer that is connected on every way.
 func TestGuard_SignalSessionRenewalLeavesAConnectedPeerAlone(t *testing.T) {
-	g, ctx, checks, attempts := startCounting(t, ConnStatusConnected)
+	g, ctx, checks, attempts := startCounting(t, ConnStatusConnected, 0)
 
 	renewAndWait(t, ctx, g, checks)
 	// The second renewal is only checked once the first was handled in full.
@@ -103,17 +103,52 @@ func TestGuard_SignalSessionRenewalLeavesAConnectedPeerAlone(t *testing.T) {
 }
 
 // Whoever controls Signal delivery can force a renewal every second by replaying an
-// old body. For a peer whose relay is up and ICE keeps failing, as behind a hard NAT,
-// renewals must spend the same three ICE retries a tick would, not reset them.
-func TestGuard_SignalSessionRenewalsKeepTheICERetryBudget(t *testing.T) {
-	g, ctx, checks, attempts := startCounting(t, ConnStatusPartiallyConnected)
-	require.Equal(t, int32(1), attempts.Load(), "the first tick spends one ICE retry")
+// old body. For a disconnected peer that would mean an offer every second, so only
+// the first renewal between two ticks offers; the next tick is 3s out here.
+func TestGuard_SignalSessionRenewalsOfferOnceBetweenTicks(t *testing.T) {
+	g, ctx, checks, attempts := startCounting(t, ConnStatusDisconnected, 1)
 
-	for range 2 * maxICERetries {
-		renewAndWait(t, ctx, g, checks)
-	}
 	renewAndWait(t, ctx, g, checks)
-	assert.Equal(t, int32(maxICERetries), attempts.Load(), "renewals must not offer past the ICE retry budget")
+	ctx2, stop := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer stop()
+	select {
+	case <-ctx2.Done():
+		t.Fatal("the first renewal did not offer")
+	case <-pollUntil(ctx2, func() bool { return attempts.Load() == 2 }):
+	}
+
+	// The loop takes a renewal only once it finished the one before, so once the
+	// third is taken the second was handled in full.
+	renewAndDrain(t, ctx, g)
+	renewAndDrain(t, ctx, g)
+	assert.Equal(t, int32(2), attempts.Load(), "renewals after the first must wait for the next tick")
+}
+
+// renewAndDrain reports a renewal and waits until the guard took it.
+func renewAndDrain(t *testing.T, ctx context.Context, g *Guard) {
+	t.Helper()
+	g.SetSignalSessionRenewed()
+	waitCtx, stop := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer stop()
+	select {
+	case <-waitCtx.Done():
+		t.Fatal("the guard did not take the renewal")
+	case <-pollUntil(waitCtx, func() bool { return len(g.signalSessionRenewed) == 0 }):
+	}
+}
+
+// For a peer whose relay is up and ICE keeps failing, as behind a hard NAT, renewal
+// offers must spend the same three ICE retries a tick would, not reset them.
+func TestGuard_SignalSessionRenewalsKeepTheICERetryBudget(t *testing.T) {
+	var attempts int
+	g := newSessionTestGuard(func() ConnStatus { return ConnStatusPartiallyConnected })
+	iceState := &iceRetryState{log: g.log}
+	defer iceState.reset()
+
+	for range 2*maxICERetries + 1 {
+		g.offerOnRenewal(iceState, func() { attempts++ })
+	}
+	assert.Equal(t, maxICERetries, attempts, "renewals must not offer past the ICE retry budget")
 }
 
 // TestGuard_SignalSessionRenewalLeavesHourlyRetriesToTheTicker covers the hourly mode a

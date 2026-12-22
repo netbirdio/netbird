@@ -128,9 +128,14 @@ func (g *Guard) reconnectLoopWithRetry(ctx context.Context, callback func()) {
 		netChanged = g.netWatcher.Changed()
 	}
 
+	// Whoever controls Signal delivery can force a renewal every second, so a renewal
+	// offers at most once between two ticks and keeps the backoff and the ICE budget.
+	renewalOffered := false
+
 	for {
 		select {
 		case <-tickerChannel:
+			renewalOffered = false
 			// skip attempts while the OS reports no usable network; the
 			// netChanged case below resumes the loop once it returns
 			if g.netWatcher != nil && !g.netWatcher.IsOnline() {
@@ -166,10 +171,11 @@ func (g *Guard) reconnectLoopWithRetry(ctx context.Context, callback func()) {
 			iceState.reset()
 
 		case <-g.signalSessionRenewed:
-			// Whoever controls Signal delivery can force a renewal every second, so it
-			// keeps the backoff and the ICE retry budget instead of resetting them.
+			if renewalOffered {
+				continue
+			}
 			g.log.Debugf("Signal session renewed, offer again if not connected")
-			g.offerOnRenewal(iceState, callback)
+			renewalOffered = g.offerOnRenewal(iceState, callback)
 
 		case <-srReconnectedChan:
 			g.log.Debugf("has network changes, reset reconnection ticker")
@@ -203,19 +209,23 @@ func (g *Guard) reconnectLoopWithRetry(ctx context.Context, callback func()) {
 }
 
 // offerOnRenewal offers as a tick would while the peer is disconnected or has ICE
-// retries left. Once the budget is spent it leaves the hourly retries to the ticker.
-func (g *Guard) offerOnRenewal(iceState *iceRetryState, callback func()) {
+// retries left, and reports whether it did. Once the budget is spent it leaves the
+// hourly retries to the ticker.
+func (g *Guard) offerOnRenewal(iceState *iceRetryState, callback func()) bool {
 	if g.netWatcher != nil && !g.netWatcher.IsOnline() {
-		return
+		return false
 	}
 	switch g.isConnectedOnAllWay() {
 	case ConnStatusDisconnected:
 		callback()
+		return true
 	case ConnStatusPartiallyConnected:
 		if iceState.hourly == nil && iceState.shouldRetry() {
 			callback()
+			return true
 		}
 	}
+	return false
 }
 
 // initialTicker give chance to the peer to establish the initial connection.
