@@ -9,7 +9,7 @@ import type { PeerStatus } from "@bindings/services/models.js";
 import { cn } from "@/lib/cn";
 import { shortenDns } from "@/lib/formatters";
 import { useStatus } from "@/contexts/StatusContext";
-import { ClipboardPreview } from "@/components/ClipboardPreview";
+import { ClipboardEditor } from "@/components/ClipboardEditor";
 import { dotClass, peerStatusLabelKey } from "@/modules/main/advanced/peers/Peers";
 import { SecretToggle } from "@/modules/main/advanced/files/SecretToggle";
 
@@ -38,6 +38,7 @@ export const SendPeerPicker = ({ children, onPick }: Props) => {
     const [open, setOpen] = useState(false);
     const [mode, setMode] = useState<SendMode | null>(null);
     const [clipboard, setClipboard] = useState("");
+    const [draft, setDraft] = useState("");
     const [secret, setSecret] = useState(false);
     const { status } = useStatus();
 
@@ -82,7 +83,7 @@ export const SendPeerPicker = ({ children, onPick }: Props) => {
     const choose = (peer: PeerStatus) => {
         if (!mode) return;
         const picked = mode;
-        const text = clipboard;
+        const text = draft;
         const asSecret = secret;
         setOpenState(false);
         onPick(peer, picked, text, asSecret);
@@ -109,7 +110,8 @@ export const SendPeerPicker = ({ children, onPick }: Props) => {
                     {mode ? (
                         <PeerStep
                             mode={mode}
-                            clipboard={clipboard}
+                            text={draft}
+                            onTextChange={setDraft}
                             secret={secret}
                             onSecretChange={setSecret}
                             peers={peers}
@@ -117,7 +119,13 @@ export const SendPeerPicker = ({ children, onPick }: Props) => {
                             onSelect={choose}
                         />
                     ) : (
-                        <ModeStep clipboard={clipboard} onChoose={setMode} />
+                        <ModeStep
+                            clipboard={clipboard}
+                            onChoose={(next) => {
+                                setDraft(clipboard);
+                                setMode(next);
+                            }}
+                        />
                     )}
                 </Popover.Content>
             </Popover.Portal>
@@ -176,7 +184,8 @@ const ModeStep = ({
 
 const PeerStep = ({
     mode,
-    clipboard,
+    text,
+    onTextChange,
     secret,
     onSecretChange,
     peers,
@@ -184,7 +193,8 @@ const PeerStep = ({
     onSelect,
 }: {
     mode: SendMode;
-    clipboard: string;
+    text: string;
+    onTextChange: (text: string) => void;
     secret: boolean;
     onSecretChange: (secret: boolean) => void;
     peers: PeerStatus[];
@@ -225,7 +235,12 @@ const PeerStep = ({
             </button>
             {mode === "clipboard" && (
                 <>
-                    <ClipboardPreview text={clipboard} masked={secret} className={"mx-1 mb-1"} />
+                    <ClipboardEditor
+                        text={text}
+                        onChange={onTextChange}
+                        masked={secret}
+                        className={"mx-1 mb-1"}
+                    />
                     <SecretToggle
                         checked={secret}
                         onChange={onSecretChange}

@@ -39,7 +39,7 @@ import {
 import { FileDrop } from "@bindings/services";
 import type { PeerStatus } from "@bindings/services/models.js";
 import { Button } from "@/components/buttons/Button";
-import { ClipboardPreview } from "@/components/ClipboardPreview";
+import { ClipboardEditor } from "@/components/ClipboardEditor";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -435,7 +435,7 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
                 </div>
             ) : (
                 <div className={"flex flex-col gap-2"}>
-                    <ClipboardPreview text={pendingText} masked={secret} />
+                    <ClipboardEditor text={pendingText} onChange={setPendingText} masked={secret} />
                     <div className={"flex items-center justify-end gap-2"}>
                         <SecretToggle checked={secret} onChange={setSecret} className={"mr-auto"} />
                         <Button
@@ -452,6 +452,7 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
                         <Button
                             variant={"primary"}
                             size={"xs"}
+                            disabled={pendingText === ""}
                             onClick={() => void confirmClipboard()}
                         >
                             <ClipboardIcon size={12} aria-hidden={"true"} />
