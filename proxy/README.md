@@ -115,6 +115,9 @@ Cloudflare keeps answering from the wildcard in that case; other DNS hosts may n
 A wildcard covers exactly one label: `a.b.proxy.example.com` is not covered by `*.proxy.example.com` and gets `*.b.proxy.example.com`.
 The proxy never orders a wildcard whose base is a public suffix (per the Public Suffix List) or a top-level domain; such names, for example `user.github.io`, get a certificate for the exact name.
 
+A service that already has a certificate under its own name in the certificate directory, for example after a switch from `tls-alpn-01`, keeps serving it until its wildcard is issued.
+That certificate is not renewed, and the domain stays pending or failed until the wildcard is in place, so check the log if the wildcard order keeps failing.
+
 #### Delegating the challenge with a CNAME
 
 By default the challenge record is written at `_acme-challenge.<domain>` itself and CNAME records there are ignored.
@@ -125,6 +128,18 @@ With following on, each challenge name needs its own explicit CNAME.
 In a zone with a wildcard record, names without one follow the wildcard's target and share one TXT name, which makes orders close in time fail and, on Google Cloud DNS, removes other TXT values at that name.
 
 With split-horizon DNS, set `--acme-dns-resolvers` to public recursive resolvers so that CNAME lookups and the propagation check see what the CA sees.
+
+#### Custom domains
+
+The challenge type applies to every domain a proxy serves: with `dns-01` there is no fallback to `tls-alpn-01` or `http-01` for single domains.
+A custom domain in a zone the provider credentials cannot write to, such as a customer's `app.customer.com`, gets a certificate only when its owner delegates the challenge with a CNAME as described above:
+
+- With `--acme-dns-wildcard=false` the owner delegates `_acme-challenge.app.customer.com`.
+- With wildcards on, the proxy orders `*.customer.com`, so the owner would have to delegate `_acme-challenge.customer.com`, which lets the proxy obtain a certificate for every name directly below their domain.
+
+Without a delegation the order fails and is retried with the usual backoff.
+A certificate for the domain that is already in the certificate directory keeps being served until it expires, but is not renewed.
+Serve such domains from a proxy that uses `tls-alpn-01` or `http-01` instead.
 
 #### Multiple replicas
 
