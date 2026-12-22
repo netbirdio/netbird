@@ -80,7 +80,7 @@ func (s *OfferStore) Add(sender PeerKey, senderName string, manifest Manifest, d
 			ID:         s.newID(),
 			Sender:     sender,
 			SenderName: senderName,
-			Manifest:   manifest.clone(),
+			Manifest:   manifest,
 			Decision:   decision,
 			State:      stateForDecision(decision),
 			CreatedAt:  now,
@@ -96,7 +96,7 @@ func (s *OfferStore) Add(sender PeerKey, senderName string, manifest Manifest, d
 	s.offers[entry.offer.ID] = entry
 	s.mu.Unlock()
 
-	return entry.offer.clone()
+	return entry.offer
 }
 
 // Get returns a snapshot of one offer belonging to sender.
@@ -108,7 +108,7 @@ func (s *OfferStore) Get(sender PeerKey, id OfferID) (Offer, bool) {
 	if !ok || entry.offer.Sender != sender {
 		return Offer{}, false
 	}
-	return entry.offer.clone(), true
+	return entry.offer, true
 }
 
 // LiveCount reports how many of one sender's offers are still open, so a
@@ -133,7 +133,7 @@ func (s *OfferStore) List() []Offer {
 
 	offers := make([]Offer, 0, len(s.offers))
 	for _, entry := range s.offers {
-		offers = append(offers, entry.offer.clone())
+		offers = append(offers, entry.offer)
 	}
 	return offers
 }
@@ -155,7 +155,7 @@ func (s *OfferStore) Decide(id OfferID, decision Decision) (Offer, bool) {
 	}
 	close(entry.decided)
 
-	return entry.offer.clone(), true
+	return entry.offer, true
 }
 
 // Revoke withdraws consent for an offer whatever it has already answered, so an
@@ -179,7 +179,7 @@ func (s *OfferStore) Revoke(id OfferID) (Offer, bool) {
 	entry.offer.Decision = DecisionDeclined
 	entry.offer.State = StateCancelled
 
-	return entry.offer.clone(), true
+	return entry.offer, true
 }
 
 // Await blocks until a decision, expiry, or ctx cancellation.
@@ -267,7 +267,7 @@ func (s *OfferStore) ExpireOverdue() []Offer {
 		entry.offer.Decision = DecisionExpired
 		entry.offer.State = StateExpired
 		close(entry.decided)
-		expired = append(expired, entry.offer.clone())
+		expired = append(expired, entry.offer)
 	}
 	return expired
 }
@@ -287,7 +287,7 @@ func (s *OfferStore) Complete(id OfferID) (Offer, bool) {
 	}
 
 	entry.offer.State = StateCompleted
-	return entry.offer.clone(), true
+	return entry.offer, true
 }
 
 func (s *OfferStore) beginUpload(sender PeerKey, id OfferID, req uploadRequest) (Offer, int64, error) {
@@ -310,7 +310,7 @@ func (s *OfferStore) beginUpload(sender PeerKey, id OfferID, req uploadRequest) 
 
 	entry.startFile(req)
 	entry.upload.busy = true
-	return entry.offer.clone(), entry.upload.bytesDone, nil
+	return entry.offer, entry.upload.bytesDone, nil
 }
 
 func (s *OfferStore) endUpload(id OfferID, received int64) (Offer, bool, bool) {
@@ -337,7 +337,7 @@ func (s *OfferStore) endUpload(id OfferID, received int64) (Offer, bool, bool) {
 	}
 
 	entry.offer.Transferred = up.bytesDone + current
-	return entry.offer.clone(), up.filesDone >= entry.offer.Manifest.FileCount(), true
+	return entry.offer, up.filesDone >= entry.offer.Manifest.FileCount(), true
 }
 
 func (s *OfferStore) fileStatus(sender PeerKey, id OfferID, index int) (bool, string, error) {
@@ -413,7 +413,7 @@ func (e *offerEntry) checkNewFile(path string, size int64) error {
 	if n > m.Files.EntryCount {
 		return fmt.Errorf("upload has more entries than announced")
 	}
-	if n <= len(m.Files.Entries) && m.Files.Entries[n-1] != top {
+	if n == 1 && top != m.Files.FirstEntry {
 		return fmt.Errorf("upload entry was not announced")
 	}
 	return nil
@@ -437,12 +437,6 @@ func (e *offerEntry) fullyStaged() bool {
 
 func (o Offer) awaitsNoUpload() bool {
 	return o.Manifest.FileCount() == 0
-}
-
-func (o Offer) clone() Offer {
-	c := o
-	c.Manifest = o.Manifest.clone()
-	return c
 }
 
 func stateForDecision(d Decision) State {

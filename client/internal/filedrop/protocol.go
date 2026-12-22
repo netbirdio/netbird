@@ -3,7 +3,6 @@ package filedrop
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -27,9 +26,6 @@ const MaxOfferFiles = 100_000
 
 // MaxInlineTextSize bounds an inline text snippet, which is held in memory.
 const MaxInlineTextSize = 64 * 1024
-
-// MaxEntryNames bounds how many top-level names a files offer lists.
-const MaxEntryNames = 5
 
 // HeaderPath carries the path-escaped relative path of an uploaded file.
 const HeaderPath = "Netbird-Path"
@@ -146,12 +142,12 @@ type FileSummary struct {
 	ContentType string `json:"contentType,omitempty"`
 }
 
-// FilesSummary announces several files, folders, or both, naming only the first entries.
+// FilesSummary announces several files, folders, or both, naming only the first entry.
 type FilesSummary struct {
-	Entries    []string `json:"entries"`
-	EntryCount int      `json:"entryCount"`
-	FileCount  int      `json:"fileCount"`
-	TotalSize  int64    `json:"totalSize"`
+	FirstEntry string `json:"firstEntry"`
+	EntryCount int    `json:"entryCount"`
+	FileCount  int    `json:"fileCount"`
+	TotalSize  int64  `json:"totalSize"`
 }
 
 // Manifest is what an offer announces: one kind and its summary.
@@ -258,11 +254,6 @@ func (m Manifest) Redacted() Manifest {
 	return m
 }
 
-func (m Manifest) clone() Manifest {
-	m.Files.Entries = slices.Clone(m.Files.Entries)
-	return m
-}
-
 func (m Manifest) validate() error {
 	if !m.onlyKindSet() {
 		return fmt.Errorf("offer of kind %q carries another kind's summary", m.Kind)
@@ -283,7 +274,7 @@ func (m Manifest) validate() error {
 func (m Manifest) onlyKindSet() bool {
 	textSet := m.Text != TextContent{}
 	fileSet := m.File != FileSummary{}
-	filesSet := !m.Files.zero()
+	filesSet := m.Files != FilesSummary{}
 
 	switch m.Kind {
 	case KindText:
@@ -324,13 +315,8 @@ func (f FilesSummary) validate() error {
 	if f.FileCount > MaxOfferFiles {
 		return fmt.Errorf("offer announces more than %d files", MaxOfferFiles)
 	}
-	if len(f.Entries) != min(f.EntryCount, MaxEntryNames) {
-		return fmt.Errorf("offer names %d of %d entries", len(f.Entries), f.EntryCount)
-	}
-	for _, name := range f.Entries {
-		if !validEntryName(name) {
-			return fmt.Errorf("invalid entry name")
-		}
+	if !validEntryName(f.FirstEntry) {
+		return fmt.Errorf("invalid entry name")
 	}
 	if f.TotalSize < 0 {
 		return fmt.Errorf("negative total size")
@@ -339,10 +325,6 @@ func (f FilesSummary) validate() error {
 		return fmt.Errorf("offer exceeds the %d byte limit", MaxOfferSize)
 	}
 	return nil
-}
-
-func (f FilesSummary) zero() bool {
-	return len(f.Entries) == 0 && f.EntryCount == 0 && f.FileCount == 0 && f.TotalSize == 0
 }
 
 // String implements fmt.Stringer.

@@ -97,7 +97,6 @@ func (t Transfer) terminal() bool {
 
 func (t Transfer) clone() Transfer {
 	c := t
-	c.Manifest = t.Manifest.clone()
 	c.Sources = slices.Clone(t.Sources)
 	c.DeliveredPaths = slices.Clone(t.DeliveredPaths)
 	return c

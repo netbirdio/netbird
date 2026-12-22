@@ -40,7 +40,8 @@ func TestFilesOfferRecreatesTheTree(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, StateCompleted, offer.State, "every file must have arrived")
 	assert.Equal(t, KindFiles, offer.Manifest.Kind)
-	assert.Equal(t, []string{"notes.md", "photos"}, offer.Manifest.Files.Entries, "entries must name the top-level items")
+	assert.Equal(t, "notes.md", offer.Manifest.Files.FirstEntry, "the first top-level item must be named")
+	assert.Equal(t, 2, offer.Manifest.Files.EntryCount, "every top-level item must be counted")
 	assert.Equal(t, 4, offer.Manifest.Files.FileCount)
 
 	destDir := t.TempDir()
@@ -72,10 +73,10 @@ func TestSingleFileOfferIsAFileKind(t *testing.T) {
 	assert.Equal(t, KindFile, m.Kind)
 	assert.Equal(t, "report.pdf", m.File.Name)
 	assert.Equal(t, int64(3), m.File.Size)
-	assert.True(t, m.Files.zero(), "a file offer must not carry a files summary")
+	assert.Equal(t, FilesSummary{}, m.Files, "a file offer must not carry a files summary")
 }
 
-func TestFilesManifestListsOnlyTheFirstEntries(t *testing.T) {
+func TestFilesManifestNamesOnlyTheFirstEntry(t *testing.T) {
 	var files []Payload
 	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
 		files = append(files, treePayload(t, name+"/x.txt", "x"), treePayload(t, name+"/y.txt", "yy"))
@@ -84,7 +85,7 @@ func TestFilesManifestListsOnlyTheFirstEntries(t *testing.T) {
 	m, err := Outgoing{Files: files}.Manifest()
 	require.NoError(t, err)
 
-	assert.Equal(t, []string{"a", "b", "c", "d", "e"}, m.Files.Entries, "only the first entries are named")
+	assert.Equal(t, "a", m.Files.FirstEntry, "only the first entry is named")
 	assert.Equal(t, 7, m.Files.EntryCount)
 	assert.Equal(t, 14, m.Files.FileCount)
 	assert.Equal(t, int64(21), m.Files.TotalSize)
@@ -116,7 +117,7 @@ func TestOutgoingRejectsWhatTheReceiverWould(t *testing.T) {
 
 func TestManifestValidation(t *testing.T) {
 	files := func(mutate func(*FilesSummary)) Manifest {
-		s := FilesSummary{Entries: []string{"a", "b"}, EntryCount: 2, FileCount: 3, TotalSize: 10}
+		s := FilesSummary{FirstEntry: "a", EntryCount: 2, FileCount: 3, TotalSize: 10}
 		mutate(&s)
 		return Manifest{Kind: KindFiles, Files: s}
 	}
@@ -128,12 +129,12 @@ func TestManifestValidation(t *testing.T) {
 		"file name with separator": fileManifest("a/b", 1),
 		"dot-dot file name":        fileManifest("..", 1),
 		"oversized file":           fileManifest("a", MaxFileSize+1),
-		"no entries":               files(func(s *FilesSummary) { s.Entries, s.EntryCount = nil, 0 }),
+		"no entries":               files(func(s *FilesSummary) { s.FirstEntry, s.EntryCount = "", 0 }),
 		"fewer files than entries": files(func(s *FilesSummary) { s.FileCount = 1 }),
 		"too many files":           files(func(s *FilesSummary) { s.FileCount = MaxOfferFiles + 1 }),
-		"unnamed entries":          files(func(s *FilesSummary) { s.Entries = []string{"a"} }),
+		"unnamed entry":            files(func(s *FilesSummary) { s.FirstEntry = "" }),
 		"oversized total":          files(func(s *FilesSummary) { s.TotalSize = MaxOfferSize + 1 }),
-		"escaping entry":           files(func(s *FilesSummary) { s.Entries = []string{"a", ".."} }),
+		"escaping entry":           files(func(s *FilesSummary) { s.FirstEntry = ".." }),
 	}
 	for name, m := range invalid {
 		assert.Errorf(t, m.validate(), "%s must be refused", name)
@@ -171,7 +172,7 @@ func TestReceiverRefusesUploadsOutsideTheManifest(t *testing.T) {
 	sender := senderIdentity{key: testPeer}
 
 	manifest := Manifest{Kind: KindFiles, Files: FilesSummary{
-		Entries: []string{"a"}, EntryCount: 1, FileCount: 2, TotalSize: 4,
+		FirstEntry: "a", EntryCount: 1, FileCount: 2, TotalSize: 4,
 	}}
 	offer := store.Add(testPeer, "sender", manifest, DecisionAccepted)
 	require.NoError(t, spool.Prepare(offer.ID))
@@ -203,7 +204,7 @@ func TestReceiverFailsAnOfferThatFallsShortOfItsTotal(t *testing.T) {
 	r := &receiver{offers: store, policy: NewPolicyStore(testProfile), spool: spool, notifier: notifier}
 
 	manifest := Manifest{Kind: KindFiles, Files: FilesSummary{
-		Entries: []string{"a"}, EntryCount: 1, FileCount: 1, TotalSize: 10,
+		FirstEntry: "a", EntryCount: 1, FileCount: 1, TotalSize: 10,
 	}}
 	offer := store.Add(testPeer, "sender", manifest, DecisionAccepted)
 	require.NoError(t, spool.Prepare(offer.ID))

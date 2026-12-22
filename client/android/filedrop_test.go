@@ -237,9 +237,9 @@ func TestToFileDropTransferMapsEachKind(t *testing.T) {
 
 	files := toFileDropTransfer(filedrop.Transfer{Manifest: filedrop.Manifest{
 		Kind:  filedrop.KindFiles,
-		Files: filedrop.FilesSummary{Entries: []string{"photos", "b.txt"}, EntryCount: 7, FileCount: 40, TotalSize: 99},
+		Files: filedrop.FilesSummary{FirstEntry: "photos", EntryCount: 7, FileCount: 40, TotalSize: 99},
 	}})
-	if files.Kind != FileDropKindFiles || files.IsText || files.Entries() != "photos\nb.txt" || files.EntryCount != 7 || files.FileCount != 40 || files.TotalSize != 99 {
+	if files.Kind != FileDropKindFiles || files.IsText || files.Entries() != "photos" || files.EntryCount != 7 || files.FileCount != 40 || files.TotalSize != 99 {
 		t.Fatalf("files transfer = %+v, entries %q", files, files.Entries())
 	}
 }

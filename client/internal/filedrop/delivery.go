@@ -20,6 +20,8 @@ const maxDeliveredNameBytes = 240
 
 const maxNameAttempts = 1000
 
+const maxListedNames = 5
+
 func deliver(spool *Spool, offer Offer, destDir string) ([]string, error) {
 	if offer.Manifest.FileCount() == 0 {
 		spool.removeLocked(offer.ID)
@@ -270,8 +272,8 @@ func copyFrom(dst *os.File, src string) error {
 }
 
 func namesSummary(names []string) string {
-	if len(names) <= MaxEntryNames {
+	if len(names) <= maxListedNames {
 		return strings.Join(names, ", ")
 	}
-	return fmt.Sprintf("%s and %d more", strings.Join(names[:MaxEntryNames], ", "), len(names)-MaxEntryNames)
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:maxListedNames], ", "), len(names)-maxListedNames)
 }

@@ -89,7 +89,7 @@ type FileDropTransfer struct {
 	Error      string
 	Reason     int
 
-	entries        []string
+	firstEntry     string
 	deliveredPaths []string
 }
 
@@ -98,9 +98,9 @@ type FileDropTransferArray struct {
 	items []*FileDropTransfer
 }
 
-// Entries returns the first top-level names joined by newlines.
+// Entries returns the name of the first top-level entry; EntryCount tells how many there are.
 func (t *FileDropTransfer) Entries() string {
-	return strings.Join(t.entries, "\n")
+	return t.firstEntry
 }
 
 // DeliveredPaths returns the delivered file paths joined by newlines, so the
@@ -146,11 +146,11 @@ func toFileDropTransfer(t filedrop.Transfer) *FileDropTransfer {
 		out.Text = m.Text.Content
 		out.Secret = m.Text.Secret
 	case filedrop.KindFile:
-		out.entries = []string{m.File.Name}
+		out.firstEntry = m.File.Name
 		out.EntryCount = 1
 		out.FileCount = 1
 	case filedrop.KindFiles:
-		out.entries = m.Files.Entries
+		out.firstEntry = m.Files.FirstEntry
 		out.EntryCount = m.Files.EntryCount
 		out.FileCount = m.Files.FileCount
 	}

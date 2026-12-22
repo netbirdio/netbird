@@ -564,7 +564,7 @@ func (m *Manager) OnOffer(offer Offer) {
 		Direction: DirectionReceived,
 		PeerKey:   offer.Sender,
 		PeerName:  offer.SenderName,
-		Manifest:  offer.Manifest.clone(),
+		Manifest:  offer.Manifest,
 		State:     offer.State,
 		CreatedAt: offer.CreatedAt,
 	}
@@ -611,7 +611,7 @@ func (m *Manager) OnCompleted(offer Offer) {
 		if !transfer.terminal() {
 			transfer.State = StateFailed
 			transfer.Error = err.Error()
-			transfer.DeliveredPaths = delivered[:min(len(delivered), MaxEntryNames)]
+			transfer.DeliveredPaths = delivered[:min(len(delivered), maxListedNames)]
 			m.history.Upsert(transfer)
 		}
 		m.emit(EventFailed, m.transferOf(offer.ID))
@@ -620,7 +620,7 @@ func (m *Manager) OnCompleted(offer Offer) {
 
 	transfer.State = StateCompleted
 	transfer.Transferred = transfer.TotalSize()
-	transfer.DeliveredPaths = delivered[:min(len(delivered), MaxEntryNames)]
+	transfer.DeliveredPaths = delivered[:min(len(delivered), maxListedNames)]
 	transfer.Error = ""
 	m.history.Upsert(transfer)
 	m.emit(EventCompleted, transfer)

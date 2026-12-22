@@ -81,8 +81,8 @@ func filesManifest(files []Payload) (Manifest, error) {
 		lastTop = top
 
 		summary.EntryCount++
-		if len(summary.Entries) < MaxEntryNames {
-			summary.Entries = append(summary.Entries, top)
+		if summary.EntryCount == 1 {
+			summary.FirstEntry = top
 		}
 	}
 

@@ -837,7 +837,7 @@ func TestDeliverReportsWhatLandedWhenOneItemFails(t *testing.T) {
 
 	store := NewOfferStore(time.Minute)
 	manifest := Manifest{Kind: KindFiles, Files: FilesSummary{
-		Entries: []string{"first.txt", "second.txt", "third.txt"}, EntryCount: 3, FileCount: 3, TotalSize: 8,
+		FirstEntry: "first.txt", EntryCount: 3, FileCount: 3, TotalSize: 8,
 	}}
 	offer := store.Add(testPeer, "sender", manifest, DecisionAccepted)
 	require.NoError(t, spool.Prepare(offer.ID))

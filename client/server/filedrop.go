@@ -321,7 +321,7 @@ func fileDropTransferToProto(t filedrop.Transfer) *proto.FileDropTransfer {
 		pt.FileCount = 1
 	default:
 		pt.Kind = proto.FileDropKind_FILE_DROP_KIND_FILES
-		pt.Entries = m.Files.Entries
+		pt.Entries = []string{m.Files.FirstEntry}
 		pt.EntryCount = int32(m.Files.EntryCount)
 		pt.FileCount = int32(m.Files.FileCount)
 	}
@@ -336,8 +336,8 @@ func transferLabel(t filedrop.Transfer) string {
 	case filedrop.KindFile:
 		return m.File.Name
 	}
-	if m.Files.EntryCount == 1 && len(m.Files.Entries) == 1 {
-		return fmt.Sprintf("%s (%s)", m.Files.Entries[0], fileCountLabel(m.Files.FileCount))
+	if m.Files.EntryCount == 1 {
+		return fmt.Sprintf("%s (%s)", m.Files.FirstEntry, fileCountLabel(m.Files.FileCount))
 	}
 	return fileCountLabel(m.Files.FileCount)
 }
