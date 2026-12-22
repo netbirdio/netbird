@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 )
 
 // BenchmarkConnWrite compares Conn.Write, which carries the write timeout, with

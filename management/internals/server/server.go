@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/netbirdio/netbird/encryption"
+	"github.com/netbirdio/netbird/encryption/certwatch"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/metrics"
@@ -96,6 +97,10 @@ type BaseServer struct {
 	listener    net.Listener
 	tlsConfig   *tls.Config
 	certManager *autocert.Manager
+	// certFileTLS and certWatcher serve HttpConfig.CertFile/CertKey to both the
+	// gRPC credentials and the HTTPS listener.
+	certFileTLS *tls.Config
+	certWatcher *certwatch.Watcher
 	update      *version.Update
 	// certListener serves Let's Encrypt challenges when mgmtPort is not 443.
 	certListener net.Listener
@@ -218,6 +223,7 @@ func (s *BaseServer) start(ctx context.Context) (err error) {
 	// before we iterate them. Lazy creation after the loop would miss hooks
 	// registered during GRPCServer() construction (e.g., SetServiceManager).
 	s.GRPCServer()
+	s.startCertWatcher(srvCtx)
 
 	for _, fn := range s.afterInit {
 		if fn != nil {
@@ -307,7 +313,7 @@ func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 		s.certManager = certManager
 		return true, nil
 	case s.Config.HttpConfig.CertFile != "" && s.Config.HttpConfig.CertKey != "":
-		tlsConfig, err := loadTLSConfig(s.Config.HttpConfig.CertFile, s.Config.HttpConfig.CertKey)
+		tlsConfig, err := s.certFileTLSConfig()
 		if err != nil {
 			log.WithContext(ctx).Errorf("cannot load TLS credentials: %v", err)
 			return false, err
@@ -317,6 +323,37 @@ func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+// certFileTLSConfig loads HttpConfig.CertFile and CertKey on first use and returns the same
+// config afterwards, so the gRPC credentials and the HTTPS listener share one watcher.
+func (s *BaseServer) certFileTLSConfig() (*tls.Config, error) {
+	if s.certFileTLS != nil {
+		return s.certFileTLS, nil
+	}
+	tlsConfig, watcher, err := encryption.LoadTLSConfig(s.Config.HttpConfig.CertFile, s.Config.HttpConfig.CertKey)
+	if err != nil {
+		return nil, err
+	}
+	s.certFileTLS, s.certWatcher = tlsConfig, watcher
+	return tlsConfig, nil
+}
+
+// startCertWatcher reloads the certificate files, if they are in use, until the server stops.
+func (s *BaseServer) startCertWatcher(ctx context.Context) {
+	if s.certWatcher == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func(w *certwatch.Watcher) {
+		defer close(done)
+		w.Watch(ctx)
+	}(s.certWatcher)
+	s.OnStop(func() {
+		cancel()
+		<-done
+	})
 }
 
 // releasePeerLiveness retires the liveness instance after a failed start, so its peers do
