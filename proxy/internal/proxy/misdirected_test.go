@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
+	"github.com/netbirdio/netbird/proxy/internal/types"
 )
 
 // passthroughFor returns a lookup that knows a single passthrough host.
@@ -32,6 +33,7 @@ func TestUnmappedHostOnTLSConnection(t *testing.T) {
 		tls             *tls.ConnectionState
 		host            string
 		noLookup        bool
+		overlay         bool
 		wantMisdirected bool
 	}{
 		{name: "passthrough host on another host's connection", tls: openedFor("a.example.com"), host: "b.example.com", wantMisdirected: true},
@@ -41,6 +43,10 @@ func TestUnmappedHostOnTLSConnection(t *testing.T) {
 		// These must answer like a hidden private service, which gets a 404.
 		{name: "unknown host on another host's connection", tls: openedFor("a.example.com"), host: "c.example.com"},
 		{name: "no lookup configured", tls: openedFor("a.example.com"), host: "b.example.com", noLookup: true},
+
+		// A private per-account listener has no passthrough routes, so a new
+		// connection would end in the same 404.
+		{name: "passthrough host on a private listener", tls: openedFor("a.example.com"), host: "b.example.com", overlay: true},
 
 		{name: "connection opened for the same host", tls: openedFor("b.example.com"), host: "b.example.com"},
 		{name: "same host in another case", tls: openedFor("b.example.com"), host: "B.Example.COM"},
@@ -76,6 +82,9 @@ func TestUnmappedHostOnTLSConnection(t *testing.T) {
 				req := httptest.NewRequest(http.MethodGet, "/", nil)
 				req.Host = tt.host
 				req.TLS = tt.tls
+				if tt.overlay {
+					req = req.WithContext(types.WithOverlayOrigin(req.Context()))
+				}
 				rec := httptest.NewRecorder()
 				handler.ServeHTTP(rec, req)
 				return rec

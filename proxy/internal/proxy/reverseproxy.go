@@ -63,10 +63,10 @@ func WithMiddlewareManager(m *middleware.Manager) Option {
 }
 
 // WithPassthroughLookup sets the function that reports whether a host is served
-// by TLS passthrough. A request for such a host on a connection opened for
-// another host is answered with 421 instead of 404. The host is passed without
-// port and trailing dot, in the case the client sent. The lookup must be safe
-// for concurrent use.
+// by TLS passthrough on the main listener. A request for such a host on a main
+// listener connection opened for another host is answered with 421 instead of
+// 404. The host is passed without port and trailing dot, in the case the client
+// sent. The lookup must be safe for concurrent use.
 func WithPassthroughLookup(lookup func(host string) bool) Option {
 	return func(p *ReverseProxy) {
 		p.hasPassthroughRoute = lookup
@@ -168,6 +168,10 @@ func (p *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // host but arrived on a connection whose handshake named another host.
 func (p *ReverseProxy) isMisdirectedPassthrough(r *http.Request) bool {
 	if p.hasPassthroughRoute == nil || r.TLS == nil || r.TLS.ServerName == "" {
+		return false
+	}
+	// The lookup covers the main listener; private listeners have no passthrough routes.
+	if types.IsOverlayOrigin(r.Context()) {
 		return false
 	}
 	host := r.Host
