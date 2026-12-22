@@ -95,7 +95,9 @@ func (k *TCPKeepAlive) Applied() time.Duration {
 // client that asks for the aligned heartbeat pings only after the receive
 // timeout of its period, so a ping never lands between two heartbeats. It
 // keeps that time on a server that answers stock: a redial would compute the
-// network map and register on Signal twice. Other clients keep the stock time.
+// network map and register on Signal twice. The Management and Signal clients
+// fill the silence there with their own checks. Other clients keep the stock
+// time.
 func KeepaliveTime() time.Duration {
 	period, ok := clientPeriod()
 	if !ok {

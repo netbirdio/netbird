@@ -39,6 +39,10 @@ const ConnectTimeout = 10 * time.Second
 
 const healthCheckTimeout = 5 * time.Second
 
+// stockCheckInterval is how long a Sync stream without aligned heartbeats may stay
+// silent. It is the ping interval of clients that do not ask for them.
+const stockCheckInterval = 30 * time.Second
+
 const (
 	// EnvMaxRecvMsgSize overrides the default gRPC max receive message size
 	// for the management client connection. Value is in bytes.
@@ -84,6 +88,12 @@ type GrpcClient struct {
 	// alignedPeriod is the heartbeat period Management confirmed on the
 	// current Sync stream in nanoseconds, zero without an aligned answer.
 	alignedPeriod atomic.Int64
+	// lastReceived is when the Sync stream last opened or delivered a message, in
+	// Unix nanoseconds.
+	lastReceived atomic.Int64
+	// updateInProgress is set while the receive loop applies an update. It reads no
+	// heartbeats then, so a healthy stream looks silent.
+	updateInProgress atomic.Bool
 	// tcpKeepAlive follows the TCP keepalive of the connection to the answer.
 	tcpKeepAlive nbgrpc.TCPKeepAlive
 }
@@ -480,14 +490,15 @@ func (c *GrpcClient) handleSyncStream(ctx context.Context, serverPubKey wgtypes.
 	//     instead of a silent reconnection.
 	backOff.Reset()
 
-	// A stale stream is cancelled and the retry loop reconnects.
-	reconnect := func() {
-		log.Warnf("management sync stream is stale, reconnecting")
-		cancelStream()
+	c.markReceived()
+	if _, asked := alignedRequest(); asked {
+		go c.checkStockStream(streamCtx)
 	}
+
+	// A stale stream is cancelled and the retry loop reconnects.
 	unregisterStale := hbwatch.Register(hbwatch.Management, hbwatch.Registration{
 		Kind:  hbwatch.ActionReconnect,
-		Stale: reconnect,
+		Stale: c.staleReconnect(cancelStream),
 		Addr:  c.serverURL,
 	})
 	defer unregisterStale()
@@ -533,6 +544,62 @@ func (c *GrpcClient) connectToSyncStream(ctx context.Context, serverPubKey wgtyp
 		return nil, err
 	}
 	return sync, nil
+}
+
+// staleReconnect returns the hbwatch stale action of a stream: cancel it, unless the
+// receive loop is busy with an update.
+func (c *GrpcClient) staleReconnect(cancelStream context.CancelFunc) func() {
+	return func() {
+		if c.updateInProgress.Load() {
+			log.Debugf("management sync stream is stale while an update is applied, keeping it")
+			return
+		}
+		log.Warnf("management sync stream is stale, reconnecting")
+		cancelStream()
+	}
+}
+
+// checkStockStream sends a health request whenever the Sync stream was silent for
+// stockCheckInterval, until the server confirms the aligned heartbeat. A client that asks
+// for the heartbeat pings only every 70 s, too rare for a proxy with a 60 s idle timeout.
+func (c *GrpcClient) checkStockStream(ctx context.Context) {
+	timer := time.NewTimer(stockCheckInterval)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+
+		if c.getAlignedPeriod() > 0 {
+			return
+		}
+
+		// A negative silence means the wall clock went back: check now.
+		silent := time.Since(time.Unix(0, c.lastReceived.Load()))
+		if silent >= 0 && silent < stockCheckInterval {
+			timer.Reset(stockCheckInterval - silent)
+			continue
+		}
+
+		timer.Reset(stockCheckInterval)
+		c.sendStockCheck(ctx)
+	}
+}
+
+// sendStockCheck sends one health request. A failure is only logged: the gRPC ping finds
+// a dead connection, and a reconnect would add load to a slow server.
+func (c *GrpcClient) sendStockCheck(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, healthCheckTimeout)
+	defer cancel()
+	if _, err := c.realClient.IsHealthy(ctx, &proto.Empty{}); err != nil {
+		log.Debugf("failed to send a health request on a silent management connection: %v", err)
+	}
+}
+
+func (c *GrpcClient) markReceived() {
+	c.lastReceived.Store(time.Now().UnixNano())
 }
 
 func (c *GrpcClient) setAlignedPeriod(period time.Duration) {
@@ -591,6 +658,8 @@ func (c *GrpcClient) receiveUpdatesEvents(stream proto.ManagementService_SyncCli
 			return err
 		}
 
+		c.markReceived()
+
 		log.Debugf("got an update message from Management Service")
 		decryptedResp := &proto.SyncResponse{}
 		err = encryption.DecryptMessage(serverPubKey, c.key, update.Body, decryptedResp)
@@ -612,7 +681,10 @@ func (c *GrpcClient) receiveUpdatesEvents(stream proto.ManagementService_SyncCli
 			first = false
 		}
 
-		if err := msgHandler(decryptedResp); err != nil {
+		c.updateInProgress.Store(true)
+		err = msgHandler(decryptedResp)
+		c.updateInProgress.Store(false)
+		if err != nil {
 			log.Errorf("failed handling an update message received from Management Service: %v", err.Error())
 		}
 	}
