@@ -1841,11 +1841,11 @@ func (s *Server) setupHTTPMapping(ctx context.Context, mapping *proto.ProxyMappi
 		return nil
 	}
 
-	var wildcardHit bool
+	var certReady bool
 	if s.acme != nil {
-		wildcardHit = s.acme.AddDomain(d, accountID, svcID)
+		certReady = s.acme.AddDomain(d, accountID, svcID)
 	} else {
-		wildcardHit = s.staticCertCovers(d)
+		certReady = s.staticCertCovers(d)
 	}
 	httpRoute := nbtcp.Route{
 		Type:      nbtcp.RouteHTTP,
@@ -1861,7 +1861,7 @@ func (s *Server) setupHTTPMapping(ctx context.Context, mapping *proto.ProxyMappi
 		return fmt.Errorf("update mapping for domain %q: %w", d, err)
 	}
 
-	if wildcardHit {
+	if certReady {
 		if err := s.NotifyCertificateIssued(ctx, accountID, svcID, string(d), s.coveringCertificateIssuedAt(d)); err != nil {
 			s.Logger.Warnf("notify certificate ready for domain %q: %v", d, err)
 		}
@@ -1870,12 +1870,12 @@ func (s *Server) setupHTTPMapping(ctx context.Context, mapping *proto.ProxyMappi
 	return nil
 }
 
-// coveringCertificateIssuedAt returns the NotBefore of the wildcard or static certificate serving d,
-// or the zero time when it is not loaded.
+// coveringCertificateIssuedAt returns the NotBefore of the loaded certificate serving d,
+// or the zero time when none is loaded.
 func (s *Server) coveringCertificateIssuedAt(d domain.Domain) time.Time {
 	var leaf *x509.Certificate
 	if s.acme != nil {
-		leaf = s.acme.WildcardLeaf(d)
+		leaf = s.acme.CertificateLeaf(d)
 	} else if s.staticCertWatcher != nil {
 		leaf = s.staticCertWatcher.Leaf()
 	}
