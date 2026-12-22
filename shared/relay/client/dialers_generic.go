@@ -3,7 +3,11 @@
 package client
 
 import (
+	"net"
+	"net/url"
+
 	"github.com/netbirdio/netbird/client/iface"
+	"github.com/netbirdio/netbird/client/net/connectproxy"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer/quic"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer/ws"
@@ -28,6 +32,11 @@ func (c *Client) getDialers(mode TransportMode) []dialer.DialeFn {
 // fallback filtering. For racing modes (auto) the order is irrelevant; for
 // prefer modes the first entry is tried before falling back to the second.
 func (c *Client) baseDialers(mode TransportMode) []dialer.DialeFn {
+	if c.viaConnectProxy() {
+		c.log.Infof("relay is reached through an HTTP proxy, using WebSocket transport")
+		return []dialer.DialeFn{ws.Dialer{}}
+	}
+
 	switch mode {
 	case TransportModeWS:
 		c.log.Infof("%s=ws, using WebSocket transport", EnvRelayTransport)
@@ -47,4 +56,46 @@ func (c *Client) baseDialers(mode TransportMode) []dialer.DialeFn {
 		return nonDatagramSized(all)
 	}
 	return all
+}
+
+// viaConnectProxy reports whether the WebSocket transport reaches this relay
+// through an HTTP CONNECT proxy. QUIC is UDP and cannot cross it.
+func (c *Client) viaConnectProxy() bool {
+	host, port, ok := c.relayHostPort()
+	if !ok {
+		return false
+	}
+	return connectproxy.Applies(net.JoinHostPort(host, port))
+}
+
+// serverIPDialAllowed reports whether the relay may be dialed by its server IP
+// hint. NO_PROXY patterns and proxy allowlists work on the name, so when a
+// proxy applies to the relay by name or by IP, the name is dialed instead and
+// the proxy resolves it.
+func (c *Client) serverIPDialAllowed() bool {
+	host, port, ok := c.relayHostPort()
+	if !ok {
+		return true
+	}
+	if connectproxy.Applies(net.JoinHostPort(host, port)) {
+		return false
+	}
+	return !connectproxy.Applies(net.JoinHostPort(c.serverIP.Unmap().String(), port))
+}
+
+// relayHostPort splits the relay URL into the host and port it is dialed on,
+// using the scheme's default port when the URL has none.
+func (c *Client) relayHostPort() (host, port string, ok bool) {
+	u, err := url.Parse(c.connectionURL)
+	if err != nil || u.Hostname() == "" {
+		return "", "", false
+	}
+	port = u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "rels" {
+			port = "443"
+		}
+	}
+	return u.Hostname(), port, true
 }

@@ -1768,6 +1768,9 @@ type AccountSettings struct {
 	// PeerLoginExpirationEnabled Enables or disables peer login expiration globally. After peer's login has expired the user has to log in (authenticate). Applies only to peers that were added by a user (interactive SSO login).
 	PeerLoginExpirationEnabled bool `json:"peer_login_expiration_enabled"`
 
+	// PeerLoginSelectAccountEnabled When enabled, clients show the identity provider's account picker (prompt=select_account) during SSO login instead of sending a login hint. Use it for identity providers that reject both together, such as Microsoft Entra ID. Applies to clients that support it; older clients keep the default login behavior.
+	PeerLoginSelectAccountEnabled *bool `json:"peer_login_select_account_enabled,omitempty"`
+
 	// PqMlkemMode Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
 	PqMlkemMode *AccountSettingsPqMlkemMode `json:"pq_mlkem_mode,omitempty"`
 
