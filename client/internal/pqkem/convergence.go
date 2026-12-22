@@ -347,6 +347,7 @@ func (m *Manager) initiatorLoop(ctx context.Context, remoteID RemoteID, id Excha
 			switch ex.state {
 			case stateAwaitingAnswer:
 				if attempts >= m.maxRetries {
+					ex.cancel()
 					delete(m.exchanges, remoteID)
 					// A timed-out rotation hands the chain back to the exchange it
 					// acknowledged, so the next data-path rekey starts a new rotation.
