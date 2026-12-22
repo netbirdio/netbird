@@ -8,7 +8,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const tcpUserTimeout = 20 * time.Second
+// tcpUserTimeout is how long sent data may stay unacked before the kernel drops
+// the connection. It is above the 80 s health check timeout of an aligned client,
+// so a sleeping phone that is slow to ack is left to the health check.
+const tcpUserTimeout = 150 * time.Second
 
 func controlTCP(_, _ string, c syscall.RawConn) error {
 	var sockErr error
