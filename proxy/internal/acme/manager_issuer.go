@@ -25,6 +25,9 @@ const (
 	// notifyTimeout bounds one readiness notification, so a management call
 	// that hangs cannot hold a goroutine and the domain's status for good.
 	notifyTimeout = 30 * time.Second
+	// standInReadTimeout bounds reading a domain's own certificate, which
+	// holds up its registration.
+	standInReadTimeout = 5 * time.Second
 )
 
 var errIssuerManaged = errors.New("certificates are managed by the configured issuer")
@@ -98,6 +101,7 @@ func (mgr *Manager) ServerTLSConfig() *tls.Config {
 func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, serviceID types.ServiceID) (ready bool) {
 	name := d.PunycodeString()
 	cn, nameErr := certNameFor(name, mgr.issuerWildcard)
+	standIn := mgr.loadStandIn(name, cn)
 
 	mgr.mu.Lock()
 	if nameErr != nil || !mgr.attachedLocked(d, cn) {
@@ -126,8 +130,17 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 	mc.refs[d] = struct{}{}
 	startIssue := mc.admitLocked(info)
 	ready = info.state == domainReady
+	if mc.cert != nil {
+		// Issued while the file was read.
+		standIn = nil
+	}
+	info.standIn = standIn
 	mgr.mu.Unlock()
 
+	if standIn != nil {
+		mgr.logger.Infof("certificate %q is not issued yet: serving domain %q its own certificate from disk, valid until %s",
+			cn, name, standIn.Leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
 	if ready {
 		mgr.logger.Debugf("domain %q matches issued certificate %q, already in memory", name, cn)
 	}
@@ -135,6 +148,33 @@ func (mgr *Manager) addIssuedDomain(d domain.Domain, accountID types.AccountID, 
 		go mgr.issueCert(cn)
 	}
 	return ready
+}
+
+// loadStandIn returns the valid certificate stored under the domain's own
+// name when the wildcard cn that is to serve it is not in memory, or nil.
+func (mgr *Manager) loadStandIn(name string, cn certName) *tls.Certificate {
+	if !cn.isWildcard() || mgr.issuedInMemory(cn) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), standInReadTimeout)
+	defer cancel()
+	cert, err := mgr.readCertFromDisk(ctx, name)
+	if err != nil {
+		mgr.logger.Debugf("no certificate of its own to serve domain %q until %q is issued: %v", name, cn, err)
+		return nil
+	}
+	if err := cert.Leaf.VerifyHostname(name); err != nil {
+		mgr.logger.Debugf("not serving the certificate stored for domain %q: %v", name, err)
+		return nil
+	}
+	return cert
+}
+
+func (mgr *Manager) issuedInMemory(cn certName) bool {
+	mgr.mu.RLock()
+	defer mgr.mu.RUnlock()
+	mc := mgr.certs[cn]
+	return mc != nil && mc.cert != nil
 }
 
 // admitLocked sets the state of a newly registered domain from the state of
@@ -215,6 +255,7 @@ func (mgr *Manager) markIssuedReady(d domain.Domain) (types.AccountID, types.Ser
 	}
 	info.state = domainReady
 	info.err = ""
+	info.standIn = nil
 	return info.accountID, info.serviceID, mc.cert, true
 }
 
@@ -431,8 +472,9 @@ func (mgr *Manager) setDomainsStateLocked(domains []domain.Domain, state domainS
 }
 
 // managedCertificate serves the issued certificate of a registered domain,
-// whether that is an exact or a wildcard certificate. It never orders one,
-// so unknown SNI cannot trigger issuance and is refused.
+// whether that is an exact or a wildcard certificate, or the domain's
+// stand-in until there is one. It never orders one, so unknown SNI cannot
+// trigger issuance and is refused.
 func (mgr *Manager) managedCertificate(serverName string) (*tls.Certificate, error) {
 	host := normalizeHost(serverName)
 	if host == "" {
@@ -441,7 +483,11 @@ func (mgr *Manager) managedCertificate(serverName string) (*tls.Certificate, err
 
 	mgr.mu.RLock()
 	cn, cert := mgr.lookupManagedLocked(host)
+	standIn := mgr.standInLocked(host)
 	mgr.mu.RUnlock()
+	if cert == nil && standIn != nil {
+		return standIn, nil
+	}
 	if cert == nil {
 		return nil, fmt.Errorf("no certificate for %q", host)
 	}
@@ -479,6 +525,14 @@ func (mgr *Manager) lookupManagedLocked(host string) (certName, *tls.Certificate
 		return "", nil
 	}
 	return mc.name, mc.cert
+}
+
+func (mgr *Manager) standInLocked(host string) *tls.Certificate {
+	info := mgr.domains[domain.Domain(host)]
+	if info == nil {
+		return nil
+	}
+	return info.standIn
 }
 
 // swapIfNewer installs cert for cn unless the one in memory expires later.

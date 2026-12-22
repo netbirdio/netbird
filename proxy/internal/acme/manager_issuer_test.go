@@ -753,6 +753,104 @@ func TestIssuer_CertificateLeaf(t *testing.T) {
 	assert.Nil(t, env.mgr.CertificateLeaf("other.net"), "an unknown domain must have no leaf")
 }
 
+func TestIssuer_OwnCertificateServedUntilWildcardIssued(t *testing.T) {
+	certDir := t.TempDir()
+	const d = "app.example.com"
+	own := writeCertFile(t, certDir, d, authorityB, 30*24*time.Hour)
+
+	env := newIssuerTestEnvInDir(t, certDir, true)
+	gate := make(chan struct{})
+	env.issuer.setGate(gate)
+	env.add(t, d)
+	env.add(t, "sibling.example.com")
+	select {
+	case name := <-env.issuer.entered:
+		assert.Equal(t, "*.example.com", name, "the wildcard must be ordered despite the certificate on disk")
+	case <-time.After(5 * time.Second):
+		t.Fatal("no order was placed")
+	}
+
+	assert.Equal(t, own.SerialNumber, env.served(t, d).SerialNumber, "the domain's own certificate must be served meanwhile")
+	assert.Contains(t, env.mgr.PendingDomains(), d, "the domain must stay pending until the wildcard is issued")
+	assert.Empty(t, env.notifier.domains(), "the stand-in must not be reported as issued")
+	assert.Nil(t, env.mgr.CertificateLeaf(d), "the stand-in must not count as the issued certificate")
+	_, err := env.mgr.GetCertificate(&tls.ClientHelloInfo{ServerName: "sibling.example.com"})
+	assert.Error(t, err, "a sibling without a file must not be served another domain's certificate")
+
+	// Management resends every mapping after a stream reconnect.
+	env.add(t, d)
+	assert.Equal(t, own.SerialNumber, env.served(t, d).SerialNumber, "a repeated registration must keep serving it")
+
+	close(gate)
+	env.waitReady(t, d, "sibling.example.com")
+	assert.Equal(t, []string{"*.example.com"}, env.served(t, d).DNSNames, "the wildcard must take over once issued")
+	env.waitNotified(t, d, "sibling.example.com")
+	assert.Equal(t, 1, env.issuer.totalCalls(), "exactly one order")
+
+	env.mgr.mu.RLock()
+	defer env.mgr.mu.RUnlock()
+	assert.Nil(t, env.mgr.domains[d].standIn, "the stand-in must be released once the wildcard serves the domain")
+}
+
+func TestIssuer_OwnCertificateServedWhileWildcardFails(t *testing.T) {
+	certDir := t.TempDir()
+	const d = "app.example.com"
+	own := writeCertFile(t, certDir, d, authorityB, 30*24*time.Hour)
+
+	env := newIssuerTestEnvInDir(t, certDir, true)
+	env.mgr.retryDelay = func(int) time.Duration { return time.Hour }
+	t.Cleanup(func() { env.mgr.RemoveDomain(d) })
+	env.issuer.setFail(errors.New("fake DNS provider: zone not found"))
+	env.add(t, d)
+	require.Eventually(t, func() bool {
+		_, failed := env.mgr.FailedDomains()[d]
+		return failed
+	}, 10*time.Second, 10*time.Millisecond, "the failed order must fail the domain")
+
+	assert.Contains(t, env.mgr.FailedDomains()[d], "zone not found", "the failure must carry the order's error")
+	assert.Equal(t, own.SerialNumber, env.served(t, d).SerialNumber, "the domain's own certificate must stay served")
+	assert.Empty(t, env.notifier.domains(), "the stand-in must not be reported as issued")
+}
+
+func TestIssuer_UnusableOwnCertificateIsNotServed(t *testing.T) {
+	const d = "app.example.com"
+	tests := []struct {
+		name  string
+		write func(t *testing.T, certDir string)
+	}{
+		{
+			name: "expired",
+			write: func(t *testing.T, certDir string) {
+				writeCertFile(t, certDir, d, authorityB, -time.Minute)
+			},
+		},
+		{
+			name: "issued for another name",
+			write: func(t *testing.T, certDir string) {
+				writeCertFile(t, certDir, "other.example.com", authorityB, 30*24*time.Hour)
+				require.NoError(t, os.Rename(filepath.Join(certDir, "other.example.com"), filepath.Join(certDir, d)))
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			certDir := t.TempDir()
+			tc.write(t, certDir)
+
+			env := newIssuerTestEnvInDir(t, certDir, true)
+			gate := make(chan struct{})
+			env.issuer.setGate(gate)
+			env.add(t, d)
+
+			_, err := env.mgr.GetCertificate(&tls.ClientHelloInfo{ServerName: d})
+			assert.Error(t, err, "the certificate on disk must not be served")
+			close(gate)
+			env.waitReady(t, d)
+			assert.Equal(t, []string{"*.example.com"}, env.served(t, d).DNSNames, "the wildcard must be served once issued")
+		})
+	}
+}
+
 func TestIssuer_WildcardFallsBackToExact(t *testing.T) {
 	env := newIssuerTestEnv(t, true)
 	env.add(t, "example.com")

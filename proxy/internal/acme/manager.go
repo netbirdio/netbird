@@ -50,6 +50,10 @@ type domainInfo struct {
 	// cert is the managed certificate serving the domain when an Issuer is
 	// configured; empty otherwise.
 	cert certName
+	// standIn is the domain's own certificate from the certificate directory,
+	// served only while the shared certificate named by cert is not in memory.
+	// Nothing renews it, so state ignores it and keeps a failing order visible.
+	standIn *tls.Certificate
 }
 
 type metricsRecorder interface {
