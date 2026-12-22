@@ -393,6 +393,34 @@ jobs:
 
           image_refs=()
 
+          docker_push_with_retry() {
+            local OUTPUT_FILE="$(mktemp)"
+            local num_of_attempts=0
+            local c
+
+            while true; do
+              docker push "$dst" 2>&1 | tee $OUTPUT_FILE
+              c="${PIPESTATUS[0]}"
+              if [ "$c" -eq 0 ]; then
+                return 0
+              fi
+
+              if [ $(grep -ic "unknown blob" $OUTPUT_FILE) -eq 0 ]; then
+                echo "non-retryable push failure, stopping on attempt ${num_of_attempts}"
+                return "$c"
+              fi
+
+              if [ "$num_of_attempts" -ge 5 ]; then
+                echo "exceeded max number of retries, stopping on attempt ${num_of_attempts}"
+                return "$c"
+              fi
+
+              sleep 5
+              num_of_attempts=$(( num_of_attempts + 1 ))
+              echo "retrying, attempt ${num_of_attempts}"
+            done
+          }
+
           tag_and_push() {
             local src="$1" img_name tag dst variant=""
             img_name="${src%%:*}"
@@ -407,7 +435,7 @@ jobs:
               dst="${img_name}:${tag}${variant}"
               echo "Tagging ${src} -> ${dst}"
               docker tag "$src" "$dst"
-              docker push "$dst"
+              docker_push_with_retry
               image_refs+=("$dst")
             done
           }
