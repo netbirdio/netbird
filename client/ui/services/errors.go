@@ -14,6 +14,11 @@ import (
 	"github.com/netbirdio/netbird/client/ui/preferences"
 )
 
+const (
+	codeFileDropPeerUnavailable = "filedrop_peer_unavailable"
+	fileDropUnknownPeerMarker   = "unknown peer"
+)
+
 // denialCode maps a refusal to the code the frontend presents it by, reporting
 // false for a reason this build does not know. An unknown reason keeps the
 // summary the daemon wrote and loses only the tailored presentation, which is
@@ -133,6 +138,8 @@ func (c errorClassifier) classify(err error) *ClientError {
 		strings.Contains(lower, "connection refused"),
 		strings.Contains(lower, "context deadline exceeded"):
 		code = "daemon_unreachable"
+	case strings.Contains(lower, fileDropUnknownPeerMarker):
+		code = codeFileDropPeerUnavailable
 	case strings.Contains(lower, "update settings are disabled"):
 		code = "settings_locked"
 	case strings.Contains(lower, "managed by mdm"):
@@ -163,6 +170,14 @@ func (c errorClassifier) classify(err error) *ClientError {
 		Short: c.translateShort(code),
 		Long:  msg,
 	}
+}
+
+func (c errorClassifier) classifySend(err error) *ClientError {
+	classified := c.classify(err)
+	if classified != nil && classified.Code == codeFileDropPeerUnavailable {
+		classified.Long = ""
+	}
+	return classified
 }
 
 // isSocketDenial reports whether a lowercased Unavailable message carries an OS

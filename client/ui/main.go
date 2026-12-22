@@ -145,7 +145,7 @@ func main() {
 	// the React frontend calls, keeping the generated TS surface minimal.
 	authSession := authsession.NewSession(conn)
 	networks := services.NewNetworks(conn)
-	fileDrop := services.NewFileDrop(conn)
+	fileDrop := services.NewFileDrop(conn, bundle, prefStore)
 
 	registerServices(app, conn, registeredServices{
 		connection:      connection,
@@ -386,6 +386,7 @@ func newMainWindow(app *application.App, prefStore *preferences.Store, wm *servi
 		URL:                 startURL,
 		DisableResize:       true,
 		EnableFileDrop:      true,
+		AlwaysOnTop:         wm.MainPinned(),
 		MinimiseButtonState: application.ButtonHidden,
 		MaximiseButtonState: application.ButtonHidden,
 		Mac:                 services.AppleMacOSAppearanceOptions(appearance),
@@ -395,8 +396,13 @@ func newMainWindow(app *application.App, prefStore *preferences.Store, wm *servi
 		},
 	})
 
-	window.RegisterHook(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
-		app.Event.Emit(services.EventFilesDropped, e.Context().DroppedFiles())
+	window.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
+		dropped := services.FilesDropped{Paths: e.Context().DroppedFiles()}
+		if target := e.Context().DropTargetDetails(); target != nil {
+			dropped.PeerKey = target.Attributes[services.DropPeerKeyAttribute]
+		}
+		window.Focus()
+		app.Event.Emit(services.EventFilesDropped, dropped)
 	})
 
 	// Hide instead of quit on close; "really quit" is reached via tray -> Quit.

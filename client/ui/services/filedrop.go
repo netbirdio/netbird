@@ -18,6 +18,13 @@ const EventFilesDropped = "netbird:files:dropped"
 
 const EventFilesOpen = "netbird:files:open"
 
+const DropPeerKeyAttribute = "data-peer-key"
+
+type FilesDropped struct {
+	Paths   []string `json:"paths"`
+	PeerKey string   `json:"peerKey"`
+}
+
 // FileDropTransfer mirrors proto.FileDropTransfer for the frontend.
 type FileDropTransfer struct {
 	ID             string    `json:"id"`
@@ -50,11 +57,12 @@ type FileDropSettings struct {
 
 // FileDrop bridges the daemon's file transfer RPCs to the frontend.
 type FileDrop struct {
-	conn DaemonConn
+	conn       DaemonConn
+	classifier errorClassifier
 }
 
-func NewFileDrop(conn DaemonConn) *FileDrop {
-	return &FileDrop{conn: conn}
+func NewFileDrop(conn DaemonConn, translator ErrorTranslator, prefs LanguagePreference) *FileDrop {
+	return &FileDrop{conn: conn, classifier: errorClassifier{translator: translator, prefs: prefs}}
 }
 
 // List returns the transfer history, newest first.
@@ -87,7 +95,7 @@ func (s *FileDrop) Send(ctx context.Context, peerKey string, paths []string, tex
 		Secret:  secret,
 	}, paths)
 	if err != nil {
-		return "", err
+		return "", s.classifier.classifySend(err)
 	}
 	return resp.GetTransferId(), nil
 }

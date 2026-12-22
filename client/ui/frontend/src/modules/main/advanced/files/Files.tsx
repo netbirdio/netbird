@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { FileDrop } from "@bindings/services";
 import type { FileDropTransfer, PeerStatus } from "@bindings/services/models.js";
+import { formatErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/formatters";
 import {
@@ -53,8 +54,7 @@ import {
 const EVENT_FILEDROP = "netbird:filedrop";
 const POLL_MS = 1000;
 
-const isTextTransfer = (transfer: FileDropTransfer): boolean =>
-    transfer.kind === TransferKind.Text;
+const isTextTransfer = (transfer: FileDropTransfer): boolean => transfer.kind === TransferKind.Text;
 
 const isMaskedSecret = (transfer: FileDropTransfer): boolean =>
     isTextTransfer(transfer) && transfer.secret;
@@ -203,7 +203,7 @@ export const Files = () => {
                 </div>
                 <SendActions onSent={refresh} />
             </div>
-            {isEmpty ? (
+            {transfers === null ? null : isEmpty ? (
                 <EmptyState
                     icon={FolderDownIcon}
                     title={t("files.empty.title")}
@@ -269,7 +269,7 @@ const SendActions = ({ onSent }: { onSent: () => void }) => {
             await FileDrop.Send(peer.pubKey, paths, "", false);
             onSent();
         } catch (e) {
-            setError(String(e));
+            setError(formatErrorMessage(e));
         }
     };
 
@@ -285,7 +285,7 @@ const SendActions = ({ onSent }: { onSent: () => void }) => {
             await FileDrop.Send(peer.pubKey, [], text, secret);
             onSent();
         } catch (e) {
-            setError(String(e));
+            setError(formatErrorMessage(e));
         }
     };
 
@@ -446,7 +446,7 @@ const TransferRow = ({ transfer, onChanged }: RowProps) => {
             );
             onChanged();
         } catch (e) {
-            setRetryError(String(e));
+            setRetryError(formatErrorMessage(e));
         }
     };
 

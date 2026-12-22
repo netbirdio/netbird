@@ -368,6 +368,10 @@ body {
     --wails-draggable: no-drag;
 }
 
+html.file-drag-over .wails-draggable {
+    --wails-draggable: no-drag;
+}
+
 /*
  * Radix wraps ScrollArea.Viewport children in a div with
  * `min-width:100%; display:table`. A table box is shrink-to-fit, so it grows

@@ -18,6 +18,7 @@ import { PeerDetailProvider, usePeerDetail } from "@/contexts/PeerDetailContext"
 import { useRestrictions } from "@/contexts/RestrictionsContext";
 import { PeerDetailPanel } from "@/modules/main/advanced/peers/PeerDetailPanel";
 import { isWindows } from "@/lib/platform.ts";
+import { FileDropZone } from "@/modules/main/FileDropZone";
 
 const EVENT_FILES_OPEN = "netbird:files:open";
 
@@ -79,6 +80,7 @@ const MainBody = () => {
                 )}
             </div>
             {isAdvanced && <AdvancedAppRightPanel />}
+            <FileDropZone />
         </main>
     );
 };

@@ -1967,6 +1967,10 @@
         "message": "This setting is managed by your organization and cannot be changed.",
         "description": "Error: the setting is enforced by an MDM policy. 'MDM' = mobile device management, the organization's device-management system."
     },
+    "error.filedrop_peer_unavailable": {
+        "message": "Peer is not available",
+        "description": "Error shown when files or text cannot be sent because the chosen peer is not among the peers this device can currently reach."
+    },
     "error.unknown": {
         "message": "Operation failed.",
         "description": "Generic fallback error message used when no specific error applies."
@@ -2342,5 +2346,25 @@
     "files.send.secret": {
         "message": "Send as secret",
         "description": "Toggle when sending text: the receiver sees it masked until revealed, and neither side writes it to disk."
+    },
+    "header.pin.off": {
+        "message": "Keep window on top",
+        "description": "Tooltip and accessibility label of the header pin button while the main window is not pinned. Pinning keeps it above other windows so files can be dragged onto it."
+    },
+    "header.pin.on": {
+        "message": "Stop keeping window on top",
+        "description": "Tooltip and accessibility label of the header pin button while the main window is pinned above other windows."
+    },
+    "files.drop.title": {
+        "message": "Drop to send",
+        "description": "Title of the overlay covering the main window while files are dragged over it."
+    },
+    "files.drop.hint": {
+        "message": "You choose the peer next",
+        "description": "Hint under the drop overlay title: the recipient is picked after the files are dropped. Keep short."
+    },
+    "files.drop.pickTitle": {
+        "message": "Send to",
+        "description": "Heading of the peer list shown after files were dropped on the window. The dropped file names follow on the next line."
     }
 }

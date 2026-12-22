@@ -47,6 +47,7 @@ import {
     DropdownMenuTrigger,
 } from "@/components/DropdownMenu";
 import { useNavSection } from "@/contexts/NavSectionContext";
+import { formatErrorMessage } from "@/lib/errors";
 import { cn } from "@/lib/cn";
 import { CopyToClipboard } from "@/components/CopyToClipboard";
 import { Tooltip } from "@/components/Tooltip";
@@ -345,7 +346,7 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
             await FileDrop.Send(peer.pubKey, paths, "", false);
             finishSend();
         } catch (e) {
-            setError(String(e));
+            setError(formatErrorMessage(e));
         }
     };
 
@@ -372,7 +373,7 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
             setSecret(false);
             finishSend();
         } catch (e) {
-            setError(String(e));
+            setError(formatErrorMessage(e));
         }
     };
 
@@ -436,11 +437,7 @@ const PeerSendActions = ({ peer }: { peer: PeerStatus }) => {
                 <div className={"flex flex-col gap-2"}>
                     <ClipboardPreview text={pendingText} masked={secret} />
                     <div className={"flex items-center justify-end gap-2"}>
-                        <SecretToggle
-                            checked={secret}
-                            onChange={setSecret}
-                            className={"mr-auto"}
-                        />
+                        <SecretToggle checked={secret} onChange={setSecret} className={"mr-auto"} />
                         <Button
                             variant={"secondary"}
                             size={"xs"}

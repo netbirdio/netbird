@@ -51,3 +51,16 @@ export const stateLabelKey = (state: number): string => {
             return "files.state.failed";
     }
 };
+
+export const EVENT_PEER_DROP_FAILED = "netbird:files:peer-drop-failed";
+
+export type PeerDropFailure = {
+    peerKey: string;
+    message: string;
+};
+
+export const reportPeerDropFailure = (failure: PeerDropFailure) => {
+    window.dispatchEvent(
+        new CustomEvent<PeerDropFailure>(EVENT_PEER_DROP_FAILED, { detail: failure }),
+    );
+};
