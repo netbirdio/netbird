@@ -81,6 +81,14 @@ func (c *scriptedConn) Write(_ context.Context, b []byte) (int, error) {
 	return len(b), nil
 }
 
+func (c *scriptedConn) WriteBatch(ctx context.Context, bufs [][]byte) (int, error) {
+	return writeEach(ctx, c.Write, bufs)
+}
+
+func (c *scriptedConn) BatchSize() int {
+	return 1
+}
+
 func (c *scriptedConn) RemoteAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
 }
@@ -88,6 +96,10 @@ func (c *scriptedConn) RemoteAddr() net.Addr {
 func (c *scriptedConn) Close() error {
 	c.closeOnce.Do(func() { close(c.closed) })
 	return nil
+}
+
+func (c *scriptedConn) CloseGracefully(context.Context) error {
+	return c.Close()
 }
 
 func (c *scriptedConn) Protocol() string {
@@ -385,4 +397,16 @@ func acceptPeer(t *testing.T, relay *Relay, name string) (*scriptedConn, message
 	relay.Accept(conn)
 	conn.waitFrames(t, 1)
 	return conn, peerID
+}
+
+func writeEach(ctx context.Context, write func(context.Context, []byte) (int, error), bufs [][]byte) (int, error) {
+	total := 0
+	for _, b := range bufs {
+		n, err := write(ctx, b)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
 }

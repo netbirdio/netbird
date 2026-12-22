@@ -23,8 +23,8 @@ func ServerQUICTLSConfig(originTLSCfg *tls.Config) (*tls.Config, error) {
 	}
 
 	cfg := originTLSCfg.Clone()
-	cfg.NextProtos = []string{NBalpn}
-	ApplyMinVersion(cfg)
+	cfg.NextProtos = serverALPNs()
+	ApplyPolicy(cfg)
 	return cfg, nil
 }
 
@@ -75,8 +75,8 @@ func generateTestTLSConfig() (*tls.Config, error) {
 
 	cfg := &tls.Config{
 		Certificates: []tls.Certificate{tlsCert},
-		NextProtos:   []string{NBalpn},
+		NextProtos:   serverALPNs(),
 	}
-	ApplyMinVersion(cfg)
+	ApplyPolicy(cfg)
 	return cfg, nil
 }

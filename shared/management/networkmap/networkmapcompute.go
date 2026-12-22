@@ -1,6 +1,8 @@
 package networkmap
 
 import (
+	"context"
+
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/types"
 )
@@ -250,6 +252,14 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 	nmd.collectPostureFailedPeers(components, sourceFailures)
 
 	return components
+}
+
+func (nmd *NetworkMapData) GetPeerNetworkMap(ctx context.Context, peerID string, peersCustomZone nmdata.CustomZone) *types.NetworkMap {
+	components := nmd.GetPeerNetworkMapComponents(peerID, peersCustomZone)
+	if components.IsEmpty() {
+		return &types.NetworkMap{Network: components.Network}
+	}
+	return types.CalculateNetworkMapFromComponents(ctx, components)
 }
 
 func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(
