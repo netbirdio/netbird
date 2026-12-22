@@ -97,6 +97,22 @@ func (c *Conn) Write(b []byte) (int, error) {
 	return n, nil
 }
 
+// WriteBatch sends every message on its own and skips the ones too large for the path.
+func (c *Conn) WriteBatch(bufs [][]byte) error {
+	var tooLarge error
+	for _, b := range bufs {
+		_, err := c.Write(b)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, netErr.ErrDatagramTooLarge) {
+			return errors.Join(tooLarge, err)
+		}
+		tooLarge = err
+	}
+	return tooLarge
+}
+
 func (c *Conn) readDatagram(ctx context.Context, b []byte) (n int, err error) {
 	dgram, err := c.session.ReceiveDatagram(ctx)
 	if err != nil {

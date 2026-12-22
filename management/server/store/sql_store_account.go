@@ -698,7 +698,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 			settings_routing_peer_dns_resolution_enabled, settings_dns_domain, settings_network_range,
 			settings_network_range_v6, settings_ipv6_enabled_groups, settings_lazy_connection_enabled,
 			settings_local_mfa_enabled, settings_metrics_push_enabled, settings_agent_network_only,
-			settings_peer_hostname_collision_rejected,
+			settings_peer_hostname_collision_rejected, settings_peer_login_select_account_enabled,
 			settings_dashboard_features, settings_auto_update_version, settings_auto_update_always,
 			settings_peer_expose_enabled, settings_peer_expose_groups, settings_pq_mlkem_mode,
 			-- Embedded ExtraSettings
@@ -725,6 +725,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		sLocalMFAEnabled                 sql.NullBool
 		sMetricsPushEnabled              sql.NullBool
 		sPeerHostnameCollisionRejected   sql.NullBool
+		sPeerLoginSelectAccountEnabled   sql.NullBool
 		sAgentNetworkOnly                sql.NullBool
 		sDashboardFeatures               sql.NullString
 		autoUpdateVersion                sql.NullString
@@ -755,7 +756,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		&sRoutingPeerDNSResolutionEnabled, &sDNSDomain, &sNetworkRange,
 		&sNetworkRangeV6, &sIPv6EnabledGroups, &sLazyConnectionEnabled,
 		&sLocalMFAEnabled, &sMetricsPushEnabled, &sAgentNetworkOnly,
-		&sPeerHostnameCollisionRejected,
+		&sPeerHostnameCollisionRejected, &sPeerLoginSelectAccountEnabled,
 		&sDashboardFeatures, &autoUpdateVersion, &autoUpdateAlways,
 		&peerExposeEnabled, &peerExposeGroups, &sPQMLKEMMode,
 		&sExtraPeerApprovalEnabled, &sExtraUserApprovalRequired,
@@ -831,6 +832,9 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 	}
 	if sPeerHostnameCollisionRejected.Valid {
 		account.Settings.PeerHostnameCollisionRejected = sPeerHostnameCollisionRejected.Bool
+	}
+	if sPeerLoginSelectAccountEnabled.Valid {
+		account.Settings.PeerLoginSelectAccountEnabled = sPeerLoginSelectAccountEnabled.Bool
 	}
 	if sAgentNetworkOnly.Valid {
 		account.Settings.AgentNetworkOnly = sAgentNetworkOnly.Bool
