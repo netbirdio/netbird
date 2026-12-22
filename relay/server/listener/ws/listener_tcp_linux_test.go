@@ -35,7 +35,7 @@ func TestListener_AcceptedSocketOptions(t *testing.T) {
 
 	assert.Equal(t, 1, keepAlive, "SO_KEEPALIVE")
 	assert.Equal(t, 600, idle, "TCP_KEEPIDLE seconds")
-	assert.Equal(t, 20000, userTimeout, "TCP_USER_TIMEOUT milliseconds")
+	assert.Equal(t, 150000, userTimeout, "TCP_USER_TIMEOUT milliseconds")
 }
 
 func sockoptInt(t *testing.T, raw syscall.RawConn, level, opt int) int {
