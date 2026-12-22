@@ -143,6 +143,265 @@ func (ExposeProtocol) EnumDescriptor() ([]byte, []int) {
 	return file_daemon_proto_rawDescGZIP(), []int{1}
 }
 
+// FileDropMode is the device-local policy for incoming file offers.
+type FileDropMode int32
+
+const (
+	FileDropMode_FILE_DROP_MODE_OFF  FileDropMode = 0
+	FileDropMode_FILE_DROP_MODE_ASK  FileDropMode = 1
+	FileDropMode_FILE_DROP_MODE_AUTO FileDropMode = 2
+)
+
+// Enum value maps for FileDropMode.
+var (
+	FileDropMode_name = map[int32]string{
+		0: "FILE_DROP_MODE_OFF",
+		1: "FILE_DROP_MODE_ASK",
+		2: "FILE_DROP_MODE_AUTO",
+	}
+	FileDropMode_value = map[string]int32{
+		"FILE_DROP_MODE_OFF":  0,
+		"FILE_DROP_MODE_ASK":  1,
+		"FILE_DROP_MODE_AUTO": 2,
+	}
+)
+
+func (x FileDropMode) Enum() *FileDropMode {
+	p := new(FileDropMode)
+	*p = x
+	return p
+}
+
+func (x FileDropMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FileDropMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_daemon_proto_enumTypes[2].Descriptor()
+}
+
+func (FileDropMode) Type() protoreflect.EnumType {
+	return &file_daemon_proto_enumTypes[2]
+}
+
+func (x FileDropMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FileDropMode.Descriptor instead.
+func (FileDropMode) EnumDescriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{2}
+}
+
+// FileDropRule is a per-sender exception on top of the base mode.
+type FileDropRule int32
+
+const (
+	FileDropRule_FILE_DROP_RULE_DEFAULT FileDropRule = 0
+	FileDropRule_FILE_DROP_RULE_ALWAYS  FileDropRule = 1
+	FileDropRule_FILE_DROP_RULE_BLOCK   FileDropRule = 2
+)
+
+// Enum value maps for FileDropRule.
+var (
+	FileDropRule_name = map[int32]string{
+		0: "FILE_DROP_RULE_DEFAULT",
+		1: "FILE_DROP_RULE_ALWAYS",
+		2: "FILE_DROP_RULE_BLOCK",
+	}
+	FileDropRule_value = map[string]int32{
+		"FILE_DROP_RULE_DEFAULT": 0,
+		"FILE_DROP_RULE_ALWAYS":  1,
+		"FILE_DROP_RULE_BLOCK":   2,
+	}
+)
+
+func (x FileDropRule) Enum() *FileDropRule {
+	p := new(FileDropRule)
+	*p = x
+	return p
+}
+
+func (x FileDropRule) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FileDropRule) Descriptor() protoreflect.EnumDescriptor {
+	return file_daemon_proto_enumTypes[3].Descriptor()
+}
+
+func (FileDropRule) Type() protoreflect.EnumType {
+	return &file_daemon_proto_enumTypes[3]
+}
+
+func (x FileDropRule) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FileDropRule.Descriptor instead.
+func (FileDropRule) EnumDescriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{3}
+}
+
+// FileDropReason classifies why a transfer failed, when it is known.
+type FileDropReason int32
+
+const (
+	FileDropReason_FILE_DROP_REASON_NONE        FileDropReason = 0
+	FileDropReason_FILE_DROP_REASON_UNREACHABLE FileDropReason = 1
+)
+
+// Enum value maps for FileDropReason.
+var (
+	FileDropReason_name = map[int32]string{
+		0: "FILE_DROP_REASON_NONE",
+		1: "FILE_DROP_REASON_UNREACHABLE",
+	}
+	FileDropReason_value = map[string]int32{
+		"FILE_DROP_REASON_NONE":        0,
+		"FILE_DROP_REASON_UNREACHABLE": 1,
+	}
+)
+
+func (x FileDropReason) Enum() *FileDropReason {
+	p := new(FileDropReason)
+	*p = x
+	return p
+}
+
+func (x FileDropReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FileDropReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_daemon_proto_enumTypes[4].Descriptor()
+}
+
+func (FileDropReason) Type() protoreflect.EnumType {
+	return &file_daemon_proto_enumTypes[4]
+}
+
+func (x FileDropReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FileDropReason.Descriptor instead.
+func (FileDropReason) EnumDescriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{4}
+}
+
+// FileDropState is the lifecycle state of a transfer.
+type FileDropState int32
+
+const (
+	FileDropState_FILE_DROP_STATE_PENDING      FileDropState = 0
+	FileDropState_FILE_DROP_STATE_TRANSFERRING FileDropState = 1
+	FileDropState_FILE_DROP_STATE_COMPLETED    FileDropState = 2
+	FileDropState_FILE_DROP_STATE_DECLINED     FileDropState = 3
+	FileDropState_FILE_DROP_STATE_EXPIRED      FileDropState = 4
+	FileDropState_FILE_DROP_STATE_CANCELLED    FileDropState = 5
+	FileDropState_FILE_DROP_STATE_FAILED       FileDropState = 6
+)
+
+// Enum value maps for FileDropState.
+var (
+	FileDropState_name = map[int32]string{
+		0: "FILE_DROP_STATE_PENDING",
+		1: "FILE_DROP_STATE_TRANSFERRING",
+		2: "FILE_DROP_STATE_COMPLETED",
+		3: "FILE_DROP_STATE_DECLINED",
+		4: "FILE_DROP_STATE_EXPIRED",
+		5: "FILE_DROP_STATE_CANCELLED",
+		6: "FILE_DROP_STATE_FAILED",
+	}
+	FileDropState_value = map[string]int32{
+		"FILE_DROP_STATE_PENDING":      0,
+		"FILE_DROP_STATE_TRANSFERRING": 1,
+		"FILE_DROP_STATE_COMPLETED":    2,
+		"FILE_DROP_STATE_DECLINED":     3,
+		"FILE_DROP_STATE_EXPIRED":      4,
+		"FILE_DROP_STATE_CANCELLED":    5,
+		"FILE_DROP_STATE_FAILED":       6,
+	}
+)
+
+func (x FileDropState) Enum() *FileDropState {
+	p := new(FileDropState)
+	*p = x
+	return p
+}
+
+func (x FileDropState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FileDropState) Descriptor() protoreflect.EnumDescriptor {
+	return file_daemon_proto_enumTypes[5].Descriptor()
+}
+
+func (FileDropState) Type() protoreflect.EnumType {
+	return &file_daemon_proto_enumTypes[5]
+}
+
+func (x FileDropState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FileDropState.Descriptor instead.
+func (FileDropState) EnumDescriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{5}
+}
+
+// FileDropKind tells what a transfer carries.
+type FileDropKind int32
+
+const (
+	FileDropKind_FILE_DROP_KIND_FILE  FileDropKind = 0
+	FileDropKind_FILE_DROP_KIND_FILES FileDropKind = 1
+	FileDropKind_FILE_DROP_KIND_TEXT  FileDropKind = 2
+)
+
+// Enum value maps for FileDropKind.
+var (
+	FileDropKind_name = map[int32]string{
+		0: "FILE_DROP_KIND_FILE",
+		1: "FILE_DROP_KIND_FILES",
+		2: "FILE_DROP_KIND_TEXT",
+	}
+	FileDropKind_value = map[string]int32{
+		"FILE_DROP_KIND_FILE":  0,
+		"FILE_DROP_KIND_FILES": 1,
+		"FILE_DROP_KIND_TEXT":  2,
+	}
+)
+
+func (x FileDropKind) Enum() *FileDropKind {
+	p := new(FileDropKind)
+	*p = x
+	return p
+}
+
+func (x FileDropKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (FileDropKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_daemon_proto_enumTypes[6].Descriptor()
+}
+
+func (FileDropKind) Type() protoreflect.EnumType {
+	return &file_daemon_proto_enumTypes[6]
+}
+
+func (x FileDropKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use FileDropKind.Descriptor instead.
+func (FileDropKind) EnumDescriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{6}
+}
+
 type SystemEvent_Severity int32
 
 const (
@@ -179,11 +438,11 @@ func (x SystemEvent_Severity) String() string {
 }
 
 func (SystemEvent_Severity) Descriptor() protoreflect.EnumDescriptor {
-	return file_daemon_proto_enumTypes[2].Descriptor()
+	return file_daemon_proto_enumTypes[7].Descriptor()
 }
 
 func (SystemEvent_Severity) Type() protoreflect.EnumType {
-	return &file_daemon_proto_enumTypes[2]
+	return &file_daemon_proto_enumTypes[7]
 }
 
 func (x SystemEvent_Severity) Number() protoreflect.EnumNumber {
@@ -237,11 +496,11 @@ func (x SystemEvent_Category) String() string {
 }
 
 func (SystemEvent_Category) Descriptor() protoreflect.EnumDescriptor {
-	return file_daemon_proto_enumTypes[3].Descriptor()
+	return file_daemon_proto_enumTypes[8].Descriptor()
 }
 
 func (SystemEvent_Category) Type() protoreflect.EnumType {
-	return &file_daemon_proto_enumTypes[3]
+	return &file_daemon_proto_enumTypes[8]
 }
 
 func (x SystemEvent_Category) Number() protoreflect.EnumNumber {
@@ -7787,6 +8046,910 @@ func (x *RespondApprovalResponse) GetMatched() bool {
 	return false
 }
 
+type FileDropTransfer struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Outgoing       bool                   `protobuf:"varint,2,opt,name=outgoing,proto3" json:"outgoing,omitempty"`
+	PeerKey        string                 `protobuf:"bytes,3,opt,name=peerKey,proto3" json:"peerKey,omitempty"`
+	PeerName       string                 `protobuf:"bytes,4,opt,name=peerName,proto3" json:"peerName,omitempty"`
+	State          FileDropState          `protobuf:"varint,6,opt,name=state,proto3,enum=daemon.FileDropState" json:"state,omitempty"`
+	Transferred    int64                  `protobuf:"varint,7,opt,name=transferred,proto3" json:"transferred,omitempty"`
+	TotalSize      int64                  `protobuf:"varint,8,opt,name=totalSize,proto3" json:"totalSize,omitempty"`
+	CreatedAt      *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=createdAt,proto3" json:"createdAt,omitempty"`
+	UpdatedAt      *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=updatedAt,proto3" json:"updatedAt,omitempty"`
+	DeliveredPaths []string               `protobuf:"bytes,11,rep,name=deliveredPaths,proto3" json:"deliveredPaths,omitempty"`
+	Error          string                 `protobuf:"bytes,12,opt,name=error,proto3" json:"error,omitempty"`
+	Reason         FileDropReason         `protobuf:"varint,13,opt,name=reason,proto3,enum=daemon.FileDropReason" json:"reason,omitempty"`
+	Kind           FileDropKind           `protobuf:"varint,14,opt,name=kind,proto3,enum=daemon.FileDropKind" json:"kind,omitempty"`
+	Text           string                 `protobuf:"bytes,15,opt,name=text,proto3" json:"text,omitempty"`
+	Secret         bool                   `protobuf:"varint,16,opt,name=secret,proto3" json:"secret,omitempty"`
+	Entries        []string               `protobuf:"bytes,17,rep,name=entries,proto3" json:"entries,omitempty"`
+	EntryCount     int32                  `protobuf:"varint,18,opt,name=entryCount,proto3" json:"entryCount,omitempty"`
+	FileCount      int32                  `protobuf:"varint,19,opt,name=fileCount,proto3" json:"fileCount,omitempty"`
+	Sources        []string               `protobuf:"bytes,21,rep,name=sources,proto3" json:"sources,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *FileDropTransfer) Reset() {
+	*x = FileDropTransfer{}
+	mi := &file_daemon_proto_msgTypes[114]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropTransfer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropTransfer) ProtoMessage() {}
+
+func (x *FileDropTransfer) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[114]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropTransfer.ProtoReflect.Descriptor instead.
+func (*FileDropTransfer) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{114}
+}
+
+func (x *FileDropTransfer) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *FileDropTransfer) GetOutgoing() bool {
+	if x != nil {
+		return x.Outgoing
+	}
+	return false
+}
+
+func (x *FileDropTransfer) GetPeerKey() string {
+	if x != nil {
+		return x.PeerKey
+	}
+	return ""
+}
+
+func (x *FileDropTransfer) GetPeerName() string {
+	if x != nil {
+		return x.PeerName
+	}
+	return ""
+}
+
+func (x *FileDropTransfer) GetState() FileDropState {
+	if x != nil {
+		return x.State
+	}
+	return FileDropState_FILE_DROP_STATE_PENDING
+}
+
+func (x *FileDropTransfer) GetTransferred() int64 {
+	if x != nil {
+		return x.Transferred
+	}
+	return 0
+}
+
+func (x *FileDropTransfer) GetTotalSize() int64 {
+	if x != nil {
+		return x.TotalSize
+	}
+	return 0
+}
+
+func (x *FileDropTransfer) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *FileDropTransfer) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+func (x *FileDropTransfer) GetDeliveredPaths() []string {
+	if x != nil {
+		return x.DeliveredPaths
+	}
+	return nil
+}
+
+func (x *FileDropTransfer) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *FileDropTransfer) GetReason() FileDropReason {
+	if x != nil {
+		return x.Reason
+	}
+	return FileDropReason_FILE_DROP_REASON_NONE
+}
+
+func (x *FileDropTransfer) GetKind() FileDropKind {
+	if x != nil {
+		return x.Kind
+	}
+	return FileDropKind_FILE_DROP_KIND_FILE
+}
+
+func (x *FileDropTransfer) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *FileDropTransfer) GetSecret() bool {
+	if x != nil {
+		return x.Secret
+	}
+	return false
+}
+
+func (x *FileDropTransfer) GetEntries() []string {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *FileDropTransfer) GetEntryCount() int32 {
+	if x != nil {
+		return x.EntryCount
+	}
+	return 0
+}
+
+func (x *FileDropTransfer) GetFileCount() int32 {
+	if x != nil {
+		return x.FileCount
+	}
+	return 0
+}
+
+func (x *FileDropTransfer) GetSources() []string {
+	if x != nil {
+		return x.Sources
+	}
+	return nil
+}
+
+type FileDropSendRequest struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	PeerKey string                 `protobuf:"bytes,1,opt,name=peerKey,proto3" json:"peerKey,omitempty"`
+	// text is an inline snippet payload, sent instead of files.
+	Text string `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	// handoffSocket names the sender's channel (a Unix socket or a named pipe)
+	// the daemon reads the file list and the files from.
+	HandoffSocket string `protobuf:"bytes,4,opt,name=handoffSocket,proto3" json:"handoffSocket,omitempty"`
+	Secret        bool   `protobuf:"varint,5,opt,name=secret,proto3" json:"secret,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropSendRequest) Reset() {
+	*x = FileDropSendRequest{}
+	mi := &file_daemon_proto_msgTypes[115]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropSendRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropSendRequest) ProtoMessage() {}
+
+func (x *FileDropSendRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[115]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropSendRequest.ProtoReflect.Descriptor instead.
+func (*FileDropSendRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{115}
+}
+
+func (x *FileDropSendRequest) GetPeerKey() string {
+	if x != nil {
+		return x.PeerKey
+	}
+	return ""
+}
+
+func (x *FileDropSendRequest) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *FileDropSendRequest) GetHandoffSocket() string {
+	if x != nil {
+		return x.HandoffSocket
+	}
+	return ""
+}
+
+func (x *FileDropSendRequest) GetSecret() bool {
+	if x != nil {
+		return x.Secret
+	}
+	return false
+}
+
+type FileDropSendResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TransferId    string                 `protobuf:"bytes,1,opt,name=transferId,proto3" json:"transferId,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropSendResponse) Reset() {
+	*x = FileDropSendResponse{}
+	mi := &file_daemon_proto_msgTypes[116]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropSendResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropSendResponse) ProtoMessage() {}
+
+func (x *FileDropSendResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[116]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropSendResponse.ProtoReflect.Descriptor instead.
+func (*FileDropSendResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{116}
+}
+
+func (x *FileDropSendResponse) GetTransferId() string {
+	if x != nil {
+		return x.TransferId
+	}
+	return ""
+}
+
+type FileDropDecideRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TransferId    string                 `protobuf:"bytes,1,opt,name=transferId,proto3" json:"transferId,omitempty"`
+	Accept        bool                   `protobuf:"varint,2,opt,name=accept,proto3" json:"accept,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropDecideRequest) Reset() {
+	*x = FileDropDecideRequest{}
+	mi := &file_daemon_proto_msgTypes[117]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropDecideRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropDecideRequest) ProtoMessage() {}
+
+func (x *FileDropDecideRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[117]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropDecideRequest.ProtoReflect.Descriptor instead.
+func (*FileDropDecideRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{117}
+}
+
+func (x *FileDropDecideRequest) GetTransferId() string {
+	if x != nil {
+		return x.TransferId
+	}
+	return ""
+}
+
+func (x *FileDropDecideRequest) GetAccept() bool {
+	if x != nil {
+		return x.Accept
+	}
+	return false
+}
+
+type FileDropDecideResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropDecideResponse) Reset() {
+	*x = FileDropDecideResponse{}
+	mi := &file_daemon_proto_msgTypes[118]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropDecideResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropDecideResponse) ProtoMessage() {}
+
+func (x *FileDropDecideResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[118]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropDecideResponse.ProtoReflect.Descriptor instead.
+func (*FileDropDecideResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{118}
+}
+
+type FileDropCancelRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TransferId    string                 `protobuf:"bytes,1,opt,name=transferId,proto3" json:"transferId,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropCancelRequest) Reset() {
+	*x = FileDropCancelRequest{}
+	mi := &file_daemon_proto_msgTypes[119]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropCancelRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropCancelRequest) ProtoMessage() {}
+
+func (x *FileDropCancelRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[119]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropCancelRequest.ProtoReflect.Descriptor instead.
+func (*FileDropCancelRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{119}
+}
+
+func (x *FileDropCancelRequest) GetTransferId() string {
+	if x != nil {
+		return x.TransferId
+	}
+	return ""
+}
+
+type FileDropCancelResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropCancelResponse) Reset() {
+	*x = FileDropCancelResponse{}
+	mi := &file_daemon_proto_msgTypes[120]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropCancelResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropCancelResponse) ProtoMessage() {}
+
+func (x *FileDropCancelResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[120]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropCancelResponse.ProtoReflect.Descriptor instead.
+func (*FileDropCancelResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{120}
+}
+
+type FileDropListTransfersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropListTransfersRequest) Reset() {
+	*x = FileDropListTransfersRequest{}
+	mi := &file_daemon_proto_msgTypes[121]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropListTransfersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropListTransfersRequest) ProtoMessage() {}
+
+func (x *FileDropListTransfersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[121]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropListTransfersRequest.ProtoReflect.Descriptor instead.
+func (*FileDropListTransfersRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{121}
+}
+
+type FileDropListTransfersResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Transfers     []*FileDropTransfer    `protobuf:"bytes,1,rep,name=transfers,proto3" json:"transfers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropListTransfersResponse) Reset() {
+	*x = FileDropListTransfersResponse{}
+	mi := &file_daemon_proto_msgTypes[122]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropListTransfersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropListTransfersResponse) ProtoMessage() {}
+
+func (x *FileDropListTransfersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[122]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropListTransfersResponse.ProtoReflect.Descriptor instead.
+func (*FileDropListTransfersResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{122}
+}
+
+func (x *FileDropListTransfersResponse) GetTransfers() []*FileDropTransfer {
+	if x != nil {
+		return x.Transfers
+	}
+	return nil
+}
+
+type FileDropDeleteTransferRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TransferId    string                 `protobuf:"bytes,1,opt,name=transferId,proto3" json:"transferId,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropDeleteTransferRequest) Reset() {
+	*x = FileDropDeleteTransferRequest{}
+	mi := &file_daemon_proto_msgTypes[123]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropDeleteTransferRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropDeleteTransferRequest) ProtoMessage() {}
+
+func (x *FileDropDeleteTransferRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[123]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropDeleteTransferRequest.ProtoReflect.Descriptor instead.
+func (*FileDropDeleteTransferRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{123}
+}
+
+func (x *FileDropDeleteTransferRequest) GetTransferId() string {
+	if x != nil {
+		return x.TransferId
+	}
+	return ""
+}
+
+type FileDropDeleteTransferResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropDeleteTransferResponse) Reset() {
+	*x = FileDropDeleteTransferResponse{}
+	mi := &file_daemon_proto_msgTypes[124]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropDeleteTransferResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropDeleteTransferResponse) ProtoMessage() {}
+
+func (x *FileDropDeleteTransferResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[124]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropDeleteTransferResponse.ProtoReflect.Descriptor instead.
+func (*FileDropDeleteTransferResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{124}
+}
+
+type FileDropGetSettingsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropGetSettingsRequest) Reset() {
+	*x = FileDropGetSettingsRequest{}
+	mi := &file_daemon_proto_msgTypes[125]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropGetSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropGetSettingsRequest) ProtoMessage() {}
+
+func (x *FileDropGetSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[125]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropGetSettingsRequest.ProtoReflect.Descriptor instead.
+func (*FileDropGetSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{125}
+}
+
+type FileDropGetSettingsResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Mode           FileDropMode           `protobuf:"varint,1,opt,name=mode,proto3,enum=daemon.FileDropMode" json:"mode,omitempty"`
+	DestinationDir string                 `protobuf:"bytes,2,opt,name=destinationDir,proto3" json:"destinationDir,omitempty"`
+	// peerRules is keyed by the peer's public key.
+	PeerRules     map[string]FileDropRule `protobuf:"bytes,3,rep,name=peerRules,proto3" json:"peerRules,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value,enum=daemon.FileDropRule"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropGetSettingsResponse) Reset() {
+	*x = FileDropGetSettingsResponse{}
+	mi := &file_daemon_proto_msgTypes[126]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropGetSettingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropGetSettingsResponse) ProtoMessage() {}
+
+func (x *FileDropGetSettingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[126]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropGetSettingsResponse.ProtoReflect.Descriptor instead.
+func (*FileDropGetSettingsResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{126}
+}
+
+func (x *FileDropGetSettingsResponse) GetMode() FileDropMode {
+	if x != nil {
+		return x.Mode
+	}
+	return FileDropMode_FILE_DROP_MODE_OFF
+}
+
+func (x *FileDropGetSettingsResponse) GetDestinationDir() string {
+	if x != nil {
+		return x.DestinationDir
+	}
+	return ""
+}
+
+func (x *FileDropGetSettingsResponse) GetPeerRules() map[string]FileDropRule {
+	if x != nil {
+		return x.PeerRules
+	}
+	return nil
+}
+
+type FileDropSetSettingsRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Mode           FileDropMode           `protobuf:"varint,1,opt,name=mode,proto3,enum=daemon.FileDropMode" json:"mode,omitempty"`
+	DestinationDir string                 `protobuf:"bytes,2,opt,name=destinationDir,proto3" json:"destinationDir,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *FileDropSetSettingsRequest) Reset() {
+	*x = FileDropSetSettingsRequest{}
+	mi := &file_daemon_proto_msgTypes[127]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropSetSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropSetSettingsRequest) ProtoMessage() {}
+
+func (x *FileDropSetSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[127]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropSetSettingsRequest.ProtoReflect.Descriptor instead.
+func (*FileDropSetSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{127}
+}
+
+func (x *FileDropSetSettingsRequest) GetMode() FileDropMode {
+	if x != nil {
+		return x.Mode
+	}
+	return FileDropMode_FILE_DROP_MODE_OFF
+}
+
+func (x *FileDropSetSettingsRequest) GetDestinationDir() string {
+	if x != nil {
+		return x.DestinationDir
+	}
+	return ""
+}
+
+type FileDropSetSettingsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropSetSettingsResponse) Reset() {
+	*x = FileDropSetSettingsResponse{}
+	mi := &file_daemon_proto_msgTypes[128]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropSetSettingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropSetSettingsResponse) ProtoMessage() {}
+
+func (x *FileDropSetSettingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[128]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropSetSettingsResponse.ProtoReflect.Descriptor instead.
+func (*FileDropSetSettingsResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{128}
+}
+
+type FileDropSetPeerRuleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PeerKey       string                 `protobuf:"bytes,1,opt,name=peerKey,proto3" json:"peerKey,omitempty"`
+	Rule          FileDropRule           `protobuf:"varint,2,opt,name=rule,proto3,enum=daemon.FileDropRule" json:"rule,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropSetPeerRuleRequest) Reset() {
+	*x = FileDropSetPeerRuleRequest{}
+	mi := &file_daemon_proto_msgTypes[129]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropSetPeerRuleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropSetPeerRuleRequest) ProtoMessage() {}
+
+func (x *FileDropSetPeerRuleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[129]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropSetPeerRuleRequest.ProtoReflect.Descriptor instead.
+func (*FileDropSetPeerRuleRequest) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{129}
+}
+
+func (x *FileDropSetPeerRuleRequest) GetPeerKey() string {
+	if x != nil {
+		return x.PeerKey
+	}
+	return ""
+}
+
+func (x *FileDropSetPeerRuleRequest) GetRule() FileDropRule {
+	if x != nil {
+		return x.Rule
+	}
+	return FileDropRule_FILE_DROP_RULE_DEFAULT
+}
+
+type FileDropSetPeerRuleResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FileDropSetPeerRuleResponse) Reset() {
+	*x = FileDropSetPeerRuleResponse{}
+	mi := &file_daemon_proto_msgTypes[130]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FileDropSetPeerRuleResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FileDropSetPeerRuleResponse) ProtoMessage() {}
+
+func (x *FileDropSetPeerRuleResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_daemon_proto_msgTypes[130]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FileDropSetPeerRuleResponse.ProtoReflect.Descriptor instead.
+func (*FileDropSetPeerRuleResponse) Descriptor() ([]byte, []int) {
+	return file_daemon_proto_rawDescGZIP(), []int{130}
+}
+
 type PortInfo_Range struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Start         uint32                 `protobuf:"varint,1,opt,name=start,proto3" json:"start,omitempty"`
@@ -7797,7 +8960,7 @@ type PortInfo_Range struct {
 
 func (x *PortInfo_Range) Reset() {
 	*x = PortInfo_Range{}
-	mi := &file_daemon_proto_msgTypes[115]
+	mi := &file_daemon_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7809,7 +8972,7 @@ func (x *PortInfo_Range) String() string {
 func (*PortInfo_Range) ProtoMessage() {}
 
 func (x *PortInfo_Range) ProtoReflect() protoreflect.Message {
-	mi := &file_daemon_proto_msgTypes[115]
+	mi := &file_daemon_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8522,7 +9685,74 @@ const file_daemon_proto_rawDesc = "" +
 	"\x06accept\x18\x02 \x01(\bR\x06accept\x12\x1b\n" +
 	"\tview_only\x18\x03 \x01(\bR\bviewOnly\"3\n" +
 	"\x17RespondApprovalResponse\x12\x18\n" +
-	"\amatched\x18\x01 \x01(\bR\amatched*b\n" +
+	"\amatched\x18\x01 \x01(\bR\amatched\"\x91\x05\n" +
+	"\x10FileDropTransfer\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
+	"\boutgoing\x18\x02 \x01(\bR\boutgoing\x12\x18\n" +
+	"\apeerKey\x18\x03 \x01(\tR\apeerKey\x12\x1a\n" +
+	"\bpeerName\x18\x04 \x01(\tR\bpeerName\x12+\n" +
+	"\x05state\x18\x06 \x01(\x0e2\x15.daemon.FileDropStateR\x05state\x12 \n" +
+	"\vtransferred\x18\a \x01(\x03R\vtransferred\x12\x1c\n" +
+	"\ttotalSize\x18\b \x01(\x03R\ttotalSize\x128\n" +
+	"\tcreatedAt\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x128\n" +
+	"\tupdatedAt\x18\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12&\n" +
+	"\x0edeliveredPaths\x18\v \x03(\tR\x0edeliveredPaths\x12\x14\n" +
+	"\x05error\x18\f \x01(\tR\x05error\x12.\n" +
+	"\x06reason\x18\r \x01(\x0e2\x16.daemon.FileDropReasonR\x06reason\x12(\n" +
+	"\x04kind\x18\x0e \x01(\x0e2\x14.daemon.FileDropKindR\x04kind\x12\x12\n" +
+	"\x04text\x18\x0f \x01(\tR\x04text\x12\x16\n" +
+	"\x06secret\x18\x10 \x01(\bR\x06secret\x12\x18\n" +
+	"\aentries\x18\x11 \x03(\tR\aentries\x12\x1e\n" +
+	"\n" +
+	"entryCount\x18\x12 \x01(\x05R\n" +
+	"entryCount\x12\x1c\n" +
+	"\tfileCount\x18\x13 \x01(\x05R\tfileCount\x12\x18\n" +
+	"\asources\x18\x15 \x03(\tR\asourcesJ\x04\b\x05\x10\x06\"\x87\x01\n" +
+	"\x13FileDropSendRequest\x12\x18\n" +
+	"\apeerKey\x18\x01 \x01(\tR\apeerKey\x12\x12\n" +
+	"\x04text\x18\x03 \x01(\tR\x04text\x12$\n" +
+	"\rhandoffSocket\x18\x04 \x01(\tR\rhandoffSocket\x12\x16\n" +
+	"\x06secret\x18\x05 \x01(\bR\x06secretJ\x04\b\x02\x10\x03\"6\n" +
+	"\x14FileDropSendResponse\x12\x1e\n" +
+	"\n" +
+	"transferId\x18\x01 \x01(\tR\n" +
+	"transferId\"O\n" +
+	"\x15FileDropDecideRequest\x12\x1e\n" +
+	"\n" +
+	"transferId\x18\x01 \x01(\tR\n" +
+	"transferId\x12\x16\n" +
+	"\x06accept\x18\x02 \x01(\bR\x06accept\"\x18\n" +
+	"\x16FileDropDecideResponse\"7\n" +
+	"\x15FileDropCancelRequest\x12\x1e\n" +
+	"\n" +
+	"transferId\x18\x01 \x01(\tR\n" +
+	"transferId\"\x18\n" +
+	"\x16FileDropCancelResponse\"\x1e\n" +
+	"\x1cFileDropListTransfersRequest\"W\n" +
+	"\x1dFileDropListTransfersResponse\x126\n" +
+	"\ttransfers\x18\x01 \x03(\v2\x18.daemon.FileDropTransferR\ttransfers\"?\n" +
+	"\x1dFileDropDeleteTransferRequest\x12\x1e\n" +
+	"\n" +
+	"transferId\x18\x01 \x01(\tR\n" +
+	"transferId\" \n" +
+	"\x1eFileDropDeleteTransferResponse\"\x1c\n" +
+	"\x1aFileDropGetSettingsRequest\"\x95\x02\n" +
+	"\x1bFileDropGetSettingsResponse\x12(\n" +
+	"\x04mode\x18\x01 \x01(\x0e2\x14.daemon.FileDropModeR\x04mode\x12&\n" +
+	"\x0edestinationDir\x18\x02 \x01(\tR\x0edestinationDir\x12P\n" +
+	"\tpeerRules\x18\x03 \x03(\v22.daemon.FileDropGetSettingsResponse.PeerRulesEntryR\tpeerRules\x1aR\n" +
+	"\x0ePeerRulesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
+	"\x05value\x18\x02 \x01(\x0e2\x14.daemon.FileDropRuleR\x05value:\x028\x01\"n\n" +
+	"\x1aFileDropSetSettingsRequest\x12(\n" +
+	"\x04mode\x18\x01 \x01(\x0e2\x14.daemon.FileDropModeR\x04mode\x12&\n" +
+	"\x0edestinationDir\x18\x02 \x01(\tR\x0edestinationDir\"\x1d\n" +
+	"\x1bFileDropSetSettingsResponse\"`\n" +
+	"\x1aFileDropSetPeerRuleRequest\x12\x18\n" +
+	"\apeerKey\x18\x01 \x01(\tR\apeerKey\x12(\n" +
+	"\x04rule\x18\x02 \x01(\x0e2\x14.daemon.FileDropRuleR\x04rule\"\x1d\n" +
+	"\x1bFileDropSetPeerRuleResponse*b\n" +
 	"\bLogLevel\x12\v\n" +
 	"\aUNKNOWN\x10\x00\x12\t\n" +
 	"\x05PANIC\x10\x01\x12\t\n" +
@@ -8540,7 +9770,30 @@ const file_daemon_proto_rawDesc = "" +
 	"\n" +
 	"EXPOSE_UDP\x10\x03\x12\x0e\n" +
 	"\n" +
-	"EXPOSE_TLS\x10\x042\xc9\x1d\n" +
+	"EXPOSE_TLS\x10\x04*W\n" +
+	"\fFileDropMode\x12\x16\n" +
+	"\x12FILE_DROP_MODE_OFF\x10\x00\x12\x16\n" +
+	"\x12FILE_DROP_MODE_ASK\x10\x01\x12\x17\n" +
+	"\x13FILE_DROP_MODE_AUTO\x10\x02*_\n" +
+	"\fFileDropRule\x12\x1a\n" +
+	"\x16FILE_DROP_RULE_DEFAULT\x10\x00\x12\x19\n" +
+	"\x15FILE_DROP_RULE_ALWAYS\x10\x01\x12\x18\n" +
+	"\x14FILE_DROP_RULE_BLOCK\x10\x02*M\n" +
+	"\x0eFileDropReason\x12\x19\n" +
+	"\x15FILE_DROP_REASON_NONE\x10\x00\x12 \n" +
+	"\x1cFILE_DROP_REASON_UNREACHABLE\x10\x01*\xe3\x01\n" +
+	"\rFileDropState\x12\x1b\n" +
+	"\x17FILE_DROP_STATE_PENDING\x10\x00\x12 \n" +
+	"\x1cFILE_DROP_STATE_TRANSFERRING\x10\x01\x12\x1d\n" +
+	"\x19FILE_DROP_STATE_COMPLETED\x10\x02\x12\x1c\n" +
+	"\x18FILE_DROP_STATE_DECLINED\x10\x03\x12\x1b\n" +
+	"\x17FILE_DROP_STATE_EXPIRED\x10\x04\x12\x1d\n" +
+	"\x19FILE_DROP_STATE_CANCELLED\x10\x05\x12\x1a\n" +
+	"\x16FILE_DROP_STATE_FAILED\x10\x06*Z\n" +
+	"\fFileDropKind\x12\x17\n" +
+	"\x13FILE_DROP_KIND_FILE\x10\x00\x12\x18\n" +
+	"\x14FILE_DROP_KIND_FILES\x10\x01\x12\x17\n" +
+	"\x13FILE_DROP_KIND_TEXT\x10\x022\xb5#\n" +
 	"\rDaemonService\x126\n" +
 	"\x05Login\x12\x14.daemon.LoginRequest\x1a\x15.daemon.LoginResponse\"\x00\x12K\n" +
 	"\fWaitSSOLogin\x12\x1b.daemon.WaitSSOLoginRequest\x1a\x1c.daemon.WaitSSOLoginResponse\"\x00\x12-\n" +
@@ -8592,7 +9845,15 @@ const file_daemon_proto_rawDesc = "" +
 	"\x12GetInstallerResult\x12\x1e.daemon.InstallerResultRequest\x1a\x1f.daemon.InstallerResultResponse\"\x00\x12M\n" +
 	"\rExposeService\x12\x1c.daemon.ExposeServiceRequest\x1a\x1a.daemon.ExposeServiceEvent\"\x000\x01\x12T\n" +
 	"\x0fRespondApproval\x12\x1e.daemon.RespondApprovalRequest\x1a\x1f.daemon.RespondApprovalResponse\"\x00\x12K\n" +
-	"\fWailsUIReady\x12\x1b.daemon.WailsUIReadyRequest\x1a\x1c.daemon.WailsUIReadyResponse\"\x00B\bZ\x06/protob\x06proto3"
+	"\fWailsUIReady\x12\x1b.daemon.WailsUIReadyRequest\x1a\x1c.daemon.WailsUIReadyResponse\"\x00\x12K\n" +
+	"\fFileDropSend\x12\x1b.daemon.FileDropSendRequest\x1a\x1c.daemon.FileDropSendResponse\"\x00\x12Q\n" +
+	"\x0eFileDropDecide\x12\x1d.daemon.FileDropDecideRequest\x1a\x1e.daemon.FileDropDecideResponse\"\x00\x12Q\n" +
+	"\x0eFileDropCancel\x12\x1d.daemon.FileDropCancelRequest\x1a\x1e.daemon.FileDropCancelResponse\"\x00\x12f\n" +
+	"\x15FileDropListTransfers\x12$.daemon.FileDropListTransfersRequest\x1a%.daemon.FileDropListTransfersResponse\"\x00\x12i\n" +
+	"\x16FileDropDeleteTransfer\x12%.daemon.FileDropDeleteTransferRequest\x1a&.daemon.FileDropDeleteTransferResponse\"\x00\x12`\n" +
+	"\x13FileDropGetSettings\x12\".daemon.FileDropGetSettingsRequest\x1a#.daemon.FileDropGetSettingsResponse\"\x00\x12`\n" +
+	"\x13FileDropSetSettings\x12\".daemon.FileDropSetSettingsRequest\x1a#.daemon.FileDropSetSettingsResponse\"\x00\x12`\n" +
+	"\x13FileDropSetPeerRule\x12\".daemon.FileDropSetPeerRuleRequest\x1a#.daemon.FileDropSetPeerRuleResponse\"\x00B\bZ\x06/protob\x06proto3"
 
 var (
 	file_daemon_proto_rawDescOnce sync.Once
@@ -8606,277 +9867,327 @@ func file_daemon_proto_rawDescGZIP() []byte {
 	return file_daemon_proto_rawDescData
 }
 
-var file_daemon_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 117)
+var file_daemon_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
+var file_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 135)
 var file_daemon_proto_goTypes = []any{
 	(LogLevel)(0),                              // 0: daemon.LogLevel
 	(ExposeProtocol)(0),                        // 1: daemon.ExposeProtocol
-	(SystemEvent_Severity)(0),                  // 2: daemon.SystemEvent.Severity
-	(SystemEvent_Category)(0),                  // 3: daemon.SystemEvent.Category
-	(*EmptyRequest)(nil),                       // 4: daemon.EmptyRequest
-	(*LoginRequest)(nil),                       // 5: daemon.LoginRequest
-	(*LoginResponse)(nil),                      // 6: daemon.LoginResponse
-	(*WaitSSOLoginRequest)(nil),                // 7: daemon.WaitSSOLoginRequest
-	(*WaitSSOLoginResponse)(nil),               // 8: daemon.WaitSSOLoginResponse
-	(*UpRequest)(nil),                          // 9: daemon.UpRequest
-	(*UpResponse)(nil),                         // 10: daemon.UpResponse
-	(*StatusRequest)(nil),                      // 11: daemon.StatusRequest
-	(*StatusResponse)(nil),                     // 12: daemon.StatusResponse
-	(*RunningConfig)(nil),                      // 13: daemon.RunningConfig
-	(*DownRequest)(nil),                        // 14: daemon.DownRequest
-	(*DownResponse)(nil),                       // 15: daemon.DownResponse
-	(*GetConfigRequest)(nil),                   // 16: daemon.GetConfigRequest
-	(*GetConfigResponse)(nil),                  // 17: daemon.GetConfigResponse
-	(*PeerState)(nil),                          // 18: daemon.PeerState
-	(*LocalPeerState)(nil),                     // 19: daemon.LocalPeerState
-	(*SignalState)(nil),                        // 20: daemon.SignalState
-	(*ManagementState)(nil),                    // 21: daemon.ManagementState
-	(*RelayState)(nil),                         // 22: daemon.RelayState
-	(*NSGroupState)(nil),                       // 23: daemon.NSGroupState
-	(*SSHSessionInfo)(nil),                     // 24: daemon.SSHSessionInfo
-	(*SSHServerState)(nil),                     // 25: daemon.SSHServerState
-	(*VNCSessionInfo)(nil),                     // 26: daemon.VNCSessionInfo
-	(*VNCServerState)(nil),                     // 27: daemon.VNCServerState
-	(*FullStatus)(nil),                         // 28: daemon.FullStatus
-	(*ListNetworksRequest)(nil),                // 29: daemon.ListNetworksRequest
-	(*ListNetworksResponse)(nil),               // 30: daemon.ListNetworksResponse
-	(*SelectNetworksRequest)(nil),              // 31: daemon.SelectNetworksRequest
-	(*SelectNetworksResponse)(nil),             // 32: daemon.SelectNetworksResponse
-	(*IPList)(nil),                             // 33: daemon.IPList
-	(*Network)(nil),                            // 34: daemon.Network
-	(*PortInfo)(nil),                           // 35: daemon.PortInfo
-	(*ForwardingRule)(nil),                     // 36: daemon.ForwardingRule
-	(*ForwardingRulesResponse)(nil),            // 37: daemon.ForwardingRulesResponse
-	(*DebugBundleRequest)(nil),                 // 38: daemon.DebugBundleRequest
-	(*DebugBundleResponse)(nil),                // 39: daemon.DebugBundleResponse
-	(*GetLogLevelRequest)(nil),                 // 40: daemon.GetLogLevelRequest
-	(*GetLogLevelResponse)(nil),                // 41: daemon.GetLogLevelResponse
-	(*SetLogLevelRequest)(nil),                 // 42: daemon.SetLogLevelRequest
-	(*SetLogLevelResponse)(nil),                // 43: daemon.SetLogLevelResponse
-	(*RegisterUILogRequest)(nil),               // 44: daemon.RegisterUILogRequest
-	(*RegisterUILogResponse)(nil),              // 45: daemon.RegisterUILogResponse
-	(*State)(nil),                              // 46: daemon.State
-	(*ListStatesRequest)(nil),                  // 47: daemon.ListStatesRequest
-	(*ListStatesResponse)(nil),                 // 48: daemon.ListStatesResponse
-	(*CleanStateRequest)(nil),                  // 49: daemon.CleanStateRequest
-	(*CleanStateResponse)(nil),                 // 50: daemon.CleanStateResponse
-	(*DeleteStateRequest)(nil),                 // 51: daemon.DeleteStateRequest
-	(*DeleteStateResponse)(nil),                // 52: daemon.DeleteStateResponse
-	(*SetSyncResponsePersistenceRequest)(nil),  // 53: daemon.SetSyncResponsePersistenceRequest
-	(*SetSyncResponsePersistenceResponse)(nil), // 54: daemon.SetSyncResponsePersistenceResponse
-	(*TCPFlags)(nil),                           // 55: daemon.TCPFlags
-	(*TracePacketRequest)(nil),                 // 56: daemon.TracePacketRequest
-	(*TraceStage)(nil),                         // 57: daemon.TraceStage
-	(*TracePacketResponse)(nil),                // 58: daemon.TracePacketResponse
-	(*SubscribeRequest)(nil),                   // 59: daemon.SubscribeRequest
-	(*SystemEvent)(nil),                        // 60: daemon.SystemEvent
-	(*GetEventsRequest)(nil),                   // 61: daemon.GetEventsRequest
-	(*GetEventsResponse)(nil),                  // 62: daemon.GetEventsResponse
-	(*SwitchProfileRequest)(nil),               // 63: daemon.SwitchProfileRequest
-	(*SwitchProfileResponse)(nil),              // 64: daemon.SwitchProfileResponse
-	(*SetConfigRequest)(nil),                   // 65: daemon.SetConfigRequest
-	(*SetConfigResponse)(nil),                  // 66: daemon.SetConfigResponse
-	(*AddProfileRequest)(nil),                  // 67: daemon.AddProfileRequest
-	(*AddProfileResponse)(nil),                 // 68: daemon.AddProfileResponse
-	(*RenameProfileRequest)(nil),               // 69: daemon.RenameProfileRequest
-	(*RenameProfileResponse)(nil),              // 70: daemon.RenameProfileResponse
-	(*RemoveProfileRequest)(nil),               // 71: daemon.RemoveProfileRequest
-	(*RemoveProfileResponse)(nil),              // 72: daemon.RemoveProfileResponse
-	(*ClaimProfileRequest)(nil),                // 73: daemon.ClaimProfileRequest
-	(*ClaimProfileResponse)(nil),               // 74: daemon.ClaimProfileResponse
-	(*ListProfilesRequest)(nil),                // 75: daemon.ListProfilesRequest
-	(*ListProfilesResponse)(nil),               // 76: daemon.ListProfilesResponse
-	(*Profile)(nil),                            // 77: daemon.Profile
-	(*GetActiveProfileRequest)(nil),            // 78: daemon.GetActiveProfileRequest
-	(*GetActiveProfileResponse)(nil),           // 79: daemon.GetActiveProfileResponse
-	(*LogoutRequest)(nil),                      // 80: daemon.LogoutRequest
-	(*LogoutResponse)(nil),                     // 81: daemon.LogoutResponse
-	(*WailsUIReadyRequest)(nil),                // 82: daemon.WailsUIReadyRequest
-	(*WailsUIReadyResponse)(nil),               // 83: daemon.WailsUIReadyResponse
-	(*GetFeaturesRequest)(nil),                 // 84: daemon.GetFeaturesRequest
-	(*GetFeaturesResponse)(nil),                // 85: daemon.GetFeaturesResponse
-	(*MDMManagedFieldsViolation)(nil),          // 86: daemon.MDMManagedFieldsViolation
-	(*TriggerUpdateRequest)(nil),               // 87: daemon.TriggerUpdateRequest
-	(*TriggerUpdateResponse)(nil),              // 88: daemon.TriggerUpdateResponse
-	(*GetPeerSSHHostKeyRequest)(nil),           // 89: daemon.GetPeerSSHHostKeyRequest
-	(*GetPeerSSHHostKeyResponse)(nil),          // 90: daemon.GetPeerSSHHostKeyResponse
-	(*RequestJWTAuthRequest)(nil),              // 91: daemon.RequestJWTAuthRequest
-	(*RequestJWTAuthResponse)(nil),             // 92: daemon.RequestJWTAuthResponse
-	(*WaitJWTTokenRequest)(nil),                // 93: daemon.WaitJWTTokenRequest
-	(*WaitJWTTokenResponse)(nil),               // 94: daemon.WaitJWTTokenResponse
-	(*RequestExtendAuthSessionRequest)(nil),    // 95: daemon.RequestExtendAuthSessionRequest
-	(*RequestExtendAuthSessionResponse)(nil),   // 96: daemon.RequestExtendAuthSessionResponse
-	(*WaitExtendAuthSessionRequest)(nil),       // 97: daemon.WaitExtendAuthSessionRequest
-	(*WaitExtendAuthSessionResponse)(nil),      // 98: daemon.WaitExtendAuthSessionResponse
-	(*DismissSessionWarningRequest)(nil),       // 99: daemon.DismissSessionWarningRequest
-	(*DismissSessionWarningResponse)(nil),      // 100: daemon.DismissSessionWarningResponse
-	(*StartCPUProfileRequest)(nil),             // 101: daemon.StartCPUProfileRequest
-	(*StartCPUProfileResponse)(nil),            // 102: daemon.StartCPUProfileResponse
-	(*StopCPUProfileRequest)(nil),              // 103: daemon.StopCPUProfileRequest
-	(*StopCPUProfileResponse)(nil),             // 104: daemon.StopCPUProfileResponse
-	(*InstallerResultRequest)(nil),             // 105: daemon.InstallerResultRequest
-	(*InstallerResultResponse)(nil),            // 106: daemon.InstallerResultResponse
-	(*ExposeServiceRequest)(nil),               // 107: daemon.ExposeServiceRequest
-	(*ExposeServiceEvent)(nil),                 // 108: daemon.ExposeServiceEvent
-	(*ExposeServiceReady)(nil),                 // 109: daemon.ExposeServiceReady
-	(*StartCaptureRequest)(nil),                // 110: daemon.StartCaptureRequest
-	(*CapturePacket)(nil),                      // 111: daemon.CapturePacket
-	(*StartBundleCaptureRequest)(nil),          // 112: daemon.StartBundleCaptureRequest
-	(*StartBundleCaptureResponse)(nil),         // 113: daemon.StartBundleCaptureResponse
-	(*StopBundleCaptureRequest)(nil),           // 114: daemon.StopBundleCaptureRequest
-	(*StopBundleCaptureResponse)(nil),          // 115: daemon.StopBundleCaptureResponse
-	(*RespondApprovalRequest)(nil),             // 116: daemon.RespondApprovalRequest
-	(*RespondApprovalResponse)(nil),            // 117: daemon.RespondApprovalResponse
-	nil,                                        // 118: daemon.Network.ResolvedIPsEntry
-	(*PortInfo_Range)(nil),                     // 119: daemon.PortInfo.Range
-	nil,                                        // 120: daemon.SystemEvent.MetadataEntry
-	(*durationpb.Duration)(nil),                // 121: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil),              // 122: google.protobuf.Timestamp
+	(FileDropMode)(0),                          // 2: daemon.FileDropMode
+	(FileDropRule)(0),                          // 3: daemon.FileDropRule
+	(FileDropReason)(0),                        // 4: daemon.FileDropReason
+	(FileDropState)(0),                         // 5: daemon.FileDropState
+	(FileDropKind)(0),                          // 6: daemon.FileDropKind
+	(SystemEvent_Severity)(0),                  // 7: daemon.SystemEvent.Severity
+	(SystemEvent_Category)(0),                  // 8: daemon.SystemEvent.Category
+	(*EmptyRequest)(nil),                       // 9: daemon.EmptyRequest
+	(*LoginRequest)(nil),                       // 10: daemon.LoginRequest
+	(*LoginResponse)(nil),                      // 11: daemon.LoginResponse
+	(*WaitSSOLoginRequest)(nil),                // 12: daemon.WaitSSOLoginRequest
+	(*WaitSSOLoginResponse)(nil),               // 13: daemon.WaitSSOLoginResponse
+	(*UpRequest)(nil),                          // 14: daemon.UpRequest
+	(*UpResponse)(nil),                         // 15: daemon.UpResponse
+	(*StatusRequest)(nil),                      // 16: daemon.StatusRequest
+	(*StatusResponse)(nil),                     // 17: daemon.StatusResponse
+	(*RunningConfig)(nil),                      // 18: daemon.RunningConfig
+	(*DownRequest)(nil),                        // 19: daemon.DownRequest
+	(*DownResponse)(nil),                       // 20: daemon.DownResponse
+	(*GetConfigRequest)(nil),                   // 21: daemon.GetConfigRequest
+	(*GetConfigResponse)(nil),                  // 22: daemon.GetConfigResponse
+	(*PeerState)(nil),                          // 23: daemon.PeerState
+	(*LocalPeerState)(nil),                     // 24: daemon.LocalPeerState
+	(*SignalState)(nil),                        // 25: daemon.SignalState
+	(*ManagementState)(nil),                    // 26: daemon.ManagementState
+	(*RelayState)(nil),                         // 27: daemon.RelayState
+	(*NSGroupState)(nil),                       // 28: daemon.NSGroupState
+	(*SSHSessionInfo)(nil),                     // 29: daemon.SSHSessionInfo
+	(*SSHServerState)(nil),                     // 30: daemon.SSHServerState
+	(*VNCSessionInfo)(nil),                     // 31: daemon.VNCSessionInfo
+	(*VNCServerState)(nil),                     // 32: daemon.VNCServerState
+	(*FullStatus)(nil),                         // 33: daemon.FullStatus
+	(*ListNetworksRequest)(nil),                // 34: daemon.ListNetworksRequest
+	(*ListNetworksResponse)(nil),               // 35: daemon.ListNetworksResponse
+	(*SelectNetworksRequest)(nil),              // 36: daemon.SelectNetworksRequest
+	(*SelectNetworksResponse)(nil),             // 37: daemon.SelectNetworksResponse
+	(*IPList)(nil),                             // 38: daemon.IPList
+	(*Network)(nil),                            // 39: daemon.Network
+	(*PortInfo)(nil),                           // 40: daemon.PortInfo
+	(*ForwardingRule)(nil),                     // 41: daemon.ForwardingRule
+	(*ForwardingRulesResponse)(nil),            // 42: daemon.ForwardingRulesResponse
+	(*DebugBundleRequest)(nil),                 // 43: daemon.DebugBundleRequest
+	(*DebugBundleResponse)(nil),                // 44: daemon.DebugBundleResponse
+	(*GetLogLevelRequest)(nil),                 // 45: daemon.GetLogLevelRequest
+	(*GetLogLevelResponse)(nil),                // 46: daemon.GetLogLevelResponse
+	(*SetLogLevelRequest)(nil),                 // 47: daemon.SetLogLevelRequest
+	(*SetLogLevelResponse)(nil),                // 48: daemon.SetLogLevelResponse
+	(*RegisterUILogRequest)(nil),               // 49: daemon.RegisterUILogRequest
+	(*RegisterUILogResponse)(nil),              // 50: daemon.RegisterUILogResponse
+	(*State)(nil),                              // 51: daemon.State
+	(*ListStatesRequest)(nil),                  // 52: daemon.ListStatesRequest
+	(*ListStatesResponse)(nil),                 // 53: daemon.ListStatesResponse
+	(*CleanStateRequest)(nil),                  // 54: daemon.CleanStateRequest
+	(*CleanStateResponse)(nil),                 // 55: daemon.CleanStateResponse
+	(*DeleteStateRequest)(nil),                 // 56: daemon.DeleteStateRequest
+	(*DeleteStateResponse)(nil),                // 57: daemon.DeleteStateResponse
+	(*SetSyncResponsePersistenceRequest)(nil),  // 58: daemon.SetSyncResponsePersistenceRequest
+	(*SetSyncResponsePersistenceResponse)(nil), // 59: daemon.SetSyncResponsePersistenceResponse
+	(*TCPFlags)(nil),                           // 60: daemon.TCPFlags
+	(*TracePacketRequest)(nil),                 // 61: daemon.TracePacketRequest
+	(*TraceStage)(nil),                         // 62: daemon.TraceStage
+	(*TracePacketResponse)(nil),                // 63: daemon.TracePacketResponse
+	(*SubscribeRequest)(nil),                   // 64: daemon.SubscribeRequest
+	(*SystemEvent)(nil),                        // 65: daemon.SystemEvent
+	(*GetEventsRequest)(nil),                   // 66: daemon.GetEventsRequest
+	(*GetEventsResponse)(nil),                  // 67: daemon.GetEventsResponse
+	(*SwitchProfileRequest)(nil),               // 68: daemon.SwitchProfileRequest
+	(*SwitchProfileResponse)(nil),              // 69: daemon.SwitchProfileResponse
+	(*SetConfigRequest)(nil),                   // 70: daemon.SetConfigRequest
+	(*SetConfigResponse)(nil),                  // 71: daemon.SetConfigResponse
+	(*AddProfileRequest)(nil),                  // 72: daemon.AddProfileRequest
+	(*AddProfileResponse)(nil),                 // 73: daemon.AddProfileResponse
+	(*RenameProfileRequest)(nil),               // 74: daemon.RenameProfileRequest
+	(*RenameProfileResponse)(nil),              // 75: daemon.RenameProfileResponse
+	(*RemoveProfileRequest)(nil),               // 76: daemon.RemoveProfileRequest
+	(*RemoveProfileResponse)(nil),              // 77: daemon.RemoveProfileResponse
+	(*ClaimProfileRequest)(nil),                // 78: daemon.ClaimProfileRequest
+	(*ClaimProfileResponse)(nil),               // 79: daemon.ClaimProfileResponse
+	(*ListProfilesRequest)(nil),                // 80: daemon.ListProfilesRequest
+	(*ListProfilesResponse)(nil),               // 81: daemon.ListProfilesResponse
+	(*Profile)(nil),                            // 82: daemon.Profile
+	(*GetActiveProfileRequest)(nil),            // 83: daemon.GetActiveProfileRequest
+	(*GetActiveProfileResponse)(nil),           // 84: daemon.GetActiveProfileResponse
+	(*LogoutRequest)(nil),                      // 85: daemon.LogoutRequest
+	(*LogoutResponse)(nil),                     // 86: daemon.LogoutResponse
+	(*WailsUIReadyRequest)(nil),                // 87: daemon.WailsUIReadyRequest
+	(*WailsUIReadyResponse)(nil),               // 88: daemon.WailsUIReadyResponse
+	(*GetFeaturesRequest)(nil),                 // 89: daemon.GetFeaturesRequest
+	(*GetFeaturesResponse)(nil),                // 90: daemon.GetFeaturesResponse
+	(*MDMManagedFieldsViolation)(nil),          // 91: daemon.MDMManagedFieldsViolation
+	(*TriggerUpdateRequest)(nil),               // 92: daemon.TriggerUpdateRequest
+	(*TriggerUpdateResponse)(nil),              // 93: daemon.TriggerUpdateResponse
+	(*GetPeerSSHHostKeyRequest)(nil),           // 94: daemon.GetPeerSSHHostKeyRequest
+	(*GetPeerSSHHostKeyResponse)(nil),          // 95: daemon.GetPeerSSHHostKeyResponse
+	(*RequestJWTAuthRequest)(nil),              // 96: daemon.RequestJWTAuthRequest
+	(*RequestJWTAuthResponse)(nil),             // 97: daemon.RequestJWTAuthResponse
+	(*WaitJWTTokenRequest)(nil),                // 98: daemon.WaitJWTTokenRequest
+	(*WaitJWTTokenResponse)(nil),               // 99: daemon.WaitJWTTokenResponse
+	(*RequestExtendAuthSessionRequest)(nil),    // 100: daemon.RequestExtendAuthSessionRequest
+	(*RequestExtendAuthSessionResponse)(nil),   // 101: daemon.RequestExtendAuthSessionResponse
+	(*WaitExtendAuthSessionRequest)(nil),       // 102: daemon.WaitExtendAuthSessionRequest
+	(*WaitExtendAuthSessionResponse)(nil),      // 103: daemon.WaitExtendAuthSessionResponse
+	(*DismissSessionWarningRequest)(nil),       // 104: daemon.DismissSessionWarningRequest
+	(*DismissSessionWarningResponse)(nil),      // 105: daemon.DismissSessionWarningResponse
+	(*StartCPUProfileRequest)(nil),             // 106: daemon.StartCPUProfileRequest
+	(*StartCPUProfileResponse)(nil),            // 107: daemon.StartCPUProfileResponse
+	(*StopCPUProfileRequest)(nil),              // 108: daemon.StopCPUProfileRequest
+	(*StopCPUProfileResponse)(nil),             // 109: daemon.StopCPUProfileResponse
+	(*InstallerResultRequest)(nil),             // 110: daemon.InstallerResultRequest
+	(*InstallerResultResponse)(nil),            // 111: daemon.InstallerResultResponse
+	(*ExposeServiceRequest)(nil),               // 112: daemon.ExposeServiceRequest
+	(*ExposeServiceEvent)(nil),                 // 113: daemon.ExposeServiceEvent
+	(*ExposeServiceReady)(nil),                 // 114: daemon.ExposeServiceReady
+	(*StartCaptureRequest)(nil),                // 115: daemon.StartCaptureRequest
+	(*CapturePacket)(nil),                      // 116: daemon.CapturePacket
+	(*StartBundleCaptureRequest)(nil),          // 117: daemon.StartBundleCaptureRequest
+	(*StartBundleCaptureResponse)(nil),         // 118: daemon.StartBundleCaptureResponse
+	(*StopBundleCaptureRequest)(nil),           // 119: daemon.StopBundleCaptureRequest
+	(*StopBundleCaptureResponse)(nil),          // 120: daemon.StopBundleCaptureResponse
+	(*RespondApprovalRequest)(nil),             // 121: daemon.RespondApprovalRequest
+	(*RespondApprovalResponse)(nil),            // 122: daemon.RespondApprovalResponse
+	(*FileDropTransfer)(nil),                   // 123: daemon.FileDropTransfer
+	(*FileDropSendRequest)(nil),                // 124: daemon.FileDropSendRequest
+	(*FileDropSendResponse)(nil),               // 125: daemon.FileDropSendResponse
+	(*FileDropDecideRequest)(nil),              // 126: daemon.FileDropDecideRequest
+	(*FileDropDecideResponse)(nil),             // 127: daemon.FileDropDecideResponse
+	(*FileDropCancelRequest)(nil),              // 128: daemon.FileDropCancelRequest
+	(*FileDropCancelResponse)(nil),             // 129: daemon.FileDropCancelResponse
+	(*FileDropListTransfersRequest)(nil),       // 130: daemon.FileDropListTransfersRequest
+	(*FileDropListTransfersResponse)(nil),      // 131: daemon.FileDropListTransfersResponse
+	(*FileDropDeleteTransferRequest)(nil),      // 132: daemon.FileDropDeleteTransferRequest
+	(*FileDropDeleteTransferResponse)(nil),     // 133: daemon.FileDropDeleteTransferResponse
+	(*FileDropGetSettingsRequest)(nil),         // 134: daemon.FileDropGetSettingsRequest
+	(*FileDropGetSettingsResponse)(nil),        // 135: daemon.FileDropGetSettingsResponse
+	(*FileDropSetSettingsRequest)(nil),         // 136: daemon.FileDropSetSettingsRequest
+	(*FileDropSetSettingsResponse)(nil),        // 137: daemon.FileDropSetSettingsResponse
+	(*FileDropSetPeerRuleRequest)(nil),         // 138: daemon.FileDropSetPeerRuleRequest
+	(*FileDropSetPeerRuleResponse)(nil),        // 139: daemon.FileDropSetPeerRuleResponse
+	nil,                                        // 140: daemon.Network.ResolvedIPsEntry
+	(*PortInfo_Range)(nil),                     // 141: daemon.PortInfo.Range
+	nil,                                        // 142: daemon.SystemEvent.MetadataEntry
+	nil,                                        // 143: daemon.FileDropGetSettingsResponse.PeerRulesEntry
+	(*durationpb.Duration)(nil),                // 144: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil),              // 145: google.protobuf.Timestamp
 }
 var file_daemon_proto_depIdxs = []int32{
-	121, // 0: daemon.LoginRequest.dnsRouteInterval:type_name -> google.protobuf.Duration
-	28,  // 1: daemon.StatusResponse.fullStatus:type_name -> daemon.FullStatus
-	122, // 2: daemon.StatusResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
-	13,  // 3: daemon.StatusResponse.runningConfig:type_name -> daemon.RunningConfig
-	122, // 4: daemon.PeerState.connStatusUpdate:type_name -> google.protobuf.Timestamp
-	122, // 5: daemon.PeerState.lastWireguardHandshake:type_name -> google.protobuf.Timestamp
-	121, // 6: daemon.PeerState.latency:type_name -> google.protobuf.Duration
-	24,  // 7: daemon.SSHServerState.sessions:type_name -> daemon.SSHSessionInfo
-	26,  // 8: daemon.VNCServerState.sessions:type_name -> daemon.VNCSessionInfo
-	21,  // 9: daemon.FullStatus.managementState:type_name -> daemon.ManagementState
-	20,  // 10: daemon.FullStatus.signalState:type_name -> daemon.SignalState
-	19,  // 11: daemon.FullStatus.localPeerState:type_name -> daemon.LocalPeerState
-	18,  // 12: daemon.FullStatus.peers:type_name -> daemon.PeerState
-	22,  // 13: daemon.FullStatus.relays:type_name -> daemon.RelayState
-	23,  // 14: daemon.FullStatus.dns_servers:type_name -> daemon.NSGroupState
-	60,  // 15: daemon.FullStatus.events:type_name -> daemon.SystemEvent
-	25,  // 16: daemon.FullStatus.sshServerState:type_name -> daemon.SSHServerState
-	27,  // 17: daemon.FullStatus.vncServerState:type_name -> daemon.VNCServerState
-	34,  // 18: daemon.ListNetworksResponse.routes:type_name -> daemon.Network
-	118, // 19: daemon.Network.resolvedIPs:type_name -> daemon.Network.ResolvedIPsEntry
-	119, // 20: daemon.PortInfo.range:type_name -> daemon.PortInfo.Range
-	35,  // 21: daemon.ForwardingRule.destinationPort:type_name -> daemon.PortInfo
-	35,  // 22: daemon.ForwardingRule.translatedPort:type_name -> daemon.PortInfo
-	36,  // 23: daemon.ForwardingRulesResponse.rules:type_name -> daemon.ForwardingRule
+	144, // 0: daemon.LoginRequest.dnsRouteInterval:type_name -> google.protobuf.Duration
+	33,  // 1: daemon.StatusResponse.fullStatus:type_name -> daemon.FullStatus
+	145, // 2: daemon.StatusResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
+	18,  // 3: daemon.StatusResponse.runningConfig:type_name -> daemon.RunningConfig
+	145, // 4: daemon.PeerState.connStatusUpdate:type_name -> google.protobuf.Timestamp
+	145, // 5: daemon.PeerState.lastWireguardHandshake:type_name -> google.protobuf.Timestamp
+	144, // 6: daemon.PeerState.latency:type_name -> google.protobuf.Duration
+	29,  // 7: daemon.SSHServerState.sessions:type_name -> daemon.SSHSessionInfo
+	31,  // 8: daemon.VNCServerState.sessions:type_name -> daemon.VNCSessionInfo
+	26,  // 9: daemon.FullStatus.managementState:type_name -> daemon.ManagementState
+	25,  // 10: daemon.FullStatus.signalState:type_name -> daemon.SignalState
+	24,  // 11: daemon.FullStatus.localPeerState:type_name -> daemon.LocalPeerState
+	23,  // 12: daemon.FullStatus.peers:type_name -> daemon.PeerState
+	27,  // 13: daemon.FullStatus.relays:type_name -> daemon.RelayState
+	28,  // 14: daemon.FullStatus.dns_servers:type_name -> daemon.NSGroupState
+	65,  // 15: daemon.FullStatus.events:type_name -> daemon.SystemEvent
+	30,  // 16: daemon.FullStatus.sshServerState:type_name -> daemon.SSHServerState
+	32,  // 17: daemon.FullStatus.vncServerState:type_name -> daemon.VNCServerState
+	39,  // 18: daemon.ListNetworksResponse.routes:type_name -> daemon.Network
+	140, // 19: daemon.Network.resolvedIPs:type_name -> daemon.Network.ResolvedIPsEntry
+	141, // 20: daemon.PortInfo.range:type_name -> daemon.PortInfo.Range
+	40,  // 21: daemon.ForwardingRule.destinationPort:type_name -> daemon.PortInfo
+	40,  // 22: daemon.ForwardingRule.translatedPort:type_name -> daemon.PortInfo
+	41,  // 23: daemon.ForwardingRulesResponse.rules:type_name -> daemon.ForwardingRule
 	0,   // 24: daemon.GetLogLevelResponse.level:type_name -> daemon.LogLevel
 	0,   // 25: daemon.SetLogLevelRequest.level:type_name -> daemon.LogLevel
-	46,  // 26: daemon.ListStatesResponse.states:type_name -> daemon.State
-	55,  // 27: daemon.TracePacketRequest.tcp_flags:type_name -> daemon.TCPFlags
-	57,  // 28: daemon.TracePacketResponse.stages:type_name -> daemon.TraceStage
-	2,   // 29: daemon.SystemEvent.severity:type_name -> daemon.SystemEvent.Severity
-	3,   // 30: daemon.SystemEvent.category:type_name -> daemon.SystemEvent.Category
-	122, // 31: daemon.SystemEvent.timestamp:type_name -> google.protobuf.Timestamp
-	120, // 32: daemon.SystemEvent.metadata:type_name -> daemon.SystemEvent.MetadataEntry
-	60,  // 33: daemon.GetEventsResponse.events:type_name -> daemon.SystemEvent
-	121, // 34: daemon.SetConfigRequest.dnsRouteInterval:type_name -> google.protobuf.Duration
-	77,  // 35: daemon.ListProfilesResponse.profiles:type_name -> daemon.Profile
-	122, // 36: daemon.WaitExtendAuthSessionResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
+	51,  // 26: daemon.ListStatesResponse.states:type_name -> daemon.State
+	60,  // 27: daemon.TracePacketRequest.tcp_flags:type_name -> daemon.TCPFlags
+	62,  // 28: daemon.TracePacketResponse.stages:type_name -> daemon.TraceStage
+	7,   // 29: daemon.SystemEvent.severity:type_name -> daemon.SystemEvent.Severity
+	8,   // 30: daemon.SystemEvent.category:type_name -> daemon.SystemEvent.Category
+	145, // 31: daemon.SystemEvent.timestamp:type_name -> google.protobuf.Timestamp
+	142, // 32: daemon.SystemEvent.metadata:type_name -> daemon.SystemEvent.MetadataEntry
+	65,  // 33: daemon.GetEventsResponse.events:type_name -> daemon.SystemEvent
+	144, // 34: daemon.SetConfigRequest.dnsRouteInterval:type_name -> google.protobuf.Duration
+	82,  // 35: daemon.ListProfilesResponse.profiles:type_name -> daemon.Profile
+	145, // 36: daemon.WaitExtendAuthSessionResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
 	1,   // 37: daemon.ExposeServiceRequest.protocol:type_name -> daemon.ExposeProtocol
-	109, // 38: daemon.ExposeServiceEvent.ready:type_name -> daemon.ExposeServiceReady
-	121, // 39: daemon.StartCaptureRequest.duration:type_name -> google.protobuf.Duration
-	121, // 40: daemon.StartBundleCaptureRequest.timeout:type_name -> google.protobuf.Duration
-	33,  // 41: daemon.Network.ResolvedIPsEntry.value:type_name -> daemon.IPList
-	5,   // 42: daemon.DaemonService.Login:input_type -> daemon.LoginRequest
-	7,   // 43: daemon.DaemonService.WaitSSOLogin:input_type -> daemon.WaitSSOLoginRequest
-	9,   // 44: daemon.DaemonService.Up:input_type -> daemon.UpRequest
-	11,  // 45: daemon.DaemonService.Status:input_type -> daemon.StatusRequest
-	11,  // 46: daemon.DaemonService.SubscribeStatus:input_type -> daemon.StatusRequest
-	14,  // 47: daemon.DaemonService.Down:input_type -> daemon.DownRequest
-	16,  // 48: daemon.DaemonService.GetConfig:input_type -> daemon.GetConfigRequest
-	29,  // 49: daemon.DaemonService.ListNetworks:input_type -> daemon.ListNetworksRequest
-	31,  // 50: daemon.DaemonService.SelectNetworks:input_type -> daemon.SelectNetworksRequest
-	31,  // 51: daemon.DaemonService.DeselectNetworks:input_type -> daemon.SelectNetworksRequest
-	4,   // 52: daemon.DaemonService.ForwardingRules:input_type -> daemon.EmptyRequest
-	38,  // 53: daemon.DaemonService.DebugBundle:input_type -> daemon.DebugBundleRequest
-	40,  // 54: daemon.DaemonService.GetLogLevel:input_type -> daemon.GetLogLevelRequest
-	42,  // 55: daemon.DaemonService.SetLogLevel:input_type -> daemon.SetLogLevelRequest
-	47,  // 56: daemon.DaemonService.ListStates:input_type -> daemon.ListStatesRequest
-	49,  // 57: daemon.DaemonService.CleanState:input_type -> daemon.CleanStateRequest
-	51,  // 58: daemon.DaemonService.DeleteState:input_type -> daemon.DeleteStateRequest
-	53,  // 59: daemon.DaemonService.SetSyncResponsePersistence:input_type -> daemon.SetSyncResponsePersistenceRequest
-	56,  // 60: daemon.DaemonService.TracePacket:input_type -> daemon.TracePacketRequest
-	110, // 61: daemon.DaemonService.StartCapture:input_type -> daemon.StartCaptureRequest
-	112, // 62: daemon.DaemonService.StartBundleCapture:input_type -> daemon.StartBundleCaptureRequest
-	114, // 63: daemon.DaemonService.StopBundleCapture:input_type -> daemon.StopBundleCaptureRequest
-	59,  // 64: daemon.DaemonService.SubscribeEvents:input_type -> daemon.SubscribeRequest
-	61,  // 65: daemon.DaemonService.GetEvents:input_type -> daemon.GetEventsRequest
-	44,  // 66: daemon.DaemonService.RegisterUILog:input_type -> daemon.RegisterUILogRequest
-	63,  // 67: daemon.DaemonService.SwitchProfile:input_type -> daemon.SwitchProfileRequest
-	65,  // 68: daemon.DaemonService.SetConfig:input_type -> daemon.SetConfigRequest
-	67,  // 69: daemon.DaemonService.AddProfile:input_type -> daemon.AddProfileRequest
-	69,  // 70: daemon.DaemonService.RenameProfile:input_type -> daemon.RenameProfileRequest
-	71,  // 71: daemon.DaemonService.RemoveProfile:input_type -> daemon.RemoveProfileRequest
-	73,  // 72: daemon.DaemonService.ClaimProfile:input_type -> daemon.ClaimProfileRequest
-	75,  // 73: daemon.DaemonService.ListProfiles:input_type -> daemon.ListProfilesRequest
-	78,  // 74: daemon.DaemonService.GetActiveProfile:input_type -> daemon.GetActiveProfileRequest
-	80,  // 75: daemon.DaemonService.Logout:input_type -> daemon.LogoutRequest
-	84,  // 76: daemon.DaemonService.GetFeatures:input_type -> daemon.GetFeaturesRequest
-	87,  // 77: daemon.DaemonService.TriggerUpdate:input_type -> daemon.TriggerUpdateRequest
-	89,  // 78: daemon.DaemonService.GetPeerSSHHostKey:input_type -> daemon.GetPeerSSHHostKeyRequest
-	91,  // 79: daemon.DaemonService.RequestJWTAuth:input_type -> daemon.RequestJWTAuthRequest
-	93,  // 80: daemon.DaemonService.WaitJWTToken:input_type -> daemon.WaitJWTTokenRequest
-	95,  // 81: daemon.DaemonService.RequestExtendAuthSession:input_type -> daemon.RequestExtendAuthSessionRequest
-	97,  // 82: daemon.DaemonService.WaitExtendAuthSession:input_type -> daemon.WaitExtendAuthSessionRequest
-	99,  // 83: daemon.DaemonService.DismissSessionWarning:input_type -> daemon.DismissSessionWarningRequest
-	101, // 84: daemon.DaemonService.StartCPUProfile:input_type -> daemon.StartCPUProfileRequest
-	103, // 85: daemon.DaemonService.StopCPUProfile:input_type -> daemon.StopCPUProfileRequest
-	105, // 86: daemon.DaemonService.GetInstallerResult:input_type -> daemon.InstallerResultRequest
-	107, // 87: daemon.DaemonService.ExposeService:input_type -> daemon.ExposeServiceRequest
-	116, // 88: daemon.DaemonService.RespondApproval:input_type -> daemon.RespondApprovalRequest
-	82,  // 89: daemon.DaemonService.WailsUIReady:input_type -> daemon.WailsUIReadyRequest
-	6,   // 90: daemon.DaemonService.Login:output_type -> daemon.LoginResponse
-	8,   // 91: daemon.DaemonService.WaitSSOLogin:output_type -> daemon.WaitSSOLoginResponse
-	10,  // 92: daemon.DaemonService.Up:output_type -> daemon.UpResponse
-	12,  // 93: daemon.DaemonService.Status:output_type -> daemon.StatusResponse
-	12,  // 94: daemon.DaemonService.SubscribeStatus:output_type -> daemon.StatusResponse
-	15,  // 95: daemon.DaemonService.Down:output_type -> daemon.DownResponse
-	17,  // 96: daemon.DaemonService.GetConfig:output_type -> daemon.GetConfigResponse
-	30,  // 97: daemon.DaemonService.ListNetworks:output_type -> daemon.ListNetworksResponse
-	32,  // 98: daemon.DaemonService.SelectNetworks:output_type -> daemon.SelectNetworksResponse
-	32,  // 99: daemon.DaemonService.DeselectNetworks:output_type -> daemon.SelectNetworksResponse
-	37,  // 100: daemon.DaemonService.ForwardingRules:output_type -> daemon.ForwardingRulesResponse
-	39,  // 101: daemon.DaemonService.DebugBundle:output_type -> daemon.DebugBundleResponse
-	41,  // 102: daemon.DaemonService.GetLogLevel:output_type -> daemon.GetLogLevelResponse
-	43,  // 103: daemon.DaemonService.SetLogLevel:output_type -> daemon.SetLogLevelResponse
-	48,  // 104: daemon.DaemonService.ListStates:output_type -> daemon.ListStatesResponse
-	50,  // 105: daemon.DaemonService.CleanState:output_type -> daemon.CleanStateResponse
-	52,  // 106: daemon.DaemonService.DeleteState:output_type -> daemon.DeleteStateResponse
-	54,  // 107: daemon.DaemonService.SetSyncResponsePersistence:output_type -> daemon.SetSyncResponsePersistenceResponse
-	58,  // 108: daemon.DaemonService.TracePacket:output_type -> daemon.TracePacketResponse
-	111, // 109: daemon.DaemonService.StartCapture:output_type -> daemon.CapturePacket
-	113, // 110: daemon.DaemonService.StartBundleCapture:output_type -> daemon.StartBundleCaptureResponse
-	115, // 111: daemon.DaemonService.StopBundleCapture:output_type -> daemon.StopBundleCaptureResponse
-	60,  // 112: daemon.DaemonService.SubscribeEvents:output_type -> daemon.SystemEvent
-	62,  // 113: daemon.DaemonService.GetEvents:output_type -> daemon.GetEventsResponse
-	45,  // 114: daemon.DaemonService.RegisterUILog:output_type -> daemon.RegisterUILogResponse
-	64,  // 115: daemon.DaemonService.SwitchProfile:output_type -> daemon.SwitchProfileResponse
-	66,  // 116: daemon.DaemonService.SetConfig:output_type -> daemon.SetConfigResponse
-	68,  // 117: daemon.DaemonService.AddProfile:output_type -> daemon.AddProfileResponse
-	70,  // 118: daemon.DaemonService.RenameProfile:output_type -> daemon.RenameProfileResponse
-	72,  // 119: daemon.DaemonService.RemoveProfile:output_type -> daemon.RemoveProfileResponse
-	74,  // 120: daemon.DaemonService.ClaimProfile:output_type -> daemon.ClaimProfileResponse
-	76,  // 121: daemon.DaemonService.ListProfiles:output_type -> daemon.ListProfilesResponse
-	79,  // 122: daemon.DaemonService.GetActiveProfile:output_type -> daemon.GetActiveProfileResponse
-	81,  // 123: daemon.DaemonService.Logout:output_type -> daemon.LogoutResponse
-	85,  // 124: daemon.DaemonService.GetFeatures:output_type -> daemon.GetFeaturesResponse
-	88,  // 125: daemon.DaemonService.TriggerUpdate:output_type -> daemon.TriggerUpdateResponse
-	90,  // 126: daemon.DaemonService.GetPeerSSHHostKey:output_type -> daemon.GetPeerSSHHostKeyResponse
-	92,  // 127: daemon.DaemonService.RequestJWTAuth:output_type -> daemon.RequestJWTAuthResponse
-	94,  // 128: daemon.DaemonService.WaitJWTToken:output_type -> daemon.WaitJWTTokenResponse
-	96,  // 129: daemon.DaemonService.RequestExtendAuthSession:output_type -> daemon.RequestExtendAuthSessionResponse
-	98,  // 130: daemon.DaemonService.WaitExtendAuthSession:output_type -> daemon.WaitExtendAuthSessionResponse
-	100, // 131: daemon.DaemonService.DismissSessionWarning:output_type -> daemon.DismissSessionWarningResponse
-	102, // 132: daemon.DaemonService.StartCPUProfile:output_type -> daemon.StartCPUProfileResponse
-	104, // 133: daemon.DaemonService.StopCPUProfile:output_type -> daemon.StopCPUProfileResponse
-	106, // 134: daemon.DaemonService.GetInstallerResult:output_type -> daemon.InstallerResultResponse
-	108, // 135: daemon.DaemonService.ExposeService:output_type -> daemon.ExposeServiceEvent
-	117, // 136: daemon.DaemonService.RespondApproval:output_type -> daemon.RespondApprovalResponse
-	83,  // 137: daemon.DaemonService.WailsUIReady:output_type -> daemon.WailsUIReadyResponse
-	90,  // [90:138] is the sub-list for method output_type
-	42,  // [42:90] is the sub-list for method input_type
-	42,  // [42:42] is the sub-list for extension type_name
-	42,  // [42:42] is the sub-list for extension extendee
-	0,   // [0:42] is the sub-list for field type_name
+	114, // 38: daemon.ExposeServiceEvent.ready:type_name -> daemon.ExposeServiceReady
+	144, // 39: daemon.StartCaptureRequest.duration:type_name -> google.protobuf.Duration
+	144, // 40: daemon.StartBundleCaptureRequest.timeout:type_name -> google.protobuf.Duration
+	5,   // 41: daemon.FileDropTransfer.state:type_name -> daemon.FileDropState
+	145, // 42: daemon.FileDropTransfer.createdAt:type_name -> google.protobuf.Timestamp
+	145, // 43: daemon.FileDropTransfer.updatedAt:type_name -> google.protobuf.Timestamp
+	4,   // 44: daemon.FileDropTransfer.reason:type_name -> daemon.FileDropReason
+	6,   // 45: daemon.FileDropTransfer.kind:type_name -> daemon.FileDropKind
+	123, // 46: daemon.FileDropListTransfersResponse.transfers:type_name -> daemon.FileDropTransfer
+	2,   // 47: daemon.FileDropGetSettingsResponse.mode:type_name -> daemon.FileDropMode
+	143, // 48: daemon.FileDropGetSettingsResponse.peerRules:type_name -> daemon.FileDropGetSettingsResponse.PeerRulesEntry
+	2,   // 49: daemon.FileDropSetSettingsRequest.mode:type_name -> daemon.FileDropMode
+	3,   // 50: daemon.FileDropSetPeerRuleRequest.rule:type_name -> daemon.FileDropRule
+	38,  // 51: daemon.Network.ResolvedIPsEntry.value:type_name -> daemon.IPList
+	3,   // 52: daemon.FileDropGetSettingsResponse.PeerRulesEntry.value:type_name -> daemon.FileDropRule
+	10,  // 53: daemon.DaemonService.Login:input_type -> daemon.LoginRequest
+	12,  // 54: daemon.DaemonService.WaitSSOLogin:input_type -> daemon.WaitSSOLoginRequest
+	14,  // 55: daemon.DaemonService.Up:input_type -> daemon.UpRequest
+	16,  // 56: daemon.DaemonService.Status:input_type -> daemon.StatusRequest
+	16,  // 57: daemon.DaemonService.SubscribeStatus:input_type -> daemon.StatusRequest
+	19,  // 58: daemon.DaemonService.Down:input_type -> daemon.DownRequest
+	21,  // 59: daemon.DaemonService.GetConfig:input_type -> daemon.GetConfigRequest
+	34,  // 60: daemon.DaemonService.ListNetworks:input_type -> daemon.ListNetworksRequest
+	36,  // 61: daemon.DaemonService.SelectNetworks:input_type -> daemon.SelectNetworksRequest
+	36,  // 62: daemon.DaemonService.DeselectNetworks:input_type -> daemon.SelectNetworksRequest
+	9,   // 63: daemon.DaemonService.ForwardingRules:input_type -> daemon.EmptyRequest
+	43,  // 64: daemon.DaemonService.DebugBundle:input_type -> daemon.DebugBundleRequest
+	45,  // 65: daemon.DaemonService.GetLogLevel:input_type -> daemon.GetLogLevelRequest
+	47,  // 66: daemon.DaemonService.SetLogLevel:input_type -> daemon.SetLogLevelRequest
+	52,  // 67: daemon.DaemonService.ListStates:input_type -> daemon.ListStatesRequest
+	54,  // 68: daemon.DaemonService.CleanState:input_type -> daemon.CleanStateRequest
+	56,  // 69: daemon.DaemonService.DeleteState:input_type -> daemon.DeleteStateRequest
+	58,  // 70: daemon.DaemonService.SetSyncResponsePersistence:input_type -> daemon.SetSyncResponsePersistenceRequest
+	61,  // 71: daemon.DaemonService.TracePacket:input_type -> daemon.TracePacketRequest
+	115, // 72: daemon.DaemonService.StartCapture:input_type -> daemon.StartCaptureRequest
+	117, // 73: daemon.DaemonService.StartBundleCapture:input_type -> daemon.StartBundleCaptureRequest
+	119, // 74: daemon.DaemonService.StopBundleCapture:input_type -> daemon.StopBundleCaptureRequest
+	64,  // 75: daemon.DaemonService.SubscribeEvents:input_type -> daemon.SubscribeRequest
+	66,  // 76: daemon.DaemonService.GetEvents:input_type -> daemon.GetEventsRequest
+	49,  // 77: daemon.DaemonService.RegisterUILog:input_type -> daemon.RegisterUILogRequest
+	68,  // 78: daemon.DaemonService.SwitchProfile:input_type -> daemon.SwitchProfileRequest
+	70,  // 79: daemon.DaemonService.SetConfig:input_type -> daemon.SetConfigRequest
+	72,  // 80: daemon.DaemonService.AddProfile:input_type -> daemon.AddProfileRequest
+	74,  // 81: daemon.DaemonService.RenameProfile:input_type -> daemon.RenameProfileRequest
+	76,  // 82: daemon.DaemonService.RemoveProfile:input_type -> daemon.RemoveProfileRequest
+	78,  // 83: daemon.DaemonService.ClaimProfile:input_type -> daemon.ClaimProfileRequest
+	80,  // 84: daemon.DaemonService.ListProfiles:input_type -> daemon.ListProfilesRequest
+	83,  // 85: daemon.DaemonService.GetActiveProfile:input_type -> daemon.GetActiveProfileRequest
+	85,  // 86: daemon.DaemonService.Logout:input_type -> daemon.LogoutRequest
+	89,  // 87: daemon.DaemonService.GetFeatures:input_type -> daemon.GetFeaturesRequest
+	92,  // 88: daemon.DaemonService.TriggerUpdate:input_type -> daemon.TriggerUpdateRequest
+	94,  // 89: daemon.DaemonService.GetPeerSSHHostKey:input_type -> daemon.GetPeerSSHHostKeyRequest
+	96,  // 90: daemon.DaemonService.RequestJWTAuth:input_type -> daemon.RequestJWTAuthRequest
+	98,  // 91: daemon.DaemonService.WaitJWTToken:input_type -> daemon.WaitJWTTokenRequest
+	100, // 92: daemon.DaemonService.RequestExtendAuthSession:input_type -> daemon.RequestExtendAuthSessionRequest
+	102, // 93: daemon.DaemonService.WaitExtendAuthSession:input_type -> daemon.WaitExtendAuthSessionRequest
+	104, // 94: daemon.DaemonService.DismissSessionWarning:input_type -> daemon.DismissSessionWarningRequest
+	106, // 95: daemon.DaemonService.StartCPUProfile:input_type -> daemon.StartCPUProfileRequest
+	108, // 96: daemon.DaemonService.StopCPUProfile:input_type -> daemon.StopCPUProfileRequest
+	110, // 97: daemon.DaemonService.GetInstallerResult:input_type -> daemon.InstallerResultRequest
+	112, // 98: daemon.DaemonService.ExposeService:input_type -> daemon.ExposeServiceRequest
+	121, // 99: daemon.DaemonService.RespondApproval:input_type -> daemon.RespondApprovalRequest
+	87,  // 100: daemon.DaemonService.WailsUIReady:input_type -> daemon.WailsUIReadyRequest
+	124, // 101: daemon.DaemonService.FileDropSend:input_type -> daemon.FileDropSendRequest
+	126, // 102: daemon.DaemonService.FileDropDecide:input_type -> daemon.FileDropDecideRequest
+	128, // 103: daemon.DaemonService.FileDropCancel:input_type -> daemon.FileDropCancelRequest
+	130, // 104: daemon.DaemonService.FileDropListTransfers:input_type -> daemon.FileDropListTransfersRequest
+	132, // 105: daemon.DaemonService.FileDropDeleteTransfer:input_type -> daemon.FileDropDeleteTransferRequest
+	134, // 106: daemon.DaemonService.FileDropGetSettings:input_type -> daemon.FileDropGetSettingsRequest
+	136, // 107: daemon.DaemonService.FileDropSetSettings:input_type -> daemon.FileDropSetSettingsRequest
+	138, // 108: daemon.DaemonService.FileDropSetPeerRule:input_type -> daemon.FileDropSetPeerRuleRequest
+	11,  // 109: daemon.DaemonService.Login:output_type -> daemon.LoginResponse
+	13,  // 110: daemon.DaemonService.WaitSSOLogin:output_type -> daemon.WaitSSOLoginResponse
+	15,  // 111: daemon.DaemonService.Up:output_type -> daemon.UpResponse
+	17,  // 112: daemon.DaemonService.Status:output_type -> daemon.StatusResponse
+	17,  // 113: daemon.DaemonService.SubscribeStatus:output_type -> daemon.StatusResponse
+	20,  // 114: daemon.DaemonService.Down:output_type -> daemon.DownResponse
+	22,  // 115: daemon.DaemonService.GetConfig:output_type -> daemon.GetConfigResponse
+	35,  // 116: daemon.DaemonService.ListNetworks:output_type -> daemon.ListNetworksResponse
+	37,  // 117: daemon.DaemonService.SelectNetworks:output_type -> daemon.SelectNetworksResponse
+	37,  // 118: daemon.DaemonService.DeselectNetworks:output_type -> daemon.SelectNetworksResponse
+	42,  // 119: daemon.DaemonService.ForwardingRules:output_type -> daemon.ForwardingRulesResponse
+	44,  // 120: daemon.DaemonService.DebugBundle:output_type -> daemon.DebugBundleResponse
+	46,  // 121: daemon.DaemonService.GetLogLevel:output_type -> daemon.GetLogLevelResponse
+	48,  // 122: daemon.DaemonService.SetLogLevel:output_type -> daemon.SetLogLevelResponse
+	53,  // 123: daemon.DaemonService.ListStates:output_type -> daemon.ListStatesResponse
+	55,  // 124: daemon.DaemonService.CleanState:output_type -> daemon.CleanStateResponse
+	57,  // 125: daemon.DaemonService.DeleteState:output_type -> daemon.DeleteStateResponse
+	59,  // 126: daemon.DaemonService.SetSyncResponsePersistence:output_type -> daemon.SetSyncResponsePersistenceResponse
+	63,  // 127: daemon.DaemonService.TracePacket:output_type -> daemon.TracePacketResponse
+	116, // 128: daemon.DaemonService.StartCapture:output_type -> daemon.CapturePacket
+	118, // 129: daemon.DaemonService.StartBundleCapture:output_type -> daemon.StartBundleCaptureResponse
+	120, // 130: daemon.DaemonService.StopBundleCapture:output_type -> daemon.StopBundleCaptureResponse
+	65,  // 131: daemon.DaemonService.SubscribeEvents:output_type -> daemon.SystemEvent
+	67,  // 132: daemon.DaemonService.GetEvents:output_type -> daemon.GetEventsResponse
+	50,  // 133: daemon.DaemonService.RegisterUILog:output_type -> daemon.RegisterUILogResponse
+	69,  // 134: daemon.DaemonService.SwitchProfile:output_type -> daemon.SwitchProfileResponse
+	71,  // 135: daemon.DaemonService.SetConfig:output_type -> daemon.SetConfigResponse
+	73,  // 136: daemon.DaemonService.AddProfile:output_type -> daemon.AddProfileResponse
+	75,  // 137: daemon.DaemonService.RenameProfile:output_type -> daemon.RenameProfileResponse
+	77,  // 138: daemon.DaemonService.RemoveProfile:output_type -> daemon.RemoveProfileResponse
+	79,  // 139: daemon.DaemonService.ClaimProfile:output_type -> daemon.ClaimProfileResponse
+	81,  // 140: daemon.DaemonService.ListProfiles:output_type -> daemon.ListProfilesResponse
+	84,  // 141: daemon.DaemonService.GetActiveProfile:output_type -> daemon.GetActiveProfileResponse
+	86,  // 142: daemon.DaemonService.Logout:output_type -> daemon.LogoutResponse
+	90,  // 143: daemon.DaemonService.GetFeatures:output_type -> daemon.GetFeaturesResponse
+	93,  // 144: daemon.DaemonService.TriggerUpdate:output_type -> daemon.TriggerUpdateResponse
+	95,  // 145: daemon.DaemonService.GetPeerSSHHostKey:output_type -> daemon.GetPeerSSHHostKeyResponse
+	97,  // 146: daemon.DaemonService.RequestJWTAuth:output_type -> daemon.RequestJWTAuthResponse
+	99,  // 147: daemon.DaemonService.WaitJWTToken:output_type -> daemon.WaitJWTTokenResponse
+	101, // 148: daemon.DaemonService.RequestExtendAuthSession:output_type -> daemon.RequestExtendAuthSessionResponse
+	103, // 149: daemon.DaemonService.WaitExtendAuthSession:output_type -> daemon.WaitExtendAuthSessionResponse
+	105, // 150: daemon.DaemonService.DismissSessionWarning:output_type -> daemon.DismissSessionWarningResponse
+	107, // 151: daemon.DaemonService.StartCPUProfile:output_type -> daemon.StartCPUProfileResponse
+	109, // 152: daemon.DaemonService.StopCPUProfile:output_type -> daemon.StopCPUProfileResponse
+	111, // 153: daemon.DaemonService.GetInstallerResult:output_type -> daemon.InstallerResultResponse
+	113, // 154: daemon.DaemonService.ExposeService:output_type -> daemon.ExposeServiceEvent
+	122, // 155: daemon.DaemonService.RespondApproval:output_type -> daemon.RespondApprovalResponse
+	88,  // 156: daemon.DaemonService.WailsUIReady:output_type -> daemon.WailsUIReadyResponse
+	125, // 157: daemon.DaemonService.FileDropSend:output_type -> daemon.FileDropSendResponse
+	127, // 158: daemon.DaemonService.FileDropDecide:output_type -> daemon.FileDropDecideResponse
+	129, // 159: daemon.DaemonService.FileDropCancel:output_type -> daemon.FileDropCancelResponse
+	131, // 160: daemon.DaemonService.FileDropListTransfers:output_type -> daemon.FileDropListTransfersResponse
+	133, // 161: daemon.DaemonService.FileDropDeleteTransfer:output_type -> daemon.FileDropDeleteTransferResponse
+	135, // 162: daemon.DaemonService.FileDropGetSettings:output_type -> daemon.FileDropGetSettingsResponse
+	137, // 163: daemon.DaemonService.FileDropSetSettings:output_type -> daemon.FileDropSetSettingsResponse
+	139, // 164: daemon.DaemonService.FileDropSetPeerRule:output_type -> daemon.FileDropSetPeerRuleResponse
+	109, // [109:165] is the sub-list for method output_type
+	53,  // [53:109] is the sub-list for method input_type
+	53,  // [53:53] is the sub-list for extension type_name
+	53,  // [53:53] is the sub-list for extension extendee
+	0,   // [0:53] is the sub-list for field type_name
 }
 
 func init() { file_daemon_proto_init() }
@@ -8908,8 +10219,8 @@ func file_daemon_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_daemon_proto_rawDesc), len(file_daemon_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   117,
+			NumEnums:      9,
+			NumMessages:   135,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
