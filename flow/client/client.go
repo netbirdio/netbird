@@ -6,7 +6,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 
 	nbgrpc "github.com/netbirdio/netbird/client/grpc"
+	"github.com/netbirdio/netbird/client/net/connectproxy"
 	"github.com/netbirdio/netbird/flow/proto"
 	"github.com/netbirdio/netbird/util/embeddedroots"
 	"github.com/netbirdio/netbird/util/wsproxy"
@@ -73,8 +76,8 @@ func NewClient(addr, payload, signature string, interval time.Duration) (*GRPCCl
 		grpc.WithDefaultServiceConfig(`{"healthCheckConfig": {"serviceName": ""}}`),
 	)
 
-	target := parsedURL.Host
-	conn, err := grpc.NewClient(target, opts...)
+	target := withDefaultPort(parsedURL.Host)
+	conn, err := grpc.NewClient(dialTarget(target), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("creating new grpc client: %w", err)
 	}
@@ -200,7 +203,7 @@ func (c *GRPCClient) recreateConnection() error {
 		return backoff.Permanent(ErrClientClosed)
 	}
 
-	conn, err := grpc.NewClient(c.target, c.opts...)
+	conn, err := grpc.NewClient(dialTarget(c.target), c.opts...)
 	if err != nil {
 		c.mu.Unlock()
 		return fmt.Errorf("create new connection: %w", err)
@@ -309,4 +312,29 @@ func defaultBackoff(ctx context.Context, interval time.Duration) backoff.BackOff
 // the local context is still alive.
 func isContextDone(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// dialTarget keeps the hostname intact up to the dialer when a proxy is
+// configured. The default dns resolver would hand the dialer a resolved
+// address, which needs working local DNS and which NO_PROXY hostnames cannot
+// match, so an excluded host would still be sent through the proxy.
+func dialTarget(target string) string {
+	if connectproxy.Configured() {
+		return "passthrough:///" + target
+	}
+	return target
+}
+
+// withDefaultPort adds the port the gRPC dns resolver assumes, so the target
+// reads the same to every resolver and to a proxy CONNECT request. An empty
+// port counts as missing.
+func withDefaultPort(hostport string) string {
+	host, port, err := net.SplitHostPort(hostport)
+	if err == nil && port != "" {
+		return hostport
+	}
+	if err != nil {
+		host = hostport
+	}
+	return net.JoinHostPort(strings.Trim(host, "[]"), "443")
 }
