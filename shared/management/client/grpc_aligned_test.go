@@ -3,7 +3,9 @@ package client
 import (
 	"context"
 	"io"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -219,4 +221,69 @@ func TestReceiveStockAnswerKeepsConnection(t *testing.T) {
 	assert.Zero(t, c.getAlignedPeriod(), "the stream runs stock")
 	assert.Same(t, conn, c.conn, "the connection stays")
 	assert.NotEqual(t, connectivity.Shutdown, conn.GetState(), "the connection is not closed")
+}
+
+// signalHeartbeats feeds hbwatch the heartbeats of a live Signal stream for
+// n periods. Its ticks are what finds a silent Management stream stale.
+func signalHeartbeats(w *hbwatch.Watcher, n int) {
+	for range n {
+		w.Seen(hbwatch.Signal, time.Minute)
+		time.Sleep(time.Minute)
+	}
+}
+
+// TestSlowUpdateKeepsStream: while an update is applied the receive loop
+// reads no heartbeats, so hbwatch finds the healthy stream stale. It must not
+// be cancelled, and it must go on once the update is done.
+func TestSlowUpdateKeepsStream(t *testing.T) {
+	withAlignedRequest(t, alignedhb.DefaultPeriod, true)
+	synctest.Test(t, func(t *testing.T) {
+		w := hbwatch.New(wallClock{}, time.Minute)
+		t.Cleanup(hbwatch.SetDefault(w))
+		w.Register(hbwatch.Signal, hbwatch.Registration{AlignedPeriod: time.Minute})
+
+		const slow = "100.64.0.9/24"
+		var handled atomic.Int32
+		server, ended := startSyncStream(t, func(msg *proto.SyncResponse) error {
+			if msg.GetPeerConfig().GetAddress() == slow {
+				time.Sleep(5 * time.Minute)
+			}
+			handled.Add(1)
+			return nil
+		})
+		server.push(alignedAnswer())
+		server.push(&proto.SyncResponse{Heartbeat: &proto.Heartbeat{}})
+		synctest.Wait()
+
+		server.push(&proto.SyncResponse{PeerConfig: &proto.PeerConfig{Address: slow}})
+		for range 6 {
+			server.push(&proto.SyncResponse{Heartbeat: &proto.Heartbeat{}})
+			signalHeartbeats(w, 1)
+		}
+		synctest.Wait()
+		require.False(t, isClosed(ended), "a stream busy with an update must not be cancelled")
+
+		server.push(stockAnswer())
+		synctest.Wait()
+		assert.EqualValues(t, 3, handled.Load(), "the stream delivers updates after the slow one")
+	})
+}
+
+// TestSilentAlignedStreamReconnects: the guard for slow updates must not hide
+// a stream that is really silent.
+func TestSilentAlignedStreamReconnects(t *testing.T) {
+	withAlignedRequest(t, alignedhb.DefaultPeriod, true)
+	synctest.Test(t, func(t *testing.T) {
+		w := hbwatch.New(wallClock{}, time.Minute)
+		t.Cleanup(hbwatch.SetDefault(w))
+		w.Register(hbwatch.Signal, hbwatch.Registration{AlignedPeriod: time.Minute})
+
+		server, ended := startSyncStream(t, ignoreUpdates)
+		server.push(alignedAnswer())
+		server.push(&proto.SyncResponse{Heartbeat: &proto.Heartbeat{}})
+		synctest.Wait()
+
+		signalHeartbeats(w, 4)
+		assert.True(t, isClosed(ended), "a silent stream is cancelled so the client reconnects")
+	})
 }

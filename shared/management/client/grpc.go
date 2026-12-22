@@ -91,6 +91,9 @@ type GrpcClient struct {
 	// lastReceived is when the Sync stream last opened or delivered a message, in
 	// Unix nanoseconds.
 	lastReceived atomic.Int64
+	// updateInProgress is set while the receive loop applies an update. It reads no
+	// heartbeats then, so a healthy stream looks silent.
+	updateInProgress atomic.Bool
 	// tcpKeepAlive follows the TCP keepalive of the connection to the answer.
 	tcpKeepAlive nbgrpc.TCPKeepAlive
 }
@@ -493,13 +496,9 @@ func (c *GrpcClient) handleSyncStream(ctx context.Context, serverPubKey wgtypes.
 	}
 
 	// A stale stream is cancelled and the retry loop reconnects.
-	reconnect := func() {
-		log.Warnf("management sync stream is stale, reconnecting")
-		cancelStream()
-	}
 	unregisterStale := hbwatch.Register(hbwatch.Management, hbwatch.Registration{
 		Kind:  hbwatch.ActionReconnect,
-		Stale: reconnect,
+		Stale: c.staleReconnect(cancelStream),
 		Addr:  c.serverURL,
 	})
 	defer unregisterStale()
@@ -545,6 +544,19 @@ func (c *GrpcClient) connectToSyncStream(ctx context.Context, serverPubKey wgtyp
 		return nil, err
 	}
 	return sync, nil
+}
+
+// staleReconnect returns the hbwatch stale action of a stream: cancel it, unless the
+// receive loop is busy with an update.
+func (c *GrpcClient) staleReconnect(cancelStream context.CancelFunc) func() {
+	return func() {
+		if c.updateInProgress.Load() {
+			log.Debugf("management sync stream is stale while an update is applied, keeping it")
+			return
+		}
+		log.Warnf("management sync stream is stale, reconnecting")
+		cancelStream()
+	}
 }
 
 // checkStockStream sends a health request whenever the Sync stream was silent for
@@ -669,7 +681,10 @@ func (c *GrpcClient) receiveUpdatesEvents(stream proto.ManagementService_SyncCli
 			first = false
 		}
 
-		if err := msgHandler(decryptedResp); err != nil {
+		c.updateInProgress.Store(true)
+		err = msgHandler(decryptedResp)
+		c.updateInProgress.Store(false)
+		if err != nil {
 			log.Errorf("failed handling an update message received from Management Service: %v", err.Error())
 		}
 	}
