@@ -3,45 +3,55 @@ package routemanager
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 
+	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/netbirdio/netbird/client/internal/dns"
+	nbdns "github.com/netbirdio/netbird/client/internal/dns"
 	"github.com/netbirdio/netbird/client/internal/routemanager/client"
 	"github.com/netbirdio/netbird/client/internal/routemanager/notifier"
+	"github.com/netbirdio/netbird/client/internal/routemanager/refcounter"
 	"github.com/netbirdio/netbird/route"
+	"github.com/netbirdio/netbird/shared/management/domain"
 )
 
+// batchRecorder keeps the registered domains and what of them a batch end applied.
 type batchRecorder struct {
-	dns.MockServer
-	begun, ended int
+	nbdns.MockServer
+	registered domain.List
+	applied    domain.List
 }
 
-func (r *batchRecorder) BeginBatch() { r.begun++ }
+func (r *batchRecorder) EndBatch() {
+	r.applied = append(domain.List(nil), r.registered...)
+}
 
-func (r *batchRecorder) EndBatch() { r.ended++ }
-
-type failingHandler struct{}
-
-func (failingHandler) String() string                 { return "failing" }
-func (failingHandler) AddRoute(context.Context) error { return errors.New("file exists") }
-func (failingHandler) RemoveRoute() error             { return errors.New("no such route") }
-func (failingHandler) AddAllowedIPs(string) error     { return nil }
-func (failingHandler) RemoveAllowedIPs() error        { return nil }
-
-func TestUpdateSystemRoutesEndsDNSBatchOnPartialFailure(t *testing.T) {
+func TestUpdateSystemRoutesAppliesDNSOnPartialFailure(t *testing.T) {
 	dnsServer := &batchRecorder{}
-	manager := &DefaultManager{
-		dnsServer:    dnsServer,
-		notifier:     notifier.NewNotifier(),
-		activeRoutes: map[route.HAUniqueID]client.RouteHandler{"gone": failingHandler{}},
+	dnsServer.RegisterHandlerFunc = func(domains domain.List, _ dns.Handler, _ int) {
+		dnsServer.registered = append(dnsServer.registered, domains...)
 	}
 
-	err := manager.updateSystemRoutes(route.HAMap{})
+	manager := &DefaultManager{
+		ctx:            context.Background(),
+		dnsServer:      dnsServer,
+		notifier:       notifier.NewNotifier(),
+		activeRoutes:   map[route.HAUniqueID]client.RouteHandler{},
+		useNewDNSRoute: true,
+		routeRefCounter: refcounter.New(
+			func(netip.Prefix, struct{}) (struct{}, error) { return struct{}{}, errors.New("file exists") },
+			func(netip.Prefix, struct{}) error { return nil },
+		),
+	}
 
-	require.Error(t, err, "the route failure must still be reported")
-	assert.Equal(t, 1, dnsServer.begun, "one batch must be started")
-	assert.Equal(t, 1, dnsServer.ended, "DNS changes of the other routes must be applied")
+	err := manager.updateSystemRoutes(route.HAMap{
+		"subnet": {{Network: netip.MustParsePrefix("192.0.2.0/24"), NetworkType: route.IPv4Network}},
+		"domain": {{Domains: domain.List{"example.com"}, NetworkType: route.DomainNetwork}},
+	})
+
+	require.ErrorContains(t, err, "file exists", "the route failure must still be reported")
+	assert.Equal(t, domain.List{"example.com"}, dnsServer.applied, "the domain of the other route must be applied")
 }
