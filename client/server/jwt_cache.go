@@ -82,6 +82,22 @@ func (c *jwtCache) get(caller ipcauth.Identity) (string, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	return c.getLocked(caller)
+}
+
+// getAt is get limited to generation: a miss once the cache was cleared since.
+func (c *jwtCache) getAt(caller ipcauth.Identity, generation uint64) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if c.generation != generation {
+		return "", false
+	}
+	return c.getLocked(caller)
+}
+
+// getLocked must be called with the lock held.
+func (c *jwtCache) getLocked(caller ipcauth.Identity) (string, bool) {
 	if c.enclave == nil || time.Now().After(c.expiresAt) {
 		return "", false
 	}
