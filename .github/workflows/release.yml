@@ -399,7 +399,7 @@ jobs:
             local c
 
             while true; do
-              docker push "$dst" 2>&1 | tee $output_file && true
+              docker push "$dst" 2>&1 | tee "$output_file" && true
               c="${PIPESTATUS[0]}"
               if [ "$c" -eq 0 ]; then
                 return 0
