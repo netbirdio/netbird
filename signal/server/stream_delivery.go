@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,11 +18,30 @@ import (
 // them would stall the reader and the sender's other destinations.
 const streamQueueLength = 64
 
-// streamMaxQueued bounds the messages one stream has accepted and not yet delivered,
-// across all its destinations. A routing peer offering to thousands of peers at once
-// fits, while each queued message keeps its destination's worker alive, so this also
-// bounds the workers. Past it messages are dropped for the same reason as above.
+// streamMaxQueued bounds by default the messages one stream has accepted and not yet
+// delivered, across all its destinations. A routing peer offering to thousands of
+// peers at once fits, while each queued message keeps its destination's worker alive,
+// so this also bounds the workers. Past it messages are dropped as above.
 const streamMaxQueued = 8192
+
+// envStreamMaxQueued replaces streamMaxQueued for a deployment with larger bursts.
+const envStreamMaxQueued = "NB_SIGNAL_STREAM_MAX_QUEUED"
+
+// streamMaxQueuedFromEnv returns the stream budget set in envStreamMaxQueued, or
+// streamMaxQueued when it is unset or not a positive integer.
+func streamMaxQueuedFromEnv() int {
+	val := os.Getenv(envStreamMaxQueued)
+	if val == "" {
+		return streamMaxQueued
+	}
+	maxQueued, err := strconv.Atoi(val)
+	if err != nil || maxQueued <= 0 {
+		log.Warnf("ignoring %s=%q, not a positive integer: using %d", envStreamMaxQueued, val, streamMaxQueued)
+		return streamMaxQueued
+	}
+	log.Infof("stream budget set to %d messages by %s", maxQueued, envStreamMaxQueued)
+	return maxQueued
+}
 
 // streamDeliveries delivers the messages one stream writes, in the order they were
 // written for each destination. Each destination with queued messages has one
@@ -30,10 +51,12 @@ type streamDeliveries struct {
 	timeout time.Duration
 	deliver func(context.Context, *proto.EncryptedMessage)
 	peerID  string
+	// maxQueued bounds pending.
+	maxQueued int
 
 	mu     sync.Mutex
 	queues map[string]*destinationQueue
-	// pending counts the messages accepted and not yet delivered, up to streamMaxQueued.
+	// pending counts the messages accepted and not yet delivered, up to maxQueued.
 	pending int
 	// budgetLogged keeps a stream that stays at its budget to one log line until it
 	// drains.
@@ -51,18 +74,19 @@ type destinationQueue struct {
 
 // newStreamDeliveries returns deliveries that outlive ctx's cancellation: a message
 // the client already wrote is still delivered after its stream ends, within timeout.
-func newStreamDeliveries(ctx context.Context, peerID string, timeout time.Duration, deliver func(context.Context, *proto.EncryptedMessage)) *streamDeliveries {
+func newStreamDeliveries(ctx context.Context, peerID string, maxQueued int, timeout time.Duration, deliver func(context.Context, *proto.EncryptedMessage)) *streamDeliveries {
 	return &streamDeliveries{
-		ctx:     context.WithoutCancel(ctx),
-		timeout: timeout,
-		deliver: deliver,
-		peerID:  peerID,
-		queues:  make(map[string]*destinationQueue),
+		ctx:       context.WithoutCancel(ctx),
+		timeout:   timeout,
+		deliver:   deliver,
+		peerID:    peerID,
+		maxQueued: maxQueued,
+		queues:    make(map[string]*destinationQueue),
 	}
 }
 
 // enqueue queues msg for its destination and returns "" or, when it drops msg, the
-// drop reason: the stream already has streamMaxQueued messages pending, or the
+// drop reason: the stream already has maxQueued messages pending, or the
 // destination's queue is full. It never blocks, so the reader keeps echoing probes.
 // Only the stream reader calls it.
 func (d *streamDeliveries) enqueue(msg *proto.EncryptedMessage) string {
@@ -78,7 +102,7 @@ func (d *streamDeliveries) enqueue(msg *proto.EncryptedMessage) string {
 func (d *streamDeliveries) tryEnqueue(msg *proto.EncryptedMessage) (reason string, firstDrop bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.pending >= streamMaxQueued {
+	if d.pending >= d.maxQueued {
 		firstDrop = !d.budgetLogged
 		d.budgetLogged = true
 		return labelDropStreamBudget, firstDrop
@@ -105,7 +129,7 @@ func (d *streamDeliveries) tryEnqueue(msg *proto.EncryptedMessage) (reason strin
 func (d *streamDeliveries) logExhausted(reason, destination string) {
 	if reason == labelDropStreamBudget {
 		log.Warnf("stream of peer [%s] has %d messages pending, its limit: dropping its messages until they are delivered",
-			d.peerID, streamMaxQueued)
+			d.peerID, d.maxQueued)
 		return
 	}
 	log.Warnf("stream of peer [%s] has %d messages pending for peer [%s], the limit per destination: dropping the messages to that peer until they are delivered",

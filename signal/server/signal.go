@@ -93,6 +93,8 @@ type Server struct {
 	successHeader metadata.MD
 
 	sendTimeout time.Duration
+	// streamMaxQueued bounds the messages each stream has pending.
+	streamMaxQueued int
 
 	peerAuth *peerAuth
 }
@@ -127,12 +129,13 @@ func NewServerWithPeerAuth(ctx context.Context, meter metric.Meter, peerAuthCfg 
 	}
 
 	s := &Server{
-		dispatcher:    d,
-		registry:      peer.NewRegistry(appMetrics),
-		metrics:       appMetrics,
-		successHeader: metadata.Pairs(proto.HeaderRegistered, "1"),
-		sendTimeout:   sTimeout,
-		peerAuth:      pa,
+		dispatcher:      d,
+		registry:        peer.NewRegistry(appMetrics),
+		metrics:         appMetrics,
+		successHeader:   metadata.Pairs(proto.HeaderRegistered, "1"),
+		sendTimeout:     sTimeout,
+		streamMaxQueued: streamMaxQueuedFromEnv(),
+		peerAuth:        pa,
 	}
 	s.OnStop(pa.start())
 
@@ -298,7 +301,7 @@ func clientStreamVersion(ctx context.Context) int {
 // for delivery, in order per destination. It returns when the stream ends, on any
 // read error including EOF, once the queued messages were delivered.
 func (s *Server) readStream(p *peer.Peer) {
-	deliveries := newStreamDeliveries(p.Stream.Context(), p.Id, s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
+	deliveries := newStreamDeliveries(p.Stream.Context(), p.Id, s.streamMaxQueued, s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
 		if _, err := s.deliver(ctx, msg); err != nil {
 			log.Tracef("failed to deliver a stream message from peer [%s] to peer [%s]: %v", p.Id, msg.RemoteKey, err)
 		}
