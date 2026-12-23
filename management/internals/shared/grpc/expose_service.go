@@ -27,7 +27,7 @@ func (s *Server) CreateExpose(ctx context.Context, req *proto.EncryptedMessage) 
 		return nil, err
 	}
 
-	accountID, peer, err := s.authenticateExposePeer(ctx, peerKey)
+	accountID, peer, err := s.authenticateActiveExposePeer(ctx, peerKey)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func (s *Server) RenewExpose(ctx context.Context, req *proto.EncryptedMessage) (
 		return nil, err
 	}
 
-	accountID, peer, err := s.authenticateExposePeer(ctx, peerKey)
+	accountID, peer, err := s.authenticateActiveExposePeer(ctx, peerKey)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +188,21 @@ func (s *Server) authenticateExposePeer(ctx context.Context, peerKey wgtypes.Key
 	peer, err := s.accountManager.GetStore().GetPeerByPeerPubKey(ctx, store.LockingStrengthNone, peerKey.String())
 	if err != nil {
 		return "", nil, status.Errorf(codes.PermissionDenied, "peer is not registered")
+	}
+
+	return accountID, peer, nil
+}
+
+// authenticateActiveExposePeer authenticates the peer like authenticateExposePeer and
+// rejects it like Sync does when its owner is blocked or its login expired.
+func (s *Server) authenticateActiveExposePeer(ctx context.Context, peerKey wgtypes.Key) (string, *nbpeer.Peer, error) {
+	accountID, peer, err := s.authenticateExposePeer(ctx, peerKey)
+	if err != nil {
+		return "", nil, err
+	}
+
+	if err = s.accountManager.CheckPeerMaySync(ctx, accountID, peerKey.String(), nil); err != nil {
+		return "", nil, mapError(ctx, err)
 	}
 
 	return accountID, peer, nil

@@ -41,7 +41,7 @@ func TestPeerTriggersInactivity(t *testing.T) {
 		Log:       peerLog,
 	}
 
-	manager := NewManager(wgMock, nil, alwaysConnected)
+	manager := NewManager(wgMock, nil, alwaysConnected, nil)
 	manager.AddPeer(peerCfg)
 	backdateWatchStart(manager, peerID, 20*time.Minute)
 
@@ -83,7 +83,7 @@ func TestPeerTriggersActivity(t *testing.T) {
 		Log:       peerLog,
 	}
 
-	manager := NewManager(wgMock, nil, alwaysConnected)
+	manager := NewManager(wgMock, nil, alwaysConnected, nil)
 	manager.AddPeer(peerCfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -113,6 +113,8 @@ func (f *fakeTickerMock) C() <-chan time.Time {
 	return f.CChan
 }
 
+func (f *fakeTickerMock) Reset(time.Duration) {}
+
 func (f *fakeTickerMock) Stop() {}
 
 // A peer woken from idle keeps the activity record that was created when its idle
@@ -128,13 +130,13 @@ func TestPeerAddedWithStaleActivityIsNotIdle(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(wgMock, nil, alwaysConnected)
+	manager := NewManager(wgMock, nil, alwaysConnected, nil)
 	manager.AddPeer(&lazyconn.PeerConfig{
 		PublicKey: peerID,
 		Log:       log.WithField("peer", peerID),
 	})
 
-	idlePeers, err := manager.checkStats()
+	idlePeers, err := manager.checkStats(manager.inactivityThreshold)
 	require.NoError(t, err)
 	assert.NotContains(t, idlePeers, peerID, "peer added just now must get a full threshold before it is idle")
 }
@@ -150,14 +152,14 @@ func TestPeerWatchedPastThresholdWithStaleActivityIsIdle(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(wgMock, nil, alwaysConnected)
+	manager := NewManager(wgMock, nil, alwaysConnected, nil)
 	manager.AddPeer(&lazyconn.PeerConfig{
 		PublicKey: peerID,
 		Log:       log.WithField("peer", peerID),
 	})
 	backdateWatchStart(manager, peerID, 20*time.Minute)
 
-	idlePeers, err := manager.checkStats()
+	idlePeers, err := manager.checkStats(manager.inactivityThreshold)
 	require.NoError(t, err)
 	assert.Contains(t, idlePeers, peerID, "peer watched past the threshold with no activity must be idle")
 }
@@ -172,14 +174,14 @@ func TestPeerRecentActivityAfterWatchStartIsNotIdle(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(wgMock, nil, alwaysConnected)
+	manager := NewManager(wgMock, nil, alwaysConnected, nil)
 	manager.AddPeer(&lazyconn.PeerConfig{
 		PublicKey: peerID,
 		Log:       log.WithField("peer", peerID),
 	})
 	backdateWatchStart(manager, peerID, 20*time.Minute)
 
-	idlePeers, err := manager.checkStats()
+	idlePeers, err := manager.checkStats(manager.inactivityThreshold)
 	require.NoError(t, err)
 	assert.NotContains(t, idlePeers, peerID, "peer with activity inside the threshold must not be idle")
 }
@@ -195,14 +197,14 @@ func TestConnectedPeerWithoutTrafficKeepsFullThreshold(t *testing.T) {
 		},
 	}
 
-	manager := NewManager(wgMock, nil, alwaysConnected)
+	manager := NewManager(wgMock, nil, alwaysConnected, nil)
 	manager.AddPeer(&lazyconn.PeerConfig{
 		PublicKey: peerID,
 		Log:       log.WithField("peer", peerID),
 	})
 	backdateWatchStart(manager, peerID, 5*time.Minute)
 
-	idlePeers, err := manager.checkStats()
+	idlePeers, err := manager.checkStats(manager.inactivityThreshold)
 	require.NoError(t, err)
 	assert.NotContains(t, idlePeers, peerID, "connected peer inside the threshold must not be idle")
 }
@@ -246,14 +248,14 @@ func TestFailedWakeIsIdleAfterConnectTimeout(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			manager := NewManager(&mockWgInterface{lastActivities: tc.activities}, nil, neverConnected)
+			manager := NewManager(&mockWgInterface{lastActivities: tc.activities}, nil, neverConnected, nil)
 			manager.AddPeer(&lazyconn.PeerConfig{
 				PublicKey: "peer1",
 				Log:       log.WithField("peer", "peer1"),
 			})
 			backdateWatchStart(manager, "peer1", tc.watchedFor)
 
-			idlePeers, err := manager.checkStats()
+			idlePeers, err := manager.checkStats(manager.inactivityThreshold)
 			require.NoError(t, err)
 			_, idle := idlePeers["peer1"]
 			assert.Equal(t, tc.expectedIdle, idle, "idle state of an unconnected peer")

@@ -51,8 +51,8 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
 		WithCustomDialer(tlsEnabled, component),
 		grpc.WithBlock(),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
-			Time:    30 * time.Second,
-			Timeout: 10 * time.Second,
+			Time:    keepaliveTime(),
+			Timeout: keepaliveTimeout,
 		}),
 	}
 	opts = append(opts, extraOpts...)
