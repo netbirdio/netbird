@@ -5,6 +5,8 @@ import (
 	"sync"
 	"time"
 
+	log "github.com/sirupsen/logrus"
+
 	"github.com/netbirdio/netbird/shared/signal/proto"
 )
 
@@ -27,63 +29,104 @@ type streamDeliveries struct {
 	ctx     context.Context
 	timeout time.Duration
 	deliver func(context.Context, *proto.EncryptedMessage)
+	peerID  string
 
 	mu     sync.Mutex
-	queues map[string]chan *proto.EncryptedMessage
+	queues map[string]*destinationQueue
 	// pending counts the messages accepted and not yet delivered, up to streamMaxQueued.
 	pending int
-	wg      sync.WaitGroup
+	// budgetLogged keeps a stream that stays at its budget to one log line until it
+	// drains.
+	budgetLogged bool
+	wg           sync.WaitGroup
+}
+
+// destinationQueue holds the messages waiting for one destination.
+type destinationQueue struct {
+	messages chan *proto.EncryptedMessage
+	// fullLogged keeps a destination that stays full to one log line until its
+	// queue empties.
+	fullLogged bool
 }
 
 // newStreamDeliveries returns deliveries that outlive ctx's cancellation: a message
 // the client already wrote is still delivered after its stream ends, within timeout.
-func newStreamDeliveries(ctx context.Context, timeout time.Duration, deliver func(context.Context, *proto.EncryptedMessage)) *streamDeliveries {
+func newStreamDeliveries(ctx context.Context, peerID string, timeout time.Duration, deliver func(context.Context, *proto.EncryptedMessage)) *streamDeliveries {
 	return &streamDeliveries{
 		ctx:     context.WithoutCancel(ctx),
 		timeout: timeout,
 		deliver: deliver,
-		queues:  make(map[string]chan *proto.EncryptedMessage),
+		peerID:  peerID,
+		queues:  make(map[string]*destinationQueue),
 	}
 }
 
-// enqueue queues msg for its destination and reports false when the stream already
-// has streamMaxQueued messages pending, or the destination's queue is full. It never
-// blocks, so the reader keeps echoing probes. Only the stream reader calls it.
-func (d *streamDeliveries) enqueue(msg *proto.EncryptedMessage) bool {
+// enqueue queues msg for its destination and returns "" or, when it drops msg, the
+// drop reason: the stream already has streamMaxQueued messages pending, or the
+// destination's queue is full. It never blocks, so the reader keeps echoing probes.
+// Only the stream reader calls it.
+func (d *streamDeliveries) enqueue(msg *proto.EncryptedMessage) string {
+	reason, firstDrop := d.tryEnqueue(msg)
+	if firstDrop {
+		d.logExhausted(reason, msg.GetRemoteKey())
+	}
+	return reason
+}
+
+// tryEnqueue is enqueue under mu. firstDrop reports a drop the limit has not logged
+// since it was last reached.
+func (d *streamDeliveries) tryEnqueue(msg *proto.EncryptedMessage) (reason string, firstDrop bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.pending >= streamMaxQueued {
-		return false
+		firstDrop = !d.budgetLogged
+		d.budgetLogged = true
+		return labelDropStreamBudget, firstDrop
 	}
 	queue, ok := d.queues[msg.RemoteKey]
 	if !ok {
 		// The worker takes mu before reading, so it sees msg once this returns.
-		queue = make(chan *proto.EncryptedMessage, streamQueueLength)
+		queue = &destinationQueue{messages: make(chan *proto.EncryptedMessage, streamQueueLength)}
 		d.queues[msg.RemoteKey] = queue
 		d.wg.Add(1)
 		go d.run(msg.RemoteKey, queue)
 	}
 	select {
-	case queue <- msg:
+	case queue.messages <- msg:
 		d.pending++
-		return true
+		return "", false
 	default:
-		return false
+		firstDrop = !queue.fullLogged
+		queue.fullLogged = true
+		return labelDropQueueFull, firstDrop
 	}
+}
+
+func (d *streamDeliveries) logExhausted(reason, destination string) {
+	if reason == labelDropStreamBudget {
+		log.Warnf("stream of peer [%s] has %d messages pending, its limit: dropping its messages until they are delivered",
+			d.peerID, streamMaxQueued)
+		return
+	}
+	log.Warnf("stream of peer [%s] has %d messages pending for peer [%s], the limit per destination: dropping the messages to that peer until they are delivered",
+		d.peerID, streamQueueLength, destination)
 }
 
 // run delivers queue in order and retires it once empty. Retiring under mu means
 // enqueue either reaches this worker or starts a new one, never an orphaned queue.
-func (d *streamDeliveries) run(destination string, queue chan *proto.EncryptedMessage) {
+func (d *streamDeliveries) run(destination string, queue *destinationQueue) {
 	defer d.wg.Done()
 	for {
 		d.mu.Lock()
 		select {
-		case msg := <-queue:
+		case msg := <-queue.messages:
 			d.mu.Unlock()
 			d.deliverOne(msg)
 			d.mu.Lock()
 			d.pending--
+			if d.pending == 0 {
+				d.budgetLogged = false
+			}
 			d.mu.Unlock()
 		default:
 			delete(d.queues, destination)

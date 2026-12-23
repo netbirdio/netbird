@@ -226,7 +226,7 @@ func TestStreamDeliveryGivesUpAfterTheSendTimeout(t *testing.T) {
 // refused at once and a delivery that ends frees room again.
 func TestStreamDeliveryBoundsPendingMessages(t *testing.T) {
 	release := make(chan struct{})
-	deliveries := newStreamDeliveries(context.Background(), time.Minute, func(context.Context, *proto.EncryptedMessage) {
+	deliveries := newStreamDeliveries(context.Background(), "sender", time.Minute, func(context.Context, *proto.EncryptedMessage) {
 		<-release
 	})
 	t.Cleanup(func() {
@@ -235,16 +235,62 @@ func TestStreamDeliveryBoundsPendingMessages(t *testing.T) {
 	})
 
 	for i := range streamMaxQueued {
-		require.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}),
+		require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}),
 			"offer %d of a burst within the budget must be queued", i)
 	}
-	assert.False(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "one too many"}),
+	assert.Equal(t, labelDropStreamBudget, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "one too many"}),
 		"a message past the budget must be refused without waiting")
-	assert.False(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "peer-0"}),
+	assert.Equal(t, labelDropStreamBudget, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "peer-0"}),
 		"the budget covers destinations that already have a worker too")
 
 	release <- struct{}{}
 	assert.Eventually(t, func() bool {
-		return deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "after release"})
+		return deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "after release"}) == ""
 	}, 5*time.Second, 10*time.Millisecond, "a finished delivery must free room in the budget")
+}
+
+// TestStreamDeliveryReportsEachExhaustionOnce checks that each limit reports its
+// first drop only, so a stream stuck at a limit logs once, and reports again once
+// the stream drained.
+func TestStreamDeliveryReportsEachExhaustionOnce(t *testing.T) {
+	release := make(chan struct{})
+	deliveries := newStreamDeliveries(context.Background(), "sender", time.Minute, func(context.Context, *proto.EncryptedMessage) {
+		<-release
+	})
+
+	// The worker takes the first message and blocks in its delivery; once it did, the
+	// queue holds streamQueueLength more.
+	require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "stuck"}))
+	require.Eventually(t, func() bool {
+		deliveries.mu.Lock()
+		defer deliveries.mu.Unlock()
+		return len(deliveries.queues["stuck"].messages) == 0
+	}, 5*time.Second, 10*time.Millisecond, "the worker must take the first message")
+	for range streamQueueLength {
+		require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "stuck"}))
+	}
+	reason, first := deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "stuck"})
+	assert.Equal(t, labelDropQueueFull, reason, "a full destination queue drops")
+	assert.True(t, first, "the first drop for a full destination must be reported")
+	_, first = deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "stuck"})
+	assert.False(t, first, "later drops for the same full destination must not be reported")
+
+	for i := streamQueueLength + 1; i < streamMaxQueued; i++ {
+		require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}))
+	}
+	reason, first = deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "other"})
+	assert.Equal(t, labelDropStreamBudget, reason, "a spent budget drops")
+	assert.True(t, first, "the first drop past the budget must be reported")
+	_, first = deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "other"})
+	assert.False(t, first, "later drops past the budget must not be reported")
+
+	close(release)
+	deliveries.wait()
+
+	deliveries.mu.Lock()
+	pending, queues := deliveries.pending, len(deliveries.queues)
+	deliveries.mu.Unlock()
+	assert.Zero(t, pending, "a drained stream must have nothing pending")
+	assert.Zero(t, queues, "a drained stream must have no destination queue left")
+	assert.False(t, deliveries.budgetLogged, "a drained stream must report its next exhaustion again")
 }
