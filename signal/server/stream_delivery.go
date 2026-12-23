@@ -68,7 +68,7 @@ type streamDeliveries struct {
 type destinationQueue struct {
 	messages chan *proto.EncryptedMessage
 	// fullLogged keeps a destination that stays full to one log line until its
-	// queue empties.
+	// worker takes the last queued message.
 	fullLogged bool
 }
 
@@ -144,6 +144,9 @@ func (d *streamDeliveries) run(destination string, queue *destinationQueue) {
 		d.mu.Lock()
 		select {
 		case msg := <-queue.messages:
+			if len(queue.messages) == 0 {
+				queue.fullLogged = false
+			}
 			d.mu.Unlock()
 			d.deliverOne(msg)
 			d.mu.Lock()
