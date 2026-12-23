@@ -20,10 +20,12 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/netbirdio/netbird/encryption"
+	"github.com/netbirdio/netbird/encryption/certwatch"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/metrics"
 	"github.com/netbirdio/netbird/management/server/store"
+	alignedka "github.com/netbirdio/netbird/shared/alignedhb/keepalive"
 	"github.com/netbirdio/netbird/shared/lifecycle"
 	"github.com/netbirdio/netbird/shared/profiling"
 	"github.com/netbirdio/netbird/util/wsproxy"
@@ -96,6 +98,10 @@ type BaseServer struct {
 	listener    net.Listener
 	tlsConfig   *tls.Config
 	certManager *autocert.Manager
+	// certFileTLS and certWatcher serve HttpConfig.CertFile/CertKey to both the
+	// gRPC credentials and the HTTPS listener.
+	certFileTLS *tls.Config
+	certWatcher *certwatch.Watcher
 	update      *version.Update
 	// certListener serves Let's Encrypt challenges when mgmtPort is not 443.
 	certListener net.Listener
@@ -218,6 +224,7 @@ func (s *BaseServer) start(ctx context.Context) (err error) {
 	// before we iterate them. Lazy creation after the loop would miss hooks
 	// registered during GRPCServer() construction (e.g., SetServiceManager).
 	s.GRPCServer()
+	s.startCertWatcher(srvCtx)
 
 	for _, fn := range s.afterInit {
 		if fn != nil {
@@ -307,7 +314,7 @@ func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 		s.certManager = certManager
 		return true, nil
 	case s.Config.HttpConfig.CertFile != "" && s.Config.HttpConfig.CertKey != "":
-		tlsConfig, err := loadTLSConfig(s.Config.HttpConfig.CertFile, s.Config.HttpConfig.CertKey)
+		tlsConfig, err := s.certFileTLSConfig()
 		if err != nil {
 			log.WithContext(ctx).Errorf("cannot load TLS credentials: %v", err)
 			return false, err
@@ -317,6 +324,37 @@ func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+// certFileTLSConfig loads HttpConfig.CertFile and CertKey on first use and returns the same
+// config afterwards, so the gRPC credentials and the HTTPS listener share one watcher.
+func (s *BaseServer) certFileTLSConfig() (*tls.Config, error) {
+	if s.certFileTLS != nil {
+		return s.certFileTLS, nil
+	}
+	tlsConfig, watcher, err := encryption.LoadTLSConfig(s.Config.HttpConfig.CertFile, s.Config.HttpConfig.CertKey)
+	if err != nil {
+		return nil, err
+	}
+	s.certFileTLS, s.certWatcher = tlsConfig, watcher
+	return tlsConfig, nil
+}
+
+// startCertWatcher reloads the certificate files, if they are in use, until the server stops.
+func (s *BaseServer) startCertWatcher(ctx context.Context) {
+	if s.certWatcher == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func(w *certwatch.Watcher) {
+		defer close(done)
+		w.Watch(ctx)
+	}(s.certWatcher)
+	s.OnStop(func() {
+		cancel()
+		<-done
+	})
 }
 
 // releasePeerLiveness retires the liveness instance after a failed start, so its peers do
@@ -511,7 +549,12 @@ func (s *BaseServer) serveHTTP(ctx context.Context, httpListener net.Listener, h
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		err := http.Serve(httpListener, handler)
+		srv := &http.Server{
+			Handler: handler,
+			// Aligned heartbeat streams tune the TCP keepalive of their connection.
+			ConnContext: alignedka.ConnContext,
+		}
+		err := srv.Serve(httpListener)
 		if ctx.Err() != nil {
 			return
 		}
@@ -529,13 +572,20 @@ func (s *BaseServer) serveGRPCWithHTTP(ctx context.Context, listener net.Listene
 		defer s.wg.Done()
 		var err error
 		if tlsEnabled {
-			err = http.Serve(listener, handler)
+			srv := &http.Server{
+				Handler: handler,
+				// Aligned heartbeat streams tune the TCP keepalive of their connection.
+				ConnContext: alignedka.ConnContext,
+			}
+			err = srv.Serve(listener)
 		} else {
 			// the following magic is needed to support HTTP2 without TLS
 			// and still share a single port between gRPC and HTTP APIs
 			h1s := &http.Server{
 				//nolint:staticcheck // h2c also handles the HTTP/1 Upgrade mechanism, which http.Server's UnencryptedHTTP2 does not
 				Handler: h2c.NewHandler(handler, &http2.Server{MaxReadFrameSize: h2cMaxReadFrameSize}),
+				// Aligned heartbeat streams tune the TCP keepalive of their connection.
+				ConnContext: alignedka.ConnContext,
 			}
 			err = h1s.Serve(listener)
 		}
