@@ -23,9 +23,14 @@ type batchRecorder struct {
 	nbdns.MockServer
 	registered domain.List
 	applied    domain.List
+	begun      int
+	ended      int
 }
 
+func (r *batchRecorder) BeginBatch() { r.begun++ }
+
 func (r *batchRecorder) EndBatch() {
+	r.ended++
 	r.applied = append(domain.List(nil), r.registered...)
 }
 
@@ -53,5 +58,7 @@ func TestUpdateSystemRoutesAppliesDNSOnPartialFailure(t *testing.T) {
 	})
 
 	require.ErrorContains(t, err, "file exists", "the route failure must still be reported")
+	assert.Equal(t, 1, dnsServer.begun, "one batch must be started")
+	assert.Equal(t, 1, dnsServer.ended, "the batch must be ended once")
 	assert.Equal(t, domain.List{"example.com"}, dnsServer.applied, "the domain of the other route must be applied")
 }
