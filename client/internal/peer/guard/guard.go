@@ -37,6 +37,7 @@ type NetworkWatcher interface {
 // - ICE connection disconnected
 // - Relayed connection disconnected
 // - ICE candidate changes
+// - Signal session with the peer renewed
 type Guard struct {
 	log                 *log.Entry
 	isConnectedOnAllWay connStatusFunc
@@ -47,6 +48,7 @@ type Guard struct {
 	netWatcher              NetworkWatcher
 	relayedConnDisconnected chan struct{}
 	iCEConnDisconnected     chan struct{}
+	signalSessionRenewed    chan struct{}
 }
 
 // NewGuard creates a reconnection guard for a peer connection. A nil netWatcher
@@ -60,6 +62,7 @@ func NewGuard(log *log.Entry, isConnectedFn connStatusFunc, timeout time.Duratio
 		netWatcher:              netWatcher,
 		relayedConnDisconnected: make(chan struct{}, 1),
 		iCEConnDisconnected:     make(chan struct{}, 1),
+		signalSessionRenewed:    make(chan struct{}, 1),
 	}
 }
 
@@ -78,6 +81,16 @@ func (g *Guard) SetRelayedConnDisconnected() {
 func (g *Guard) SetICEConnDisconnected() {
 	select {
 	case g.iCEConnDisconnected <- struct{}{}:
+	default:
+	}
+}
+
+// SetSignalSessionRenewed reports that the Signal session with the peer was agreed
+// again. The peer dropped the bodies sent in the old session, so the guard offers
+// again at once instead of waiting for its next tick, within the usual limits.
+func (g *Guard) SetSignalSessionRenewed() {
+	select {
+	case g.signalSessionRenewed <- struct{}{}:
 	default:
 	}
 }
@@ -115,9 +128,14 @@ func (g *Guard) reconnectLoopWithRetry(ctx context.Context, callback func()) {
 		netChanged = g.netWatcher.Changed()
 	}
 
+	// Whoever controls Signal delivery can force a renewal every second, so a renewal
+	// offers at most once between two ticks and keeps the backoff and the ICE budget.
+	renewalOffered := false
+
 	for {
 		select {
 		case <-tickerChannel:
+			renewalOffered = false
 			// skip attempts while the OS reports no usable network; the
 			// netChanged case below resumes the loop once it returns
 			if g.netWatcher != nil && !g.netWatcher.IsOnline() {
@@ -152,6 +170,13 @@ func (g *Guard) reconnectLoopWithRetry(ctx context.Context, callback func()) {
 			tickerChannel = ticker.C
 			iceState.reset()
 
+		case <-g.signalSessionRenewed:
+			if renewalOffered {
+				continue
+			}
+			g.log.Debugf("Signal session renewed, offer again if not connected")
+			renewalOffered = g.offerOnRenewal(iceState, callback)
+
 		case <-srReconnectedChan:
 			g.log.Debugf("has network changes, reset reconnection ticker")
 			ticker.Stop()
@@ -181,6 +206,26 @@ func (g *Guard) reconnectLoopWithRetry(ctx context.Context, callback func()) {
 			return
 		}
 	}
+}
+
+// offerOnRenewal offers as a tick would while the peer is disconnected or has ICE
+// retries left, and reports whether it did. Once the budget is spent it leaves the
+// hourly retries to the ticker.
+func (g *Guard) offerOnRenewal(iceState *iceRetryState, callback func()) bool {
+	if g.netWatcher != nil && !g.netWatcher.IsOnline() {
+		return false
+	}
+	switch g.isConnectedOnAllWay() {
+	case ConnStatusDisconnected:
+		callback()
+		return true
+	case ConnStatusPartiallyConnected:
+		if iceState.hourly == nil && iceState.shouldRetry() {
+			callback()
+			return true
+		}
+	}
+	return false
 }
 
 // initialTicker give chance to the peer to establish the initial connection.

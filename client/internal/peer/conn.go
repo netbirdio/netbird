@@ -471,6 +471,18 @@ func (conn *Conn) OnRemoteOffer(offer OfferAnswer) {
 	conn.handshaker.OnRemoteOffer(offer)
 }
 
+// OnSignalSessionRenewed makes the guard offer at once after the Signal session with
+// the peer was agreed again. It does nothing while the connection is closed, so it
+// never wakes an idle peer.
+func (conn *Conn) OnSignalSessionRenewed() {
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if !conn.opened {
+		return
+	}
+	conn.guard.SetSignalSessionRenewed()
+}
+
 // WgConfig returns the WireGuard config
 func (conn *Conn) WgConfig() WgConfig {
 	return conn.config.WgConfig

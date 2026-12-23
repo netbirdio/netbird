@@ -60,6 +60,7 @@ import (
 	"github.com/netbirdio/netbird/client/internal/rosenpass"
 	"github.com/netbirdio/netbird/client/internal/routemanager"
 	"github.com/netbirdio/netbird/client/internal/signalguard"
+	"github.com/netbirdio/netbird/client/internal/signalsession"
 	"github.com/netbirdio/netbird/client/internal/statemanager"
 	"github.com/netbirdio/netbird/client/internal/stdnet"
 	"github.com/netbirdio/netbird/client/internal/syncstore"
@@ -224,6 +225,9 @@ type Engine struct {
 	signaler *peer.Signaler
 	// signalGuard drops Signal messages that break the remote peer's Signal message version.
 	signalGuard signalguard.Guard
+	// signalSessions runs the message version 2 session with each remote peer that
+	// speaks it; the signaler sends through it.
+	signalSessions *signalsession.Manager
 	// mgmClient is a Management Service client
 	mgmClient mgm.Client
 	// peerConns is a map that holds all the peers that are known to this peer
@@ -413,13 +417,19 @@ func NewEngine(
 	// cycle (see Client.run), so the run context is created once here rather
 	// than in Start.
 	ctx, cancel := context.WithCancel(clientCtx)
+	sessions := signalsession.NewManager(
+		services.SignalClient,
+		config.WgPrivateKey.PublicKey().String(),
+		sProto.SupportedMessageVersion,
+	)
 	engine := &Engine{
 		clientCtx:          clientCtx,
 		clientCancel:       clientCancel,
 		ctx:                ctx,
 		cancel:             cancel,
 		signal:             services.SignalClient,
-		signaler:           peer.NewSignaler(services.SignalClient, config.WgPrivateKey),
+		signaler:           peer.NewSignaler(sessions, config.WgPrivateKey),
+		signalSessions:     sessions,
 		mgmClient:          services.MgmClient,
 		relayManager:       services.RelayManager,
 		peerStore:          peerstore.NewConnStore(),
@@ -455,6 +465,7 @@ func NewEngine(
 	//   - T-FinalWarningLead → auto-opened SessionAboutToExpire dialog,
 	//     suppressed when the user dismissed the earlier warning
 	engine.sessionWatcher = newSessionWatcher(engine.statusRecorder)
+	sessions.SetOnRenewed(engine.onSignalSessionRenewed)
 
 	log.Infof("I am: %s", config.WgPrivateKey.PublicKey().String())
 	return engine
@@ -533,6 +544,10 @@ func (e *Engine) stopLocked() {
 
 	if err := e.removeAllPeers(); err != nil {
 		log.Errorf("failed to remove all peers: %s", err)
+	}
+
+	if e.signalSessions != nil {
+		e.signalSessions.Stop()
 	}
 
 	if e.routeManager != nil {
@@ -1910,6 +1925,9 @@ func (e *Engine) reconcilePeers(networkMap *mgmProto.NetworkMap) ([]*mgmProto.Re
 		}
 	}
 	e.signalGuard.SetPeerVersions(remotePeers, pqkem.Mode(e.pqRunning.Load()).Enabled())
+	if e.signalSessions != nil {
+		e.signalSessions.SetPeers(remotePeers)
+	}
 
 	// VNC auth: always sync, including nil so cleared auth on the management
 	// side is applied locally, and so it isn't skipped on the RemotePeersIsEmpty
@@ -2350,7 +2368,18 @@ func (e *Engine) skipSignalMessage(msg *sProto.Message) bool {
 		return true
 	}
 
-	return !e.signalGuard.Accept(msg)
+	if !e.signalGuard.Accept(msg) {
+		return true
+	}
+	return e.signalSessions != nil && !e.signalSessions.Accept(msg)
+}
+
+// onSignalSessionRenewed lets the connection to a peer that agreed a new Signal
+// session offer again, since the peer dropped what was sent in the old one.
+func (e *Engine) onSignalSessionRenewed(remoteKey string) {
+	if conn, ok := e.peerStore.PeerConn(remoteKey); ok {
+		conn.OnSignalSessionRenewed()
+	}
 }
 
 func (e *Engine) parseNATExternalIPMappings() []string {

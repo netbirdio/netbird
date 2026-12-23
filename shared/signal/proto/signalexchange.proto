@@ -49,6 +49,9 @@ message Body {
     MODE = 4;
     GO_IDLE = 5;
     HEARTBEAT = 6;
+    // HELLO agrees a session between two peers at message version 2 and carries no
+    // payload. It is never delivered past the session check.
+    HELLO = 7;
   }
   Type type = 1;
   string payload = 2;
@@ -93,6 +96,18 @@ message Body {
   // reflected back to its own sender. Receivers drop a body whose senderKey is not
   // the peer they decrypted it from. Absent from older clients.
   optional bytes senderKey = 14;
+
+  // sessionNonce is the sender's nonce of the session between the two peers, from
+  // message version 2 on: a random number each side draws for every new session.
+  optional fixed64 sessionNonce = 15;
+
+  // echoNonce is the receiver's nonce as the sender last agreed it, so a body only
+  // fits the session both sides hold. Zero when the sender knows no nonce yet.
+  optional fixed64 echoNonce = 16;
+
+  // seq numbers the sender's bodies within a session, starting at 1 and growing by
+  // one; the receiver drops one not above the last it accepted. Zero on a HELLO.
+  optional uint64 seq = 17;
 }
 
 // Mode indicates a connection mode

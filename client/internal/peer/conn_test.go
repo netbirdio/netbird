@@ -543,3 +543,15 @@ func TestConn_Close_CallsOnDisconnected(t *testing.T) {
 	assert.Equal(t, []string{conn.config.WgConfig.RemoteKey}, disconnected,
 		"Close must notify onDisconnected so Rosenpass cleans up its peer worker")
 }
+
+// TestConn_SignalSessionRenewalLeavesAnIdleConnectionClosed covers a lazy connection
+// that is idle: a renewed Signal session must neither open it nor reach a guard,
+// which it does not have yet.
+func TestConn_SignalSessionRenewalLeavesAnIdleConnectionClosed(t *testing.T) {
+	var disconnected []string
+	conn := newWGTimeoutTestConn(false, &disconnected)
+
+	assert.NotPanics(t, conn.OnSignalSessionRenewed, "a renewal must not reach a guard the idle connection lacks")
+	assert.False(t, conn.opened, "a renewal must not open an idle connection")
+	assert.Nil(t, conn.workerICE, "a renewal must not start ICE on an idle connection")
+}
