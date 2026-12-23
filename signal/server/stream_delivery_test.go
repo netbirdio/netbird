@@ -261,6 +261,11 @@ func TestStreamDeliveryReportsEachExhaustionOnce(t *testing.T) {
 	deliveries := newStreamDeliveries(context.Background(), "sender", testStreamMaxQueued, time.Minute, func(context.Context, *proto.EncryptedMessage) {
 		<-release
 	})
+	drain := sync.OnceFunc(func() {
+		close(release)
+		deliveries.wait()
+	})
+	t.Cleanup(drain)
 
 	// The worker takes the first message and blocks in its delivery; once it did, the
 	// queue holds streamQueueLength more.
@@ -288,8 +293,7 @@ func TestStreamDeliveryReportsEachExhaustionOnce(t *testing.T) {
 	_, first = deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "other"})
 	assert.False(t, first, "later drops past the budget must not be reported")
 
-	close(release)
-	deliveries.wait()
+	drain()
 
 	deliveries.mu.Lock()
 	pending, queues := deliveries.pending, len(deliveries.queues)
