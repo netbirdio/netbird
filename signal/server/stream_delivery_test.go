@@ -220,51 +220,31 @@ func TestStreamDeliveryGivesUpAfterTheSendTimeout(t *testing.T) {
 	runReader(t, srv, sender)
 }
 
-// TestStreamDeliveryBoundsConcurrentDestinations writes to more destinations than a
-// stream may deliver to at once, all stuck: a new destination past the bound must be
-// refused at once, while destinations that already have a worker still get queued.
-func TestStreamDeliveryBoundsConcurrentDestinations(t *testing.T) {
+// TestStreamDeliveryBoundsPendingMessages reproduces a routing peer that reconnects
+// and offers to thousands of peers at once: every offer must be queued, each to its
+// own destination, until the stream's budget is spent, while a message past it is
+// refused at once and a delivery that ends frees room again.
+func TestStreamDeliveryBoundsPendingMessages(t *testing.T) {
 	release := make(chan struct{})
-	var mu sync.Mutex
-	running, maxRunning := 0, 0
 	deliveries := newStreamDeliveries(context.Background(), time.Minute, func(context.Context, *proto.EncryptedMessage) {
-		mu.Lock()
-		running++
-		maxRunning = max(maxRunning, running)
-		mu.Unlock()
 		<-release
-		mu.Lock()
-		running--
-		mu.Unlock()
 	})
 	t.Cleanup(func() {
 		close(release)
 		deliveries.wait()
 	})
 
-	for i := range streamMaxDestinations {
-		require.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}))
+	for i := range streamMaxQueued {
+		require.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}),
+			"offer %d of a burst within the budget must be queued", i)
 	}
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return running == streamMaxDestinations
-	}, 5*time.Second, 10*time.Millisecond, "every allowed destination must be delivering")
-
 	assert.False(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "one too many"}),
-		"a destination past the bound must be refused without waiting")
-	assert.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "peer-0"}),
-		"a destination that already has a worker must still be queued")
+		"a message past the budget must be refused without waiting")
+	assert.False(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "peer-0"}),
+		"the budget covers destinations that already have a worker too")
 
-	// Release deliveries one at a time until a worker retires and frees its slot.
+	release <- struct{}{}
 	assert.Eventually(t, func() bool {
-		select {
-		case release <- struct{}{}:
-		default:
-		}
 		return deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "after release"})
-	}, 5*time.Second, 10*time.Millisecond, "a freed worker must let a new destination in")
-	mu.Lock()
-	defer mu.Unlock()
-	assert.LessOrEqual(t, maxRunning, streamMaxDestinations, "no more destinations than the bound may deliver at once")
+	}, 5*time.Second, 10*time.Millisecond, "a finished delivery must free room in the budget")
 }
