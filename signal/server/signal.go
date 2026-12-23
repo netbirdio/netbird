@@ -58,6 +58,7 @@ const (
 	labelDropInvalidKey    = "invalid_key"
 	labelDropReplaced      = "replaced"
 	labelDropQueueFull     = "queue_full"
+	labelDropStreamBudget  = "stream_budget"
 	labelDropExpired       = "token_expired"
 
 	labelEvent                = "event"
@@ -102,6 +103,8 @@ type Server struct {
 	successHeader metadata.MD
 
 	sendTimeout time.Duration
+	// streamMaxQueued bounds the messages each stream has pending.
+	streamMaxQueued int
 
 	peerAuth *peerAuth
 }
@@ -136,12 +139,13 @@ func NewServerWithPeerAuth(ctx context.Context, meter metric.Meter, peerAuthCfg 
 	}
 
 	s := &Server{
-		dispatcher:    d,
-		registry:      peer.NewRegistry(appMetrics),
-		metrics:       appMetrics,
-		successHeader: metadata.Pairs(proto.HeaderRegistered, "1"),
-		sendTimeout:   sTimeout,
-		peerAuth:      pa,
+		dispatcher:      d,
+		registry:        peer.NewRegistry(appMetrics),
+		metrics:         appMetrics,
+		successHeader:   metadata.Pairs(proto.HeaderRegistered, "1"),
+		sendTimeout:     sTimeout,
+		streamMaxQueued: streamMaxQueuedFromEnv(),
+		peerAuth:        pa,
 	}
 	s.OnStop(pa.start())
 
@@ -445,7 +449,7 @@ func (s *Server) readStream(p *peer.Peer, registrationProbe *proto.EncryptedMess
 		}
 	}
 	tokenExpiry := p.TokenExpiry
-	deliveries := newStreamDeliveries(p.Stream.Context(), s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
+	deliveries := newStreamDeliveries(p.Stream.Context(), p.Id, s.streamMaxQueued, s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
 		if _, err := s.deliver(ctx, msg); err != nil {
 			log.Tracef("failed to deliver a stream message from peer [%s] to peer [%s]: %v", p.Id, msg.RemoteKey, err)
 		}
@@ -470,8 +474,8 @@ func (s *Server) readStream(p *peer.Peer, registrationProbe *proto.EncryptedMess
 			s.recordStreamDrop(p, msg, reason)
 			continue
 		}
-		if !deliveries.enqueue(msg) {
-			s.recordStreamDrop(p, msg, labelDropQueueFull)
+		if reason := deliveries.enqueue(msg); reason != "" {
+			s.recordStreamDrop(p, msg, reason)
 		}
 	}
 }

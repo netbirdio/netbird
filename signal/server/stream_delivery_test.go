@@ -220,51 +220,101 @@ func TestStreamDeliveryGivesUpAfterTheSendTimeout(t *testing.T) {
 	runReader(t, srv, sender)
 }
 
-// TestStreamDeliveryBoundsConcurrentDestinations writes to more destinations than a
-// stream may deliver to at once, all stuck: a new destination past the bound must be
-// refused at once, while destinations that already have a worker still get queued.
-func TestStreamDeliveryBoundsConcurrentDestinations(t *testing.T) {
+// testStreamMaxQueued is a stream budget that fits a few full destination queues,
+// small enough not to start thousands of workers in a test.
+const testStreamMaxQueued = 4 * streamQueueLength
+
+// TestStreamDeliveryBoundsPendingMessages reproduces a routing peer that reconnects
+// and offers to thousands of peers at once: every offer must be queued, each to its
+// own destination, until the stream's budget is spent, while a message past it is
+// refused at once and a delivery that ends frees room again.
+func TestStreamDeliveryBoundsPendingMessages(t *testing.T) {
 	release := make(chan struct{})
-	var mu sync.Mutex
-	running, maxRunning := 0, 0
-	deliveries := newStreamDeliveries(context.Background(), time.Minute, func(context.Context, *proto.EncryptedMessage) {
-		mu.Lock()
-		running++
-		maxRunning = max(maxRunning, running)
-		mu.Unlock()
+	deliveries := newStreamDeliveries(context.Background(), "sender", testStreamMaxQueued, time.Minute, func(context.Context, *proto.EncryptedMessage) {
 		<-release
-		mu.Lock()
-		running--
-		mu.Unlock()
 	})
 	t.Cleanup(func() {
 		close(release)
 		deliveries.wait()
 	})
 
-	for i := range streamMaxDestinations {
-		require.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}))
+	for i := range testStreamMaxQueued {
+		require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}),
+			"offer %d of a burst within the budget must be queued", i)
 	}
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return running == streamMaxDestinations
-	}, 5*time.Second, 10*time.Millisecond, "every allowed destination must be delivering")
+	assert.Equal(t, labelDropStreamBudget, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "one too many"}),
+		"a message past the budget must be refused without waiting")
+	assert.Equal(t, labelDropStreamBudget, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "peer-0"}),
+		"the budget covers destinations that already have a worker too")
 
-	assert.False(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "one too many"}),
-		"a destination past the bound must be refused without waiting")
-	assert.True(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "peer-0"}),
-		"a destination that already has a worker must still be queued")
-
-	// Release deliveries one at a time until a worker retires and frees its slot.
+	release <- struct{}{}
 	assert.Eventually(t, func() bool {
-		select {
-		case release <- struct{}{}:
-		default:
-		}
-		return deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "after release"})
-	}, 5*time.Second, 10*time.Millisecond, "a freed worker must let a new destination in")
-	mu.Lock()
-	defer mu.Unlock()
-	assert.LessOrEqual(t, maxRunning, streamMaxDestinations, "no more destinations than the bound may deliver at once")
+		return deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "after release"}) == ""
+	}, 5*time.Second, 10*time.Millisecond, "a finished delivery must free room in the budget")
+}
+
+// TestStreamDeliveryReportsEachExhaustionOnce checks that each limit reports its
+// first drop only, so a stream stuck at a limit logs once, and reports again once
+// the stream drained.
+func TestStreamDeliveryReportsEachExhaustionOnce(t *testing.T) {
+	release := make(chan struct{})
+	deliveries := newStreamDeliveries(context.Background(), "sender", testStreamMaxQueued, time.Minute, func(context.Context, *proto.EncryptedMessage) {
+		<-release
+	})
+
+	// The worker takes the first message and blocks in its delivery; once it did, the
+	// queue holds streamQueueLength more.
+	require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "stuck"}))
+	require.Eventually(t, func() bool {
+		deliveries.mu.Lock()
+		defer deliveries.mu.Unlock()
+		return len(deliveries.queues["stuck"].messages) == 0
+	}, 5*time.Second, 10*time.Millisecond, "the worker must take the first message")
+	for range streamQueueLength {
+		require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "stuck"}))
+	}
+	reason, first := deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "stuck"})
+	assert.Equal(t, labelDropQueueFull, reason, "a full destination queue drops")
+	assert.True(t, first, "the first drop for a full destination must be reported")
+	_, first = deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "stuck"})
+	assert.False(t, first, "later drops for the same full destination must not be reported")
+
+	for i := streamQueueLength + 1; i < testStreamMaxQueued; i++ {
+		require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: fmt.Sprintf("peer-%d", i)}))
+	}
+	reason, first = deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "other"})
+	assert.Equal(t, labelDropStreamBudget, reason, "a spent budget drops")
+	assert.True(t, first, "the first drop past the budget must be reported")
+	_, first = deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "other"})
+	assert.False(t, first, "later drops past the budget must not be reported")
+
+	close(release)
+	deliveries.wait()
+
+	deliveries.mu.Lock()
+	pending, queues := deliveries.pending, len(deliveries.queues)
+	deliveries.mu.Unlock()
+	assert.Zero(t, pending, "a drained stream must have nothing pending")
+	assert.Zero(t, queues, "a drained stream must have no destination queue left")
+	assert.False(t, deliveries.budgetLogged, "a drained stream must report its next exhaustion again")
+}
+
+func TestStreamMaxQueuedFromEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		val  string
+		want int
+	}{
+		{name: "unset", val: "", want: streamMaxQueued},
+		{name: "set", val: "20000", want: 20000},
+		{name: "not a number", val: "lots", want: streamMaxQueued},
+		{name: "zero", val: "0", want: streamMaxQueued},
+		{name: "negative", val: "-1", want: streamMaxQueued},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envStreamMaxQueued, tc.val)
+			assert.Equal(t, tc.want, streamMaxQueuedFromEnv(), "stream budget for %q", tc.val)
+		})
+	}
 }
