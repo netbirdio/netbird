@@ -394,18 +394,18 @@ jobs:
           image_refs=()
 
           docker_push_with_retry() {
-            local OUTPUT_FILE="$(mktemp)"
+            local output_file="$(mktemp)"
             local num_of_attempts=0
             local c
 
             while true; do
-              docker push "$dst" 2>&1 | tee $OUTPUT_FILE
+              docker push "$dst" 2>&1 | tee $output_file && true
               c="${PIPESTATUS[0]}"
               if [ "$c" -eq 0 ]; then
                 return 0
               fi
 
-              if [ $(grep -ic "unknown blob" $OUTPUT_FILE) -eq 0 ]; then
+              if [ $(grep -ic "unknown blob" $output_file) -eq 0 ]; then
                 echo "non-retryable push failure, stopping on attempt ${num_of_attempts}"
                 return "$c"
               fi
