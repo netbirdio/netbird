@@ -469,12 +469,17 @@ func extractClusterFromCustomDomains(serviceDomain string, customDomains []*doma
 
 // ExtractClusterFromFreeDomain extracts the cluster address from a free domain.
 // Free domains have the format: <name>.<nonce>.<cluster> (e.g., myapp.abc123.eu.proxy.netbird.io)
-// It matches the domain suffix against available clusters and returns the matching cluster.
+// It returns the longest cluster the domain equals or is a subdomain of, so a cluster
+// nested under another one wins whatever the order of availableClusters.
 func ExtractClusterFromFreeDomain(domain string, availableClusters []string) (string, bool) {
+	best := ""
 	for _, cluster := range availableClusters {
-		if domain == cluster || strings.HasSuffix(domain, "."+cluster) {
-			return cluster, true
+		if domain != cluster && !strings.HasSuffix(domain, "."+cluster) {
+			continue
+		}
+		if len(cluster) > len(best) {
+			best = cluster
 		}
 	}
-	return "", false
+	return best, best != ""
 }
