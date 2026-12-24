@@ -4,8 +4,6 @@ package server
 
 import (
 	"context"
-	"crypto/tls"
-	"errors"
 	"net/http"
 	"net/netip"
 	"os"
@@ -128,19 +126,25 @@ func (s *BaseServer) Store() store.Store {
 // this way we don't need to spread defensive checks throughout the codebase
 func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 	return Create(s, func() *networkmapdb.NetworkMapDBStoreImpl {
+		nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+			WithKind(s.DBConn().Engine()).
+			WithSqliteDataDir(s.Config.Datadir).
+			WithPostgresDSNFromEnv().
+			Finish()
+		if err != nil {
+			log.Fatalf("failed to create network map store config: %v", err)
+		}
+
 		store, err := networkmapdbfactory.NewNetworkMapDBStore(
 			context.Background(),
-			s.Config.StoreConfig.Engine,
-			s.Config.Datadir,
+			nmapStoreConfig,
 			s.IntegratedValidator(),
 			s.SettingsManager(),
 			s.NetworkMapReplicaPool(),
 			s.Metrics().GetMeter(),
 		)
-		// networkmap db store supports postgres and sqlite backends only
-		// for other backends a fallback is used, so NotSupportedStoreEngineError
-		// is not a fatal error
-		if err != nil && !errors.Is(err, networkmapdbfactory.ErrNotSupportedStoreEngine) {
+
+		if err != nil {
 			log.Fatalf("failed to create network map store: %v", err)
 		}
 		return store
@@ -153,7 +157,7 @@ func (s *BaseServer) NetworkMapStore() *networkmapdb.NetworkMapDBStoreImpl {
 func (s *BaseServer) NetworkMapReplicaPool() *pgxpool.Pool {
 	return CreateNamed(s, "NetworkMapReplica", func() *pgxpool.Pool {
 		dsn := os.Getenv(networkmapdbfactory.ReplicaDsnEnv)
-		if dsn == "" || s.Config.StoreConfig.Engine != types.PostgresStoreEngine {
+		if dsn == "" || s.DBConn().Engine() != types.PostgresStoreEngine {
 			return nil
 		}
 		pool, err := db.OpenPgxPool(context.Background(), dsn, db.DefaultPoolConfig)
@@ -205,7 +209,7 @@ func (s *BaseServer) APIHandler() http.Handler {
 			s.GroupsManager(), s.GeoLocationManager(), s.PermissionsManager(), s.SettingsManager(), s.ZonesManager(),
 			s.RecordsManager(), s.NetworkMapController(), s.IdpManager(), s.ServiceManager(), s.ReverseProxyDomainManager(),
 			s.AccessLogsManager(), s.ReverseProxyGRPCServer(), s.Config.ReverseProxy.TrustedHTTPProxies,
-			s.AgentNetworkManager(), nil,
+			s.AgentNetworkManager(), nil, s.ExitNodesManager(),
 		)
 		if err != nil {
 			log.Fatalf("failed to create API handler: %v", err)
@@ -308,7 +312,7 @@ func (s *BaseServer) GRPCServer() *grpc.Server {
 			transportCredentials := credentials.NewTLS(certManager.TLSConfig())
 			gRPCOpts = append(gRPCOpts, grpc.Creds(transportCredentials))
 		} else if s.Config.HttpConfig.CertFile != "" && s.Config.HttpConfig.CertKey != "" {
-			tlsConfig, err := loadTLSConfig(s.Config.HttpConfig.CertFile, s.Config.HttpConfig.CertKey)
+			tlsConfig, err := s.certFileTLSConfig()
 			if err != nil {
 				log.Fatalf("cannot load TLS credentials: %v", err)
 			}
@@ -443,25 +447,6 @@ func (s *BaseServer) AccessLogsManager() accesslogs.Manager {
 		s.OnStop(accessLogManager.StopPeriodicCleanup)
 		return accessLogManager
 	})
-}
-
-func loadTLSConfig(certFile, certKey string) (*tls.Config, error) {
-	// Load server's certificate and private key
-	serverCert, err := tls.LoadX509KeyPair(certFile, certKey)
-	if err != nil {
-		return nil, err
-	}
-
-	// NewDefaultAppMetrics the credentials and return it
-	config := &tls.Config{
-		Certificates: []tls.Certificate{serverCert},
-		ClientAuth:   tls.NoClientCert,
-		NextProtos: []string{
-			"h2", "http/1.1", // enable HTTP/2
-		},
-	}
-
-	return config, nil
 }
 
 func unaryInterceptor(

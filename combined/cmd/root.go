@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
@@ -17,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/hashicorp/go-multierror"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/metric"
@@ -36,7 +37,9 @@ import (
 	"github.com/netbirdio/netbird/relay/server/listener/ws"
 	syncgrpc "github.com/netbirdio/netbird/shared/management/grpc"
 	sharedMetrics "github.com/netbirdio/netbird/shared/metrics"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/relay/auth"
+	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 	"github.com/netbirdio/netbird/shared/signal/proto"
 	signalServer "github.com/netbirdio/netbird/signal/server"
 	"github.com/netbirdio/netbird/stun"
@@ -97,7 +100,11 @@ func execute(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("management must be enabled when signal or relay are enabled (provides the base HTTP server)")
 	}
 
-	servers, err := createAllServers(cmd.Context(), config)
+	// Cancelled after shutdown, which also stops the certificate file watcher.
+	srvCtx, cancelSrv := context.WithCancel(cmd.Context())
+	defer cancelSrv()
+
+	servers, err := createAllServers(srvCtx, config)
 	if err != nil {
 		return err
 	}
@@ -217,9 +224,13 @@ func createAllServers(ctx context.Context, cfg *CombinedConfig) (*serverInstance
 		metricsServer: metricsServer,
 	}
 
-	tlsConfig, tlsSupport, err := handleTLSConfig(cfg)
+	tlsConfig, tlsSupport, err := handleTLSConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to setup TLS config: %w", err)
+	}
+
+	if err := EnsurePeerAuthSigningKey(ctx, cfg); err != nil {
+		return nil, err
 	}
 
 	if err := servers.createRelayServer(cfg, tlsSupport); err != nil {
@@ -245,6 +256,7 @@ func (s *serverInstances) createRelayServer(cfg *CombinedConfig, tlsSupport bool
 	if !cfg.Relay.Enabled {
 		return nil
 	}
+	warnRelayTLSPolicyIgnored()
 
 	var err error
 	s.stunListeners, err = createSTUNListeners(cfg)
@@ -252,14 +264,23 @@ func (s *serverInstances) createRelayServer(cfg *CombinedConfig, tlsSupport bool
 		return err
 	}
 
-	hashedSecret := sha256.Sum256([]byte(cfg.Relay.AuthSecret))
-	authenticator := auth.NewTimedHMACValidator(hashedSecret[:])
+	peerAuthKeys, err := localPeerAuthKeys(cfg)
+	if err != nil {
+		cleanupSTUNListeners(s.stunListeners)
+		return err
+	}
 
 	relayCfg := relayServer.Config{
 		Meter:          s.metricsServer.Meter,
 		ExposedAddress: cfg.Relay.ExposedAddress,
-		AuthValidator:  authenticator,
+		AuthValidator:  localLegacyValidator(cfg.Relay.AuthSecret),
 		TLSSupport:     tlsSupport,
+		PeerAuth: relayServer.PeerAuthConfig{
+			Keys:      peerAuthKeys,
+			Hostnames: cfg.Server.PeerAuth.Hostnames,
+			Required:  cfg.Server.PeerAuth.Required,
+			CheckTime: cfg.Server.PeerAuth.CheckTime,
+		},
 	}
 
 	s.relaySrv, err = createRelayServer(relayCfg, s.stunListeners)
@@ -332,8 +353,18 @@ func (s *serverInstances) createSignalServer(ctx context.Context, cfg *CombinedC
 		return nil
 	}
 
-	var err error
-	s.signalSrv, err = signalServer.NewServer(ctx, s.metricsServer.Meter, "signal_")
+	peerAuthKeys, err := localPeerAuthKeys(cfg)
+	if err != nil {
+		cleanupSTUNListeners(s.stunListeners)
+		return err
+	}
+	pa := signalServer.PeerAuthConfig{
+		Keys:      peerAuthKeys,
+		Hostnames: cfg.Server.PeerAuth.Hostnames,
+		Required:  cfg.Server.PeerAuth.Required,
+		CheckTime: cfg.Server.PeerAuth.CheckTime,
+	}
+	s.signalSrv, err = signalServer.NewServerWithPeerAuth(ctx, s.metricsServer.Meter, pa, "signal_")
 	if err != nil {
 		cleanupSTUNListeners(s.stunListeners)
 		return fmt.Errorf("failed to create signal server: %w", err)
@@ -341,6 +372,29 @@ func (s *serverInstances) createSignalServer(ctx context.Context, cfg *CombinedC
 
 	log.Infof("Signal server created")
 	return nil
+}
+
+// localLegacyValidator returns the local Relay's validator of legacy relay tokens, or nil after the
+// flag day, when there is no secret and peers without a bound token are refused.
+func localLegacyValidator(secret string) relayServer.Validator {
+	if secret == "" {
+		return nil
+	}
+	hashedSecret := sha256.Sum256([]byte(secret))
+	return auth.NewTimedHMACValidator(hashedSecret[:])
+}
+
+// localPeerAuthKeys returns the public key of the local Management's signing key, which the local
+// Relay and Signal verify bound tokens with. Without a signing key no bound token is issued.
+func localPeerAuthKeys(cfg *CombinedConfig) (peerauth.TokenKeys, error) {
+	if cfg.Server.PeerAuth.SigningKeyFile == "" {
+		return peerauth.TokenKeys{}, nil
+	}
+	key, err := peerauth.LoadSigningKeyFile(cfg.Server.PeerAuth.SigningKeyFile)
+	if err != nil {
+		return peerauth.TokenKeys{}, err
+	}
+	return peerauth.NewEd25519Keys([]ed25519.PublicKey{key.Public().(ed25519.PublicKey)})
 }
 
 func (s *serverInstances) createHealthcheckServer(cfg *CombinedConfig) error {
@@ -460,6 +514,15 @@ func createHealthCheck(hCfg healthcheck.Config, stunListeners []*net.UDPConn) (*
 	return httpHealthcheck, nil
 }
 
+// warnRelayTLSPolicyIgnored flags relay TLS policy variables that have no effect here:
+// the combined server serves relay WebSocket on the management TLS listener.
+func warnRelayTLSPolicyIgnored() {
+	if relaytls.PQEnforced() || relaytls.TLS13Enforced() {
+		log.Warnf("%s and %s do not apply to the combined server, which serves relay WebSocket on the management TLS listener",
+			relaytls.EnvForceTLS13, relaytls.EnvForcePQ)
+	}
+}
+
 func createRelayServer(cfg relayServer.Config, stunListeners []*net.UDPConn) (*relayServer.Server, error) {
 	srv, err := relayServer.NewServer(cfg)
 	if err != nil {
@@ -491,7 +554,9 @@ func createSTUNListeners(cfg *CombinedConfig) ([]*net.UDPConn, error) {
 	return stunListeners, nil
 }
 
-func handleTLSConfig(cfg *CombinedConfig) (*tls.Config, bool, error) {
+// handleTLSConfig returns the listener TLS config. A certificate loaded from files is
+// reloaded when they change, until ctx is done.
+func handleTLSConfig(ctx context.Context, cfg *CombinedConfig) (*tls.Config, bool, error) {
 	tlsCfg := cfg.Server.TLS
 
 	if tlsCfg.LetsEncrypt.AWSRoute53 {
@@ -519,10 +584,11 @@ func handleTLSConfig(cfg *CombinedConfig) (*tls.Config, bool, error) {
 
 	if cfg.HasTLSCert() {
 		log.Debugf("using file based TLS config")
-		tc, err := encryption.LoadTLSConfig(tlsCfg.CertFile, tlsCfg.KeyFile)
+		tc, certWatcher, err := encryption.LoadTLSConfig(tlsCfg.CertFile, tlsCfg.KeyFile)
 		if err != nil {
 			return nil, false, err
 		}
+		go certWatcher.Watch(ctx)
 		return tc, true, nil
 	}
 

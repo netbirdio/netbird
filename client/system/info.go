@@ -69,6 +69,7 @@ type Info struct {
 	RosenpassPermissive bool
 	ServerSSHAllowed    bool
 	RemoteJobsAllowed   bool
+	ServerVNCAllowed    bool
 
 	DisableClientRoutes bool
 	DisableServerRoutes bool
@@ -84,12 +85,18 @@ type Info struct {
 	EnableSSHRemotePortForwarding bool
 	DisableSSHAuth                bool
 
+	// PQMLKEMEnabled and PQMLKEMStrict are the ML-KEM mode the client runs, with the
+	// Management floor applied.
+	PQMLKEMEnabled bool
+	PQMLKEMStrict  bool
+
 	SyncMessageVersion *int
 }
 
 func (i *Info) SetFlags(
 	rosenpassEnabled, rosenpassPermissive bool,
 	serverSSHAllowed *bool,
+	serverVNCAllowed *bool,
 	disableClientRoutes, disableServerRoutes,
 	disableDNS, disableFirewall, blockLANAccess, blockInbound, disableIPv6 bool, syncMessageVersion *int,
 	enableSSHRoot, enableSSHSFTP, enableSSHLocalPortForwarding, enableSSHRemotePortForwarding *bool,
@@ -103,6 +110,9 @@ func (i *Info) SetFlags(
 	}
 	if remoteJobsAllowed != nil {
 		i.RemoteJobsAllowed = *remoteJobsAllowed
+	}
+	if serverVNCAllowed != nil {
+		i.ServerVNCAllowed = *serverVNCAllowed
 	}
 
 	i.DisableClientRoutes = disableClientRoutes
@@ -130,6 +140,13 @@ func (i *Info) SetFlags(
 	if disableSSHAuth != nil {
 		i.DisableSSHAuth = *disableSSHAuth
 	}
+}
+
+// SetPQMLKEM sets the ML-KEM mode the client runs. Strict is reported only together
+// with enabled.
+func (i *Info) SetPQMLKEM(enabled, strict bool) {
+	i.PQMLKEMEnabled = enabled
+	i.PQMLKEMStrict = enabled && strict
 }
 
 // removeAddresses drops network addresses whose IP matches any of the given

@@ -19,6 +19,7 @@ import (
 	"github.com/netbirdio/netbird/proxy/auth"
 	"github.com/netbirdio/netbird/proxy/internal/middleware"
 	"github.com/netbirdio/netbird/proxy/internal/middleware/bodytap"
+	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
 	"github.com/netbirdio/netbird/proxy/internal/roundtrip"
 	"github.com/netbirdio/netbird/proxy/internal/types"
 	"github.com/netbirdio/netbird/proxy/web"
@@ -42,6 +43,9 @@ type ReverseProxy struct {
 	// target) keeps the reverse-proxy hot path on the no-capture fast
 	// path with no middleware overhead.
 	middlewareManager *middleware.Manager
+	// hasPassthroughRoute reports whether a new TLS connection for the host
+	// is relayed past the HTTP handler. Nil means no host is.
+	hasPassthroughRoute func(host string) bool
 }
 
 // Option configures optional ReverseProxy behavior. Options exist so the core
@@ -55,6 +59,17 @@ type Option func(*ReverseProxy)
 func WithMiddlewareManager(m *middleware.Manager) Option {
 	return func(p *ReverseProxy) {
 		p.middlewareManager = m
+	}
+}
+
+// WithPassthroughLookup sets the function that reports whether a host is served
+// by TLS passthrough on the main listener. A request for such a host on a main
+// listener connection opened for another host is answered with 421 instead of
+// 404. The host is passed without port and trailing dot, in the case the client
+// sent. The lookup must be safe for concurrent use.
+func WithPassthroughLookup(lookup func(host string) bool) Option {
+	return func(p *ReverseProxy) {
+		p.hasPassthroughRoute = lookup
 	}
 }
 
@@ -92,8 +107,18 @@ func (p *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !exists {
-		p.serveRouteError(w, r, http.StatusNotFound, "Service Not Found",
-			"The requested service could not be found. Please check the URL, try refreshing, or check if the peer is running. If that doesn't work, see our documentation for help.")
+		// A pinned resolution came from the host's own mapping, so only an
+		// unpinned lookup without a mapping is an unknown host.
+		if !pinned && !result.hostMapped {
+			if p.isMisdirectedPassthrough(r) {
+				// RFC 9113 section 9.1.1: a 421 lets the client retry on a new
+				// connection, which is then routed by its own SNI.
+				p.serveRouteError(w, r, http.StatusMisdirectedRequest, MisdirectedRequestTitle, MisdirectedRequestMessage)
+				return
+			}
+			ratelimit.MarkMiss(r.Context(), ratelimit.MissUnknownHost)
+		}
+		p.serveRouteError(w, r, http.StatusNotFound, ServiceNotFoundTitle, ServiceNotFoundMessage)
 		return
 	}
 
@@ -139,6 +164,27 @@ func (p *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.serveWithChain(w, r, ctx, result, chain, rewriteMatchedPath, capturedData)
 }
 
+// isMisdirectedPassthrough reports whether the request is for a TLS passthrough
+// host but arrived on a connection whose handshake named another host.
+func (p *ReverseProxy) isMisdirectedPassthrough(r *http.Request) bool {
+	if p.hasPassthroughRoute == nil || r.TLS == nil || r.TLS.ServerName == "" {
+		return false
+	}
+	// The lookup covers the main listener; private listeners have no passthrough routes.
+	if types.IsOverlayOrigin(r.Context()) {
+		return false
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(host, ".")
+	if strings.EqualFold(host, strings.TrimSuffix(r.TLS.ServerName, ".")) {
+		return false
+	}
+	return p.hasPassthroughRoute(host)
+}
+
 func (p *ReverseProxy) serveProxyUnavailable(w http.ResponseWriter, r *http.Request) {
 	if cd := CapturedDataFromContext(r.Context()); cd != nil {
 		cd.SetOrigin(OriginProxyError)
@@ -163,6 +209,20 @@ func targetRequiresMiddleware(target *PathTarget) bool {
 
 // serveRouteError marks the request as un-routed on any captured-data
 // context and renders the proxy error page.
+// ServiceNotFoundTitle and ServiceNotFoundMessage are the error page an unknown
+// host receives. A refused private service reuses them so its 404 reads the same.
+const (
+	ServiceNotFoundTitle   = "Service Not Found"
+	ServiceNotFoundMessage = "The requested service could not be found. Please check the URL, try refreshing, or check if the peer is running. If that doesn't work, see our documentation for help."
+)
+
+// MisdirectedRequestTitle and MisdirectedRequestMessage are the error page for
+// a TLS passthrough host requested over a connection opened for another host.
+const (
+	MisdirectedRequestTitle   = "Misdirected Request"
+	MisdirectedRequestMessage = "This connection was opened for another host, please try again on a new connection."
+)
+
 func (p *ReverseProxy) serveRouteError(w http.ResponseWriter, r *http.Request, status int, title, message string) {
 	if cd := CapturedDataFromContext(r.Context()); cd != nil {
 		cd.SetOrigin(OriginNoRoute)
