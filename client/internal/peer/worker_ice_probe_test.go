@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -15,6 +16,13 @@ import (
 	icemaker "github.com/netbirdio/netbird/client/internal/peer/ice"
 	relayClient "github.com/netbirdio/netbird/shared/relay/client"
 )
+
+// isLoopbackInterface keeps gathering off the host's other interfaces, whose
+// number and reachability would otherwise decide how long connecting takes.
+func isLoopbackInterface(name string) bool {
+	iface, err := net.InterfaceByName(name)
+	return err == nil && iface.Flags&net.FlagLoopback != 0
+}
 
 // newConnectedAgents returns two real ICE agents with a selected host pair
 // between them, plus a worker that owns the first one.
@@ -32,6 +40,7 @@ func newConnectedAgents(t *testing.T) (*WorkerICE, *icemaker.ThreadSafeAgent, *i
 			NetworkTypes:    []ice.NetworkType{ice.NetworkTypeUDP4},
 			CandidateTypes:  []ice.CandidateType{ice.CandidateTypeHost},
 			IncludeLoopback: true,
+			InterfaceFilter: isLoopbackInterface,
 			LocalUfrag:      ufrag,
 			LocalPwd:        pwd,
 		})
@@ -189,15 +198,18 @@ func TestWorkerICE_ConfirmPathAlive_HintForNewAgentStartsProbe(t *testing.T) {
 
 // A remote that shuts down can report a relay connection that is already
 // superseded, so that report has to probe the ICE path too. On a relayed peer
-// there is no ICE path to probe.
+// there is no ICE path to probe, and losing our own relay says nothing about the
+// remote.
 func TestConn_RelayDisconnectProbesActiveICEPath(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		priority conntype.ConnPriority
+		cause    error
 		closed   bool
 	}{
-		{name: "ICE active", priority: conntype.ICEP2P, closed: true},
-		{name: "relay active", priority: conntype.Relay, closed: false},
+		{name: "ICE active", priority: conntype.ICEP2P, cause: relayClient.ErrPeerDisconnected, closed: true},
+		{name: "relay active", priority: conntype.Relay, cause: relayClient.ErrPeerDisconnected, closed: false},
+		{name: "own relay lost", priority: conntype.ICEP2P, cause: relayClient.ErrServerDisconnected, closed: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, agentA, agentB := newConnectedAgents(t)
@@ -209,11 +221,11 @@ func TestConn_RelayDisconnectProbesActiveICEPath(t *testing.T) {
 				workerICE:           w,
 				currentConnPriority: tc.priority,
 			}
-			conn.onRelayDisconnected(&relayClient.Conn{})
+			conn.handleRelayClosed(&relayClient.Conn{}, tc.cause)
 
 			if !tc.closed {
 				assert.Never(t, func() bool { return w.currentAgent() != agentA },
-					2*iceProbeSilence, 50*time.Millisecond, "a relayed peer must keep its ICE agent")
+					2*iceProbeSilence, 50*time.Millisecond, "the ICE agent must be kept")
 				return
 			}
 			assert.Eventually(t, func() bool { return w.currentAgent() == nil },
