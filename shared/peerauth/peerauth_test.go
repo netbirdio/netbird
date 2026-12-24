@@ -394,7 +394,7 @@ func TestVerifyToken_LegacyRelayTokenRejected(t *testing.T) {
 }
 
 func TestMetadataKeysMatchMetadataPairs(t *testing.T) {
-	pairs := MetadataPairs([]byte("token"), Proof{Timestamp: time.Now(), Hostname: "host", Signature: make([]byte, ed25519.SignatureSize)})
+	pairs := MetadataPairs([]byte("token"), Proof{Timestamp: time.Now(), Hostname: "host", Signature: make([]byte, SignatureSize)})
 	var pairKeys []string
 	for i := 0; i < len(pairs); i += 2 {
 		pairKeys = append(pairKeys, pairs[i])

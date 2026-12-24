@@ -484,9 +484,9 @@ func TestClient_IssuedTokenReRegistersStream(t *testing.T) {
 // A rotated token must renew the open stream: Signal closes a message stream when the
 // token it registered with expires, so without the renewal the stream would reconnect.
 func TestClient_RotatedTokenRenewsTheOpenStream(t *testing.T) {
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
 		Keys:      keys,
@@ -500,10 +500,10 @@ func TestClient_RotatedTokenRenewsTheOpenStream(t *testing.T) {
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	issue := func(expiry time.Time) []byte {
-		token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{Expiry: expiry, WGPub: key.PublicKey(), AuthPub: authPub})
+		token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{Expiry: expiry, WGPub: key.PublicKey(), AuthPub: authKey.Public()})
 		require.NoError(t, err)
 		return token
 	}
@@ -547,9 +547,9 @@ func TestClient_RotatedTokenRenewsTheOpenStream(t *testing.T) {
 // is up: the stream registered with the old token, and Signal would close it at that
 // token's expiry.
 func TestClient_TokenRotatedDuringRegistrationRenewsTheStream(t *testing.T) {
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	signal, err := server.NewServerWithPeerAuth(context.Background(), otel.Meter(""), server.PeerAuthConfig{
 		Keys:      keys,
@@ -564,10 +564,10 @@ func TestClient_TokenRotatedDuringRegistrationRenewsTheStream(t *testing.T) {
 
 	key, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	issue := func(expiry time.Time) []byte {
-		token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{Expiry: expiry, WGPub: key.PublicKey(), AuthPub: authPub})
+		token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{Expiry: expiry, WGPub: key.PublicKey(), AuthPub: authKey.Public()})
 		require.NoError(t, err)
 		return token
 	}
