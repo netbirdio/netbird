@@ -191,3 +191,76 @@ func TestConn_Close_DropsHeldCandidates(t *testing.T) {
 	defer conn.workerICE.muxAgent.Unlock()
 	assert.Empty(t, conn.workerICE.recentCandidates, "a closed connection must release its candidates")
 }
+
+// TestHandshaker_UnreadMessagesOfOneSessionKeepFirstArrival covers a remote that sends
+// its offer again, or an offer next to its answer, while an earlier message of the same
+// session is still unread. The candidates it signalled in between belong to that session.
+func TestHandshaker_UnreadMessagesOfOneSessionKeepFirstArrival(t *testing.T) {
+	first, second := ICESessionID("first"), ICESessionID("second")
+
+	tests := []struct {
+		name      string
+		deliver   func(h *Handshaker, between func())
+		wantFirst bool
+	}{
+		{
+			name: "offer sent again",
+			deliver: func(h *Handshaker, between func()) {
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+				between()
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+			},
+			wantFirst: true,
+		},
+		{
+			name: "offer after an answer",
+			deliver: func(h *Handshaker, between func()) {
+				h.OnRemoteAnswer(OfferAnswer{SessionID: &first})
+				between()
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+			},
+			wantFirst: true,
+		},
+		{
+			name: "offer of a new session",
+			deliver: func(h *Handshaker, between func()) {
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+				between()
+				h.OnRemoteOffer(OfferAnswer{SessionID: &second})
+			},
+		},
+		{
+			name: "offer after the earlier one was read",
+			deliver: func(h *Handshaker, between func()) {
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+				<-h.remoteOffersCh
+				between()
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+			},
+		},
+		{
+			name: "remote without session IDs",
+			deliver: func(h *Handshaker, between func()) {
+				h.OnRemoteOffer(OfferAnswer{})
+				between()
+				h.OnRemoteOffer(OfferAnswer{})
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newTestHandshaker(t)
+			var candidateArrival time.Time
+			tt.deliver(h, func() {
+				// Keep the arrivals apart on platforms with a coarse clock.
+				time.Sleep(50 * time.Millisecond)
+				candidateArrival = time.Now()
+				time.Sleep(50 * time.Millisecond)
+			})
+
+			offer := <-h.remoteOffersCh
+			assert.Equal(t, tt.wantFirst, offer.received.Before(candidateArrival), "the offer must carry the arrival that decides whether the candidate is replayed")
+		})
+	}
+}

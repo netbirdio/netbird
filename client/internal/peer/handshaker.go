@@ -61,7 +61,8 @@ type OfferAnswer struct {
 	// SessionID is the unique identifier of the session, used to discard old messages
 	SessionID *ICESessionID
 
-	// received is when the message arrived, before any wait for the handshaker.
+	// received is when the message arrived, before any wait for the handshaker, or when
+	// the oldest unread message of the same session did.
 	received time.Time
 }
 
@@ -93,6 +94,12 @@ type Handshaker struct {
 	remoteOffersCh chan OfferAnswer
 	// remoteAnswerCh is a channel used to wait for remote credentials answer (confirmation of our offer) to proceed with the connection
 	remoteAnswerCh chan OfferAnswer
+
+	// unreadSession and unreadSince describe the session of the latest offer or answer
+	// and when its oldest unread message arrived. Only the producer, the engine loop,
+	// uses them.
+	unreadSession *ICESessionID
+	unreadSince   time.Time
 }
 
 func NewHandshaker(log *log.Entry, config ConnConfig, signaler *Signaler, ice *WorkerICE, relay *WorkerRelay, metricsStages *MetricsStages) *Handshaker {
@@ -281,15 +288,30 @@ func (h *Handshaker) SendOffer() error {
 // OnRemoteOffer hands an offer to Listen without blocking, keeping only the most
 // recent one if several arrive before Listen reads them.
 func (h *Handshaker) OnRemoteOffer(offer OfferAnswer) {
-	offer.received = time.Now()
+	offer.received = h.arrivalTime(offer.SessionID)
 	enqueueLatest(h.remoteOffersCh, offer)
 }
 
 // OnRemoteAnswer hands an answer to Listen without blocking, keeping only the most
 // recent one if several arrive before Listen reads them.
 func (h *Handshaker) OnRemoteAnswer(answer OfferAnswer) {
-	answer.received = time.Now()
+	answer.received = h.arrivalTime(answer.SessionID)
 	enqueueLatest(h.remoteAnswerCh, answer)
+}
+
+// arrivalTime returns the arrival time for a message received now. While an earlier
+// message of the same session is unread it returns the arrival of that one, because the
+// remote may have signalled candidates of the session since then.
+func (h *Handshaker) arrivalTime(session *ICESessionID) time.Time {
+	unread := len(h.remoteOffersCh) > 0 || len(h.remoteAnswerCh) > 0
+	sameSession := session != nil && h.unreadSession != nil && *session == *h.unreadSession
+	if unread && sameSession {
+		return h.unreadSince
+	}
+
+	h.unreadSession = session
+	h.unreadSince = time.Now()
+	return h.unreadSince
 }
 
 // enqueueLatest delivers msg on a one-slot channel without blocking. When the slot
