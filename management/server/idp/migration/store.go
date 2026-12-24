@@ -17,7 +17,7 @@ type SchemaCheck struct {
 // If any are missing, the user must upgrade their management server first so
 // that the automatic GORM migrations create them.
 var RequiredSchema = []SchemaCheck{
-	{Table: "users", Columns: []string{"id", "email", "name", "account_id"}},
+	{Table: "users", Columns: []string{"id", "email", "name", "account_id", "name_hash_1", "name_hash_2", "name_hash_3", "email_hash"}},
 	{Table: "personal_access_tokens", Columns: []string{"user_id", "created_by"}},
 	{Table: "peers", Columns: []string{"user_id"}},
 	{Table: "accounts", Columns: []string{"created_by"}},
