@@ -102,12 +102,24 @@ func (w *statusNotifierWatcher) listItem(id string) {
 	w.items = append(w.items, id)
 	// Published under the lock so concurrent registrations cannot leave the
 	// property holding an older snapshot than the slice.
-	w.props.SetMust(watcherIface, "RegisteredStatusNotifierItems", slices.Clone(w.items))
+	w.publishItems()
 	w.itemsMu.Unlock()
 
 	if err := w.conn.Emit(watcherPath, watcherIface+".StatusNotifierItemRegistered", id); err != nil {
 		log.Debugf("StatusNotifierWatcher: emitting StatusNotifierItemRegistered failed: %v", err)
 	}
+}
+
+// publishItems sets RegisteredStatusNotifierItems. The caller holds itemsMu.
+// SetMust panics when the change signal cannot be sent, as on a connection the
+// bus dropped, and Set refuses read-only properties, so the panic is recovered.
+func (w *statusNotifierWatcher) publishItems() {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Debugf("StatusNotifierWatcher: publishing RegisteredStatusNotifierItems failed: %v", r)
+		}
+	}()
+	w.props.SetMust(watcherIface, "RegisteredStatusNotifierItems", slices.Clone(w.items))
 }
 
 // removeItem unlists an item whose host has ended and announces it.
@@ -119,7 +131,7 @@ func (w *statusNotifierWatcher) removeItem(id string) {
 		return
 	}
 	w.items = slices.Delete(w.items, idx, idx+1)
-	w.props.SetMust(watcherIface, "RegisteredStatusNotifierItems", slices.Clone(w.items))
+	w.publishItems()
 	w.itemsMu.Unlock()
 
 	if err := w.conn.Emit(watcherPath, watcherIface+".StatusNotifierItemUnregistered", id); err != nil {
@@ -329,15 +341,8 @@ func watcherOwner(conn *dbus.Conn) (owner string, unowned bool) {
 
 // claimStatusNotifierWatcher takes ownership of the name on conn and exports
 // the watcher. conn is consumed: it is closed on failure, and kept open for the
-// process lifetime on success so the name stays held.
-func claimStatusNotifierWatcher(conn *dbus.Conn) {
-	reply, err := conn.RequestName(watcherName, dbus.NameFlagDoNotQueue)
-	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
-		log.Debugf("StatusNotifierWatcher: could not claim name (reply=%v err=%v)", reply, err)
-		closeBus(conn)
-		return
-	}
-
+// process lifetime on success so the name stays held. Returns nil on failure.
+func claimStatusNotifierWatcher(conn *dbus.Conn) *statusNotifierWatcher {
 	w := &statusNotifierWatcher{
 		conn:  conn,
 		hosts: make(map[string]*xembedHost),
@@ -346,6 +351,7 @@ func claimStatusNotifierWatcher(conn *dbus.Conn) {
 	// Clients introspect the watcher's properties before they trust it, so the
 	// spec's three read-only properties have to be readable through
 	// org.freedesktop.DBus.Properties, which godbus does not export by itself.
+	var err error
 	w.props, err = prop.Export(conn, watcherPath, prop.Map{
 		watcherIface: {
 			"RegisteredStatusNotifierItems":  {Value: []string{}, Emit: prop.EmitTrue},
@@ -356,16 +362,26 @@ func claimStatusNotifierWatcher(conn *dbus.Conn) {
 	if err != nil {
 		log.Errorf("StatusNotifierWatcher: exporting properties failed: %v", err)
 		closeBus(conn)
-		return
+		return nil
 	}
 
 	if err := conn.ExportAll(w, dbus.ObjectPath(watcherPath), watcherIface); err != nil {
 		log.Errorf("StatusNotifierWatcher: export failed: %v", err)
 		closeBus(conn)
-		return
+		return nil
+	}
+
+	// Claimed last: clients register as soon as the name has an owner, and Wails
+	// does not retry a call that found nothing exported.
+	reply, err := conn.RequestName(watcherName, dbus.NameFlagDoNotQueue)
+	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+		log.Debugf("StatusNotifierWatcher: could not claim name (reply=%v err=%v)", reply, err)
+		closeBus(conn)
+		return nil
 	}
 
 	log.Infof("StatusNotifierWatcher: active on session bus (enables tray on minimal WMs)")
+	return w
 }
 
 // privateSessionBus opens an authenticated private session bus, so signal

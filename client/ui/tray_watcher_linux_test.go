@@ -131,6 +131,23 @@ func TestUnhostedItemIsNotListed(t *testing.T) {
 	assert.Empty(t, got, "an item without a host must not be listed")
 }
 
+// godbus closes the connection on its own when the bus drops it, and a host
+// ending after that still unlists its item. That must not take the UI down.
+func TestListingSurvivesClosedBus(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", startSessionBus(t))
+
+	conn, err := privateSessionBus()
+	require.NoError(t, err, "connect the watcher")
+	w := claimStatusNotifierWatcher(conn)
+	require.NotNil(t, w, "claim the watcher name")
+
+	w.listItem(":1.1")
+	require.NoError(t, conn.Close(), "drop the watcher connection")
+
+	assert.NotPanics(t, func() { w.removeItem(":1.1") })
+	assert.NotPanics(t, func() { w.listItem(":1.2") })
+}
+
 // startSessionBus runs a private dbus-daemon for the test and returns its
 // address, skipping when the binary is not installed.
 func startSessionBus(t *testing.T) string {
