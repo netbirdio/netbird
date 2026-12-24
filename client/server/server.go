@@ -218,6 +218,8 @@ type oauthAuthFlow struct {
 	// config is the profile this flow was opened for. WaitSSOLogin submits the
 	// token with it, wherever the active profile has moved by then.
 	config *profilemanager.Config
+	// target names the profile config belongs to.
+	target registrationTarget
 
 	// cacheGeneration is the SSH JWT cache's generation as of the start of the
 	// request that created this flow. A logout or a profile switch clears the
@@ -560,16 +562,17 @@ func (s *Server) connectionGoroutineRunning() bool {
 // attemptLogin runs a login round trip against Management, or the stand-in a
 // test installed in place of it.
 //
-// config is the profile the login was authorized for.
-func (s *Server) attemptLogin(ctx context.Context, config *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
+// config is the profile the login was authorized for, and target names it.
+func (s *Server) attemptLogin(ctx context.Context, target registrationTarget, config *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
 	if s.loginAttemptFn != nil {
 		return s.loginAttemptFn(ctx, config, setupKey, jwtToken)
 	}
-	return s.loginAttempt(ctx, config, setupKey, jwtToken)
+	return s.loginAttempt(ctx, target, config, setupKey, jwtToken)
 }
 
 // isLoginRequired asks the Management of config whether the peer has to log in.
-func (s *Server) isLoginRequired(ctx context.Context, config *profilemanager.Config) (bool, error) {
+// target names the profile config belongs to.
+func (s *Server) isLoginRequired(ctx context.Context, target registrationTarget, config *profilemanager.Config) (bool, error) {
 	if s.isLoginRequiredFn != nil {
 		return s.isLoginRequiredFn(ctx)
 	}
@@ -581,11 +584,8 @@ func (s *Server) isLoginRequired(ctx context.Context, config *profilemanager.Con
 	}
 	defer authClient.Close()
 
-	target, haveTarget := s.registrationTargetOfActiveProfile()
 	needsLogin, err := authClient.IsLoginRequired(ctx)
-	if haveTarget {
-		s.recordRegistration(target, authClient.Registered())
-	}
+	s.recordRegistration(target, authClient.Registered())
 	return needsLogin, err
 }
 
@@ -593,7 +593,7 @@ func (s *Server) isLoginRequired(ctx context.Context, config *profilemanager.Con
 // StatusNeedsLogin when Management refused the peer's credentials and
 // StatusLoginFailed for every other failure, so callers can tell an
 // authentication decision apart from a login that never got made.
-func (s *Server) loginAttempt(ctx context.Context, config *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
+func (s *Server) loginAttempt(ctx context.Context, target registrationTarget, config *profilemanager.Config, setupKey, jwtToken string) (internal.StatusType, error) {
 	if config == nil {
 		return internal.StatusLoginFailed, gstatus.Error(codes.FailedPrecondition, "no profile config for this login")
 	}
@@ -604,9 +604,6 @@ func (s *Server) loginAttempt(ctx context.Context, config *profilemanager.Config
 	}
 	defer authClient.Close()
 
-	// The profile is captured before the round trip: a switch while Management
-	// is answering must not move the result onto another profile.
-	target, haveTarget := s.registrationTargetOfActiveProfile()
 	var status internal.StatusType
 	err, isAuthError := authClient.Login(ctx, setupKey, jwtToken)
 	if err != nil {
@@ -619,9 +616,7 @@ func (s *Server) loginAttempt(ctx context.Context, config *profilemanager.Config
 		}
 		return status, err
 	}
-	if haveTarget {
-		s.recordRegistration(target, authClient.Registered())
-	}
+	s.recordRegistration(target, authClient.Registered())
 	return "", nil
 }
 
@@ -631,21 +626,17 @@ type registrationTarget struct {
 	configPath string
 }
 
-// registrationTargetOfActiveProfile resolves the active profile, so a result
-// obtained later is stored on the profile that produced it. It reports false,
-// after logging why, when the profile cannot be resolved.
-func (s *Server) registrationTargetOfActiveProfile() (registrationTarget, bool) {
-	activeProf, err := s.profileManager.GetActiveProfileState()
-	if err != nil {
-		log.Warnf("failed to read active profile to record its registration: %v", err)
-		return registrationTarget{}, false
-	}
+// registrationTargetOf names the profile activeProf selects. Callers pass the
+// same state they loaded the config from, so that a result is stored on the
+// profile that produced it. A profile whose file cannot be resolved yields a
+// target that records nothing.
+func (s *Server) registrationTargetOf(activeProf *profilemanager.ActiveProfileState) registrationTarget {
 	cfgPath, err := s.profileManager.ActiveProfilePath(activeProf)
 	if err != nil {
 		log.Warnf("failed to resolve profile %s to record its registration: %v", activeProf.ID, err)
-		return registrationTarget{}, false
+		return registrationTarget{}
 	}
-	return registrationTarget{id: activeProf.ID, configPath: cfgPath}, true
+	return registrationTarget{id: activeProf.ID, configPath: cfgPath}
 }
 
 // recordRegistration stores on the target profile how its peer is registered.
@@ -653,7 +644,7 @@ func (s *Server) registrationTargetOfActiveProfile() (registrationTarget, bool) 
 // An unknown kind keeps the stored value; a failure is logged and keeps it too.
 // The write is serialized with SetConfig, which rewrites the same file.
 func (s *Server) recordRegistration(target registrationTarget, kind profilemanager.RegistrationKind) {
-	if kind == profilemanager.RegistrationUnknown {
+	if kind == profilemanager.RegistrationUnknown || target.configPath == "" {
 		return
 	}
 	s.guardedConfigMu.Lock()
@@ -951,7 +942,8 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	// while Management is unreachable anyway. Only Management refusing the
 	// peer's key is a decision, and IsLoginRequired reports that as
 	// needsLogin=true rather than an error.
-	needsLogin, err := s.isLoginRequired(ctx, config)
+	target := s.registrationTargetOf(activeProf)
+	needsLogin, err := s.isLoginRequired(ctx, target, config)
 	if err != nil {
 		state.Set(internal.StatusLoginFailed)
 		return nil, err
@@ -962,10 +954,10 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	}
 
 	if msg.SetupKey == "" {
-		if resp, done, err := s.loginWithMDMSetupKey(ctx, config, state); done {
+		if resp, done, err := s.loginWithMDMSetupKey(ctx, target, config, state); done {
 			return resp, err
 		}
-		return s.startSSOLogin(ctx, msg, config, state)
+		return s.startSSOLogin(ctx, msg, target, config, state)
 	}
 
 	// Setup-key path: we are about to dial Management with the key, so the
@@ -973,7 +965,7 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	// which returns NeedsLogin and parks on the browser leg.
 	state.Set(internal.StatusConnecting)
 
-	if loginStatus, err := s.attemptLogin(ctx, config, msg.SetupKey, ""); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, target, config, msg.SetupKey, ""); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}
@@ -985,14 +977,14 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 // sign-in. done is false when there is no key or Management refused it, so
 // the caller falls back to SSO; a transport failure is returned for the
 // caller to retry, as SSO could not reach Management either.
-func (s *Server) loginWithMDMSetupKey(ctx context.Context, config *profilemanager.Config, state statusSetter) (*proto.LoginResponse, bool, error) {
+func (s *Server) loginWithMDMSetupKey(ctx context.Context, target registrationTarget, config *profilemanager.Config, state statusSetter) (*proto.LoginResponse, bool, error) {
 	setupKey, ok := mdmSetupKey(config)
 	if !ok {
 		return nil, false, nil
 	}
 
 	state.Set(internal.StatusConnecting)
-	loginStatus, err := s.attemptLogin(ctx, config, setupKey, "")
+	loginStatus, err := s.attemptLogin(ctx, target, config, setupKey, "")
 	switch {
 	case err == nil:
 		log.Info("MDM setup key logged the peer in")
@@ -1012,7 +1004,7 @@ func (s *Server) loginWithMDMSetupKey(ctx context.Context, config *profilemanage
 // startSSOLogin opens the interactive leg of a login: it reuses the in-flight
 // OAuth flow when one is still valid for the same client, and otherwise
 // requests fresh auth info and parks the daemon on StatusNeedsLogin.
-func (s *Server) startSSOLogin(ctx context.Context, msg *proto.LoginRequest, config *profilemanager.Config, state statusSetter) (*proto.LoginResponse, error) {
+func (s *Server) startSSOLogin(ctx context.Context, msg *proto.LoginRequest, target registrationTarget, config *profilemanager.Config, state statusSetter) (*proto.LoginResponse, error) {
 	hint := ""
 	if msg.Hint != nil {
 		hint = *msg.Hint
@@ -1050,6 +1042,7 @@ func (s *Server) startSSOLogin(ctx context.Context, msg *proto.LoginRequest, con
 		expiresAt:       time.Now().Add(time.Duration(authInfo.ExpiresIn) * time.Second),
 		hint:            hint,
 		accountPrompted: promptForAccount,
+		target:          target,
 	}); err != nil {
 		return nil, err
 	}
@@ -1347,7 +1340,7 @@ func (s *Server) WaitSSOLogin(callerCtx context.Context, msg *proto.WaitSSOLogin
 		log.Warnf("login still returned a different account after the prompt, continuing with it")
 	}
 
-	if loginStatus, err := s.attemptLogin(ctx, pending.config, "", tokenInfo.GetTokenToUse()); err != nil {
+	if loginStatus, err := s.attemptLogin(ctx, pending.target, pending.config, "", tokenInfo.GetTokenToUse()); err != nil {
 		state.Set(loginStatus)
 		return nil, err
 	}
