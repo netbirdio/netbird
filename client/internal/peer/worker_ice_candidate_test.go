@@ -22,8 +22,9 @@ func TestWorkerICE_CandidateBeforeAgentIsKept(t *testing.T) {
 	t.Cleanup(w.Close)
 	w.dialFunc = parkDial
 
+	offer := candidateTestOffer("remote-session")
 	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.10"), nil, time.Now())
-	w.OnNewOffer(candidateTestOffer("remote-session"))
+	w.OnNewOffer(offer)
 	require.True(t, w.InProgress(), "the offer must start ICE")
 
 	requireRemoteCandidate(t, currentAgent(w), "192.0.2.10")
@@ -41,11 +42,14 @@ func hostCandidate(t *testing.T, address string) ice.Candidate {
 	return candidate
 }
 
+// candidateTestOffer returns an offer that arrives now, so only candidates delivered
+// after this call belong to it.
 func candidateTestOffer(session string) *OfferAnswer {
 	remoteSession := ICESessionID(session)
 	return &OfferAnswer{
 		IceCredentials: IceCredentials{UFrag: "remoteufrag", Pwd: "remote-password-long-enough"},
 		SessionID:      &remoteSession,
+		received:       time.Now(),
 	}
 }
 
@@ -74,8 +78,9 @@ func TestWorkerICE_CandidateBeforeRenegotiationReachesNewAgent(t *testing.T) {
 	w.dialFunc = parkDial
 
 	w.OnNewOffer(candidateTestOffer("remote-first"))
+	restarted := candidateTestOffer("remote-restarted")
 	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.20"), nil, time.Now())
-	w.OnNewOffer(candidateTestOffer("remote-restarted"))
+	w.OnNewOffer(restarted)
 
 	requireRemoteCandidate(t, currentAgent(w), "192.0.2.20")
 }
@@ -88,9 +93,10 @@ func TestWorkerICE_CandidatesSurviveAgentClose(t *testing.T) {
 	w.dialFunc = parkDial
 
 	w.OnNewOffer(candidateTestOffer("remote-first"))
+	restarted := candidateTestOffer("remote-restarted")
 	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.30"), nil, time.Now())
 	w.Close()
-	w.OnNewOffer(candidateTestOffer("remote-restarted"))
+	w.OnNewOffer(restarted)
 
 	requireRemoteCandidate(t, currentAgent(w), "192.0.2.30")
 }
