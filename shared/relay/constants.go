@@ -1,6 +1,10 @@
 package relay
 
-import "time"
+import (
+	"time"
+
+	"github.com/netbirdio/netbird/shared/relay/messages"
+)
 
 const (
 	// WebSocketURLPath is the path for the websocket relay connection
@@ -21,7 +25,7 @@ const (
 
 	// QUICMaxStreamMsgSize is the largest message the control stream carries. It
 	// is the handshake size, so every auth message the relay accepts fits.
-	QUICMaxStreamMsgSize = 8192
+	QUICMaxStreamMsgSize = messages.MaxHandshakeSize
 
 	// GracefulCloseTimeout bounds the wait for the peer to close after the close message.
 	GracefulCloseTimeout = time.Second
