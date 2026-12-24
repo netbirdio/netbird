@@ -99,6 +99,9 @@ type runningProfile struct {
 	// path is the config file, empty when it could not be resolved.
 	path   string
 	config *profilemanager.Config
+	// ifaceName is the interface the connection was started on. A later reload
+	// of config may carry a saved name the connection does not use.
+	ifaceName string
 }
 
 // enrollment is a registration learned outside s.mutex, for the peer with key.
@@ -297,7 +300,8 @@ func newSessionIsolation(s *Server) *sessionIsolation {
 // blockAutoconnect decides, before the daemon autoconnects at start, whether
 // the active profile must stay down, and parks it when so.
 func (i *sessionIsolation) blockAutoconnect(config *profilemanager.Config, id profilemanager.ID) bool {
-	owner := isolationSubject(config, i.strictNow())
+	strict := i.strictNow()
+	owner := isolationSubject(config, strict)
 	st, err := i.observer.observe()
 
 	i.mu.Lock()
@@ -305,6 +309,9 @@ func (i *sessionIsolation) blockAutoconnect(config *profilemanager.Config, id pr
 	i.prev = st
 
 	allowed, reason := mayHoldConnection(owner, st, err)
+	if netstackBlocks(owner, strict) {
+		allowed, reason = false, reasonNetstack
+	}
 	if allowed {
 		return false
 	}
@@ -316,6 +323,12 @@ func (i *sessionIsolation) blockAutoconnect(config *profilemanager.Config, id pr
 	return true
 }
 
+// netstackBlocks reports whether strict mode cannot hold owner's connection:
+// netstack mode creates no interface the account filter could restrict.
+func netstackBlocks(owner isolationOwner, strict bool) bool {
+	return strict && owner.owned && netstack.IsEnabled()
+}
+
 // checkConnect refuses connecting a profile whose owner may not hold the
 // connection now. Every path that brings up a profile goes through it.
 func (i *sessionIsolation) checkConnect(config *profilemanager.Config, id profilemanager.ID) error {
@@ -324,7 +337,7 @@ func (i *sessionIsolation) checkConnect(config *profilemanager.Config, id profil
 	if !owner.owned {
 		return nil
 	}
-	if strict && netstack.IsEnabled() {
+	if netstackBlocks(owner, strict) {
 		log.Infof("session isolation: refusing to connect profile %s of %s: %s", id, owner.principal, reasonNetstack)
 		return fmt.Errorf("profile %s cannot connect: %s", id, reasonNetstack)
 	}
@@ -472,8 +485,7 @@ func (i *sessionIsolation) enforceFilter(owner isolationOwner, ifaceName string,
 		i.removeFilter()
 		return ""
 	}
-	// Netstack mode creates no interface the filter could restrict.
-	if netstack.IsEnabled() {
+	if netstackBlocks(owner, strict) {
 		return reasonNetstack
 	}
 	err := i.filter.Apply(ifaceName, owner.principal.Value)
@@ -650,7 +662,11 @@ func (s *Server) newRunningProfile(config *profilemanager.Config, activeProf *pr
 	if err != nil {
 		log.Warnf("failed to resolve the config file of profile %s: %v", activeProf.ID, err)
 	}
-	return runningProfile{id: activeProf.ID, path: path, config: config}
+	running := runningProfile{id: activeProf.ID, path: path, config: config}
+	if config != nil {
+		running.ifaceName = config.WgIface
+	}
+	return running
 }
 
 // runningProfileID returns the profile of the current connection, and whether
@@ -694,13 +710,26 @@ func (s *Server) learnRegistration() {
 		s.mutex.Unlock()
 		return
 	}
-	// A copy, as the engine reads the original without the lock.
-	config := *running.config
-	config.Registration = kind
-	s.running.config = &config
 	s.mutex.Unlock()
 
+	// Stored first: a reload from here on reads the new kind, so it cannot put
+	// the old one back over the running config.
 	s.recordRegistration(registrationTarget{id: running.id, configPath: running.path}, kind)
+	s.setRunningRegistration(running.id, running.config.PrivateKey, kind)
+}
+
+// setRunningRegistration marks the running config of profile id and peer key
+// as registered with kind. It does nothing once another connection runs.
+func (s *Server) setRunningRegistration(id profilemanager.ID, key string, kind profilemanager.RegistrationKind) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.running.id != id || s.running.config == nil || s.running.config.PrivateKey != key {
+		return
+	}
+	// A copy, as the engine reads the original without the lock.
+	config := *s.running.config
+	config.Registration = kind
+	s.running.config = &config
 }
 
 // sessionOwner returns the owner session isolation keeps the connected
@@ -713,11 +742,7 @@ func (s *Server) sessionOwner(strict bool) (isolationOwner, string, bool) {
 	if !s.clientRunning {
 		return isolationOwner{}, "", false
 	}
-	var ifaceName string
-	if s.running.config != nil {
-		ifaceName = s.running.config.WgIface
-	}
 	owner := isolationSubject(s.running.config, strict)
 	owner.profile = s.running.id
-	return owner, ifaceName, true
+	return owner, s.running.ifaceName, true
 }

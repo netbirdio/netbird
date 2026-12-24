@@ -11,8 +11,10 @@ import (
 	"google.golang.org/grpc/codes"
 	gstatus "google.golang.org/grpc/status"
 
+	"github.com/netbirdio/netbird/client/iface/netstack"
 	"github.com/netbirdio/netbird/client/internal"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
+	"github.com/netbirdio/netbird/client/mdm"
 	"github.com/netbirdio/netbird/client/proto"
 )
 
@@ -199,4 +201,40 @@ func TestMDMRestartHonoursIsolation(t *testing.T) {
 	require.NoError(t, s.restartEngineForMDMLocked())
 	assert.False(t, s.clientRunning, "the profile of a user who is not at the console stays down")
 	assert.NotEmpty(t, s.isolation.parked, "it is remembered for when the owner is back")
+}
+
+// Netstack mode has no interface to restrict, so strict mode refuses the
+// connection before it starts, on RPC connects and on the daemon's own.
+func TestStrictModeRefusesNetstackBeforeConnecting(t *testing.T) {
+	t.Setenv(netstack.EnvUseNetstackMode, "true")
+	s, _, config, _ := isolatedServer(t, profilemanager.RegistrationSSO)
+	owner := isolationSubject(config, true).principal
+	s.isolation.observer = fixedObserver{consoleState{Console: owner, Active: principals(owner), SignedIn: principals(owner)}}
+	id := profilemanager.ID("owned")
+
+	require.NoError(t, s.isolation.checkConnect(config, id), "netstack mode is unaffected outside strict mode")
+	assert.False(t, s.isolation.blockAutoconnect(config, id), "netstack mode is unaffected outside strict mode")
+
+	withMDMPolicy(t, s, mdm.NewPolicy(map[string]any{mdm.KeyStrictSessionIsolation: true}))
+	assert.ErrorContains(t, s.isolation.checkConnect(config, id), reasonNetstack, "an RPC connect is refused")
+	assert.True(t, s.isolation.blockAutoconnect(config, id), "the daemon does not autoconnect either")
+}
+
+// Saving another interface name does not move a running connection, so the
+// account filter must stay on the interface the connection was started on.
+func TestSessionOwnerKeepsTheInterfaceOfTheConnection(t *testing.T) {
+	s, _, config, cfgPath := isolatedServer(t, profilemanager.RegistrationSSO)
+	active, err := s.profileManager.GetActiveProfileState()
+	require.NoError(t, err)
+	s.running = s.newRunningProfile(config, active)
+	s.clientRunning = true
+
+	renamed := "other0"
+	_, err = profilemanager.UpdateConfig(profilemanager.ConfigInput{ConfigPath: cfgPath, InterfaceName: &renamed})
+	require.NoError(t, err)
+	s.reloadActiveConfig()
+	require.Equal(t, renamed, s.running.config.WgIface, "the reload picked up the saved name")
+
+	_, ifaceName, _ := s.sessionOwner(true)
+	assert.Equal(t, config.WgIface, ifaceName, "the filter stays on the connected interface")
 }
