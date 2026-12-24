@@ -257,7 +257,7 @@ func (c *KernelConfigurer) RemoveAllowedIP(peerKey string, allowedIP netip.Prefi
 		return err
 	}
 
-	idx := slices.Index(currentAllowedIPs, normalizePrefix(allowedIP))
+	idx := slices.Index(currentAllowedIPs, NormalizePrefix(allowedIP))
 	if idx < 0 {
 		return nil
 	}

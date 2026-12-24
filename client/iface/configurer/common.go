@@ -13,7 +13,7 @@ import (
 func prefixesToIPNets(prefixes []netip.Prefix) []net.IPNet {
 	ipNets := make([]net.IPNet, len(prefixes))
 	for i, prefix := range prefixes {
-		normalized := normalizePrefix(prefix)
+		normalized := NormalizePrefix(prefix)
 		ipNets[i] = net.IPNet{
 			IP:   normalized.Addr().AsSlice(),
 			Mask: net.CIDRMask(normalized.Bits(), normalized.Addr().BitLen()),
@@ -22,7 +22,7 @@ func prefixesToIPNets(prefixes []netip.Prefix) []net.IPNet {
 	return ipNets
 }
 
-// normalizePrefix puts a prefix into the form the store recognises it by. It clears the
+// NormalizePrefix puts a prefix into the form the store recognises it by. It clears the
 // host bits, which a device does on its own, so a caller passing 10.20.0.1/16 still matches
 // the 10.20.0.0/16 read back from the device; and it unmaps a v4-mapped prefix so that it
 // compares equal to, and marshals like, the plain v4 prefix for the same network.
@@ -30,7 +30,7 @@ func prefixesToIPNets(prefixes []netip.Prefix) []net.IPNet {
 // Masking comes first because it also decides the address family: only a prefix at least 96
 // bits long keeps the mapped marker through the mask, so a shorter prefix inside the mapped
 // range is a genuine v6 prefix and unmapping it would yield an invalid v4 prefix.
-func normalizePrefix(prefix netip.Prefix) netip.Prefix {
+func NormalizePrefix(prefix netip.Prefix) netip.Prefix {
 	masked := prefix.Masked()
 
 	addr := masked.Addr()
@@ -44,7 +44,7 @@ func normalizePrefix(prefix netip.Prefix) netip.Prefix {
 func normalizePrefixes(prefixes []netip.Prefix) []netip.Prefix {
 	normalized := make([]netip.Prefix, len(prefixes))
 	for i, prefix := range prefixes {
-		normalized[i] = normalizePrefix(prefix)
+		normalized[i] = NormalizePrefix(prefix)
 	}
 	return normalized
 }
