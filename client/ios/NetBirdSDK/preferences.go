@@ -137,6 +137,48 @@ func (p *Preferences) GetRosenpassPermissive() (bool, error) {
 	return cfg.RosenpassPermissive, err
 }
 
+// SetMLKEMEnabled stores whether the ML-KEM post-quantum key exchange is enabled
+func (p *Preferences) SetMLKEMEnabled(enabled bool) {
+	p.configInput.MLKEMEnabled = &enabled
+}
+
+// GetMLKEMEnabled reads the ML-KEM enabled setting from config file
+func (p *Preferences) GetMLKEMEnabled() (bool, error) {
+	if v, ok := p.policy().GetBool(mdm.KeyMLKEMEnabled); ok {
+		return v, nil
+	}
+	if p.configInput.MLKEMEnabled != nil {
+		return *p.configInput.MLKEMEnabled, nil
+	}
+
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
+	if err != nil {
+		return false, err
+	}
+	return cfg.MLKEMEnabled, nil
+}
+
+// SetMLKEMStrict stores whether ML-KEM blocks peers without a post-quantum key
+func (p *Preferences) SetMLKEMStrict(strict bool) {
+	p.configInput.MLKEMStrict = &strict
+}
+
+// GetMLKEMStrict reads the ML-KEM strict setting from config file
+func (p *Preferences) GetMLKEMStrict() (bool, error) {
+	if v, ok := p.policy().GetBool(mdm.KeyMLKEMStrict); ok {
+		return v, nil
+	}
+	if p.configInput.MLKEMStrict != nil {
+		return *p.configInput.MLKEMStrict, nil
+	}
+
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
+	if err != nil {
+		return false, err
+	}
+	return cfg.MLKEMStrict, nil
+}
+
 // GetDisableIPv6 reads disable IPv6 setting from config file
 func (p *Preferences) GetDisableIPv6() (bool, error) {
 	if v, ok := p.policy().GetBool(mdm.KeyDisableIPv6); ok {
