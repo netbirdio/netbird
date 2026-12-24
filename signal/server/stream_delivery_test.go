@@ -261,6 +261,11 @@ func TestStreamDeliveryReportsEachExhaustionOnce(t *testing.T) {
 	deliveries := newStreamDeliveries(context.Background(), "sender", testStreamMaxQueued, time.Minute, func(context.Context, *proto.EncryptedMessage) {
 		<-release
 	})
+	drain := sync.OnceFunc(func() {
+		close(release)
+		deliveries.wait()
+	})
+	t.Cleanup(drain)
 
 	// The worker takes the first message and blocks in its delivery; once it did, the
 	// queue holds streamQueueLength more.
@@ -288,8 +293,7 @@ func TestStreamDeliveryReportsEachExhaustionOnce(t *testing.T) {
 	_, first = deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "other"})
 	assert.False(t, first, "later drops past the budget must not be reported")
 
-	close(release)
-	deliveries.wait()
+	drain()
 
 	deliveries.mu.Lock()
 	pending, queues := deliveries.pending, len(deliveries.queues)
@@ -317,4 +321,46 @@ func TestStreamMaxQueuedFromEnv(t *testing.T) {
 			assert.Equal(t, tc.want, streamMaxQueuedFromEnv(), "stream budget for %q", tc.val)
 		})
 	}
+}
+
+// TestStreamDeliveryReportsAFullDestinationAgainOnceItEmptied checks that a
+// destination whose worker never retires, because messages keep coming while it
+// delivers, still reports a later overflow once its queue emptied in between.
+func TestStreamDeliveryReportsAFullDestinationAgainOnceItEmptied(t *testing.T) {
+	release := make(chan struct{})
+	deliveries := newStreamDeliveries(context.Background(), "sender", testStreamMaxQueued, time.Minute, func(context.Context, *proto.EncryptedMessage) {
+		<-release
+	})
+	t.Cleanup(func() {
+		close(release)
+		deliveries.wait()
+	})
+	queueEmpty := func() bool {
+		deliveries.mu.Lock()
+		defer deliveries.mu.Unlock()
+		return len(deliveries.queues["stuck"].messages) == 0
+	}
+
+	// The worker takes the first message and blocks; then the queue fills up.
+	require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "stuck"}))
+	require.Eventually(t, queueEmpty, 5*time.Second, 10*time.Millisecond, "the worker must take the first message")
+	for range streamQueueLength {
+		require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "stuck"}))
+	}
+	_, first := deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "stuck"})
+	require.True(t, first, "the first overflow must be reported")
+
+	// Each send ends one delivery; after streamQueueLength of them the worker holds
+	// the last queued message and its queue is empty, while it never retired.
+	for range streamQueueLength {
+		release <- struct{}{}
+	}
+	require.Eventually(t, queueEmpty, 5*time.Second, 10*time.Millisecond, "the worker must take the last queued message")
+
+	for range streamQueueLength {
+		require.Empty(t, deliveries.enqueue(&proto.EncryptedMessage{RemoteKey: "stuck"}))
+	}
+	reason, first := deliveries.tryEnqueue(&proto.EncryptedMessage{RemoteKey: "stuck"})
+	assert.Equal(t, labelDropQueueFull, reason, "the refilled queue drops again")
+	assert.True(t, first, "an overflow after the queue emptied must be reported again")
 }
