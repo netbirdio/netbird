@@ -27,13 +27,40 @@ message FlowEvent {
 
   google.protobuf.Timestamp window_start = 6;
   google.protobuf.Timestamp window_end = 7;
+
+  // Asks the receiver for heartbeats aligned to the phase of public_key. Set
+  // only on the initiator.
+  AlignedHeartbeatRequest aligned_heartbeat = 8;
+
+  // Answers a receiver heartbeat on an aligned stream. No other field is set.
+  Heartbeat heartbeat = 9;
 }
 
 message FlowEventAck {
   // Unique client event identifier that has been ack'ed
   bytes event_id = 1;
   bool isInitiator = 2;
+
+  // The receiver accepted the aligned heartbeat request. Set only on the
+  // initiator ack.
+  AlignedHeartbeatConfig aligned_heartbeat = 3;
+
+  // A receiver heartbeat on an aligned stream. No other field is set.
+  Heartbeat heartbeat = 4;
 }
+
+message AlignedHeartbeatRequest {
+  // Heartbeat period the client asks for
+  uint32 period_seconds = 1;
+}
+
+message AlignedHeartbeatConfig {
+  // Heartbeat period the receiver uses on this stream
+  uint32 period_seconds = 1;
+}
+
+// Heartbeat carries no data: its presence is the heartbeat.
+message Heartbeat {}
 
 message FlowFields {
   // Unique client flow session identifier
