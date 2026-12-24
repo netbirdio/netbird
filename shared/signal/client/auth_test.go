@@ -162,7 +162,8 @@ func TestClient_PresentsAuthTokenOnStreamAndSend(t *testing.T) {
 	require.True(t, client.StreamConnected(), "client must register its stream")
 
 	self := key.PublicKey().String()
-	require.NoError(t, client.Send(&sigProto.Message{Key: self, RemoteKey: self, Body: &sigProto.Body{Type: sigProto.Body_HEARTBEAT}}))
+	// The unary path, which a Signal that does not confirm the stream version gets.
+	require.NoError(t, client.sendUnary(ctx, &sigProto.Message{Key: self, RemoteKey: self, Body: &sigProto.Body{Type: sigProto.Body_HEARTBEAT}}))
 	select {
 	case <-recorder.sendCount:
 	case <-time.After(5 * time.Second):
