@@ -1,7 +1,6 @@
 package peerauth
 
 import (
-	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -33,7 +32,7 @@ var (
 // type-length-value entries, so later fields can be added without breaking older parsers.
 func MarshalRelayExtension(p Proof) ([]byte, error) {
 	valueLen := sizeTimestamp + len(p.Signature) + len(p.Hostname)
-	if len(p.Signature) != ed25519.SignatureSize || valueLen > math.MaxUint16 {
+	if len(p.Signature) != SignatureSize || valueLen > math.MaxUint16 {
 		return nil, ErrMalformedExtension
 	}
 	buf := make([]byte, 0, sizeExtHeader+valueLen)
@@ -61,13 +60,13 @@ func UnmarshalRelayExtension(ext []byte) (Proof, error) {
 		if typ != extTypeProof {
 			continue
 		}
-		if n < sizeTimestamp+ed25519.SignatureSize {
+		if n < sizeTimestamp+SignatureSize {
 			return Proof{}, ErrMalformedExtension
 		}
 		return Proof{
 			Timestamp: time.Unix(int64(binary.BigEndian.Uint64(value)), 0),
-			Signature: value[sizeTimestamp : sizeTimestamp+ed25519.SignatureSize],
-			Hostname:  string(value[sizeTimestamp+ed25519.SignatureSize:]),
+			Signature: value[sizeTimestamp : sizeTimestamp+SignatureSize],
+			Hostname:  string(value[sizeTimestamp+SignatureSize:]),
 		}, nil
 	}
 	return Proof{}, ErrNoProof

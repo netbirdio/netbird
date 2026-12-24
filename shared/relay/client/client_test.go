@@ -3,8 +3,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"net"
 	"os"
 	"testing"
@@ -824,8 +822,9 @@ func waitForServerToStart(errChan chan error) error {
 }
 
 func TestClient_AuthMsgWithAuthTokenCarriesProof(t *testing.T) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
+	pub := priv.Public()
 	token := []byte("opaque auth token")
 	store := &hmac.TokenStore{}
 	require.NoError(t, store.UpdateAuthToken(token))
@@ -852,7 +851,7 @@ func TestClient_AuthMsgWithAuthTokenCarriesProof(t *testing.T) {
 }
 
 func TestClient_AuthMsgWithLegacyTokenIsUnchanged(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	store := &hmac.TokenStore{}
 	require.NoError(t, store.UpdateToken(&hmac.Token{Payload: "payload", Signature: "c2ln"}))
@@ -882,9 +881,9 @@ func TestClient_AuthTokenWithoutAuthKeyFails(t *testing.T) {
 func TestClient_AuthenticatedClientTalksToLegacyClient(t *testing.T) {
 	ctx := context.Background()
 	serverListenAddr := "127.0.0.1:51101"
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	serverCfg := newClientTestServerConfig(serverListenAddr)
 	serverCfg.PeerAuth = server.PeerAuthConfig{Keys: keys}
@@ -916,12 +915,12 @@ func TestClient_AuthenticatedClientTalksToLegacyClient(t *testing.T) {
 
 	aliceWG, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	alicePub, alicePriv, err := ed25519.GenerateKey(rand.Reader)
+	alicePriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   aliceWG.PublicKey(),
-		AuthPub: alicePub,
+		AuthPub: alicePriv.Public(),
 	})
 	require.NoError(t, err)
 	aliceStore := &hmac.TokenStore{}

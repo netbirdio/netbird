@@ -2,8 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/relay/server"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/relay/auth/allow"
 )
 
@@ -550,7 +549,7 @@ func TestConnContextCauseOnLocalClose(t *testing.T) {
 }
 
 func TestManager_AuthKeyAndAuthTokenReachTheRelayClients(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	m := NewManager(context.Background(), nil, "alice", iface.DefaultMTU, WithAuthKey(priv))
 	assert.Equal(t, priv, m.serverPicker.AuthKey, "home relay clients must sign with the auth key")

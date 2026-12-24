@@ -40,8 +40,15 @@ var ErrSwept = errors.New("sweep: connection swept by network change")
 // draw from the same counter, so an id is unique across both registries.
 type sweepID uint64
 
+// Conn is what the sweeper needs from a registered connection.
+type Conn interface {
+	LocalAddr() net.Addr
+	RemoteAddr() net.Addr
+	Close() error
+}
+
 type connEntry struct {
-	conn net.Conn
+	conn Conn
 	gen  uint64
 }
 
@@ -152,13 +159,38 @@ func (d *Dial) WrapConn(conn net.Conn) (net.Conn, error) {
 		return conn, nil
 	}
 
+	id, err := d.register(conn)
+	if err != nil {
+		return nil, err
+	}
+	return &sweptConn{Conn: conn, sweeper: s, id: id}, nil
+}
+
+// Register hands conn over to the sweeper like WrapConn, but leaves it
+// unwrapped. The caller must call the returned release when it closes conn.
+func (d *Dial) Register(conn Conn) (func(), error) {
+	s := d.sweeper
+	if s == nil {
+		return func() {}, nil
+	}
+
+	id, err := d.register(conn)
+	if err != nil {
+		return nil, err
+	}
+	return func() { s.deregister(id) }, nil
+}
+
+func (d *Dial) register(conn Conn) (sweepID, error) {
+	s := d.sweeper
+
 	s.mu.Lock()
 	if d.done {
 		s.mu.Unlock()
 		if err := conn.Close(); err != nil {
 			log.Debugf("swept dial close error: %v", err)
 		}
-		return nil, ErrSwept
+		return 0, ErrSwept
 	}
 	d.done = true
 	delete(s.dials, d.id)
@@ -169,7 +201,7 @@ func (d *Dial) WrapConn(conn net.Conn) (net.Conn, error) {
 	s.conns[id] = connEntry{conn: conn, gen: d.gen}
 	s.mu.Unlock()
 
-	return &sweptConn{Conn: conn, sweeper: s, id: id}, nil
+	return id, nil
 }
 
 // MarkNetworkChange records that the OS switched networks: everything
@@ -227,7 +259,7 @@ func (s *Sweeper) sweep(cutoff uint64) int {
 	}
 
 	s.mu.Lock()
-	var conns []net.Conn
+	var conns []Conn
 	for id, e := range s.conns {
 		if e.gen < cutoff {
 			delete(s.conns, id)

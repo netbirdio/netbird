@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
@@ -26,6 +25,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/netbirdio/netbird/encryption"
+	peerauthcmd "github.com/netbirdio/netbird/management/cmd/peerauth"
 	agentnetworkpricing "github.com/netbirdio/netbird/management/internals/modules/agentnetwork/pricing"
 	accesslogsmanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/accesslogs/manager"
 	mgmtServer "github.com/netbirdio/netbird/management/internals/server"
@@ -46,6 +46,9 @@ import (
 	"github.com/netbirdio/netbird/util/wsproxy"
 	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
 )
+
+// errConfigRequired stands in for a required --config flag, which every subcommand would inherit.
+var errConfigRequired = errors.New(`required flag(s) "config" not set`)
 
 var (
 	configPath string
@@ -69,10 +72,10 @@ overridden with NB_-prefixed environment variables, such as NB_SERVER_LOGLEVEL.`
 
 func init() {
 	rootCmd.PersistentFlags().StringVarP(&configPath, "config", "c", "", "path to configuration file (required)")
-	_ = rootCmd.MarkPersistentFlagRequired("config")
 
 	rootCmd.AddCommand(newAdminCommands())
 	rootCmd.AddCommand(newLegacyTokenCommand())
+	rootCmd.AddCommand(peerauthcmd.NewKeygenCommand())
 }
 
 func RootCmd() *cobra.Command {
@@ -171,6 +174,9 @@ func applyAccessLogStoreEnv(storeConfig StoreConfig) {
 }
 
 func initializeConfig() error {
+	if configPath == "" {
+		return errConfigRequired
+	}
 	var err error
 	config, err = LoadConfig(configPath)
 	if err != nil {
@@ -388,7 +394,7 @@ func localPeerAuthKeys(cfg *CombinedConfig) (peerauth.TokenKeys, error) {
 	if err != nil {
 		return peerauth.TokenKeys{}, err
 	}
-	return peerauth.NewEd25519Keys([]ed25519.PublicKey{key.Public().(ed25519.PublicKey)})
+	return peerauth.NewTokenKeys([]*peerauth.PublicKey{key.Public()})
 }
 
 func (s *serverInstances) createHealthcheckServer(cfg *CombinedConfig) error {

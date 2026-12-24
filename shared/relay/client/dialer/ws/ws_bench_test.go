@@ -59,7 +59,7 @@ func BenchmarkConnWrite(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(size))
 			for i := 0; i < b.N; i++ {
-				if err := wsConn.Conn.Write(wsConn.ctx, websocket.MessageBinary, payload); err != nil {
+				if err := wsConn.Conn.Write(context.Background(), websocket.MessageBinary, payload); err != nil {
 					b.Fatalf("write: %s", err)
 				}
 			}

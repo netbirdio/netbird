@@ -19,6 +19,7 @@ import (
 	"github.com/netbirdio/netbird/proxy/auth"
 	"github.com/netbirdio/netbird/proxy/internal/middleware"
 	"github.com/netbirdio/netbird/proxy/internal/middleware/bodytap"
+	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
 	"github.com/netbirdio/netbird/proxy/internal/roundtrip"
 	"github.com/netbirdio/netbird/proxy/internal/types"
 	"github.com/netbirdio/netbird/proxy/web"
@@ -92,6 +93,11 @@ func (p *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !exists {
+		// A pinned resolution came from the host's own mapping, so only an
+		// unpinned lookup without a mapping is an unknown host.
+		if !pinned && !result.hostMapped {
+			ratelimit.MarkMiss(r.Context(), ratelimit.MissUnknownHost)
+		}
 		p.serveRouteError(w, r, http.StatusNotFound, ServiceNotFoundTitle, ServiceNotFoundMessage)
 		return
 	}

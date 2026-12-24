@@ -35,6 +35,10 @@ func (c *closeRecorderConn) Close() error {
 	return nil
 }
 
+func (c *closeRecorderConn) CloseGracefully(context.Context) error {
+	return c.Close()
+}
+
 func (c *closeRecorderConn) Protocol() string {
 	return "test"
 }

@@ -10,6 +10,8 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	netErr "github.com/netbirdio/netbird/shared/relay/client/dialer/net"
 	"github.com/netbirdio/netbird/shared/relay/healthcheck"
 	"github.com/netbirdio/netbird/shared/relay/messages"
@@ -25,7 +27,7 @@ type session struct {
 	client *Client
 	log    *log.Entry
 
-	conn        net.Conn
+	conn        dialer.Conn
 	instanceURL *RelayAddr
 	transport   string
 	// encoder stamps the protocol version the relay selected for this connection.
@@ -48,13 +50,13 @@ type session struct {
 	done chan struct{}
 }
 
-func newSession(c *Client, conn net.Conn, instanceURL *RelayAddr, transport string, encoder messages.Encoder) *session {
+func newSession(c *Client, conn dialer.Conn, instanceURL *RelayAddr, encoder messages.Encoder) *session {
 	s := &session{
 		client:            c,
 		log:               c.log.WithField("relay", instanceURL.String()),
 		conn:              conn,
 		instanceURL:       instanceURL,
-		transport:         transport,
+		transport:         conn.Protocol(),
 		encoder:           encoder,
 		internallyStopped: newInternalStopFlag(),
 		conns:             make(map[messages.PeerID]*connContainer),
@@ -132,7 +134,7 @@ func (s *session) ReadLoop() {
 	for {
 		bufPtr := s.client.bufPool.Get().(*[]byte)
 		buf := *bufPtr
-		n, errExit = s.conn.Read(buf)
+		n, errExit = s.conn.Read(context.Background(), buf)
 		if errExit != nil {
 			s.log.Infof("start to Relay read loop exit")
 			if !s.stopping() {
@@ -435,10 +437,16 @@ func (s *session) teardown(gracefullyExit bool) error {
 	}
 	s.earlyMsgs.close()
 
-	if gracefullyExit {
-		s.writeCloseMsg()
+	if !gracefullyExit {
+		return s.conn.Close()
 	}
-	return s.conn.Close()
+
+	s.writeCloseMsg()
+
+	ctx, cancel := context.WithTimeout(context.Background(), nbRelay.GracefulCloseTimeout)
+	defer cancel()
+
+	return s.conn.CloseGracefully(ctx)
 }
 
 func (s *session) writeCloseMsg() {

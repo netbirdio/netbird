@@ -274,7 +274,7 @@ func (r *Relay) takesOverAuthenticatedPeer(peerID messages.PeerID, authenticated
 
 // newPeerAuthVerifier returns nil when no keys are configured: bound tokens are then refused.
 func newPeerAuthVerifier(cfg PeerAuthConfig, instanceURL url.URL) (*peerauth.Verifier, error) {
-	if len(cfg.Keys.Ed25519) == 0 {
+	if len(cfg.Keys.ByID) == 0 {
 		if cfg.Required {
 			return nil, errors.New("peer auth required without Management public keys")
 		}

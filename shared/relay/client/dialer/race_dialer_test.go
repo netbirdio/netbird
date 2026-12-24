@@ -24,11 +24,11 @@ func (m *MockAddr) String() string {
 
 // MockDialer is a mock implementation of DialeFn
 type MockDialer struct {
-	dialFunc    func(ctx context.Context, address string) (net.Conn, error)
+	dialFunc    func(ctx context.Context, address string) (Conn, error)
 	protocolStr string
 }
 
-func (m *MockDialer) Dial(ctx context.Context, address, _ string) (net.Conn, error) {
+func (m *MockDialer) Dial(ctx context.Context, address, _ string) (Conn, error) {
 	return m.dialFunc(ctx, address)
 }
 
@@ -36,12 +36,12 @@ func (m *MockDialer) Protocol() string {
 	return m.protocolStr
 }
 
-// MockConn implements net.Conn for testing
+// MockConn implements Conn for testing
 type MockConn struct {
 	remoteAddr net.Addr
 }
 
-func (m *MockConn) Read(b []byte) (n int, err error) {
+func (m *MockConn) Read(_ context.Context, b []byte) (n int, err error) {
 	return 0, nil
 }
 
@@ -61,15 +61,15 @@ func (m *MockConn) RemoteAddr() net.Addr {
 	return m.remoteAddr
 }
 
-func (m *MockConn) SetDeadline(t time.Time) error {
-	return nil
+func (m *MockConn) Protocol() string {
+	return "mock"
 }
 
-func (m *MockConn) SetReadDeadline(t time.Time) error {
-	return nil
+func (m *MockConn) MaxMessageSize() int {
+	return 0
 }
 
-func (m *MockConn) SetWriteDeadline(t time.Time) error {
+func (m *MockConn) CloseGracefully(context.Context) error {
 	return nil
 }
 
@@ -97,7 +97,7 @@ func TestRaceDialSingleSuccessfulDialer(t *testing.T) {
 	}
 
 	mockDialer := &MockDialer{
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			return mockConn, nil
 		},
 		protocolStr: proto,
@@ -123,14 +123,14 @@ func TestRaceDialMultipleDialersWithOneSuccess(t *testing.T) {
 	}
 
 	mockDialer1 := &MockDialer{
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			return nil, errors.New("first dialer failed")
 		},
 		protocolStr: "proto1",
 	}
 
 	mockDialer2 := &MockDialer{
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			return mockConn2, nil
 		},
 		protocolStr: "proto2",
@@ -152,7 +152,7 @@ func TestRaceDialTimeout(t *testing.T) {
 	serverURL := "test.server.com"
 
 	mockDialer := &MockDialer{
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},
@@ -174,14 +174,14 @@ func TestRaceDialAllDialersFail(t *testing.T) {
 	serverURL := "test.server.com"
 
 	mockDialer1 := &MockDialer{
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			return nil, errors.New("first dialer failed")
 		},
 		protocolStr: "protocol1",
 	}
 
 	mockDialer2 := &MockDialer{
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			return nil, errors.New("second dialer failed")
 		},
 		protocolStr: "protocol2",
@@ -212,7 +212,7 @@ func TestRaceDialFirstSuccessfulDialerWins(t *testing.T) {
 	}
 
 	mockDialer1 := &MockDialer{
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			time.Sleep(1 * time.Second)
 			return mockConn1, nil
 		},
@@ -221,7 +221,7 @@ func TestRaceDialFirstSuccessfulDialerWins(t *testing.T) {
 
 	mock2err := make(chan error)
 	mockDialer2 := &MockDialer{
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			<-ctx.Done()
 			mock2err <- ctx.Err()
 			return mockConn2, ctx.Err()
@@ -258,7 +258,7 @@ func TestRaceDialSequentialFallback(t *testing.T) {
 	var firstDialed, secondDialed bool
 	preferred := &MockDialer{
 		protocolStr: "quic",
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			firstDialed = true
 			return nil, errors.New("quic unreachable")
 		},
@@ -266,7 +266,7 @@ func TestRaceDialSequentialFallback(t *testing.T) {
 	fallbackConn := &MockConn{remoteAddr: &MockAddr{network: "ws"}}
 	fallback := &MockDialer{
 		protocolStr: "ws",
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			secondDialed = true
 			return fallbackConn, nil
 		},
@@ -292,13 +292,13 @@ func TestRaceDialSequentialPreferredWins(t *testing.T) {
 	preferredConn := &MockConn{remoteAddr: &MockAddr{network: "quic"}}
 	preferred := &MockDialer{
 		protocolStr: "quic",
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			return preferredConn, nil
 		},
 	}
 	fallback := &MockDialer{
 		protocolStr: "ws",
-		dialFunc: func(ctx context.Context, address string) (net.Conn, error) {
+		dialFunc: func(ctx context.Context, address string) (Conn, error) {
 			t.Errorf("fallback dialer must not be tried when preferred succeeds")
 			return nil, errors.New("should not happen")
 		},

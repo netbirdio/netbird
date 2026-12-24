@@ -2,7 +2,6 @@ package grpc
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
@@ -22,9 +21,14 @@ import (
 	"github.com/netbirdio/netbird/shared/peerauth"
 	auth "github.com/netbirdio/netbird/shared/relay/auth/hmac"
 	authv2 "github.com/netbirdio/netbird/shared/relay/auth/hmac/v2"
+	"github.com/netbirdio/netbird/util"
 )
 
 const defaultDuration = 12 * time.Hour
+
+// minCredentialsTTL bounds a configured TTL: a shorter one can truncate the refresh interval to
+// zero and leaves almost no margin for clock skew at the verifiers, which allow no tolerance.
+const minCredentialsTTL = time.Minute
 
 // SecretsManager used to manage TURN and relay secrets
 //
@@ -43,6 +47,8 @@ type TimeBasedAuthSecretsManager struct {
 	mux             sync.Mutex
 	turnCfg         *nbconfig.TURNConfig
 	relayCfg        *nbconfig.Relay
+	turnTTL         time.Duration
+	relayTTL        time.Duration
 	turnHmacToken   *auth.TimedHMAC
 	relayHmacToken  *authv2.Generator
 	updateManager   network_map.PeersUpdateManager
@@ -63,6 +69,11 @@ type PeerAuthKeys struct {
 	AuthPubKey string
 }
 
+// hasAuthKey reports whether the stored auth key has the size of a key a token can be bound to.
+func (k PeerAuthKeys) hasAuthKey() bool {
+	return len(k.AuthPubKey) == base64.StdEncoding.EncodedLen(peerauth.PublicKeySize)
+}
+
 // SecretsManagerOption configures optional TimeBasedAuthSecretsManager behavior.
 type SecretsManagerOption func(*TimeBasedAuthSecretsManager)
 
@@ -71,9 +82,9 @@ func WithPeerAuth(cfg nbconfig.PeerAuth) SecretsManagerOption {
 	return func(m *TimeBasedAuthSecretsManager) { m.peerAuthCfg = cfg }
 }
 
-// peerAuthIssuer signs the tokens bound to the peer keys with Management's Ed25519 key.
+// peerAuthIssuer signs the tokens bound to the peer keys with Management's key.
 type peerAuthIssuer struct {
-	signingKey ed25519.PrivateKey
+	signingKey *peerauth.PrivateKey
 	ttl        time.Duration
 }
 
@@ -97,29 +108,24 @@ func NewTimeBasedAuthSecretsManager(updateManager network_map.PeersUpdateManager
 		opt(mgr)
 	}
 
-	if mgr.peerAuth, err = newPeerAuthIssuer(mgr.peerAuthCfg, relayCfg); err != nil {
+	mgr.relayTTL = defaultDuration
+	if relayCfg != nil {
+		mgr.relayTTL = credentialsTTL("Relay", relayCfg.CredentialsTTL)
+	}
+
+	if mgr.peerAuth, err = newPeerAuthIssuer(mgr.peerAuthCfg, mgr.relayTTL); err != nil {
 		return nil, err
 	}
 
 	if turnCfg != nil {
-		duration := turnCfg.CredentialsTTL.Duration
-		if turnCfg.CredentialsTTL.Duration <= 0 {
-			log.Warnf("TURN credentials TTL is not set or invalid, using default value %s", defaultDuration)
-			duration = defaultDuration
-		}
-		mgr.turnHmacToken = auth.NewTimedHMAC(turnCfg.Secret, duration)
+		mgr.turnTTL = credentialsTTL("TURN", turnCfg.CredentialsTTL)
+		mgr.turnHmacToken = auth.NewTimedHMAC(turnCfg.Secret, mgr.turnTTL)
 	}
 
 	if relayCfg != nil {
-		duration := relayCfg.CredentialsTTL.Duration
-		if relayCfg.CredentialsTTL.Duration <= 0 {
-			log.Warnf("Relay credentials TTL is not set or invalid, using default value %s", defaultDuration)
-			duration = defaultDuration
-		}
-
 		hashedSecret := sha256.Sum256([]byte(relayCfg.Secret))
 		var err error
-		if mgr.relayHmacToken, err = authv2.NewGenerator(authv2.AuthAlgoHMACSHA256, hashedSecret[:], duration); err != nil {
+		if mgr.relayHmacToken, err = authv2.NewGenerator(authv2.AuthAlgoHMACSHA256, hashedSecret[:], mgr.relayTTL); err != nil {
 			log.Errorf("failed to create relay token generator: %s", err)
 		}
 	}
@@ -161,9 +167,10 @@ func (m *TimeBasedAuthSecretsManager) GenerateRelayToken() (*Token, error) {
 }
 
 // GenerateAuthToken returns the token bound to the peer keys, or nil when the bound token is
-// disabled or the peer sent no auth key: such a peer keeps the legacy relay token.
+// disabled or the peer has no auth key of the current size: such a peer keeps the legacy relay
+// token.
 func (m *TimeBasedAuthSecretsManager) GenerateAuthToken(keys PeerAuthKeys) ([]byte, error) {
-	if m.peerAuth == nil || keys.AuthPubKey == "" {
+	if m.peerAuth == nil || !keys.hasAuthKey() {
 		return nil, nil
 	}
 	return m.peerAuth.issue(keys)
@@ -214,7 +221,7 @@ func (m *TimeBasedAuthSecretsManager) SetupRefresh(ctx context.Context, accountI
 		m.relayCancelMap[peerID] = relayCancel
 		go m.refreshRelayTokens(ctx, accountID, peerID, keys, relayCancel)
 		log.WithContext(ctx).Tracef("starting relay refresh for %s", peerID)
-	case m.peerAuth != nil && keys.AuthPubKey != "":
+	case m.peerAuth != nil && keys.hasAuthKey():
 		authCancel := make(chan struct{}, 1)
 		m.relayCancelMap[peerID] = authCancel
 		go m.refreshAuthTokens(ctx, accountID, peerID, keys, authCancel)
@@ -225,7 +232,7 @@ func (m *TimeBasedAuthSecretsManager) SetupRefresh(ctx context.Context, accountI
 }
 
 func (m *TimeBasedAuthSecretsManager) refreshTURNTokens(ctx context.Context, accountID, peerID string, keys PeerAuthKeys, cancel chan struct{}) {
-	ticker := time.NewTicker(m.turnCfg.CredentialsTTL.Duration / 4 * 3)
+	ticker := time.NewTicker(m.turnTTL / 4 * 3)
 	defer ticker.Stop()
 
 	for {
@@ -240,7 +247,7 @@ func (m *TimeBasedAuthSecretsManager) refreshTURNTokens(ctx context.Context, acc
 }
 
 func (m *TimeBasedAuthSecretsManager) refreshRelayTokens(ctx context.Context, accountID, peerID string, keys PeerAuthKeys, cancel chan struct{}) {
-	ticker := time.NewTicker(m.relayCfg.CredentialsTTL.Duration / 4 * 3)
+	ticker := time.NewTicker(m.relayTTL / 4 * 3)
 	defer ticker.Stop()
 
 	for {
@@ -392,7 +399,7 @@ func (m *TimeBasedAuthSecretsManager) authTokenOrLog(ctx context.Context, peerID
 	return token
 }
 
-func newPeerAuthIssuer(cfg nbconfig.PeerAuth, relayCfg *nbconfig.Relay) (*peerAuthIssuer, error) {
+func newPeerAuthIssuer(cfg nbconfig.PeerAuth, ttl time.Duration) (*peerAuthIssuer, error) {
 	if cfg.SigningKeyFile == "" {
 		return nil, nil //nolint:nilnil // no signing key: peers keep the legacy relay token
 	}
@@ -400,13 +407,9 @@ func newPeerAuthIssuer(cfg nbconfig.PeerAuth, relayCfg *nbconfig.Relay) (*peerAu
 	if err != nil {
 		return nil, err
 	}
-	pub := signingKey.Public().(ed25519.PublicKey)
-	log.Infof("peer auth signing key id %d, public key %s", peerauth.Ed25519KeyID(pub), base64.StdEncoding.EncodeToString(pub))
+	pub := signingKey.Public()
+	log.Infof("peer auth signing key id %d, public key %s", pub.ID(), base64.StdEncoding.EncodeToString(pub.Bytes()))
 
-	ttl := defaultDuration
-	if relayCfg != nil && relayCfg.CredentialsTTL.Duration > 0 {
-		ttl = relayCfg.CredentialsTTL.Duration
-	}
 	return &peerAuthIssuer{signingKey: signingKey, ttl: ttl}, nil
 }
 
@@ -415,14 +418,15 @@ func (i *peerAuthIssuer) issue(keys PeerAuthKeys) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse WireGuard key: %w", err)
 	}
-	authPub, err := base64.StdEncoding.DecodeString(keys.AuthPubKey)
+	raw, err := base64.StdEncoding.DecodeString(keys.AuthPubKey)
 	if err != nil {
 		return nil, fmt.Errorf("decode auth key: %w", err)
 	}
-	if len(authPub) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("auth key size %d", len(authPub))
+	authPub, err := peerauth.NewPublicKey(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse auth key: %w", err)
 	}
-	return peerauth.IssueEd25519Token(i.signingKey, peerauth.Token{
+	return peerauth.IssueToken(i.signingKey, peerauth.Token{
 		Expiry:  time.Now().Add(i.ttl),
 		WGPub:   wgPub,
 		AuthPub: authPub,
@@ -435,4 +439,19 @@ func setAuthToken(cfg *proto.NetbirdConfig, token []byte) {
 		return
 	}
 	cfg.AuthToken = token
+}
+
+// credentialsTTL resolves an optional CredentialsTTL once, so the token lifetime and the refresh
+// interval derived from it cannot disagree.
+func credentialsTTL(service string, ttl util.Duration) time.Duration {
+	switch {
+	case ttl.Duration <= 0:
+		log.Warnf("%s credentials TTL is not set or invalid, using default value %s", service, defaultDuration)
+		return defaultDuration
+	case ttl.Duration < minCredentialsTTL:
+		log.Warnf("%s credentials TTL %s is below the minimum, using %s", service, ttl.Duration, minCredentialsTTL)
+		return minCredentialsTTL
+	default:
+		return ttl.Duration
+	}
 }

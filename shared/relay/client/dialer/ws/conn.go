@@ -17,7 +17,6 @@ import (
 const writeTimeout = 10 * time.Second
 
 type Conn struct {
-	ctx context.Context
 	*websocket.Conn
 	remoteAddr net.Addr
 
@@ -30,7 +29,7 @@ type Conn struct {
 // from the http transport's DialContext; when set, RemoteAddr returns its
 // peer address (an IP literal). When nil (e.g. wasm), RemoteAddr falls back
 // to the dial-time URL.
-func NewConn(wsConn *websocket.Conn, serverAddress string, underlying net.Conn) net.Conn {
+func NewConn(wsConn *websocket.Conn, serverAddress string, underlying net.Conn) *Conn {
 	var addr net.Addr = WebsocketAddr{serverAddress}
 	if underlying != nil {
 		if ra := underlying.RemoteAddr(); ra != nil {
@@ -38,7 +37,6 @@ func NewConn(wsConn *websocket.Conn, serverAddress string, underlying net.Conn) 
 		}
 	}
 	c := &Conn{
-		ctx:          context.Background(),
 		Conn:         wsConn,
 		remoteAddr:   addr,
 		writeTimeout: writeTimeout,
@@ -58,8 +56,8 @@ func (c *Conn) MaxMessageSize() int {
 	return messages.MaxMessageSize
 }
 
-func (c *Conn) Read(b []byte) (n int, err error) {
-	t, ioReader, err := c.Conn.Reader(c.ctx)
+func (c *Conn) Read(ctx context.Context, b []byte) (n int, err error) {
+	t, ioReader, err := c.Conn.Reader(ctx)
 	if err != nil {
 		// todo use ErrClosedByServer
 		return 0, err
@@ -77,7 +75,7 @@ func (c *Conn) Write(b []byte) (n int, err error) {
 	defer c.writeMu.Unlock()
 
 	c.writeTimer.Reset(c.writeTimeout)
-	err = c.Conn.Write(c.ctx, websocket.MessageBinary, b)
+	err = c.Conn.Write(context.Background(), websocket.MessageBinary, b)
 	if !c.writeTimer.Stop() && err != nil {
 		return 0, fmt.Errorf("write timed out after %s: %w", c.writeTimeout, os.ErrDeadlineExceeded)
 	}
@@ -92,20 +90,13 @@ func (c *Conn) LocalAddr() net.Addr {
 	return WebsocketAddr{addr: "unknown"}
 }
 
-func (c *Conn) SetReadDeadline(t time.Time) error {
-	return fmt.Errorf("SetReadDeadline is not implemented")
-}
-
-func (c *Conn) SetWriteDeadline(t time.Time) error {
-	return fmt.Errorf("SetWriteDeadline is not implemented")
-}
-
-func (c *Conn) SetDeadline(t time.Time) error {
-	return fmt.Errorf("SetDeadline is not implemented")
-}
-
 func (c *Conn) Close() error {
 	return c.closeConn()
+}
+
+// CloseGracefully closes the connection at once.
+func (c *Conn) CloseGracefully(context.Context) error {
+	return c.Close()
 }
 
 func (c *Conn) closeOnWriteTimeout() {

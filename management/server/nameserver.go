@@ -265,9 +265,8 @@ func validateNSGroupName(name, nsGroupID string, groups []*nbdns.NameServerGroup
 }
 
 func validateNSList(list []nbdns.NameServer) error {
-	nsListLength := len(list)
-	if nsListLength == 0 || nsListLength > 3 {
-		return status.Errorf(status.InvalidArgument, "the list of nameservers should be 1 or 3, got %d", len(list))
+	if len(list) == 0 {
+		return status.Errorf(status.InvalidArgument, "the list of nameservers should not be empty")
 	}
 	return nil
 }
