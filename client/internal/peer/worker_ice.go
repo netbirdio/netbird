@@ -36,8 +36,8 @@ const (
 	latencyEWMAAlpha = 0.15
 
 	// recentCandidateTTL bounds how long a remote candidate is replayed into a new
-	// agent. It only has to span the signalling of one offer or answer.
-	recentCandidateTTL = 10 * time.Second
+	// agent. It has to span the signalling of one offer or answer, retries included.
+	recentCandidateTTL = 60 * time.Second
 	// maxRecentCandidates caps the candidates held for replay.
 	maxRecentCandidates = 32
 )
@@ -218,6 +218,13 @@ func (w *WorkerICE) holdRemoteCandidate(candidate ice.Candidate) {
 	w.recentCandidates = append(w.recentCandidates, remoteCandidate{candidate: candidate, received: time.Now()})
 }
 
+// dropRemoteCandidates releases the held candidates of a connection being closed.
+func (w *WorkerICE) dropRemoteCandidates() {
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+	w.recentCandidates = nil
+}
+
 // replayRemoteCandidates hands the recently received candidates to a new agent.
 // muxAgent must be held.
 func (w *WorkerICE) replayRemoteCandidates(agent *icemaker.ThreadSafeAgent) {
@@ -280,7 +287,6 @@ func (w *WorkerICE) Close() {
 	// (closeAgent finds a nil agent), so the flags must be dropped here too or
 	// the reconnection guard reads the stale state as Connected forever.
 	w.abandonNegotiation()
-	w.recentCandidates = nil
 }
 
 // reCreateAgent creates a new ICE agent with its callbacks registered. The

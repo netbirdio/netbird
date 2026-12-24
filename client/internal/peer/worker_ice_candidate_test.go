@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	icemaker "github.com/netbirdio/netbird/client/internal/peer/ice"
+	"github.com/netbirdio/netbird/client/internal/peer/worker"
 )
 
 // TestWorkerICE_CandidateBeforeAgentIsKept covers the ordering where the remote's
@@ -78,15 +80,35 @@ func TestWorkerICE_CandidateBeforeRenegotiationReachesNewAgent(t *testing.T) {
 	requireRemoteCandidate(t, currentAgent(w), "192.0.2.20")
 }
 
-func TestWorkerICE_CloseDropsHeldCandidates(t *testing.T) {
+// TestWorkerICE_CandidatesSurviveAgentClose covers a local teardown of the agent, on
+// a connection that stays open, after the restarted remote has sent its candidates.
+func TestWorkerICE_CandidatesSurviveAgentClose(t *testing.T) {
 	w := newTestWorkerICE(t)
+	t.Cleanup(w.Close)
+	w.dialFunc = parkDial
 
+	w.OnNewOffer(candidateTestOffer("remote-first"))
 	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.30"), nil)
 	w.Close()
+	w.OnNewOffer(candidateTestOffer("remote-restarted"))
 
+	requireRemoteCandidate(t, currentAgent(w), "192.0.2.30")
+}
+
+// TestWorkerICE_CandidateOutlivesSlowSignalling ages a held candidate by the time an
+// answer can take to send when the first attempts time out.
+func TestWorkerICE_CandidateOutlivesSlowSignalling(t *testing.T) {
+	w := newTestWorkerICE(t)
+	t.Cleanup(w.Close)
+	w.dialFunc = parkDial
+
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.50"), nil)
 	w.muxAgent.Lock()
-	defer w.muxAgent.Unlock()
-	assert.Empty(t, w.recentCandidates, "a closed connection must not replay its candidates")
+	w.recentCandidates[0].received = time.Now().Add(-45 * time.Second)
+	w.muxAgent.Unlock()
+	w.OnNewOffer(candidateTestOffer("remote-session"))
+
+	requireRemoteCandidate(t, currentAgent(w), "192.0.2.50")
 }
 
 func TestWorkerICE_HeldCandidatesAreBounded(t *testing.T) {
@@ -100,4 +122,25 @@ func TestWorkerICE_HeldCandidatesAreBounded(t *testing.T) {
 	w.muxAgent.Lock()
 	defer w.muxAgent.Unlock()
 	assert.Len(t, w.recentCandidates, maxRecentCandidates, "held candidates must be capped")
+}
+
+func TestConn_Close_DropsHeldCandidates(t *testing.T) {
+	var disconnected []string
+	conn := newWGTimeoutTestConn(true, &disconnected)
+	conn.config.WgConfig.WgInterface = &stubWGIface{}
+	conn.endpointUpdater = NewEndpointUpdater(conn.Log, conn.config.WgConfig, false)
+	conn.workerRelay = &WorkerRelay{}
+	conn.workerICE = newTestWorkerICE(t)
+	conn.ctx, conn.ctxCancel = context.WithCancel(context.Background())
+	conn.opened = true
+	conn.statusICE = worker.NewAtomicStatus()
+	conn.statusRelay = worker.NewAtomicStatus()
+	conn.statusRecorder = NewRecorder("https://mgm")
+	conn.workerICE.OnRemoteCandidate(hostCandidate(t, "192.0.2.60"), nil)
+
+	conn.Close(false)
+
+	conn.workerICE.muxAgent.Lock()
+	defer conn.workerICE.muxAgent.Unlock()
+	assert.Empty(t, conn.workerICE.recentCandidates, "a closed connection must release its candidates")
 }

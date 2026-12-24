@@ -400,6 +400,7 @@ func (conn *Conn) Close(signalToRemote bool) {
 	conn.workerRelay.CloseConn()
 	if conn.workerICE != nil {
 		conn.workerICE.Close()
+		conn.workerICE.dropRemoteCandidates()
 	}
 
 	if conn.wgProxyRelay != nil {
