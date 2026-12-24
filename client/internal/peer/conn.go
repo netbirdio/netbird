@@ -442,10 +442,11 @@ func (conn *Conn) OnRemoteAnswer(answer OfferAnswer) {
 }
 
 // OnRemoteCandidate Handles ICE connection Candidate provided by the remote peer.
-func (conn *Conn) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap) {
+// received is when the candidate arrived, which orders it against offers and answers.
+func (conn *Conn) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap, received time.Time) {
 	conn.dumpState.RemoteCandidate()
 	if conn.workerICE != nil {
-		conn.workerICE.OnRemoteCandidate(candidate, haRoutes)
+		conn.workerICE.OnRemoteCandidate(candidate, haRoutes, received)
 	}
 }
 

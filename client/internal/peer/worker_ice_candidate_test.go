@@ -22,7 +22,7 @@ func TestWorkerICE_CandidateBeforeAgentIsKept(t *testing.T) {
 	t.Cleanup(w.Close)
 	w.dialFunc = parkDial
 
-	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.10"), nil)
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.10"), nil, time.Now())
 	w.OnNewOffer(candidateTestOffer("remote-session"))
 	require.True(t, w.InProgress(), "the offer must start ICE")
 
@@ -74,7 +74,7 @@ func TestWorkerICE_CandidateBeforeRenegotiationReachesNewAgent(t *testing.T) {
 	w.dialFunc = parkDial
 
 	w.OnNewOffer(candidateTestOffer("remote-first"))
-	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.20"), nil)
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.20"), nil, time.Now())
 	w.OnNewOffer(candidateTestOffer("remote-restarted"))
 
 	requireRemoteCandidate(t, currentAgent(w), "192.0.2.20")
@@ -88,7 +88,7 @@ func TestWorkerICE_CandidatesSurviveAgentClose(t *testing.T) {
 	w.dialFunc = parkDial
 
 	w.OnNewOffer(candidateTestOffer("remote-first"))
-	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.30"), nil)
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.30"), nil, time.Now())
 	w.Close()
 	w.OnNewOffer(candidateTestOffer("remote-restarted"))
 
@@ -104,10 +104,7 @@ func TestWorkerICE_CandidateOutlivesSlowSignalling(t *testing.T) {
 
 	offer := candidateTestOffer("remote-session")
 	offer.received = time.Now().Add(-46 * time.Second)
-	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.50"), nil)
-	w.muxAgent.Lock()
-	w.recentCandidates[0].received = time.Now().Add(-45 * time.Second)
-	w.muxAgent.Unlock()
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.50"), nil, time.Now().Add(-45*time.Second))
 	w.OnNewOffer(offer)
 
 	requireRemoteCandidate(t, currentAgent(w), "192.0.2.50")
@@ -116,24 +113,27 @@ func TestWorkerICE_CandidateOutlivesSlowSignalling(t *testing.T) {
 // TestWorkerICE_CandidateOfPreviousNegotiationIsNotReplayed covers a retry shortly
 // after a failed attempt. The candidate of that attempt would use up its checks before
 // the remote is ready, and the agent ignores the copy the remote signals again.
+// Candidates are delivered on their own goroutine, so an old one can also be delivered
+// after the new offer has arrived.
 func TestWorkerICE_CandidateOfPreviousNegotiationIsNotReplayed(t *testing.T) {
 	w := newTestWorkerICE(t)
 	t.Cleanup(w.Close)
 	w.dialFunc = parkDial
 
 	w.OnNewOffer(candidateTestOffer("remote-first"))
-	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.70"), nil)
-
 	retry := candidateTestOffer("remote-retry")
 	retry.received = time.Now()
-	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.71"), nil)
+	beforeRetry := retry.received.Add(-time.Second)
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.70"), nil, beforeRetry)
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.71"), nil, retry.received.Add(time.Second))
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.72"), nil, beforeRetry)
 	w.OnNewOffer(retry)
 
 	agent := currentAgent(w)
 	requireRemoteCandidate(t, agent, "192.0.2.71")
 	require.Never(t, func() bool {
 		remote, err := agent.GetRemoteCandidates()
-		return err != nil || slices.ContainsFunc(remote, func(c ice.Candidate) bool { return c.Address() == "192.0.2.70" })
+		return err != nil || slices.ContainsFunc(remote, func(c ice.Candidate) bool { return c.Address() == "192.0.2.70" || c.Address() == "192.0.2.72" })
 	}, 200*time.Millisecond, 20*time.Millisecond, "a candidate older than the offer must not be replayed")
 }
 
@@ -160,7 +160,7 @@ func TestWorkerICE_HeldCandidatesAreBounded(t *testing.T) {
 	t.Cleanup(w.Close)
 
 	for range maxRecentCandidates + 5 {
-		w.OnRemoteCandidate(hostCandidate(t, "192.0.2.40"), nil)
+		w.OnRemoteCandidate(hostCandidate(t, "192.0.2.40"), nil, time.Now())
 	}
 
 	w.muxAgent.Lock()
@@ -181,11 +181,11 @@ func TestConn_Close_DropsHeldCandidates(t *testing.T) {
 	conn.statusICE = worker.NewAtomicStatus()
 	conn.statusRelay = worker.NewAtomicStatus()
 	conn.statusRecorder = NewRecorder("https://mgm")
-	conn.workerICE.OnRemoteCandidate(hostCandidate(t, "192.0.2.60"), nil)
+	conn.workerICE.OnRemoteCandidate(hostCandidate(t, "192.0.2.60"), nil, time.Now())
 
 	conn.Close(false)
 	// Candidates are delivered on their own goroutine, so one can still arrive late.
-	conn.workerICE.OnRemoteCandidate(hostCandidate(t, "192.0.2.61"), nil)
+	conn.workerICE.OnRemoteCandidate(hostCandidate(t, "192.0.2.61"), nil, time.Now())
 
 	conn.workerICE.muxAgent.Lock()
 	defer conn.workerICE.muxAgent.Unlock()

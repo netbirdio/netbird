@@ -194,7 +194,7 @@ func (w *WorkerICE) OnNewOffer(remoteOfferAnswer *OfferAnswer) {
 //
 // The remote can signal candidates before the offer or answer that creates or
 // replaces our agent has been processed, so they are also held for replay.
-func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap) {
+func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap, received time.Time) {
 	w.muxAgent.Lock()
 	defer w.muxAgent.Unlock()
 	w.log.Debugf("OnRemoteCandidate from peer %s -> %s", w.config.Key, candidate.String())
@@ -204,7 +204,7 @@ func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HA
 		return
 	}
 
-	w.holdRemoteCandidate(candidate)
+	w.holdRemoteCandidate(candidate, received)
 	if w.agent == nil {
 		w.log.Debugf("no ICE agent yet, holding the remote candidate")
 		return
@@ -213,11 +213,11 @@ func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HA
 }
 
 // holdRemoteCandidate records a candidate for replay. muxAgent must be held.
-func (w *WorkerICE) holdRemoteCandidate(candidate ice.Candidate) {
+func (w *WorkerICE) holdRemoteCandidate(candidate ice.Candidate, received time.Time) {
 	if len(w.recentCandidates) >= maxRecentCandidates {
 		w.recentCandidates = w.recentCandidates[1:]
 	}
-	w.recentCandidates = append(w.recentCandidates, remoteCandidate{candidate: candidate, received: time.Now()})
+	w.recentCandidates = append(w.recentCandidates, remoteCandidate{candidate: candidate, received: received})
 }
 
 // dropRemoteCandidates releases the held candidates of a connection being closed.
