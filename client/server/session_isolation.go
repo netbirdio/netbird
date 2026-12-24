@@ -14,6 +14,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/client/iface/netstack"
 	"github.com/netbirdio/netbird/client/internal/ipcauth"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/internal/userfilter"
@@ -45,6 +46,9 @@ const (
 	// strict mode wants it and the interface is still being created, so it is
 	// in place before peers are configured on the new interface.
 	filterRetryInterval = 100 * time.Millisecond
+
+	// reasonNetstack is why strict mode cannot hold a connection there.
+	reasonNetstack = "strict session isolation cannot restrict access in netstack mode"
 
 	sessionIsolationStateFile = "session_isolation.json"
 
@@ -315,9 +319,14 @@ func (i *sessionIsolation) blockAutoconnect(config *profilemanager.Config, id pr
 // checkConnect refuses connecting a profile whose owner may not hold the
 // connection now. Every path that brings up a profile goes through it.
 func (i *sessionIsolation) checkConnect(config *profilemanager.Config, id profilemanager.ID) error {
-	owner := isolationSubject(config, i.strictNow())
+	strict := i.strictNow()
+	owner := isolationSubject(config, strict)
 	if !owner.owned {
 		return nil
+	}
+	if strict && netstack.IsEnabled() {
+		log.Infof("session isolation: refusing to connect profile %s of %s: %s", id, owner.principal, reasonNetstack)
+		return fmt.Errorf("profile %s cannot connect: %s", id, reasonNetstack)
 	}
 	st, err := i.observer.observe()
 	if allowed, reason := mayHoldConnection(owner, st, err); !allowed {
@@ -462,6 +471,10 @@ func (i *sessionIsolation) enforceFilter(owner isolationOwner, ifaceName string,
 	if !strict || !owner.owned {
 		i.removeFilter()
 		return ""
+	}
+	// Netstack mode creates no interface the filter could restrict.
+	if netstack.IsEnabled() {
+		return reasonNetstack
 	}
 	err := i.filter.Apply(ifaceName, owner.principal.Value)
 	switch {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"github.com/netbirdio/netbird/client/iface/netstack"
 	"github.com/netbirdio/netbird/client/internal/ipcauth"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/internal/userfilter"
@@ -195,6 +196,15 @@ func TestEnforceFilter(t *testing.T) {
 		assert.Empty(t, i.enforceFilter(isolationOwner{}, "wt0", true), "no disconnect")
 		assert.Empty(t, f.applied, "a machine profile is shared by design")
 		assert.Equal(t, 1, f.removed, "filter removed")
+	})
+
+	t.Run("strict mode refuses netstack mode", func(t *testing.T) {
+		t.Setenv(netstack.EnvUseNetstackMode, "true")
+		f := &recordingFilter{}
+		i := &sessionIsolation{filter: f}
+		assert.Equal(t, reasonNetstack, i.enforceFilter(owner, "wt0", true), "fail closed without an interface to restrict")
+		assert.Empty(t, f.applied, "nothing to apply the filter to")
+		assert.Empty(t, i.enforceFilter(owner, "wt0", false), "netstack mode is unaffected outside strict mode")
 	})
 
 	t.Run("strict mode restricts to the owner", func(t *testing.T) {
