@@ -47,6 +47,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/management/server/util"
 	"github.com/netbirdio/netbird/shared/management/certposture"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/proto"
@@ -619,9 +620,9 @@ func extractPeerMeta(ctx context.Context, meta *proto.PeerSystemMeta) nbpeer.Pee
 		return nbpeer.PeerSystemMeta{}
 	}
 
-	osVersion := cleanClientString(meta.GetOSVersion())
+	osVersion := util.SanitizeString(meta.GetOSVersion())
 	if osVersion == "" {
-		osVersion = cleanClientString(meta.GetCore())
+		osVersion = util.SanitizeString(meta.GetCore())
 	}
 
 	networkAddresses := make([]nbpeer.NetworkAddress, 0, len(meta.GetNetworkAddresses()))
@@ -633,37 +634,37 @@ func extractPeerMeta(ctx context.Context, meta *proto.PeerSystemMeta) nbpeer.Pee
 		}
 		networkAddresses = append(networkAddresses, nbpeer.NetworkAddress{
 			NetIP: netAddr,
-			Mac:   cleanClientString(addr.GetMac()),
+			Mac:   util.SanitizeString(addr.GetMac()),
 		})
 	}
 
 	files := make([]nbpeer.File, 0, len(meta.GetFiles()))
 	for _, file := range meta.GetFiles() {
 		files = append(files, nbpeer.File{
-			Path:             cleanClientString(file.GetPath()),
+			Path:             util.SanitizeString(file.GetPath()),
 			Exist:            file.GetExist(),
 			ProcessIsRunning: file.GetProcessIsRunning(),
 		})
 	}
 
 	return nbpeer.PeerSystemMeta{
-		Hostname:           cleanClientString(meta.GetHostname()),
-		GoOS:               cleanClientString(meta.GetGoOS()),
-		Kernel:             cleanClientString(meta.GetKernel()),
-		Platform:           cleanClientString(meta.GetPlatform()),
-		OS:                 cleanClientString(meta.GetOS()),
+		Hostname:           util.SanitizeString(meta.GetHostname()),
+		GoOS:               util.SanitizeString(meta.GetGoOS()),
+		Kernel:             util.SanitizeString(meta.GetKernel()),
+		Platform:           util.SanitizeString(meta.GetPlatform()),
+		OS:                 util.SanitizeString(meta.GetOS()),
 		OSVersion:          osVersion,
-		WtVersion:          cleanClientString(meta.GetNetbirdVersion()),
-		UIVersion:          cleanClientString(meta.GetUiVersion()),
-		KernelVersion:      cleanClientString(meta.GetKernelVersion()),
+		WtVersion:          util.SanitizeString(meta.GetNetbirdVersion()),
+		UIVersion:          util.SanitizeString(meta.GetUiVersion()),
+		KernelVersion:      util.SanitizeString(meta.GetKernelVersion()),
 		NetworkAddresses:   networkAddresses,
-		SystemSerialNumber: cleanClientString(meta.GetSysSerialNumber()),
-		SystemProductName:  cleanClientString(meta.GetSysProductName()),
-		SystemManufacturer: cleanClientString(meta.GetSysManufacturer()),
-		SystemHardwareUUID: cleanClientString(meta.GetSysHardwareUUID()),
+		SystemSerialNumber: util.SanitizeString(meta.GetSysSerialNumber()),
+		SystemProductName:  util.SanitizeString(meta.GetSysProductName()),
+		SystemManufacturer: util.SanitizeString(meta.GetSysManufacturer()),
+		SystemHardwareUUID: util.SanitizeString(meta.GetSysHardwareUUID()),
 		Environment: nbpeer.Environment{
-			Cloud:    cleanClientString(meta.GetEnvironment().GetCloud()),
-			Platform: cleanClientString(meta.GetEnvironment().GetPlatform()),
+			Cloud:    util.SanitizeString(meta.GetEnvironment().GetCloud()),
+			Platform: util.SanitizeString(meta.GetEnvironment().GetPlatform()),
 		},
 		Flags: nbpeer.Flags{
 			RosenpassEnabled:      meta.GetFlags().GetRosenpassEnabled(),
@@ -686,11 +687,6 @@ func extractPeerMeta(ctx context.Context, meta *proto.PeerSystemMeta) nbpeer.Pee
 		Capabilities:       capabilitiesToInt32(meta.GetCapabilities()),
 		SyncMessageVersion: int(meta.GetSyncMessageVersion()),
 	}
-}
-
-// cleanClientString removes NUL bytes and invalid UTF-8 from a client-reported string, which Postgres rejects in text columns.
-func cleanClientString(s string) string {
-	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "")
 }
 
 func capabilitiesToInt32(caps []proto.PeerCapability) []int32 {
@@ -796,7 +792,7 @@ func (s *Server) Login(ctx context.Context, req *proto.EncryptedMessage) (*proto
 
 	peer, network, postureChecks, enableSSH, err := s.accountManager.LoginPeer(ctx, types.PeerLogin{
 		WireGuardPubKey: peerKey.String(),
-		SSHKey:          cleanClientString(string(sshKey)),
+		SSHKey:          util.SanitizeString(string(sshKey)),
 		AuthPubKey:      loginAuthPubKey(loginReq),
 		Meta:            peerMeta,
 		UserID:          userID,
