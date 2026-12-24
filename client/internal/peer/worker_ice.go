@@ -35,9 +35,6 @@ const (
 	// cannot move a route. Raising it widens that residual movement.
 	latencyEWMAAlpha = 0.15
 
-	// recentCandidateTTL bounds how long a remote candidate is replayed into a new
-	// agent. It has to span the signalling of one offer or answer, retries included.
-	recentCandidateTTL = 60 * time.Second
 	// maxRecentCandidates caps the candidates held for replay.
 	maxRecentCandidates = 32
 )
@@ -186,7 +183,7 @@ func (w *WorkerICE) OnNewOffer(remoteOfferAnswer *OfferAnswer) {
 		w.remoteSessionID = ""
 	}
 
-	w.replayRemoteCandidates(agent)
+	w.replayRemoteCandidates(agent, remoteOfferAnswer.received)
 
 	// Capture the cancel func at spawn time: connect reads it from the argument
 	// instead of the field, which a newer OnNewOffer may already have replaced.
@@ -225,11 +222,15 @@ func (w *WorkerICE) dropRemoteCandidates() {
 	w.recentCandidates = nil
 }
 
-// replayRemoteCandidates hands the recently received candidates to a new agent.
-// muxAgent must be held.
-func (w *WorkerICE) replayRemoteCandidates(agent *icemaker.ThreadSafeAgent) {
+// replayRemoteCandidates hands a new agent the candidates received since the offer
+// or answer that creates it. muxAgent must be held.
+//
+// Older ones belong to a previous negotiation. The agent gives up on a candidate
+// after a few unanswered checks and ignores it when it is signalled again, so adding
+// one before the remote is ready would lose that path.
+func (w *WorkerICE) replayRemoteCandidates(agent *icemaker.ThreadSafeAgent, since time.Time) {
 	for _, held := range w.recentCandidates {
-		if time.Since(held.received) > recentCandidateTTL {
+		if held.received.Before(since) {
 			continue
 		}
 		w.log.Debugf("replaying remote candidate %s", held.candidate.String())

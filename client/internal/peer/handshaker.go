@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -59,6 +60,9 @@ type OfferAnswer struct {
 	RelaySrvIP netip.Addr
 	// SessionID is the unique identifier of the session, used to discard old messages
 	SessionID *ICESessionID
+
+	// received is when the message arrived, before any wait for the handshaker.
+	received time.Time
 }
 
 func (o *OfferAnswer) hasICECredentials() bool {
@@ -277,12 +281,14 @@ func (h *Handshaker) SendOffer() error {
 // OnRemoteOffer hands an offer to Listen without blocking, keeping only the most
 // recent one if several arrive before Listen reads them.
 func (h *Handshaker) OnRemoteOffer(offer OfferAnswer) {
+	offer.received = time.Now()
 	enqueueLatest(h.remoteOffersCh, offer)
 }
 
 // OnRemoteAnswer hands an answer to Listen without blocking, keeping only the most
 // recent one if several arrive before Listen reads them.
 func (h *Handshaker) OnRemoteAnswer(answer OfferAnswer) {
+	answer.received = time.Now()
 	enqueueLatest(h.remoteAnswerCh, answer)
 }
 

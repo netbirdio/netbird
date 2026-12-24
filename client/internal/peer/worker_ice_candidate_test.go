@@ -95,20 +95,64 @@ func TestWorkerICE_CandidatesSurviveAgentClose(t *testing.T) {
 	requireRemoteCandidate(t, currentAgent(w), "192.0.2.30")
 }
 
-// TestWorkerICE_CandidateOutlivesSlowSignalling ages a held candidate by the time an
-// answer can take to send when the first attempts time out.
+// TestWorkerICE_CandidateOutlivesSlowSignalling ages the offer and the candidate that
+// followed it by the time an answer can take to send when the first attempts time out.
 func TestWorkerICE_CandidateOutlivesSlowSignalling(t *testing.T) {
 	w := newTestWorkerICE(t)
 	t.Cleanup(w.Close)
 	w.dialFunc = parkDial
 
+	offer := candidateTestOffer("remote-session")
+	offer.received = time.Now().Add(-46 * time.Second)
 	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.50"), nil)
 	w.muxAgent.Lock()
 	w.recentCandidates[0].received = time.Now().Add(-45 * time.Second)
 	w.muxAgent.Unlock()
-	w.OnNewOffer(candidateTestOffer("remote-session"))
+	w.OnNewOffer(offer)
 
 	requireRemoteCandidate(t, currentAgent(w), "192.0.2.50")
+}
+
+// TestWorkerICE_CandidateOfPreviousNegotiationIsNotReplayed covers a retry shortly
+// after a failed attempt. The candidate of that attempt would use up its checks before
+// the remote is ready, and the agent ignores the copy the remote signals again.
+func TestWorkerICE_CandidateOfPreviousNegotiationIsNotReplayed(t *testing.T) {
+	w := newTestWorkerICE(t)
+	t.Cleanup(w.Close)
+	w.dialFunc = parkDial
+
+	w.OnNewOffer(candidateTestOffer("remote-first"))
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.70"), nil)
+
+	retry := candidateTestOffer("remote-retry")
+	retry.received = time.Now()
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.71"), nil)
+	w.OnNewOffer(retry)
+
+	agent := currentAgent(w)
+	requireRemoteCandidate(t, agent, "192.0.2.71")
+	require.Never(t, func() bool {
+		remote, err := agent.GetRemoteCandidates()
+		return err != nil || slices.ContainsFunc(remote, func(c ice.Candidate) bool { return c.Address() == "192.0.2.70" })
+	}, 200*time.Millisecond, 20*time.Millisecond, "a candidate older than the offer must not be replayed")
+}
+
+// TestHandshaker_StampsArrival checks that an offer and an answer carry the time they
+// arrived, which decides the candidates replayed into the agent they create.
+func TestHandshaker_StampsArrival(t *testing.T) {
+	h := &Handshaker{
+		remoteOffersCh: make(chan OfferAnswer, 1),
+		remoteAnswerCh: make(chan OfferAnswer, 1),
+	}
+
+	before := time.Now()
+	h.OnRemoteOffer(OfferAnswer{})
+	h.OnRemoteAnswer(OfferAnswer{})
+	after := time.Now()
+
+	for name, msg := range map[string]OfferAnswer{"offer": <-h.remoteOffersCh, "answer": <-h.remoteAnswerCh} {
+		assert.False(t, msg.received.Before(before) || msg.received.After(after), "the %s must carry its arrival time", name)
+	}
 }
 
 func TestWorkerICE_HeldCandidatesAreBounded(t *testing.T) {
