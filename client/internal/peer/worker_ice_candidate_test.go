@@ -239,6 +239,26 @@ func TestHandshaker_UnreadMessagesOfOneSessionKeepFirstArrival(t *testing.T) {
 			},
 		},
 		{
+			name: "offer sent again after an answer of another session",
+			deliver: func(h *Handshaker, between func()) {
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+				between()
+				h.OnRemoteAnswer(OfferAnswer{SessionID: &second})
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+			},
+			wantFirst: true,
+		},
+		{
+			name: "offer after its answer was read while another session is unread",
+			deliver: func(h *Handshaker, between func()) {
+				h.OnRemoteOffer(OfferAnswer{SessionID: &first})
+				h.OnRemoteAnswer(OfferAnswer{SessionID: &second})
+				<-h.remoteAnswerCh
+				between()
+				h.OnRemoteOffer(OfferAnswer{SessionID: &second})
+			},
+		},
+		{
 			name: "remote without session IDs",
 			deliver: func(h *Handshaker, between func()) {
 				h.OnRemoteOffer(OfferAnswer{})
