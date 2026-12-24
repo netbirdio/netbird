@@ -199,6 +199,11 @@ func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HA
 	defer w.muxAgent.Unlock()
 	w.log.Debugf("OnRemoteCandidate from peer %s -> %s", w.config.Key, candidate.String())
 
+	if w.ctx.Err() != nil {
+		w.log.Debugf("connection is closed, ignoring the remote candidate")
+		return
+	}
+
 	w.holdRemoteCandidate(candidate)
 	if w.agent == nil {
 		w.log.Debugf("no ICE agent yet, holding the remote candidate")

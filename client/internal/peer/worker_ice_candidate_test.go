@@ -176,6 +176,7 @@ func TestConn_Close_DropsHeldCandidates(t *testing.T) {
 	conn.workerRelay = &WorkerRelay{}
 	conn.workerICE = newTestWorkerICE(t)
 	conn.ctx, conn.ctxCancel = context.WithCancel(context.Background())
+	conn.workerICE.ctx = conn.ctx
 	conn.opened = true
 	conn.statusICE = worker.NewAtomicStatus()
 	conn.statusRelay = worker.NewAtomicStatus()
@@ -183,6 +184,8 @@ func TestConn_Close_DropsHeldCandidates(t *testing.T) {
 	conn.workerICE.OnRemoteCandidate(hostCandidate(t, "192.0.2.60"), nil)
 
 	conn.Close(false)
+	// Candidates are delivered on their own goroutine, so one can still arrive late.
+	conn.workerICE.OnRemoteCandidate(hostCandidate(t, "192.0.2.61"), nil)
 
 	conn.workerICE.muxAgent.Lock()
 	defer conn.workerICE.muxAgent.Unlock()
