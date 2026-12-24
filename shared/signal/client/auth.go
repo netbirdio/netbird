@@ -26,14 +26,24 @@ type authCredentials struct {
 	proof    peerauth.Proof
 }
 
+// tokenChange is how an auth token update changed the token.
+type tokenChange int
+
+const (
+	tokenUnchanged tokenChange = iota
+	// tokenRotated replaced a token with another one.
+	tokenRotated
+	// tokenAppearedOrWithdrawn changes how the stream must register.
+	tokenAppearedOrWithdrawn
+)
+
 // update replaces the auth token; an empty one means none, so Signal is called as by a legacy peer.
-// It reports whether a token appeared or was withdrawn, which changes how the stream must register.
-func (a *authCredentials) update(token []byte) bool {
+func (a *authCredentials) update(token []byte) tokenChange {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// Management re-sends the same token on every config update; a new proof would miss Signal's cache.
 	if bytes.Equal(a.token, token) {
-		return false
+		return tokenUnchanged
 	}
 	had := a.token != nil
 	a.token = nil
@@ -41,7 +51,10 @@ func (a *authCredentials) update(token []byte) bool {
 		a.token = append([]byte(nil), token...)
 	}
 	a.proof = peerauth.Proof{}
-	return had != (a.token != nil)
+	if had != (a.token != nil) {
+		return tokenAppearedOrWithdrawn
+	}
+	return tokenRotated
 }
 
 // metadataPairs returns the token and a proof as gRPC metadata, or nil without an auth token.
@@ -63,6 +76,28 @@ func (a *authCredentials) metadataPairs(now time.Time) ([]string, error) {
 		a.proof = proof
 	}
 	return peerauth.MetadataPairs(a.token, a.proof), nil
+}
+
+// probeCredentials returns the token and a proof keyed as the metadata, for a stream
+// probe to carry, or nil without an auth token.
+func (a *authCredentials) probeCredentials(now time.Time) (map[string][]byte, error) {
+	pairs, err := a.metadataPairs(now)
+	if err != nil || pairs == nil {
+		return nil, err
+	}
+	creds := make(map[string][]byte, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		creds[pairs[i]] = []byte(pairs[i+1])
+	}
+	return creds, nil
+}
+
+// rotatedSince reports whether the token changed after creds were built, so a stream
+// registered with creds carries an older token than the current one.
+func (a *authCredentials) rotatedSince(creds map[string][]byte) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return creds != nil && a.token != nil && !bytes.Equal(creds[peerauth.MetadataToken], a.token)
 }
 
 // signalHostname returns the host part of the Signal address, which may carry a scheme and a port.
