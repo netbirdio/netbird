@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 
 	nbnet "github.com/netbirdio/netbird/client/net"
@@ -126,6 +126,9 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 			return c, err
 		},
 		TLSClientConfig: tlsClientConfig,
+		// The transport serves a single handshake. Without this, a failed
+		// handshake leaves its connection in an idle pool nobody closes.
+		DisableKeepAlives: true,
 	}
 
 	return &http.Client{

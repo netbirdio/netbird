@@ -79,6 +79,34 @@ func TestMLKEMMDMWinsOverEnv(t *testing.T) {
 	})
 }
 
+// A policy that forces Rosenpass on and leaves ML-KEM unmanaged turns ML-KEM off, since
+// the two cannot run together and the UI shows ML-KEM locked off in that case. A policy
+// that also manages ML-KEM keeps its own ML-KEM value.
+func TestMLKEMOffWhenPolicyForcesRosenpass(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     *string
+		profile Config
+		policy  map[string]any
+		wantOn  bool
+	}{
+		{name: "profile on, Rosenpass forced on", profile: Config{MLKEMEnabled: true, MLKEMStrict: true}, policy: map[string]any{mdm.KeyRosenpassEnabled: true}},
+		{name: "env on, Rosenpass forced on", env: strPtr("on"), policy: map[string]any{mdm.KeyRosenpassEnabled: true}},
+		{name: "profile on, Rosenpass forced off", profile: Config{MLKEMEnabled: true}, policy: map[string]any{mdm.KeyRosenpassEnabled: false}, wantOn: true},
+		{name: "both forced on, ML-KEM managed", profile: Config{MLKEMEnabled: true}, policy: map[string]any{mdm.KeyRosenpassEnabled: true, mdm.KeyMLKEMEnabled: true}, wantOn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setMLKEMEnv(t, tc.env, nil)
+			cfg := (&tc.profile).WithMDMPolicy(mdm.NewPolicy(tc.policy))
+			on, strict := cfg.MLKEMInEffect()
+			assert.Equal(t, tc.wantOn, on, "effective ML-KEM enabled")
+			if !tc.wantOn {
+				assert.False(t, strict, "strict does not apply while ML-KEM is off")
+			}
+		})
+	}
+}
+
 func TestApply_MLKEMInputPersists(t *testing.T) {
 	tmp := filepath.Join(t.TempDir(), "config.json")
 	configWithMDM(t, ConfigInput{ConfigPath: tmp, MLKEMEnabled: boolPtr(true), MLKEMStrict: boolPtr(true)}, mdm.NewPolicy(nil))

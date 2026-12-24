@@ -10,8 +10,12 @@ import (
 // MLKEMInEffect resolves the ML-KEM post-quantum settings key by key: an MDM policy
 // wins over everything, then NB_ENABLE_PQ_MLKEM and NB_PQ_MLKEM_STRICT in the daemon
 // environment win over the profile. Strict applies only while ML-KEM is enabled.
+// A policy that forces Rosenpass on without managing ML-KEM keeps ML-KEM off.
 func (config *Config) MLKEMInEffect() (enabled, strict bool) {
 	enabled = config.boolInEffect(mdm.KeyMLKEMEnabled, config.MLKEMEnabled, pqkem.EnabledFromEnv)
+	if enabled && config.policyForcesRosenpassOnly() {
+		enabled = false
+	}
 	strict = config.boolInEffect(mdm.KeyMLKEMStrict, config.MLKEMStrict, pqkem.StrictFromEnv)
 	return enabled, enabled && strict
 }
@@ -26,6 +30,17 @@ func (config *Config) boolInEffect(key string, stored bool, fromEnv func() (bool
 		return v
 	}
 	return stored
+}
+
+// policyForcesRosenpassOnly reports that the policy forces Rosenpass on and leaves
+// ML-KEM unmanaged. The engine runs ML-KEM over Rosenpass when both are on.
+func (config *Config) policyForcesRosenpassOnly() bool {
+	policy := config.Policy()
+	if _, managed := policy.GetBool(mdm.KeyMLKEMEnabled); managed {
+		return false
+	}
+	on, managed := policy.GetBool(mdm.KeyRosenpassEnabled)
+	return managed && on
 }
 
 func (config *Config) applyMLKEMInput(input ConfigInput) (updated bool) {
