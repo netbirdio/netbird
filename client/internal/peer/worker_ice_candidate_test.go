@@ -1,0 +1,103 @@
+package peer
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/netbirdio/ice/v4"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	icemaker "github.com/netbirdio/netbird/client/internal/peer/ice"
+)
+
+// TestWorkerICE_CandidateBeforeAgentIsKept covers the ordering where the remote's
+// candidates are delivered while our answer is still being signalled, so they reach
+// the worker before the offer that creates the agent does.
+func TestWorkerICE_CandidateBeforeAgentIsKept(t *testing.T) {
+	w := newTestWorkerICE(t)
+	t.Cleanup(w.Close)
+	w.dialFunc = parkDial
+
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.10"), nil)
+	w.OnNewOffer(candidateTestOffer("remote-session"))
+	require.True(t, w.InProgress(), "the offer must start ICE")
+
+	requireRemoteCandidate(t, currentAgent(w), "192.0.2.10")
+}
+
+func hostCandidate(t *testing.T, address string) ice.Candidate {
+	t.Helper()
+	candidate, err := ice.NewCandidateHost(&ice.CandidateHostConfig{
+		Network:   "udp",
+		Address:   address,
+		Port:      51820,
+		Component: ice.ComponentRTP,
+	})
+	require.NoError(t, err, "candidate setup must succeed")
+	return candidate
+}
+
+func candidateTestOffer(session string) *OfferAnswer {
+	remoteSession := ICESessionID(session)
+	return &OfferAnswer{
+		IceCredentials: IceCredentials{UFrag: "remoteufrag", Pwd: "remote-password-long-enough"},
+		SessionID:      &remoteSession,
+	}
+}
+
+func currentAgent(w *WorkerICE) *icemaker.ThreadSafeAgent {
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+	return w.agent
+}
+
+func requireRemoteCandidate(t *testing.T, agent *icemaker.ThreadSafeAgent, address string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		remote, err := agent.GetRemoteCandidates()
+		if err != nil {
+			return false
+		}
+		return slices.ContainsFunc(remote, func(c ice.Candidate) bool { return c.Address() == address })
+	}, 2*time.Second, 20*time.Millisecond, "the candidate must reach the agent")
+}
+
+// TestWorkerICE_CandidateBeforeRenegotiationReachesNewAgent covers a restarted remote
+// whose candidates are delivered while the old agent is still in place.
+func TestWorkerICE_CandidateBeforeRenegotiationReachesNewAgent(t *testing.T) {
+	w := newTestWorkerICE(t)
+	t.Cleanup(w.Close)
+	w.dialFunc = parkDial
+
+	w.OnNewOffer(candidateTestOffer("remote-first"))
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.20"), nil)
+	w.OnNewOffer(candidateTestOffer("remote-restarted"))
+
+	requireRemoteCandidate(t, currentAgent(w), "192.0.2.20")
+}
+
+func TestWorkerICE_CloseDropsHeldCandidates(t *testing.T) {
+	w := newTestWorkerICE(t)
+
+	w.OnRemoteCandidate(hostCandidate(t, "192.0.2.30"), nil)
+	w.Close()
+
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+	assert.Empty(t, w.recentCandidates, "a closed connection must not replay its candidates")
+}
+
+func TestWorkerICE_HeldCandidatesAreBounded(t *testing.T) {
+	w := newTestWorkerICE(t)
+	t.Cleanup(w.Close)
+
+	for range maxRecentCandidates + 5 {
+		w.OnRemoteCandidate(hostCandidate(t, "192.0.2.40"), nil)
+	}
+
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+	assert.Len(t, w.recentCandidates, maxRecentCandidates, "held candidates must be capped")
+}
