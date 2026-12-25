@@ -812,9 +812,8 @@ func TestEngine_ModifiedPeerKeepsActivationState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, peer.StatusIdle, state.ConnStatus, "previously idle peer should stay idle after a modify")
 
-	// A woken peer that has not established a connection is re-added idle: its
-	// remote holds no state it would keep, and parking idle re-arms the activity
-	// listener so local traffic or a remote offer can wake it again.
+	// A peer still mid handshake stays active as well. It can be reconnecting after
+	// an earlier modify, with the remote still holding the previous connection.
 	wokenConn, ok := engine.peerStore.PeerConn(idlePeer.WgPubKey)
 	require.True(t, ok, "idle peer should have a connection")
 	engine.connMgr.ActivatePeer(ctx, wokenConn)
@@ -841,7 +840,7 @@ func TestEngine_ModifiedPeerKeepsActivationState(t *testing.T) {
 
 	state, err = engine.statusRecorder.GetPeer(idlePeer.WgPubKey)
 	require.NoError(t, err)
-	assert.Equal(t, peer.StatusIdle, state.ConnStatus, "peer mid handshake should be re-added idle after a modify")
+	assert.Equal(t, peer.StatusConnecting, state.ConnStatus, "peer mid handshake should stay active across a modify")
 
 	// A missing status entry fails the modify before any connection is removed.
 	require.NoError(t, engine.statusRecorder.RemovePeer(activePeer.WgPubKey))

@@ -1053,10 +1053,9 @@ func (e *Engine) modifyPeers(peersUpdate []*mgmProto.RemotePeerConfig) error {
 		if err != nil {
 			return fmt.Errorf("get status of modified peer %s: %w", peerPubKey, err)
 		}
-		// only an established connection counts as active: a peer still mid
-		// handshake gains nothing from being re-added as active, while re-arming
-		// its activity listener lets it park cheaply and wake on demand again
-		active[peerPubKey] = state.ConnStatus == peer.StatusConnected
+		// a connecting peer counts as active too: after an earlier modify it is
+		// still reconnecting while the remote holds the previous connection
+		active[peerPubKey] = state.ConnStatus != peer.StatusIdle
 	}
 	// then close all modified connections and remove them from the state map
 	for _, p := range modified {
