@@ -92,8 +92,8 @@ PRIV_RUN=TestNftablesManager PRIV_PKGS=./client/firewall/nftables/... make test-
 ./flow/proto/generate.sh
 
 # Run locally (lab only, never on a machine you rely on)
-sudo ./client/netbird up --log-level debug --log-file console
-sudo ./client/netbird down                   # teardown: restores routing, firewall, DNS
+sudo ./client/client up --log-level debug --log-file console
+sudo ./client/client down                    # teardown: restores routing, firewall, DNS
 ./signal/signal run --log-level debug --log-file console
 ./management/management management --log-level debug --log-file console --config ./management.json
 ```
