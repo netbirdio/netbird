@@ -27,6 +27,7 @@ func TestMetricsStages_RecordSignalingReceived(t *testing.T) {
 
 func TestMetricsStages_RecordConnectionReady(t *testing.T) {
 	s := &MetricsStages{}
+	s.RecordSignalingReceived()
 
 	now := time.Now()
 	s.RecordConnectionReady(now)
@@ -42,6 +43,7 @@ func TestMetricsStages_RecordConnectionReady(t *testing.T) {
 
 func TestMetricsStages_RecordWGHandshakeSuccess(t *testing.T) {
 	s := &MetricsStages{}
+	s.RecordSignalingReceived()
 
 	connReady := time.Now()
 	s.RecordConnectionReady(connReady)
@@ -55,6 +57,7 @@ func TestMetricsStages_RecordWGHandshakeSuccess(t *testing.T) {
 
 func TestMetricsStages_HandshakeBeforeConnectionReady_Normalizes(t *testing.T) {
 	s := &MetricsStages{}
+	s.RecordSignalingReceived()
 
 	connReady := time.Now()
 	s.RecordConnectionReady(connReady)
@@ -77,6 +80,7 @@ func TestMetricsStages_HandshakeIgnoredWithoutConnectionReady(t *testing.T) {
 
 func TestMetricsStages_HandshakeRecordedOnce(t *testing.T) {
 	s := &MetricsStages{}
+	s.RecordSignalingReceived()
 
 	connReady := time.Now()
 	s.RecordConnectionReady(connReady)
@@ -114,8 +118,8 @@ func TestMetricsStages_GetTimestamps(t *testing.T) {
 	ts := s.GetTimestamps()
 	assert.Equal(t, metrics.ConnectionStageTimestamps{}, ts)
 
-	now := time.Now()
 	s.RecordSignalingReceived()
+	now := time.Now()
 	s.RecordConnectionReady(now)
 
 	ts = s.GetTimestamps()
