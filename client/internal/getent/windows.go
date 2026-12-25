@@ -138,6 +138,11 @@ func profileHomeDir(uid string) (string, error) {
 	return registry.ExpandString(dir)
 }
 
+// LookupGroupIDStrict looks up a group by GID.
+func LookupGroupIDStrict(gid string) (*user.Group, error) {
+	return user.LookupGroupId(gid)
+}
+
 // CurrentUser returns the user this process runs as.
 func CurrentUser() (*user.User, error) {
 	return user.Current()

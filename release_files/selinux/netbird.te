@@ -509,6 +509,12 @@ allow netbird_ssh_t netbird_devpts_t:chr_file rw_chr_file_perms;
 
 # The working directory is changed to the home directory before the shell starts
 userdom_search_user_home_dirs(netbird_ssh_t)
+tunable_policy(`use_nfs_home_dirs',`
+	fs_search_nfs(netbird_ssh_t)
+')
+tunable_policy(`use_samba_home_dirs',`
+	fs_search_cifs(netbird_ssh_t)
+')
 
 # The exec transition passes the environment and limits on to the helper
 allow netbird_t netbird_ssh_t:process { noatsecure siginh rlimitinh };

@@ -18,7 +18,7 @@ import (
 func resolveGroupNames(ids []string) (names, unnamed []string, err error) {
 	names = make([]string, 0, len(ids))
 	for _, id := range ids {
-		g, err := getent.LookupGroupID(id)
+		g, err := getent.LookupGroupIDStrict(id)
 		if err != nil {
 			var unknown user.UnknownGroupIdError
 			if errors.As(err, &unknown) {
