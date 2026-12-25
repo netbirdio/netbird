@@ -8,7 +8,6 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"github.com/netbirdio/netbird/dns"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
@@ -47,7 +46,7 @@ func (m *Manager) validateExposeTargetHost(ctx context.Context, accountID, peerI
 		return status.Errorf(status.Internal, "get validated peers: %v", err)
 	}
 
-	netMap := account.GetPeerNetworkMapFromComponents(ctx, peerID, dns.CustomZone{}, nil, validatedPeers,
+	netMap := account.GetPeerNetworkMapFromComponents(ctx, peerID, "", nil, validatedPeers,
 		account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil, account.GetActiveGroupUsers())
 
 	dnsDomain := m.effectiveDNSDomain(account.Settings)
