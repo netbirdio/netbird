@@ -112,11 +112,7 @@ func initUsersTestData() *Handler {
 					return nil, status.Errorf(status.NotFound, "user with ID %s does not exists", userID)
 				}
 
-				info, err := update.Copy().ToUserInfo(nil)
-				if err != nil {
-					return nil, err
-				}
-				return info, nil
+				return update.Copy().ToUserInfo(), nil
 			},
 		},
 	}

@@ -756,20 +756,6 @@ func (mr *MockManagerMockRecorder) GetEvents(ctx, accountID, userID any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetEvents", reflect.TypeOf((*MockManager)(nil).GetEvents), ctx, accountID, userID)
 }
 
-// GetExternalCacheManager mocks base method.
-func (m *MockManager) GetExternalCacheManager() ExternalCacheManager {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetExternalCacheManager")
-	ret0, _ := ret[0].(ExternalCacheManager)
-	return ret0
-}
-
-// GetExternalCacheManager indicates an expected call of GetExternalCacheManager.
-func (mr *MockManagerMockRecorder) GetExternalCacheManager() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetExternalCacheManager", reflect.TypeOf((*MockManager)(nil).GetExternalCacheManager))
-}
-
 // GetGroup mocks base method.
 func (m *MockManager) GetGroup(ctx context.Context, accountId, groupID, userID string) (*types.Group, error) {
 	m.ctrl.T.Helper()
