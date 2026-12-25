@@ -244,12 +244,23 @@ func (p *Push) push(ctx context.Context, pushURL string) error {
 
 	// Check response status
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isBatchRejected(resp.StatusCode) {
+			p.metrics.Reset()
+			return fmt.Errorf("push rejected with status %d, dropped pending metrics", resp.StatusCode)
+		}
 		return fmt.Errorf("push failed with status %d", resp.StatusCode)
 	}
 
 	log.Debugf("successfully pushed metrics to %s", pushURL)
 	p.metrics.Reset()
 	return nil
+}
+
+func isBatchRejected(status int) bool {
+	if status == http.StatusRequestTimeout || status == http.StatusTooManyRequests {
+		return false
+	}
+	return status >= 400 && status < 500
 }
 
 // resolveServerURL determines the push URL.
