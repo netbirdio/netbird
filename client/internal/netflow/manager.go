@@ -100,7 +100,7 @@ func (m *Manager) resetClient() error {
 		}
 	}
 
-	flowClient, err := client.NewClient(m.flowConfig.URL, m.flowConfig.TokenPayload, m.flowConfig.TokenSignature, m.flowConfig.Interval)
+	flowClient, err := client.NewClient(m.flowConfig.URL, m.flowConfig.TokenPayload, m.flowConfig.TokenSignature, m.flowConfig.Interval, client.WithAlignedHeartbeat(m.publicKey))
 	if err != nil {
 		return fmt.Errorf("create client: %w", err)
 	}
@@ -123,7 +123,7 @@ func (m *Manager) resetClient() error {
 	}()
 	go func() {
 		defer m.shutdownWg.Done()
-		m.startSender(ctx, flowConfigInterval)
+		m.startSender(ctx, flowClient, flowConfigInterval)
 	}()
 	go func() {
 		defer m.shutdownWg.Done()
@@ -211,25 +211,49 @@ func (m *Manager) GetLogger() nftypes.FlowLogger {
 	return m.logger
 }
 
-func (m *Manager) startSender(ctx context.Context, flowConfigInterval time.Duration) {
+// heartbeatSource is the part of the flow client the sender takes receiver
+// heartbeats from.
+type heartbeatSource interface {
+	Heartbeats() <-chan struct{}
+	AlignedPeriod() time.Duration
+}
+
+// startSender flushes the aggregated events every interval. On an aligned
+// stream it flushes on receiver heartbeats instead, and the ticker only covers
+// heartbeats that stop coming.
+func (m *Manager) startSender(ctx context.Context, flowClient heartbeatSource, flowConfigInterval time.Duration) {
 	ticker := time.NewTicker(flowConfigInterval)
 	defer ticker.Stop()
+	schedule := heartbeatFlush{interval: flowConfigInterval}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			collectedEvents := m.logger.ResetAggregationWindow()
-			events := collectedEvents.GetAggregatedEvents()
-			for _, event := range events {
-				m.eventsWithoutAcks.StoreEvent(event)
-				if err := m.send(event); err != nil {
-					log.Errorf("failed to send flow event to server: %v", err)
-				} else {
-					log.Tracef("sent flow event: %s", event.ID)
-				}
+			schedule.reset()
+			ticker.Reset(flowConfigInterval)
+			m.flushEvents()
+		case <-flowClient.Heartbeats():
+			due, fallback := schedule.onHeartbeat(flowClient.AlignedPeriod())
+			if !due {
+				continue
 			}
+			ticker.Reset(fallback)
+			m.flushEvents()
+		}
+	}
+}
+
+func (m *Manager) flushEvents() {
+	collectedEvents := m.logger.ResetAggregationWindow()
+	events := collectedEvents.GetAggregatedEvents()
+	for _, event := range events {
+		m.eventsWithoutAcks.StoreEvent(event)
+		if err := m.send(event); err != nil {
+			log.Errorf("failed to send flow event to server: %v", err)
+		} else {
+			log.Tracef("sent flow event: %s", event.ID)
 		}
 	}
 }

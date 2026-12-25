@@ -507,6 +507,7 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 	am.handleMetricsPushSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handlePQMLKEMModeSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handlePeerHostnameCollisionSettings(ctx, oldSettings, newSettings, userID, accountID)
+	am.handlePeerLoginSelectAccountSettings(ctx, oldSettings, newSettings, userID, accountID)
 	if err = am.handleInactivityExpirationSettings(ctx, oldSettings, newSettings, userID, accountID); err != nil {
 		return nil, err
 	}
@@ -711,6 +712,17 @@ func (am *DefaultAccountManager) handlePeerHostnameCollisionSettings(ctx context
 			am.StoreEvent(ctx, userID, accountID, accountID, activity.AccountPeerHostnameCollisionRejectionDisabled, nil)
 		}
 	}
+}
+
+func (am *DefaultAccountManager) handlePeerLoginSelectAccountSettings(ctx context.Context, oldSettings, newSettings *types.Settings, userID, accountID string) {
+	if oldSettings.PeerLoginSelectAccountEnabled == newSettings.PeerLoginSelectAccountEnabled {
+		return
+	}
+	event := activity.AccountPeerLoginSelectAccountDisabled
+	if newSettings.PeerLoginSelectAccountEnabled {
+		event = activity.AccountPeerLoginSelectAccountEnabled
+	}
+	am.StoreEvent(ctx, userID, accountID, accountID, event, nil)
 }
 
 func (am *DefaultAccountManager) handlePeerLoginExpirationSettings(ctx context.Context, oldSettings, newSettings *types.Settings, userID, accountID string) {

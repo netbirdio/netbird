@@ -239,6 +239,7 @@ func TestWildcardLeaf(t *testing.T) {
 	require.NotNil(t, leaf, "a covered domain must return the wildcard leaf")
 	assert.Contains(t, leaf.DNSNames, "*.example.com")
 	assert.False(t, leaf.NotBefore.IsZero(), "the leaf must carry its issue time")
+	assert.Same(t, leaf, mgr.CertificateLeaf("foo.example.com"), "the static wildcard must be the certificate serving the domain")
 
 	assert.Nil(t, mgr.WildcardLeaf("a.b.example.com"), "the wildcard covers a single label only")
 	assert.Nil(t, mgr.WildcardLeaf("other.net"), "an uncovered domain must return nil")

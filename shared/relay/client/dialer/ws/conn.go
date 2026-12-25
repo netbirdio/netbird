@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/shared/relay/messages"
@@ -19,6 +19,7 @@ const writeTimeout = 10 * time.Second
 type Conn struct {
 	*websocket.Conn
 	remoteAddr net.Addr
+	underlying net.Conn
 
 	writeMu      sync.Mutex
 	writeTimeout time.Duration
@@ -39,11 +40,19 @@ func NewConn(wsConn *websocket.Conn, serverAddress string, underlying net.Conn) 
 	c := &Conn{
 		Conn:         wsConn,
 		remoteAddr:   addr,
+		underlying:   underlying,
 		writeTimeout: writeTimeout,
 	}
 	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
 	c.writeTimer.Stop()
 	return c
+}
+
+// NetConn returns the raw connection below the WebSocket, nil when unknown.
+// The relay client tunes its TCP keepalive once the server confirms the
+// aligned heartbeat.
+func (c *Conn) NetConn() net.Conn {
+	return c.underlying
 }
 
 // Protocol returns the transport name for this connection.
