@@ -1,4 +1,4 @@
-//go:build (linux && !android) || freebsd
+//go:build (linux && !android) || freebsd || openbsd
 
 package dns
 
@@ -30,6 +30,9 @@ type fileConfigurator struct {
 	originalPerms       os.FileMode
 	nbNameserverIP      netip.Addr
 	originalNameservers []netip.Addr
+	// wgIface is stored in the shutdown state so unclean-shutdown recovery can
+	// address the interface; empty outside the managers that need it.
+	wgIface string
 }
 
 func newFileConfigurator() (*fileConfigurator, error) {
@@ -96,7 +99,7 @@ func (f *fileConfigurator) updateConfig(nbSearchDomains []string, nbNameserverIP
 	log.Infof("created a NetBird managed %s file with the DNS settings. Added %d search domains. Search list: %s", defaultResolvConfPath, len(searchDomainList), searchDomainList)
 
 	// create another backup for unclean shutdown detection right after overwriting the original resolv.conf
-	if err := createUncleanShutdownIndicator(fileDefaultResolvConfBackupLocation, nbNameserverIP, stateManager); err != nil {
+	if err := createUncleanShutdownIndicator(fileDefaultResolvConfBackupLocation, nbNameserverIP, f.wgIface, stateManager); err != nil {
 		log.Errorf("failed to create unclean shutdown resolv.conf backup: %s", err)
 	}
 

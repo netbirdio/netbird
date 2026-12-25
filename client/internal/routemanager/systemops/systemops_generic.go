@@ -140,8 +140,10 @@ func (r *SysOps) addRouteToNonVPNIntf(prefix netip.Prefix, vpnIntf wgIface, init
 
 	vpnAddr := vpnIntf.Address().IP
 
-	// if next hop is the VPN address or the interface is the VPN interface, we should use the initial values
-	if exitNextHop.IP == vpnAddr || exitNextHop.Intf != nil && exitNextHop.Intf.Name == vpnIntf.Name() {
+	// if next hop is the VPN address or the interface is the VPN interface, we should use the initial values.
+	// A loopback next hop means the lookup hit a blackhole; pinning the endpoint
+	// at it would null-route traffic that has a real path via the initial hop.
+	if exitNextHop.IP == vpnAddr || exitNextHop.IP.IsLoopback() || exitNextHop.Intf != nil && exitNextHop.Intf.Name == vpnIntf.Name() {
 		log.Debugf("Route for prefix %s is pointing to the VPN interface, using initial next hop %v", prefix, initialNextHop)
 		exitNextHop = initialNextHop
 	}
@@ -230,7 +232,7 @@ func (r *SysOps) genericAddVPNRoute(prefix netip.Prefix, intf *net.Interface) er
 		// as a separate route that the dedicated handler adds.
 		// Soft-fail: v6 blackhole is best-effort, don't abort v4 routing on failure.
 		if !r.wgInterface.Address().HasIPv6() {
-			if err := r.addV6SplitDefault(nextHop); err != nil {
+			if err := r.addV6Blackhole(nextHop); err != nil {
 				log.Warnf("failed to add v6 split-default blackhole: %s", err)
 			}
 		}
@@ -259,7 +261,9 @@ func (r *SysOps) genericRemoveVPNRoute(prefix netip.Prefix, intf *net.Interface)
 		}
 
 		if !r.wgInterface.Address().HasIPv6() {
-			result = multierror.Append(result, r.removeV6SplitDefault(nextHop))
+			if err := r.removeV6Blackhole(nextHop); err != nil {
+				result = multierror.Append(result, err)
+			}
 		}
 
 		return nberrors.FormatErrorOrNil(result)

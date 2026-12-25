@@ -2,11 +2,11 @@
 // (gRPC) caller and the transport credentials that surface it into the gRPC
 // context, so the daemon can authorize individual RPCs by caller identity.
 //
-// On Unix the identity is read from the kernel via SO_PEERCRED (Linux) or
-// LOCAL_PEERCRED (Darwin/FreeBSD). On Windows it is derived from the
-// named-pipe client token. Platforms without a peer-identity primitive get no
-// credentials, and every consumer must fail closed when no identity is
-// available.
+// On Unix the identity is read from the kernel via SO_PEERCRED (Linux),
+// LOCAL_PEERCRED (Darwin/FreeBSD) or getpeereid (OpenBSD). On Windows it is
+// derived from the named-pipe client token. Platforms without a peer-identity
+// primitive get no credentials, and every consumer must fail closed when no
+// identity is available.
 package ipcauth
 
 import (
