@@ -299,6 +299,13 @@ func (c *NetworkMapComponents) resolveRuleEndpoint(
 	return c.getAllPeersFromGroups(groups, peerID, postureChecks)
 }
 
+// SourceAdmitsPeer reports whether peerID is admitted on the sources side of rule: in its
+// source groups or named as its source resource, and passing postureChecks.
+func (c *NetworkMapComponents) SourceAdmitsPeer(rule *nmdata.PolicyRule, postureChecks []string, peerID string) bool {
+	_, admitted := c.resolveRuleEndpoint(rule.SourceResource, rule.Sources, peerID, postureChecks)
+	return admitted
+}
+
 // collectAuthorizedUsers populates the target map with authorized user mappings from the rule.
 func (c *NetworkMapComponents) collectAuthorizedUsers(ctx context.Context, rule *nmdata.PolicyRule, target map[string]map[string]struct{}) {
 	switch {
