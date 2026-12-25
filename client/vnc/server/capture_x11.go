@@ -3,12 +3,12 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"math"
 	"os"
-	"os/exec"
-	"slices"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
+	"github.com/shirou/gopsutil/v4/process"
 )
 
 const (
@@ -102,37 +103,35 @@ type xorgCandidate struct {
 	vt int
 }
 
-// detectX11FromProc scans /proc/*/cmdline for X servers (Linux) and attaches to
-// the one on the active virtual terminal.
+// detectX11FromProc lists the running processes for X servers (Linux) and
+// attaches to the one on the active virtual terminal.
 //
 // A host can be running several at once: multi-seat, a fast-user-switch that
 // left the previous session's server up, an Xvfb next to the real one. Taking
-// whichever /proc entry readdir happened to return first would attach the VNC
-// session to an arbitrary one of those, showing that user's screen and
-// delivering the remote user's input to it. /sys/class/tty/tty0/active names the
-// session actually on the console and X records its own VT in argv, so the two
-// can be matched.
+// whichever process happened to be listed first would attach the VNC session
+// to an arbitrary one of those, showing that user's screen and delivering the
+// remote user's input to it. /sys/class/tty/tty0/active names the session
+// actually on the console and X records its own VT in argv, so the two can be
+// matched. Other systems report not found and fall back to the socket scan.
 func detectX11FromProc() x11Detection {
-	entries, err := os.ReadDir("/proc")
+	if runtime.GOOS != "linux" {
+		return x11NotFound
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), xorgAuthScanTimeout)
+	defer cancel()
+	procs, err := listProcesses(ctx)
 	if err != nil {
+		log.Debugf("scan processes for X servers: %v", err)
 		return x11NotFound
 	}
 
 	var candidates []xorgCandidate
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		cmdline, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
-		if err != nil {
-			continue
-		}
-		args := splitCmdline(cmdline)
-		display, auth := parseXorgArgs(args)
+	for _, p := range procs {
+		display, auth := parseXorgArgs(p.args)
 		if display == "" {
 			continue
 		}
-		candidates = append(candidates, xorgCandidate{display: display, auth: auth, vt: parseXorgVT(args)})
+		candidates = append(candidates, xorgCandidate{display: display, auth: auth, vt: parseXorgVT(p.args)})
 	}
 
 	best, outcome := pickXorgCandidate(candidates, activeVT())
@@ -279,8 +278,9 @@ func displayNumber(display string) int {
 	return n
 }
 
-// detectX11FromSockets checks /tmp/.X11-unix/ for X sockets and uses ps to find
-// the auth file. Works on FreeBSD and other systems without /proc.
+// detectX11FromSockets checks /tmp/.X11-unix/ for X sockets and finds the auth
+// file in the X server's arguments from the process list. Works on FreeBSD and
+// other systems without /proc.
 //
 // A socket carries no hint of which seat it serves, so the display is only used
 // when exactly one exists. Picking among several would attach the VNC session to
@@ -315,37 +315,69 @@ func detectX11FromSockets() bool {
 
 	display := ":" + strconv.Itoa(displays[0])
 	os.Setenv(envDisplay, display)
-	auth := findXorgAuthFromPS(display)
+	auth := findXorgAuth(display)
 	if auth != "" {
 		os.Setenv(envXAuthority, auth)
-		log.Infof("auto-detected DISPLAY=%s (from socket) XAUTHORITY=%s (from ps)", display, auth)
+		log.Infof("auto-detected DISPLAY=%s (from socket) XAUTHORITY=%s (from process list)", display, auth)
 	} else {
 		log.Infof("auto-detected DISPLAY=%s (from socket)", display)
 	}
 	return true
 }
 
-// findXorgAuthFromPS runs ps to find the X server serving display and extracts
-// its -auth argument. The display has to match: on a host running more than one
-// X server the first ps hit is not necessarily the one being attached to, and
-// handing that server's cookie to a different display fails the connection.
-func findXorgAuthFromPS(display string) string {
-	out, err := exec.Command("ps", "auxww").Output()
+// xorgAuthScanTimeout bounds each scan of the process list for X servers.
+const xorgAuthScanTimeout = 2 * time.Second
+
+// runningProcess is a process's pid and argv.
+type runningProcess struct {
+	pid  int32
+	args []string
+}
+
+// listProcesses enumerates running processes with their arguments. Tests
+// replace it with a fixed list.
+var listProcesses = listProcessesWithArgs
+
+// listProcessesWithArgs returns every process whose arguments can be read.
+// Processes that exit mid-scan, kernel threads and ones we may not inspect are
+// skipped.
+func listProcessesWithArgs(ctx context.Context) ([]runningProcess, error) {
+	pids, err := process.PidsWithContext(ctx)
 	if err != nil {
+		return nil, fmt.Errorf("list pids: %w", err)
+	}
+	procs := make([]runningProcess, 0, len(pids))
+	for _, pid := range pids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		args, err := (&process.Process{Pid: pid}).CmdlineSliceWithContext(ctx)
+		if err != nil || len(args) == 0 {
+			continue
+		}
+		procs = append(procs, runningProcess{pid: pid, args: args})
+	}
+	return procs, nil
+}
+
+// findXorgAuth finds the X server serving display among the running processes
+// and returns its -auth argument. The display has to match: on a host running
+// more than one X server the first one found is not necessarily the one being
+// attached to, and handing that server's cookie to a different display fails
+// the connection.
+func findXorgAuth(display string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), xorgAuthScanTimeout)
+	defer cancel()
+	procs, err := listProcesses(ctx)
+	if err != nil {
+		log.Debugf("scan processes for the X server on %s: %v", display, err)
 		return ""
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(line, "Xorg") && !strings.Contains(line, "/X ") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if !slices.Contains(fields, display) {
-			continue
-		}
-		for i, f := range fields {
-			if f == "-auth" && i+1 < len(fields) {
-				return fields[i+1]
-			}
+	for _, p := range procs {
+		d, auth := parseXorgArgs(p.args)
+		if d == display && auth != "" {
+			log.Debugf("X server for %s is pid %d", display, p.pid)
+			return auth
 		}
 	}
 	return ""
@@ -379,31 +411,6 @@ func setDisplayEnv(display, auth string) {
 		return
 	}
 	log.Infof("auto-detected DISPLAY=%s", display)
-}
-
-func splitCmdline(data []byte) []string {
-	var args []string
-	for _, b := range splitNull(data) {
-		if len(b) > 0 {
-			args = append(args, string(b))
-		}
-	}
-	return args
-}
-
-func splitNull(data []byte) [][]byte {
-	var parts [][]byte
-	start := 0
-	for i, b := range data {
-		if b == 0 {
-			parts = append(parts, data[start:i])
-			start = i + 1
-		}
-	}
-	if start < len(data) {
-		parts = append(parts, data[start:])
-	}
-	return parts
 }
 
 // NewX11Capturer connects to the X11 display and sets up shared memory capture.
@@ -446,6 +453,8 @@ func NewX11Capturer(display, cookieHex string) (*X11Capturer, error) {
 		w:      int(screen.WidthInPixels),
 		h:      int(screen.HeightInPixels),
 	}
+
+	go drainX11Events(conn)
 
 	if err := c.initSHM(); err != nil {
 		log.Debugf("X11 SHM not available, using slow GetImage: %v", err)

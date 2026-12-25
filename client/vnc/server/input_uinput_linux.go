@@ -79,10 +79,19 @@ type UInputInjector struct {
 	keysymToKey map[uint32]uint16
 	// console is the active console keymap, rune to the key that types it, or
 	// nil when it could not be read and the US table is all there is.
-	console     map[rune]consoleKey
+	console map[rune]consoleKey
+	// down holds the keys down on the console, viewerHeld the ones the viewer
+	// holds, and chars the characters pressed through the console keymap.
+	down        map[uint16]bool
+	viewerHeld  map[uint16]bool
+	chars       map[uint32]uinputCharPress
 	prevButtons uint16
 	screenW     int
 	screenH     int
+	// lockOn follows the presses of a Caps key bound to CtrlL_Lock.
+	lockOn bool
+	// capsLock reports whether the console has Caps Lock on.
+	capsLock func() bool
 }
 
 // NewUInputInjector opens /dev/uinput and registers a virtual keyboard +
@@ -128,7 +137,7 @@ func NewUInputInjector(w, h int) (*UInputInjector, error) {
 		return nil, err
 	}
 
-	console, err := readConsoleKeymap(consoleTTY)
+	console, ctrlLock, err := readConsoleKeymap(consoleTTY)
 	if err != nil {
 		log.Debugf("console keymap unavailable, assuming a US layout: %v", err)
 	}
@@ -175,6 +184,10 @@ func NewUInputInjector(w, h int) (*UInputInjector, error) {
 		console:     console,
 		screenW:     w,
 		screenH:     h,
+		capsLock:    consoleCapsLockOn,
+	}
+	if ctrlLock {
+		inj.followLockKey()
 	}
 	log.Infof("uinput injector ready: %dx%d, %d keys", w, h, len(inj.keysymToKey))
 	return inj, nil
@@ -231,11 +244,18 @@ func (u *UInputInjector) sync() {
 func (u *UInputInjector) InjectKey(keysym uint32, down bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if down && u.pressChar(keysym) {
+		return
+	}
+	if !down && u.releaseChar(keysym) {
+		return
+	}
 	code, ok := u.keysymToKey[keysym]
 	if !ok {
 		return
 	}
-	u.emitKeyCode(code, down)
+	u.trackViewerKey(code, down)
+	u.emitKey(code, down)
 }
 
 // InjectKeyScancode injects a press or release using the QEMU scancode.
@@ -251,7 +271,8 @@ func (u *UInputInjector) InjectKeyScancode(scancode, keysym uint32, down bool) {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.emitKeyCode(uint16(code), down)
+	u.trackViewerKey(uint16(code), down)
+	u.emitKey(uint16(code), down)
 }
 
 // emitKeyCode emits one key down/up event plus a sync. Caller holds u.mu.
@@ -347,7 +368,8 @@ func (u *UInputInjector) TypeText(text string) {
 		if !ok {
 			continue
 		}
-		if key.shift {
+		shift := u.needsShift(key)
+		if shift {
 			_ = u.emit(evKey, keyLeftShift, 1)
 		}
 		if key.altGr {
@@ -358,7 +380,7 @@ func (u *UInputInjector) TypeText(text string) {
 		if key.altGr {
 			_ = u.emit(evKey, keyRightAlt, 0)
 		}
-		if key.shift {
+		if shift {
 			_ = u.emit(evKey, keyLeftShift, 0)
 		}
 		u.sync()
@@ -376,7 +398,7 @@ func (u *UInputInjector) keyForTypedRune(r rune) (consoleKey, bool) {
 		return k, true
 	}
 	code, shift, ok := keyForRune(r)
-	return consoleKey{code: code, shift: shift}, ok
+	return consoleKey{code: code, shift: shift, letter: unicode.IsLetter(r)}, ok
 }
 
 // Close destroys the virtual uinput device and closes the file descriptor.
@@ -616,7 +638,10 @@ var punctShifted = map[rune]uint16{
 	'<': keyComma, '>': keyDot, '?': keySlash,
 }
 
-var _ InputInjector = (*UInputInjector)(nil)
+var (
+	_ InputInjector     = (*UInputInjector)(nil)
+	_ heldInputReleaser = (*UInputInjector)(nil)
+)
 
 // overlayConsoleKeymap replaces the US-table entry for every printable Latin-1
 // keysym with the key the console's layout uses for that character. X11 keysyms
