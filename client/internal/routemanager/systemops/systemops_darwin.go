@@ -29,8 +29,8 @@ const scopedRouteBudget = 5 * time.Second
 // resolve gateway'd destinations while the VPN's split default owns the
 // unscoped table.
 //
-// Timing note: this runs during routeManager.Init, which happens before the
-// VPN interface is created and before any peer routes propagate. The initial
+// Timing note: this runs during routeManager.Init, after the VPN interface is
+// created and before any peer routes propagate. The initial
 // mgmt / signal / relay TCP dials always fire before this runs, so those
 // sockets miss the IP_BOUND_IF binding and rely on the kernel's normal route
 // lookup, which at that point correctly picks the physical default. Those

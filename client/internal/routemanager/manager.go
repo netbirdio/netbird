@@ -147,6 +147,7 @@ func NewManager(config ManagerConfig) *DefaultManager {
 		activeRoutes:        make(map[route.HAUniqueID]client.RouteHandler),
 	}
 	dm.dnsForwarderPort.Store(uint32(nbdns.ForwarderClientPort))
+	dm.routeSelector = dm.initSelector()
 
 	useNoop := netstack.IsEnabled() || config.DisableClientRoutes
 	dm.setupRefCounters(useNoop)
@@ -239,7 +240,9 @@ func (m *DefaultManager) ReconcilePeerAllowedIPs(peerKey string) error {
 
 // Init sets up the routing
 func (m *DefaultManager) Init() error {
-	m.routeSelector = m.initSelector()
+	if m.routeSelector == nil {
+		m.routeSelector = m.initSelector()
+	}
 
 	if nbnet.CustomRoutingDisabled() || m.disableClientRoutes {
 		return nil
