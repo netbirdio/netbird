@@ -66,7 +66,18 @@ assert_tag() {
 assert_tag 0 ""
 assert_tag 0 "" ""
 
-for tag in v3.7.13 3.7.13 v3.7.14 v3.7.18 v3.8 3.8 v4.0 v4.0.0 \
+default_tag=$(
+  # Other stack settings are unset outside a full install.
+  set +u
+  unset NETBIRD_TRAEFIK_TAG
+  render_env | sed -n 's/^NETBIRD_TRAEFIK_TAG=//p'
+)
+if [[ "$default_tag" != "v3.7.23" ]]; then
+  echo "Expected default Traefik tag v3.7.23, got '$default_tag'" >&2
+  exit 1
+fi
+
+for tag in v3.7.13 3.7.13 v3.7.14 v3.7.23 v3.8 3.8 v4.0 v4.0.0 \
   v03.07.013 v3.08.0 v3.7.019; do
   assert_tag 0 "" "$tag"
 done

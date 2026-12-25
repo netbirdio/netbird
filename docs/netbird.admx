@@ -48,6 +48,19 @@
       </elements>
     </policy>
 
+    <policy name="SetupKey"
+            class="Machine"
+            displayName="$(string.SetupKey_Name)"
+            explainText="$(string.SetupKey_Help)"
+            key="Software\Policies\NetBird"
+            presentation="$(presentation.SetupKey_Pres)">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <elements>
+        <text id="SetupKey_Text" valueName="SetupKey" />
+      </elements>
+    </policy>
+
     <!-- ============================================================ -->
     <!-- SETTINGS: engine / runtime / connection behavior              -->
     <!-- ============================================================ -->
@@ -606,6 +619,18 @@
             explainText="$(string.DisableUpdateSettings_Help)"
             key="Software\Policies\NetBird"
             valueName="DisableUpdateSettings">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+
+    <policy name="DisableUpdateNotifications"
+            class="Machine"
+            displayName="$(string.DisableUpdateNotifications_Name)"
+            explainText="$(string.DisableUpdateNotifications_Help)"
+            key="Software\Policies\NetBird"
+            valueName="DisableUpdateNotifications">
       <parentCategory ref="NetBird" />
       <supportedOn ref="SUPPORTED_NetBird_All" />
       <enabledValue><decimal value="1" /></enabledValue>

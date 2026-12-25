@@ -60,6 +60,9 @@ type PKCEAuthProviderConfig struct {
 	LoginFlag common.LoginFlag
 	// LoginHint is used to pre-fill the email/username field during authentication
 	LoginHint string
+	// SelectAccount asks the IdP for its account picker and omits LoginHint, for IdPs
+	// that reject the two together. It takes precedence over the prompt options above.
+	SelectAccount bool
 }
 
 // validatePKCEConfig validates PKCE provider configuration
@@ -156,7 +159,25 @@ func (p *PKCEAuthorizationFlow) RequestAuthInfo(ctx context.Context) (AuthFlowIn
 	}
 	forceAccountPrompt := p.forceAccountPrompt
 	p.forceAccountPrompt = false
+	params = append(params, p.loginParams(forceAccountPrompt)...)
 
+	authURL := p.oAuthConfig.AuthCodeURL(state, params...)
+
+	return AuthFlowInfo{
+		VerificationURIComplete: authURL,
+		ExpiresIn:               defaultPKCETimeoutSeconds,
+	}, nil
+}
+
+// loginParams returns the authorization request parameters that decide how the IdP
+// asks the user to sign in.
+func (p *PKCEAuthorizationFlow) loginParams(forceAccountPrompt bool) []oauth2.AuthCodeOption {
+	// Microsoft Entra ID fails a request that carries login_hint with prompt=select_account.
+	if p.providerConfig.SelectAccount {
+		return []oauth2.AuthCodeOption{oauth2.SetAuthURLParam("prompt", "select_account")}
+	}
+
+	var params []oauth2.AuthCodeOption
 	if !p.providerConfig.DisablePromptLogin {
 		switch {
 		case forceAccountPrompt:
@@ -170,13 +191,7 @@ func (p *PKCEAuthorizationFlow) RequestAuthInfo(ctx context.Context) (AuthFlowIn
 	if p.providerConfig.LoginHint != "" {
 		params = append(params, oauth2.SetAuthURLParam("login_hint", p.providerConfig.LoginHint))
 	}
-
-	authURL := p.oAuthConfig.AuthCodeURL(state, params...)
-
-	return AuthFlowInfo{
-		VerificationURIComplete: authURL,
-		ExpiresIn:               defaultPKCETimeoutSeconds,
-	}, nil
+	return params
 }
 
 // SetLoginHint sets the login hint for the PKCE authorization flow
@@ -193,7 +208,9 @@ func (p *PKCEAuthorizationFlow) SetLoginHint(hint string) {
 //
 // DisablePromptLogin still wins: it is set for IdPs that break on prompt=login,
 // where retrying with it would replace a wrong-account login with one that
-// cannot complete at all.
+// cannot complete at all. SelectAccount wins too: the retry shows the account
+// picker, which lets the user choose another account but may not ask them to
+// sign in again.
 func (p *PKCEAuthorizationFlow) ForceAccountPrompt() {
 	p.forceAccountPrompt = true
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/exp/maps"
 
-	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -37,7 +36,7 @@ func allPeerMaps(t *testing.T, manager *DefaultAccountManager, accountID string)
 
 	out := make(map[string]string, len(account.Peers))
 	for peerID := range account.Peers {
-		nm := account.GetPeerNetworkMapFromComponents(ctx, peerID, nbdns.CustomZone{}, nil, validated, resourcePolicies, routers, nil, groupIDToUserIDs)
+		nm := account.GetPeerNetworkMapFromComponents(ctx, peerID, "", nil, validated, resourcePolicies, routers, nil, groupIDToUserIDs)
 		// Network.Serial is an account-global counter bumped on every change; it
 		// is not a per-peer dependency, so normalize it out of the comparison.
 		if nm.Network != nil {

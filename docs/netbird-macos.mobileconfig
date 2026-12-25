@@ -111,6 +111,21 @@
                                 <string>REPLACE_ME</string>
                                 -->
 
+                                <!-- Setup key: secret, readable by every local user.
+                                     Enrolls the device whenever the management server
+                                     does not know it, also after the device was
+                                     removed or logged out. Ignored unless
+                                     managementURL is set too, to a valid
+                                     URL with a host. Every registration
+                                     spends a use: use a reusable
+                                     key with a usage limit that leaves room
+                                     for registrations again, and a short
+                                     expiry. -->
+                                <!--
+                                <key>setupKey</key>
+                                <string>REPLACE_ME</string>
+                                -->
+
                                 <!-- ===== Engine / runtime behavior (bool) =====
                                      Remove any key to leave the field unmanaged. -->
                                 <!--
@@ -146,7 +161,8 @@
                                                     NB_ENABLE_PQ_MLKEM.
                                      mlkemStrict  : true blocks traffic to a peer until the ML-KEM
                                                     key is established, false lets the tunnel come
-                                                    up classically first; applies only while
+                                                    up classically first unless Management requires
+                                                    strict mode for the account; applies only while
                                                     ML-KEM is enabled; wins over NB_PQ_MLKEM_STRICT.
                                      An unreadable mlkemStrict is enforced as true; an
                                      unreadable mlkemEnabled is ignored. -->
@@ -323,6 +339,8 @@
                                 <!-- ===== UI / kill switches (bool) ===== -->
                                 <!--
                                 <key>disableUpdateSettings</key>
+                                <true/>
+                                <key>disableUpdateNotifications</key>
                                 <true/>
                                 <key>disableProfiles</key>
                                 <true/>

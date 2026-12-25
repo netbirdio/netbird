@@ -36,7 +36,7 @@
 # IDEMPOTENCY: re-running with the same values is a no-op from the
 # daemon's point of view (the 1-minute reload ticker diff returns empty).
 #
-# SECURITY: PreSharedKey (and any secret-bearing debugBundleUploadURL) is
+# SECURITY: PreSharedKey, SetupKey (and any secret-bearing debugBundleUploadURL) are
 #   redacted in this script's log output, and the installed plist is 0600
 #   root:wheel so its values are not readable by local non-root users.
 
@@ -57,6 +57,7 @@ set -euo pipefail
 NULL='__UNSET__'
 managementURL="$NULL"
 preSharedKey="$NULL"                       # secret; redacted in log
+setupKey="$NULL"                           # secret; enrolls an unregistered device
 allowServerSSH="$NULL"
 allowRemoteJobs="$NULL"
 debugBundleUploadURL="$NULL"                # HTTPS URL with a host; overrides management
@@ -69,6 +70,7 @@ disableClientRoutes="$NULL"
 disableServerRoutes="$NULL"
 disableMetricsCollection="$NULL"
 disableUpdateSettings="$NULL"
+disableUpdateNotifications="$NULL"
 disableProfiles="$NULL"
 disableNetworks="$NULL"
 disableAdvancedView="$NULL"                # UI-only: hides the advanced section, rejects nothing
@@ -105,6 +107,7 @@ defaultViewMode="$NULL"                    # applied once: "default" or "advance
 defaultTheme="$NULL"                       # applied once: "system", "light" or "dark"
 splitTunnelMode="$NULL"                    # "allow" or "disallow", Android-only at the daemon level
 splitTunnelApps="$NULL"                    # comma-separated app IDs, Android-only
+allowGroups="$NULL"                        # one gid:<id> on macOS (e.g. gid:1001); omit to defer to --allow-group
 ##############################################################################
 
 readonly PLIST_DIR='/Library/Managed Preferences'
@@ -141,7 +144,7 @@ end_plist() {
 EOF
 }
 
-# emit_string appends a plist `<key>`/`<string>` entry for the given key and value to "$PLIST_PATH.tmp", XML-escaping `&`, `<`, and `>`, and logs the assignment (masking the logged value as `********** (secret)` for secret keys — `preSharedKey` and `debugBundleUploadURL`, which can embed credentials or a signed query token).
+# emit_string appends a plist `<key>`/`<string>` entry for the given key and value to "$PLIST_PATH.tmp", XML-escaping `&`, `<`, and `>`, and logs the assignment (masking the logged value as `********** (secret)` for secret keys — `preSharedKey`, `setupKey` and `debugBundleUploadURL`, which can embed credentials or a signed query token).
 emit_string() {
   local key="$1" value="$2" log_value="$2"
   # Escape XML entities in the value
@@ -149,7 +152,7 @@ emit_string() {
   escaped="$(printf '%s' "$value" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
   printf '    <key>%s</key>\n    <string>%s</string>\n' "$key" "$escaped" >> "$PLIST_PATH.tmp"
   case "$key" in
-    preSharedKey|debugBundleUploadURL) log_value='********** (secret)' ;;
+    preSharedKey|setupKey|debugBundleUploadURL) log_value='********** (secret)' ;;
     *) ;;
   esac
   log "set $key = $log_value"
@@ -235,6 +238,7 @@ main() {
 
   is_set "$managementURL"             && emit_string  managementURL             "$managementURL"
   is_set "$preSharedKey"              && emit_string  preSharedKey              "$preSharedKey"
+  is_set "$setupKey"                  && emit_string  setupKey                  "$setupKey"
   is_set "$allowServerSSH"            && emit_secure_bool allowServerSSH "$allowServerSSH" false
   is_set "$allowRemoteJobs"           && emit_secure_bool allowRemoteJobs "$allowRemoteJobs" false
   is_set "$debugBundleUploadURL"      && emit_string  debugBundleUploadURL      "$debugBundleUploadURL"
@@ -247,6 +251,7 @@ main() {
   is_set "$disableServerRoutes"       && emit_bool    disableServerRoutes       "$disableServerRoutes"
   is_set "$disableMetricsCollection"  && emit_bool    disableMetricsCollection  "$disableMetricsCollection"
   is_set "$disableUpdateSettings"     && emit_bool    disableUpdateSettings     "$disableUpdateSettings"
+  is_set "$disableUpdateNotifications" && emit_bool   disableUpdateNotifications "$disableUpdateNotifications"
   is_set "$disableProfiles"           && emit_bool    disableProfiles           "$disableProfiles"
   is_set "$disableNetworks"           && emit_bool    disableNetworks           "$disableNetworks"
   is_set "$disableAdvancedView"       && emit_bool    disableAdvancedView       "$disableAdvancedView"
@@ -283,6 +288,7 @@ main() {
   is_set "$defaultTheme"              && emit_string  defaultTheme              "$defaultTheme"
   is_set "$splitTunnelMode"           && emit_split_tunnel_mode                  "$splitTunnelMode"
   is_set "$splitTunnelApps"           && emit_string  splitTunnelApps           "$splitTunnelApps"
+  is_set "$allowGroups"               && emit_string  allowGroups               "$allowGroups"
 
   end_plist
 

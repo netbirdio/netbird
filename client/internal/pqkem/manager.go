@@ -327,6 +327,16 @@ func (m *Manager) resetPeerLocked(remoteID RemoteID) {
 	delete(m.capable, remoteID)
 }
 
+// dropExchangeLocked removes the peer's in-flight exchange and releases its context, which
+// stays registered with the manager's root context until cancelled. Responder exchanges
+// own no context. Assumes m.mu is held.
+func (m *Manager) dropExchangeLocked(remoteID RemoteID, ex *exchangeCtl) {
+	if ex.cancel != nil {
+		ex.cancel()
+	}
+	delete(m.exchanges, remoteID)
+}
+
 // Stop cancels all in-flight exchanges, closes the transport, and waits for the
 // exchange goroutines to exit.
 func (m *Manager) Stop() {
