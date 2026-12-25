@@ -52,6 +52,15 @@ func (s *session) processFBRequestSafe(req fbRequest) (err error) {
 }
 
 func (s *session) processFBRequest(req fbRequest) error {
+	// A display switch or the display recheck can move the view to another
+	// display, so they run first and handleResize picks up the new size in
+	// the same cycle.
+	if err := s.applyPendingDisplay(); err != nil {
+		return fmt.Errorf("send display list: %w", err)
+	}
+	if err := s.recheckDisplays(); err != nil {
+		return fmt.Errorf("send display list: %w", err)
+	}
 	// Watch for resolution changes between cycles. When the capturer
 	// reports a new size, tell the client via DesktopSize so it can
 	// reallocate its backing buffer; the next full update will then fill
@@ -245,7 +254,8 @@ func (s *session) captureRecovered() {
 // error only on write failure; capturers that don't expose Width/Height
 // yet (zero values during early startup) are silently ignored.
 func (s *session) handleResize() error {
-	w, h := s.capturer.Width(), s.capturer.Height()
+	src := s.frameSource()
+	w, h := src.Width(), src.Height()
 	if w <= 0 || h <= 0 {
 		return nil
 	}
@@ -274,6 +284,11 @@ func (s *session) handleResize() error {
 	}
 	if err := s.sendDesktopSize(w, h); err != nil {
 		return fmt.Errorf("send desktop size: %w", err)
+	}
+	// A resize often means a monitor came or went, or the shown display
+	// changed resolution.
+	if err := s.sendDisplayList(); err != nil {
+		return fmt.Errorf("send display list: %w", err)
 	}
 	return nil
 }
@@ -369,14 +384,14 @@ func (s *session) captureFrame() (*image.RGBA, error) {
 		s.curFrame = image.NewRGBA(image.Rect(0, 0, w, h))
 	}
 
-	if ci, ok := s.capturer.(captureIntoer); ok {
+	if ci, ok := s.frameSource().(captureIntoer); ok {
 		if err := ci.CaptureInto(s.curFrame); err != nil {
 			return nil, err
 		}
 		return s.curFrame, nil
 	}
 
-	src, err := s.capturer.Capture()
+	src, err := s.frameSource().Capture()
 	if err != nil {
 		return nil, err
 	}

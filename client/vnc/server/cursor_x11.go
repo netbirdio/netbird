@@ -41,7 +41,7 @@ type xfixesCursor struct {
 // error if the extension is unavailable; callers can fall back to no
 // cursor emission instead of asking on every frame.
 func newXFixesCursor(conn *xgb.Conn) (*xfixesCursor, error) {
-	if err := xfixes.Init(conn); err != nil {
+	if err := initXExtension(conn, "XFIXES", xfixes.Init); err != nil {
 		return nil, fmt.Errorf("xfixes init: %w", err)
 	}
 	if _, err := xfixes.QueryVersion(conn, 4, 0).Reply(); err != nil {
@@ -153,7 +153,7 @@ func (x *X11Capturer) Cursor() (*image.RGBA, int, int, uint64, error) {
 	return cur.Cursor()
 }
 
-// CursorPos on X11Capturer returns the screen position from the most
+// CursorPos on X11Capturer returns the root window position from the most
 // recent successful Cursor() call. Sessions call Cursor() once per encode
 // cycle, so this stays current without a second X round-trip.
 func (x *X11Capturer) CursorPos() (int, int, error) {

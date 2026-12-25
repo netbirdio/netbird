@@ -412,3 +412,60 @@ var (
 	_ inputGate            = (*lazySessionInjector)(nil)
 	_ heldInputReleaser    = (*lazySessionInjector)(nil)
 )
+
+// Displays implements displaySelector for the open session's monitors. A
+// session that ended has none until a new one is opened.
+func (c *LazyPortalCapturer) Displays() ([]Display, DisplayID, error) {
+	pc := c.liveSession()
+	if pc == nil {
+		return nil, 0, errNoPortalSession
+	}
+	return pc.Displays()
+}
+
+// ViewDisplay implements displaySelector with a view of one of the open
+// session's monitors.
+func (c *LazyPortalCapturer) ViewDisplay(id DisplayID) (displayView, error) {
+	pc := c.liveSession()
+	if pc == nil {
+		return nil, errNoPortalSession
+	}
+	return pc.ViewDisplay(id)
+}
+
+// liveSession returns the open session, or nil when there is none or it has
+// ended, so no view is opened on a session that cannot deliver frames.
+func (c *LazyPortalCapturer) liveSession() *PortalCapturer {
+	pc, _ := c.portal.current()
+	if pc == nil {
+		return nil
+	}
+	select {
+	case <-pc.Done():
+		return nil
+	default:
+		return pc
+	}
+}
+
+// InjectPointerOnDisplay implements displayPointerInjector for the open
+// session.
+func (i *LazyPortalInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW, serverH int, d Display) {
+	if _, pi := i.portal.current(); pi != nil {
+		pi.InjectPointerOnDisplay(buttonMask, x, y, serverW, serverH, d)
+	}
+}
+
+// InjectPointerOnDisplay implements displayPointerInjector for the session
+// open when the event arrives.
+func (s *lazySessionInjector) InjectPointerOnDisplay(buttonMask uint16, x, y, serverW, serverH int, d Display) {
+	if in, ok := s.resolve().(displayPointerInjector); ok {
+		in.InjectPointerOnDisplay(buttonMask, x, y, serverW, serverH, d)
+	}
+}
+
+var (
+	_ displaySelector        = (*LazyPortalCapturer)(nil)
+	_ displayPointerInjector = (*LazyPortalInjector)(nil)
+	_ displayPointerInjector = (*lazySessionInjector)(nil)
+)
