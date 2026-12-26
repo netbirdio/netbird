@@ -105,7 +105,8 @@ environment (a VM, container, or throwaway host) that you can rebuild, never on
 a workstation or server whose connectivity matters. Run
 `sudo ./client/client down` before you stop working, before rebuilding the
 binary, and on every failure path, so the host's networking state is restored
-instead of left half-applied.
+instead of left half-applied. Then stop the daemon with Ctrl+C: `down` leaves it
+running, and a second `service run` cannot bind its socket.
 See [Pitfalls](#pitfalls) for why cleanup on every exit path matters.
 
 ## Structure
