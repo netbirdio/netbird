@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/internals/server/config"
@@ -27,7 +30,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/cache"
 	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/job"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
 	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
@@ -106,7 +108,7 @@ func createManagerWithEmbeddedIdPModeAndSetup(
 
 	permissionsManager := permissions.NewManager(testStore)
 	peerLiveness := peerlivenesstest.NewStarted(t, testStore)
-	peersManager := peers.NewManager(testStore, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(testStore, peerLiveness)
 
 	cacheStore, err := cache.NewStore(ctx, 100*time.Millisecond, 300*time.Millisecond, 100)
 	if err != nil {
@@ -421,4 +423,36 @@ func TestValidateOIDCIssuer_RejectsTrailingContent(t *testing.T) {
 	err := validateOIDCIssuer(context.Background(), srv.URL)
 	require.ErrorIs(t, err, types.ErrIdentityProviderIssuerUnreachable,
 		"Content after the first object is not a valid discovery document")
+}
+
+func TestDefaultAccountManager_IdentityProviderWithoutEmbeddedIdPDoesNotContactIssuer(t *testing.T) {
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	am := &DefaultAccountManager{}
+	newConfig := func() *types.IdentityProvider {
+		return &types.IdentityProvider{
+			Name:     "Test IDP",
+			Type:     types.IdentityProviderTypeOIDC,
+			Issuer:   server.URL,
+			ClientID: "client-id",
+		}
+	}
+
+	_, err := am.CreateIdentityProvider(context.Background(), "account-id", "user-id", newConfig())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires embedded IdP")
+
+	_, err = am.UpdateIdentityProvider(context.Background(), "account-id", "idp-id", "user-id", newConfig())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires embedded IdP")
+
+	assert.Zero(t, connections.Load(), "the issuer must not be contacted when the embedded IdP is not in use")
 }

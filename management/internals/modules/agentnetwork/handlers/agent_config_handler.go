@@ -6,28 +6,20 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 )
 
-// addAgentConfigEndpoints registers the self-service agent-config route.
-// It is available to every authenticated user regardless of role: the
-// providers in the response are scoped strictly to the caller, which is
-// tighter than any role gate could be. The caller's own usage and requests are served by
-// the regular usage/logs endpoints, which self-scope for callers without
-// the account-wide grants.
+// addAgentConfigEndpoints registers the self-service agent-config route. It is
+// authenticated-only with no role gate: the providers in the response are scoped
+// strictly to the caller.
 func (h *handler) addAgentConfigEndpoints(router *mux.Router) {
-	router.HandleFunc("/agent-network/agent-config", h.getAgentConfig).Methods("GET", "OPTIONS")
+	router.HandleFunc("/agent-network/agent-config", permissions.WrapHandler(h.getAgentConfig)).Methods("GET", "OPTIONS")
 }
 
-func (h *handler) getAgentConfig(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getAgentConfig(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	setup, err := h.manager.GetAgentConfigForUser(r.Context(), userAuth.AccountId, userAuth.UserId)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)

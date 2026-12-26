@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	nethttp "net/http"
@@ -9,6 +10,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	agentNetworkTypes "github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
+	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
 
@@ -135,4 +140,114 @@ func TestProviderHandler_UpdateReplacesFullState(t *testing.T) {
 	assert.Empty(t, updated.Models, "omitted models must be cleared")
 	assert.Contains(t, rec.Body.String(), `"identity_header_user_id":""`,
 		"cleared identity header must round-trip as an explicit empty string")
+}
+
+// seedConfiguredProvider persists a provider carrying every piece of
+// connection configuration the read-only view redacts.
+func (f *agentNetworkHandlerFixture) seedConfiguredProvider(t *testing.T, id string) {
+	t.Helper()
+	require.NoError(t, f.store.SaveAgentNetworkProvider(context.Background(), &agentNetworkTypes.Provider{
+		ID:                   id,
+		AccountID:            testAccountID,
+		ProviderID:           "openai_api",
+		Name:                 "test-" + id,
+		UpstreamURL:          "https://api.openai.com",
+		APIKey:               "sk-test",
+		Enabled:              true,
+		ExtraValues:          map[string]string{"x-portkey-config": "cfg-123"},
+		IdentityHeaderUserID: "X-User",
+		IdentityHeaderGroups: "X-Groups",
+		SkipTLSVerification:  true,
+		Models:               []agentNetworkTypes.ProviderModel{{ID: "gpt-4o"}},
+		SessionPrivateKey:    "test-priv-key",
+		SessionPublicKey:     "test-pub-key",
+	}))
+}
+
+func requireRedacted(t *testing.T, p api.AgentNetworkProvider) {
+	t.Helper()
+	assert.Equal(t, "prov-1", p.Id, "identity survives redaction")
+	assert.Equal(t, "openai_api", p.ProviderId)
+	assert.NotEmpty(t, p.Models, "the model list backs the usage filters and stays")
+	assert.Empty(t, p.UpstreamUrl, "upstream URL is connection config")
+	assert.Nil(t, p.ExtraValues, "operator-typed header values are connection config")
+	assert.Empty(t, p.IdentityHeaderUserId)
+	assert.Empty(t, p.IdentityHeaderGroups)
+	assert.False(t, p.SkipTlsVerification)
+}
+
+// TestProviderHandler_RedactsConnectionConfigForReadOnlyViewer pins the
+// provider read surface of a caller holding providers read but not update
+// (usage_viewer): the display surface only, on the list and the single read.
+func TestProviderHandler_RedactsConnectionConfigForReadOnlyViewer(t *testing.T) {
+	f := newAgentNetworkHandlerFixtureWithGrants(t, denyOnly(modules.AgentNetworkProviders, operations.Update))
+	f.seedConfiguredProvider(t, "prov-1")
+
+	rec := f.do(t, nethttp.MethodGet, "/agent-network/providers", "")
+	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
+	var all []api.AgentNetworkProvider
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &all))
+	require.Len(t, all, 1)
+	requireRedacted(t, all[0])
+
+	rec = f.do(t, nethttp.MethodGet, "/agent-network/providers/prov-1", "")
+	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
+	var one api.AgentNetworkProvider
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &one))
+	requireRedacted(t, one)
+
+	stored, err := f.store.GetAgentNetworkProviderByID(context.Background(), store.LockingStrengthNone, testAccountID, "prov-1")
+	require.NoError(t, err)
+	assert.NotEmpty(t, stored.UpstreamURL, "redaction must not write back to the store")
+}
+
+// TestProviderHandler_FullConfigForManagingCaller pins that a caller who can
+// update providers sees their connection configuration.
+func TestProviderHandler_FullConfigForManagingCaller(t *testing.T) {
+	f := newAgentNetworkHandlerFixture(t)
+	f.seedConfiguredProvider(t, "prov-1")
+
+	rec := f.do(t, nethttp.MethodGet, "/agent-network/providers/prov-1", "")
+	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
+	var p api.AgentNetworkProvider
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+	assert.Equal(t, "https://api.openai.com", p.UpstreamUrl, "a caller who can edit the provider sees its config")
+	require.NotNil(t, p.ExtraValues)
+	assert.Equal(t, map[string]string{"x-portkey-config": "cfg-123"}, *p.ExtraValues)
+}
+
+// TestProviderHandler_DeniedRoleGetsCallerScopedProviders pins the providers
+// fallback: a caller without the providers read grant gets the providers
+// their own policies authorize, redacted, and not-found for any other id.
+func TestProviderHandler_DeniedRoleGetsCallerScopedProviders(t *testing.T) {
+	f := newAgentNetworkHandlerFixtureWithGrants(t, denyAll)
+	f.seedCaller(t, "grp-eng")
+	f.seedConfiguredProvider(t, "prov-1")
+	f.seedProvider(t, "prov-other")
+	require.NoError(t, f.store.SaveAgentNetworkPolicy(context.Background(), &agentNetworkTypes.Policy{
+		ID:                     "pol-1",
+		AccountID:              testAccountID,
+		Name:                   "eng",
+		Enabled:                true,
+		SourceGroups:           []string{"grp-eng"},
+		DestinationProviderIDs: []string{"prov-1"},
+	}))
+
+	rec := f.do(t, nethttp.MethodGet, "/agent-network/providers", "")
+	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
+	var all []api.AgentNetworkProvider
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &all))
+	require.Len(t, all, 1, "only the provider the caller's policy authorizes")
+	requireRedacted(t, all[0])
+
+	rec = f.do(t, nethttp.MethodGet, "/agent-network/providers/prov-1", "")
+	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
+	var one api.AgentNetworkProvider
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &one))
+	requireRedacted(t, one)
+
+	rec = f.do(t, nethttp.MethodGet, "/agent-network/providers/prov-other", "")
+	assert.Equal(t, nethttp.StatusNotFound, rec.Code, "an out-of-scope provider must read as nonexistent: %s", rec.Body.String())
+	rec = f.do(t, nethttp.MethodGet, "/agent-network/providers/prov-missing", "")
+	assert.Equal(t, nethttp.StatusNotFound, rec.Code, "a nonexistent provider must read as not found: %s", rec.Body.String())
 }

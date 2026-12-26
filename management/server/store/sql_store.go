@@ -225,7 +225,7 @@ func NewPostgresqlStoreForTests(ctx context.Context, dsn string, metrics telemet
 	return newStore(ctx, conn, metrics, skipMigration)
 }
 
-// seedFromSqliteStore copies the installation ID, the accounts and the liveness tables of
+// seedFromSqliteStore copies the installation ID, the accounts, the zones and the liveness tables of
 // the sqlite seed store into a freshly created engine store.
 func seedFromSqliteStore(ctx context.Context, store, sqliteStore *SqlStore) error {
 	if err := store.SaveInstallationID(ctx, sqliteStore.GetInstallationID()); err != nil {
@@ -236,7 +236,25 @@ func seedFromSqliteStore(ctx context.Context, store, sqliteStore *SqlStore) erro
 			return err
 		}
 	}
+	if err := copyZonesAndRecords(sqliteStore, store); err != nil {
+		return err
+	}
 	return copyLivenessTables(ctx, store, sqliteStore)
+}
+
+func copyZonesAndRecords(src, dst *SqlStore) error {
+	var srcZones []*zones.Zone
+	if err := src.db.Preload("Records").Find(&srcZones).Error; err != nil {
+		return fmt.Errorf("failed to read zones from source store: %w", err)
+	}
+
+	for _, zone := range srcZones {
+		if err := dst.db.Create(zone).Error; err != nil {
+			return fmt.Errorf("failed to copy zone %s: %w", zone.ID, err)
+		}
+	}
+
+	return nil
 }
 
 // copyLivenessTables copies all management instances and peer connections, which the

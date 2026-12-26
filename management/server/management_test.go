@@ -26,6 +26,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/internals/server/config"
@@ -35,7 +36,6 @@ import (
 	nbcache "github.com/netbirdio/netbird/management/server/cache"
 	"github.com/netbirdio/netbird/management/server/groups"
 	"github.com/netbirdio/netbird/management/server/job"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
 	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
@@ -208,7 +208,7 @@ func startServer(
 
 	permissionsManager := permissions.NewManager(str)
 	peerLiveness := peerlivenesstest.NewStarted(t, str)
-	peersManager := peers.NewManager(str, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(str, peerLiveness)
 	jobManager := job.NewJobManager(nil, str, peersManager)
 
 	ctx := context.Background()
@@ -241,7 +241,7 @@ func startServer(
 	}
 	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
 
-	networkMapController := controller.NewController(ctx, str, metrics, updateManager, requestBuffer, server.MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeral_manager.NewEphemeralManager(str, peers.NewManager(str, permissionsManager, peerLiveness)), config, nmapDbStore)
+	networkMapController := controller.NewController(ctx, str, metrics, updateManager, requestBuffer, server.MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeral_manager.NewEphemeralManager(str, peers.NewManager(str, peerLiveness)), config, nmapDbStore)
 
 	accountManager, err := server.BuildManager(
 		context.Background(),
@@ -264,7 +264,7 @@ func startServer(
 		t.Fatalf("failed creating an account manager: %v", err)
 	}
 
-	groupsManager := groups.NewManager(str, permissionsManager, accountManager)
+	groupsManager := groups.NewManager(str, accountManager)
 	secretsManager, err := nbgrpc.NewTimeBasedAuthSecretsManager(updateManager, config.TURNConfig, config.Relay, settingsMockManager, groupsManager)
 	if err != nil {
 		t.Fatalf("failed creating secrets manager: %v", err)
@@ -273,6 +273,7 @@ func startServer(
 		config,
 		accountManager,
 		settingsMockManager,
+		permissionsManager,
 		jobManager,
 		secretsManager,
 		metrics,

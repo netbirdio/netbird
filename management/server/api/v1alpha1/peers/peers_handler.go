@@ -1,7 +1,6 @@
 package peers
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,13 +14,16 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/account"
 	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/api/v1alpha1/groups"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/store"
+	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/apiv1alpha1"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -45,17 +47,65 @@ func NewHandler(accountManager account.Manager, peerManager peers.Manager, netwo
 }
 
 func (h *Handler) WithEndpointsForRouter(router *mux.Router) *mux.Router {
-	router.HandleFunc("/peers", h.GetAllPeers).Methods("GET", "OPTIONS")
-	router.HandleFunc("/peers/{peerId}", h.HandlePeer).Methods("GET", "PUT", "DELETE", "OPTIONS")
+	router.HandleFunc("/peers", h.permissionsManager.WithPermission(modules.Peers, operations.Read, h.GetAllPeers, h.getOwnPeers)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/peers/{peerId}", h.permissionsManager.WithPermission(modules.Peers, operations.Read, h.GetPeer, h.getOwnPeer)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/peers/{peerId}", h.permissionsManager.WithPermission(modules.Peers, operations.Update, h.UpdatePeer)).Methods("PUT", "OPTIONS")
+	router.HandleFunc("/peers/{peerId}", h.permissionsManager.WithPermission(modules.Peers, operations.Delete, h.DeletePeer)).Methods("DELETE", "OPTIONS")
 	return router
 }
 
-func (h *Handler) getPeer(ctx context.Context, accountID, peerID, userID string, w http.ResponseWriter) {
-	peer, err := h.accountManager.GetPeer(ctx, accountID, peerID, userID)
-	if err != nil {
-		util.WriteError(ctx, err, w)
+// GetPeer handles GET request for a single peer
+func (h *Handler) GetPeer(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
+	peer, ok := h.peerFromRequest(w, r, userAuth)
+	if !ok {
 		return
 	}
+
+	h.writePeer(w, r, userAuth, peer)
+}
+
+func (h *Handler) getOwnPeer(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) bool {
+	peer, ok := h.peerFromRequest(w, r, userAuth)
+	if !ok {
+		return true
+	}
+
+	if peer.UserID != userAuth.UserId {
+		util.WriteError(r.Context(), status.Errorf(status.NotFound, "peer not found"), w)
+		return true
+	}
+
+	h.writePeer(w, r, userAuth, peer)
+	return true
+}
+
+func (h *Handler) peerFromRequest(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) (*nbpeer.Peer, bool) {
+	peerID, ok := peerIDFromRequest(w, r)
+	if !ok {
+		return nil, false
+	}
+
+	peer, err := h.accountManager.GetPeer(r.Context(), userAuth.AccountId, peerID, userAuth.UserId)
+	if err != nil {
+		util.WriteError(r.Context(), err, w)
+		return nil, false
+	}
+
+	return peer, true
+}
+
+func peerIDFromRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+	peerID := mux.Vars(r)["peerId"]
+	if len(peerID) == 0 {
+		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "invalid peer ID"), w)
+		return "", false
+	}
+	return peerID, true
+}
+
+func (h *Handler) writePeer(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth, peer *nbpeer.Peer) {
+	ctx := r.Context()
+	accountID := userAuth.AccountId
 
 	if peer.ProxyMeta.Embedded {
 		util.WriteError(ctx, status.Errorf(status.InvalidArgument, "not allowed to read peer"), w)
@@ -70,7 +120,7 @@ func (h *Handler) getPeer(ctx context.Context, accountID, peerID, userID string,
 
 	dnsDomain := h.networkMapController.GetDNSDomain(settings)
 
-	grps, _ := h.accountManager.GetPeerGroups(ctx, accountID, peerID)
+	grps, _ := h.accountManager.GetPeerGroups(ctx, accountID, peer.ID)
 	grpsInfoMap := groups.ToGroupsInfoMap(grps, 0)
 
 	validPeers, invalidPeers, err := h.accountManager.GetValidatedPeers(ctx, accountID)
@@ -83,10 +133,19 @@ func (h *Handler) getPeer(ctx context.Context, accountID, peerID, userID string,
 	_, valid := validPeers[peer.ID]
 	reason := invalidPeers[peer.ID]
 
-	util.WriteJSONObject(ctx, w, toSinglePeerResponse(peer, grpsInfoMap[peerID], dnsDomain, valid, reason))
+	util.WriteJSONObject(ctx, w, toSinglePeerResponse(peer, grpsInfoMap[peer.ID], dnsDomain, valid, reason))
 }
 
-func (h *Handler) updatePeer(ctx context.Context, accountID, userID, peerID string, w http.ResponseWriter, r *http.Request) {
+// UpdatePeer handles PUT request to update a peer
+func (h *Handler) UpdatePeer(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
+	peerID, ok := peerIDFromRequest(w, r)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	accountID, userID := userAuth.AccountId, userAuth.UserId
+
 	req := &apiv1alpha1.PeerRequest{}
 	err := json.NewDecoder(r.Body).Decode(req)
 	if err != nil {
@@ -168,8 +227,15 @@ func (h *Handler) updatePeer(ctx context.Context, accountID, userID, peerID stri
 	util.WriteJSONObject(r.Context(), w, toSinglePeerResponse(peer, grpsInfoMap[peerID], dnsDomain, valid, reason))
 }
 
-func (h *Handler) deletePeer(ctx context.Context, accountID, userID string, peerID string, w http.ResponseWriter) {
-	err := h.accountManager.DeletePeer(ctx, accountID, peerID, userID)
+// DeletePeer handles DELETE request to delete a peer
+func (h *Handler) DeletePeer(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
+	peerID, ok := peerIDFromRequest(w, r)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	err := h.accountManager.DeletePeer(ctx, userAuth.AccountId, peerID, userAuth.UserId)
 	if err != nil {
 		log.WithContext(ctx).Errorf("failed to delete peer: %v", err)
 		util.WriteError(ctx, err, w)
@@ -178,45 +244,19 @@ func (h *Handler) deletePeer(ctx context.Context, accountID, userID string, peer
 	util.WriteJSONObject(ctx, w, util.EmptyObject{})
 }
 
-// HandlePeer handles all peer requests for GET, PUT and DELETE operations
-func (h *Handler) HandlePeer(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
-	accountID, userID := userAuth.AccountId, userAuth.UserId
-	vars := mux.Vars(r)
-	peerID := vars["peerId"]
-	if len(peerID) == 0 {
-		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "invalid peer ID"), w)
-		return
-	}
-
-	switch r.Method {
-	case http.MethodDelete:
-		h.deletePeer(r.Context(), accountID, userID, peerID, w)
-		return
-	case http.MethodGet:
-		h.getPeer(r.Context(), accountID, peerID, userID, w)
-		return
-	case http.MethodPut:
-		h.updatePeer(r.Context(), accountID, userID, peerID, w, r)
-		return
-	default:
-		util.WriteError(r.Context(), status.Errorf(status.NotFound, "unknown METHOD"), w)
-	}
+// GetAllPeers returns a list of all peers associated with a provided account
+func (h *Handler) GetAllPeers(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
+	h.listPeers(w, r, userAuth, false)
 }
 
-// GetAllPeers returns a list of all peers associated with a provided account
-func (h *Handler) GetAllPeers(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
+func (h *Handler) getOwnPeers(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) bool {
+	h.listPeers(w, r, userAuth, true)
+	return true
+}
 
+// listPeers writes a page of the account's peers, or with ownOnly only of the peers
+// the user owns, which is empty when the account blocks restrictable users from viewing peers.
+func (h *Handler) listPeers(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth, ownOnly bool) {
 	pagination, err := paginationFromQuery(r.URL.Query())
 	if err != nil {
 		log.WithContext(r.Context()).Errorf("error parsing query: %v", err)
@@ -240,6 +280,25 @@ func (h *Handler) GetAllPeers(w http.ResponseWriter, r *http.Request) {
 
 	accountID, userID := userAuth.AccountId, userAuth.UserId
 
+	settings, err := h.accountManager.GetAccountSettings(r.Context(), accountID, activity.SystemInitiator)
+	if err != nil {
+		util.WriteError(r.Context(), err, w)
+		return
+	}
+
+	if ownOnly {
+		user, err := h.accountManager.GetUserByID(r.Context(), userID)
+		if err != nil {
+			util.WriteError(r.Context(), err, w)
+			return
+		}
+		if user.IsRestrictable() && settings.RegularUsersViewBlocked {
+			util.WriteJSONObject(r.Context(), w, apiv1alpha1.PeerBatch{Peers: []apiv1alpha1.Peer{}, Page: pagination.Page, PageSize: pagination.PageSize})
+			return
+		}
+		filters.UserId = userID
+	}
+
 	peers, peerCount, err := h.peersManager.GetPeersPaginated(r.Context(), accountID, userID, pagination, filters, sorting)
 	if err != nil {
 		log.WithContext(r.Context()).Errorf("error getting peers: %v", err)
@@ -247,14 +306,12 @@ func (h *Handler) GetAllPeers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	settings, err := h.accountManager.GetAccountSettings(r.Context(), accountID, activity.SystemInitiator)
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
 	dnsDomain := h.networkMapController.GetDNSDomain(settings)
 
-	grps, _ := h.accountManager.GetAllGroups(r.Context(), accountID, userID)
+	var grps []*types.Group
+	if groupsCtx, err := permissions.Require(r.Context(), h.permissionsManager, accountID, userID, modules.Groups, operations.Read); err == nil {
+		grps, _ = h.accountManager.GetAllGroups(groupsCtx, accountID, userID)
+	}
 
 	grpsInfoMap := groups.ToGroupsInfoMap(grps, len(peers))
 	validPeers, invalidPeers, err := h.accountManager.GetValidatedPeers(r.Context(), accountID)

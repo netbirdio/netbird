@@ -10,14 +10,12 @@ import (
 )
 
 // GetAgentConfigForUser returns the Agent Network setup the calling user's
-// groups authorize. It deliberately performs no role permission check:
-// the result is scoped to the caller's own groups, which is strictly
-// tighter than any role gate, so every authenticated user (any role) may
-// read it. The group source matches enforcement: the proxy authorizes
-// each Agent Network request against the calling user's groups as well —
-// session validation resolves them from the same user record's
-// auto-groups — so this answer and the proxy's verdict are computed from
-// the same memberships.
+// groups authorize. The result is scoped to the caller's own groups, so
+// every authenticated user (any role) may read it. The group source matches
+// enforcement: the proxy authorizes each Agent Network request against the
+// calling user's groups as well — session validation resolves them from the
+// same user record's auto-groups — so this answer and the proxy's verdict are
+// computed from the same memberships.
 func (m *managerImpl) GetAgentConfigForUser(ctx context.Context, accountID, userID string) (*types.AgentConfig, error) {
 	user, err := m.store.GetUserByUserID(ctx, store.LockingStrengthNone, userID)
 	if err != nil {

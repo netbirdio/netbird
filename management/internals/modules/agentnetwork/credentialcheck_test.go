@@ -14,8 +14,6 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/modeldiscovery"
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
@@ -235,7 +233,6 @@ func TestCreateProvider_RefusesARecordTheVendorRejects(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
 	f.vendor.err = &modeldiscovery.VendorStatusError{Provider: "OpenAI", Status: 401}
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	_, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 
@@ -257,7 +254,6 @@ func TestCreateProvider_RefusesARecordTheVendorRejects(t *testing.T) {
 func TestCreateProvider_ChecksTheCredentialItWasGiven(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	_, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 	require.NoError(t, err)
@@ -276,13 +272,11 @@ func TestCreateProvider_ChecksTheCredentialItWasGiven(t *testing.T) {
 func TestUpdateProvider_AUrlOnlyChangeIsCheckedAgainstTheStoredKey(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	created, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 	require.NoError(t, err)
 	f.vendor.requests = nil
 
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Update, true)
 	edit := newCheckedProvider("account1")
 	edit.ID = created.ID
 	edit.UpstreamURL = "https://gateway.example.com"
@@ -302,13 +296,11 @@ func TestUpdateProvider_AUrlOnlyChangeIsCheckedAgainstTheStoredKey(t *testing.T)
 func TestUpdateProvider_AFailedRotationLeavesTheWorkingKeyInPlace(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	created, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 	require.NoError(t, err)
 
 	f.vendor.err = &modeldiscovery.VendorStatusError{Provider: "OpenAI", Status: 403}
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Update, true)
 	rotation := newCheckedProvider("account1")
 	rotation.ID = created.ID
 	rotation.APIKey = "sk-typo"
@@ -329,7 +321,6 @@ func TestUpdateProvider_AFailedRotationLeavesTheWorkingKeyInPlace(t *testing.T) 
 func TestUpdateProvider_AnEditTouchingNeitherFieldAsksNoVendor(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	created, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 	require.NoError(t, err)
@@ -338,7 +329,6 @@ func TestUpdateProvider_AnEditTouchingNeitherFieldAsksNoVendor(t *testing.T) {
 	// assertion below load-bearing rather than decorative.
 	f.vendor.err = &modeldiscovery.VendorStatusError{Provider: "OpenAI", Status: 500}
 
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Update, true)
 	rename := newCheckedProvider("account1")
 	rename.ID = created.ID
 	rename.Name = "openai-renamed"
@@ -365,7 +355,6 @@ func TestCreateProvider_AProviderWeCannotCheckStillSaves(t *testing.T) {
 			ctx := context.Background()
 			f := newBootstrapFixture(t)
 			f.vendor.err = vendorErr
-			f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 			created, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 			require.NoError(t, err)
@@ -446,7 +435,6 @@ func TestDiscoverProviderModels_SurfacesTheVendorRefusal(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
 	f.vendor.err = &modeldiscovery.VendorStatusError{Provider: "OpenAI", Status: 401}
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	_, err := f.manager.DiscoverProviderModels(ctx, "account1", "user1", modeldiscovery.Request{
 		CatalogID:   "openai_api",
@@ -465,8 +453,6 @@ func TestDiscoverProviderModels_ListsAgainstTheUrlOnTheForm(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
 	// Twice: the create, and the listing, which is gated on Create too.
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	created, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 	require.NoError(t, err)
@@ -488,8 +474,6 @@ func TestDiscoverProviderModels_ListsAgainstTheUrlOnTheForm(t *testing.T) {
 func TestDiscoverProviderModels_FallsBackToTheStoredUrl(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	created, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 	require.NoError(t, err)
@@ -512,13 +496,11 @@ func TestDiscoverProviderModels_FallsBackToTheStoredUrl(t *testing.T) {
 func TestUpdateProvider_MovingARecordToAnotherVendorIsChecked(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	created, err := f.manager.CreateProvider(ctx, "user1", newCheckedProvider("account1"))
 	require.NoError(t, err)
 	f.vendor.requests = nil
 
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Update, true)
 	edit := newCheckedProvider("account1")
 	edit.ID = created.ID
 	edit.ProviderID = "anthropic_api"
@@ -543,7 +525,6 @@ func TestCreateProvider_ASkipTlsRecordIsNotCheckedAgainstItsCertificate(t *testi
 		Provider: "OpenAI",
 		Err:      &tls.CertificateVerificationError{},
 	}
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	provider := newCheckedProvider("account1")
 	provider.SkipTLSVerification = true
@@ -562,7 +543,6 @@ func TestCreateProvider_ASkipTlsRecordIsNotCheckedAgainstItsCertificate(t *testi
 func TestCreateProvider_TheStoredKeyIsTheOneThatWasChecked(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	provider := newCheckedProvider("account1")
 	provider.APIKey = "  sk-good\n"
@@ -585,7 +565,6 @@ func TestCreateProvider_TheStoredKeyIsTheOneThatWasChecked(t *testing.T) {
 func TestUpdateProvider_TurningTlsVerificationBackOnChecksTheRecord(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Create, true)
 
 	unchecked := newCheckedProvider("account1")
 	unchecked.SkipTLSVerification = true
@@ -593,7 +572,6 @@ func TestUpdateProvider_TurningTlsVerificationBackOnChecksTheRecord(t *testing.T
 	require.NoError(t, err)
 	require.Zero(t, f.vendor.calls(), "the create was exempt")
 
-	f.expectPermission("account1", "user1", modules.AgentNetworkProviders, operations.Update, true)
 	edit := newCheckedProvider("account1")
 	edit.ID = created.ID
 	edit.APIKey = ""
