@@ -826,11 +826,14 @@ func (am *DefaultAccountManager) GroupDeleteResource(ctx context.Context, accoun
 
 // validateNewGroup validates the new group for existence and required fields.
 func validateNewGroup(ctx context.Context, transaction store.Store, accountID string, newGroup *types.Group) error {
-	if newGroup.ID == "" && newGroup.Issued != types.GroupIssuedAPI {
+	// JWT sync always sets an ID, so a JWT group without one was created through the API.
+	createdViaAPI := newGroup.Issued == types.GroupIssuedAPI || newGroup.Issued == types.GroupIssuedJWT
+
+	if newGroup.ID == "" && !createdViaAPI {
 		return status.Errorf(status.InvalidArgument, "%s group without ID set", newGroup.Issued)
 	}
 
-	if newGroup.ID == "" && newGroup.Issued == types.GroupIssuedAPI {
+	if newGroup.ID == "" {
 		existingGroup, err := transaction.GetGroupByName(ctx, store.LockingStrengthNone, accountID, newGroup.Name)
 		if err != nil {
 			if s, ok := status.FromError(err); !ok || s.Type() != status.NotFound {

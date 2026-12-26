@@ -1664,3 +1664,26 @@ func TestUpdateGroup_RemovingLastReferencedResource_RefreshesRoutingPeer(t *test
 		})
 	}
 }
+
+func TestDefaultAccountManager_CreateGroupIssuedJWTWithoutID(t *testing.T) {
+	am, _ := createManagerWithNetworkMapStore(t)
+
+	_, account, err := initTestGroupAccount(am)
+	require.NoError(t, err, "failed to init testing account")
+
+	group := &types.Group{Name: "/PG", Issued: types.GroupIssuedJWT}
+	require.NoError(t, am.CreateGroup(context.Background(), account.Id, groupAdminUserID, group))
+	assert.NotEmpty(t, group.ID, "a JWT group created through the API should get an ID")
+
+	stored, err := am.Store.GetGroupByName(context.Background(), store.LockingStrengthNone, account.Id, "/PG")
+	require.NoError(t, err)
+	assert.Equal(t, types.GroupIssuedJWT, stored.Issued)
+
+	duplicate := &types.Group{Name: "/PG", Issued: types.GroupIssuedJWT}
+	err = am.CreateGroup(context.Background(), account.Id, groupAdminUserID, duplicate)
+	assert.Error(t, err, "should not create a second group with the same name through the API")
+
+	integration := &types.Group{Name: "integration-without-id", Issued: types.GroupIssuedIntegration}
+	err = am.CreateGroup(context.Background(), account.Id, groupAdminUserID, integration)
+	assert.Error(t, err, "an integration group still needs an ID")
+}
