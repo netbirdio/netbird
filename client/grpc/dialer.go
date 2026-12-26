@@ -5,7 +5,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -48,6 +50,7 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
 
 	opts := []grpc.DialOption{
 		transportOption,
+		grpc.WithAuthority(grpcAuthority(addr, tlsEnabled)),
 		WithCustomDialer(tlsEnabled, component),
 		grpc.WithBlock(),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{
@@ -63,4 +66,28 @@ func CreateConnection(ctx context.Context, addr string, tlsEnabled bool, compone
 	}
 
 	return conn, nil
+}
+
+// grpcAuthority returns the value for the HTTP/2 :authority pseudo-header.
+// The port is dropped when it is the transport default (443 with TLS, 80
+// without), matching curl and browsers, because some gateways route on the
+// bare hostname and reject an authority carrying the default port.
+func grpcAuthority(addr string, tlsEnabled bool) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+
+	defaultPort := "80"
+	if tlsEnabled {
+		defaultPort = "443"
+	}
+	if port != defaultPort {
+		return addr
+	}
+
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
 }
