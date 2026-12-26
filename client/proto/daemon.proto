@@ -427,6 +427,9 @@ message GetConfigResponse {
 
   bool disableVNCApproval = 31;
 
+  // dnsPrimaryMode is the effective DNS primary mode: "auto", "never", or "always".
+  string dnsPrimaryMode = 35;
+
   // mDMManagedFields lists the names of configuration keys whose value is
   // currently enforced by an MDM policy. Names match mdm.Key* constants
   // (e.g. "managementURL", "disableClientRoutes"). UI/CLI clients should
@@ -909,6 +912,9 @@ message SetConfigRequest {
   // unchanged.
   optional bool pqMlkemEnabled = 42;
   optional bool pqMlkemStrict = 43;
+
+  // dnsPrimaryMode overrides whether this client is the default resolver; absent leaves it unchanged.
+  optional string dnsPrimaryMode = 44;
 }
 
 message SetConfigResponse{}

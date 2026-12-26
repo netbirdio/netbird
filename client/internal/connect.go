@@ -737,6 +737,7 @@ func createEngineConfig(key wgtypes.Key, config *profilemanager.Config, peerConf
 		ForceRelay:                    config.ForceRelayInEffect(),
 		MLKEMEnabled:                  mlkemEnabled,
 		MLKEMStrict:                   mlkemStrict,
+		DNSPrimaryMode:                config.DNSPrimaryMode,
 
 		DisableClientRoutes: config.DisableClientRoutes,
 		DisableServerRoutes: config.DisableServerRoutes || config.BlockInbound,
