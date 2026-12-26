@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -162,8 +161,7 @@ func (f *Forwarder) handleUDP(r *udp.ForwarderRequest) bool {
 		}
 	}()
 
-	dstAddr := net.JoinHostPort(f.determineDialAddr(id.LocalAddress).String(), strconv.Itoa(int(id.LocalPort)))
-	outConn, err := (&net.Dialer{}).DialContext(f.ctx, "udp", dstAddr)
+	outConn, err := f.dialRouted("udp", id)
 	if err != nil {
 		f.logger.Debug2("forwarder: UDP dial error for %v: %v", epID(id), err)
 		// Connecting the socket is the route lookup. Like TCP, a destination the host can't look up
@@ -358,21 +356,25 @@ func (c *udpPacketConn) copy(ctx context.Context, dst net.Conn, src net.Conn, bu
 			return totalBytes, fmt.Errorf("set read deadline: %w", err)
 		}
 
-		n, err := src.Read(buffer)
-		if err != nil {
-			if isTimeout(err) {
+		n, readErr := src.Read(buffer)
+		// A routed dialer's connection may return a last datagram together with an error, so forward it first.
+		// A zero-length datagram without an error is forwarded too.
+		if n > 0 || readErr == nil {
+			nWritten, err := dst.Write(buffer[:n])
+			if err != nil {
+				return totalBytes, fmt.Errorf("write to %s: %w", direction, err)
+			}
+
+			totalBytes += int64(nWritten)
+			c.updateLastSeen()
+		}
+
+		if readErr != nil {
+			if isTimeout(readErr) {
 				continue
 			}
-			return totalBytes, fmt.Errorf("read from %s: %w", direction, err)
+			return totalBytes, fmt.Errorf("read from %s: %w", direction, readErr)
 		}
-
-		nWritten, err := dst.Write(buffer[:n])
-		if err != nil {
-			return totalBytes, fmt.Errorf("write to %s: %w", direction, err)
-		}
-
-		totalBytes += int64(nWritten)
-		c.updateLastSeen()
 	}
 }
 
