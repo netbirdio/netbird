@@ -150,6 +150,20 @@ func (cc *connContainer) close(cause error) {
 	}
 }
 
+// transportDial is a transport connection to the relay server that has not sent
+// the auth message yet, so the server knows nothing about it.
+type transportDial struct {
+	conn     dialer.Conn
+	dial     *sweep.Dial
+	dialedAt time.Time
+}
+
+// discard closes the connection and releases the dial without authenticating.
+func (td *transportDial) discard() {
+	_ = td.conn.Close()
+	td.dial.Release()
+}
+
 // NetEvents is the OS network event view the relay consumes: availability
 // gating for the reconnect guard and dial registration for the network change
 // sweep.
@@ -298,7 +312,31 @@ func (c *Client) ConnectSession(ctx context.Context) (*session, error) {
 		return s, nil
 	}
 
-	s, err := c.connect(ctx)
+	td, err := c.dialTransport(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.startSession(ctx, td)
+}
+
+// connectSessionOn authenticates on a transport connection from dialTransport and
+// starts the session on it. It takes ownership of td. When the client already has
+// a session, td is discarded and that session is returned.
+func (c *Client) connectSessionOn(ctx context.Context, td *transportDial) (*session, error) {
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+
+	if s := c.CurrentSession(); s != nil {
+		td.discard()
+		return s, nil
+	}
+	return c.startSession(ctx, td)
+}
+
+// startSession authenticates on td and runs the session until ctx ends or the
+// connection drops. The caller holds connectMu.
+func (c *Client) startSession(ctx context.Context, td *transportDial) (*session, error) {
+	s, err := c.authenticate(td)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +376,10 @@ func (c *Client) askedPeriod() (time.Duration, bool) {
 	return c.alignedRequest()
 }
 
-func (c *Client) connect(ctx context.Context) (*session, error) {
+// dialTransport opens the transport connection without authenticating on it. The
+// auth message registers the peer on the relay, so it is sent only once a
+// connection is chosen, see authenticate.
+func (c *Client) dialTransport(ctx context.Context) (*transportDial, error) {
 	// A sweep cancels this context, so a dial started on the old network
 	// aborts instead of waiting out its handshake timeout.
 	var dial *sweep.Dial
@@ -347,7 +388,6 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 	} else {
 		dial = (*sweep.Sweeper)(nil).StartDial(ctx)
 	}
-	defer dial.Release()
 	ctx = dial.Ctx()
 
 	mode := transportModeFromEnv()
@@ -376,26 +416,35 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		var err error
 		conn, err = rd.Dial(ctx)
 		if err != nil {
+			dial.Release()
 			return nil, fmt.Errorf("dial via FQDN: %w", err)
 		}
 	}
 
 	release, err := dial.Register(conn)
 	if err != nil {
+		dial.Release()
 		return nil, fmt.Errorf("register connection: %w", err)
 	}
 	conn = &registeredConn{Conn: conn, release: release}
 
-	instanceURL, version, alignedPeriod, err := c.handShake(ctx, conn)
+	return &transportDial{conn: conn, dial: dial, dialedAt: time.Now()}, nil
+}
+
+// authenticate performs the relay handshake on td and returns the session. It
+// takes ownership of td and releases it on every path.
+func (c *Client) authenticate(td *transportDial) (*session, error) {
+	defer td.dial.Release()
+
+	instanceURL, version, alignedPeriod, err := c.handShake(td.dial.Ctx(), td.conn)
 	if err != nil {
-		cErr := conn.Close()
-		if cErr != nil {
+		if cErr := td.conn.Close(); cErr != nil {
 			c.log.Errorf("failed to close connection: %s", cErr)
 		}
 		return nil, err
 	}
 
-	return newSession(c, conn, instanceURL, messages.NewEncoder(version, conn.MaxMessageSize()), alignedPeriod), nil
+	return newSession(c, td.conn, instanceURL, messages.NewEncoder(version, td.conn.MaxMessageSize()), alignedPeriod), nil
 }
 
 // dialRaceDirect dials c.serverIP, preserving the original FQDN as the TLS ServerName for SNI.
