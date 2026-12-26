@@ -511,9 +511,11 @@ allow netbird_ssh_t netbird_devpts_t:chr_file rw_chr_file_perms;
 userdom_search_user_home_dirs(netbird_ssh_t)
 tunable_policy(`use_nfs_home_dirs',`
 	fs_search_nfs(netbird_ssh_t)
+	fs_search_auto_mountpoints(netbird_ssh_t)
 ')
 tunable_policy(`use_samba_home_dirs',`
 	fs_search_cifs(netbird_ssh_t)
+	fs_search_auto_mountpoints(netbird_ssh_t)
 ')
 
 # The exec transition passes the environment and limits on to the helper
