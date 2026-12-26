@@ -1,0 +1,168 @@
+# Agent Network model catalog: the models each catalog provider offers in
+# the dashboard picker and prices by default. This file is hand-edited;
+# models.json is generated from it and is never edited by hand:
+#
+#   go run ./management/internals/modules/agentnetwork/catalog/catalogsync
+#
+# This file decides WHICH models are offered and how they are labelled.
+# Rates and context windows come from models.dev, cross-checked against
+# LiteLLM's model_prices_and_context_window.json:
+#   - both sources agree, or only one knows the model: its rates are used;
+#   - the sources disagree: the current models.json value is kept and the
+#     disagreement is reported, so a person decides;
+#   - neither knows the model: the current value is kept; a new model needs
+#     a `pin`.
+# `pin` overrides both sources for a model they get wrong. Rates are USD per
+# 1k tokens, the same fields as models.json.
+#
+# Per provider:
+#   models_dev         models.dev provider id
+#   models_dev_suffix  appended to the model id for the models.dev key
+#   litellm_prefix     prepended to the model id for the LiteLLM key
+#   watch              id prefixes worth reporting as new upstream models;
+#                      multi-vendor catalogs list every vendor's models
+# Per model, models_dev_id / litellm_id replace the derived key when the
+# source names the model differently.
+#
+# Removing a model here removes it from the picker and from default
+# pricing. Operators may still have it on provider records, so retire a
+# model only after its upstream retirement date.
+
+providers:
+  openai_api:
+    models_dev: openai
+    watch: [gpt-, o]
+    models:
+      - {id: gpt-5.5, label: GPT-5.5}
+      - {id: gpt-5.5-pro, label: GPT-5.5 Pro}
+      - {id: gpt-5.4, label: GPT-5.4}
+      - {id: gpt-5.4-pro, label: GPT-5.4 Pro}
+      - {id: gpt-5.4-mini, label: GPT-5.4 Mini}
+      - {id: gpt-5.4-nano, label: GPT-5.4 Nano}
+      - {id: gpt-5.3-codex, label: GPT-5.3 Codex}
+      - {id: gpt-5.3-chat-latest, label: GPT-5.3 Chat}
+      - {id: o4-mini, label: o4-mini}
+      - {id: gpt-4.1, label: GPT-4.1}
+      - {id: gpt-4.1-mini, label: GPT-4.1 mini}
+      - {id: gpt-4.1-nano, label: GPT-4.1 nano}
+      - {id: gpt-4o, label: GPT-4o}
+      - {id: gpt-4o-mini, label: GPT-4o mini}
+      - {id: gpt-4-turbo, label: GPT-4 Turbo}
+      - {id: gpt-3.5-turbo, label: GPT-3.5 Turbo}
+      - {id: text-embedding-3-large, label: text-embedding-3-large}
+      - {id: text-embedding-3-small, label: text-embedding-3-small}
+
+  # claude-mythos-5 is omitted: Project Glasswing access only, not a
+  # general-availability target. claude-fable-5 requires the account to be
+  # on >= 30-day data retention or every request returns 400.
+  anthropic_api:
+    models_dev: anthropic
+    models:
+      - {id: claude-opus-5, label: Claude Opus 5}
+      - {id: claude-sonnet-5, label: Claude Sonnet 5}
+      - {id: claude-fable-5, label: Claude Fable 5}
+      - {id: claude-opus-4-8, label: Claude Opus 4.8}
+      - {id: claude-opus-4-7, label: Claude Opus 4.7}
+      - {id: claude-opus-4-6, label: Claude Opus 4.6}
+      - {id: claude-opus-4-1, label: "Claude Opus 4.1 (deprecated, retires 2026-08-05)"}
+      - {id: claude-sonnet-4-6, label: Claude Sonnet 4.6}
+      - {id: claude-sonnet-4-5, label: Claude Sonnet 4.5, models_dev_id: claude-sonnet-4-5-20250929}
+      - {id: claude-haiku-4-5, label: Claude Haiku 4.5}
+
+  # Azure resells OpenAI models at the same per-token rates under different
+  # deployment names.
+  azure_openai_api:
+    models_dev: azure
+    litellm_prefix: azure/
+    watch: [gpt-, o]
+    models:
+      - {id: gpt-5.5, label: GPT-5.5 (Azure)}
+      - {id: gpt-5.4, label: GPT-5.4 (Azure)}
+      - {id: gpt-5.4-mini, label: GPT-5.4 Mini (Azure)}
+      - {id: gpt-5.4-nano, label: GPT-5.4 Nano (Azure)}
+      - {id: o4-mini, label: o4-mini (Azure)}
+      - {id: gpt-4.1, label: GPT-4.1 (Azure)}
+      - {id: gpt-4.1-mini, label: GPT-4.1 mini (Azure)}
+      - {id: gpt-4o, label: GPT-4o (Azure)}
+      - {id: gpt-4o-mini, label: GPT-4o mini (Azure)}
+      - {id: gpt-35-turbo, label: GPT-3.5 Turbo (Azure)}
+
+  # Ids are the normalized form the proxy meters: no region prefix, no
+  # version suffix. The source keys carry both, hence the explicit ids.
+  # Region-prefixed profiles (us., eu., ...) can carry a premium over the
+  # base rate that pricing does not model.
+  bedrock_api:
+    models_dev: amazon-bedrock
+    watch: [anthropic., amazon., meta.]
+    models:
+      - {id: anthropic.claude-opus-5, label: Claude Opus 5 (Bedrock)}
+      - {id: anthropic.claude-sonnet-5, label: Claude Sonnet 5 (Bedrock)}
+      - {id: anthropic.claude-opus-4-8, label: Claude Opus 4.8 (Bedrock)}
+      - {id: anthropic.claude-opus-4-7, label: Claude Opus 4.7 (Bedrock)}
+      - {id: anthropic.claude-opus-4-6, label: Claude Opus 4.6 (Bedrock), models_dev_id: anthropic.claude-opus-4-6-v1, litellm_id: anthropic.claude-opus-4-6-v1}
+      - {id: anthropic.claude-opus-4-1, label: "Claude Opus 4.1 (Bedrock, deprecated 2026-08-05)", models_dev_id: "anthropic.claude-opus-4-1-20250805-v1:0", litellm_id: "anthropic.claude-opus-4-1-20250805-v1:0"}
+      - {id: anthropic.claude-sonnet-4-6, label: Claude Sonnet 4.6 (Bedrock)}
+      - {id: anthropic.claude-sonnet-4-5, label: Claude Sonnet 4.5 (Bedrock), models_dev_id: "anthropic.claude-sonnet-4-5-20250929-v1:0", litellm_id: "anthropic.claude-sonnet-4-5-20250929-v1:0"}
+      - {id: anthropic.claude-haiku-4-5, label: Claude Haiku 4.5 (Bedrock), models_dev_id: "anthropic.claude-haiku-4-5-20251001-v1:0", litellm_id: "anthropic.claude-haiku-4-5-20251001-v1:0"}
+      - {id: meta.llama3-3-70b-instruct, label: Llama 3.3 70B (Bedrock), models_dev_id: "meta.llama3-3-70b-instruct-v1:0", litellm_id: "meta.llama3-3-70b-instruct-v1:0"}
+      - {id: amazon.nova-2-lite, label: "Amazon Nova 2 Lite (Bedrock, preview)", models_dev_id: "amazon.nova-2-lite-v1:0", litellm_id: "amazon.nova-2-lite-v1:0"}
+      - {id: amazon.nova-pro, label: Amazon Nova Pro (Bedrock), models_dev_id: "amazon.nova-pro-v1:0", litellm_id: "amazon.nova-pro-v1:0"}
+      - {id: amazon.nova-lite, label: Amazon Nova Lite (Bedrock), models_dev_id: "amazon.nova-lite-v1:0", litellm_id: "amazon.nova-lite-v1:0"}
+      - {id: amazon.nova-micro, label: Amazon Nova Micro (Bedrock), models_dev_id: "amazon.nova-micro-v1:0", litellm_id: "amazon.nova-micro-v1:0"}
+
+  # Only Anthropic-on-Vertex is metered, so the lineup mirrors anthropic_api.
+  # Cross-region profiles in eu/apac carry a ~10% premium that base pricing
+  # does not model.
+  vertex_ai_api:
+    models_dev: google-vertex-anthropic
+    models_dev_suffix: "@default"
+    litellm_prefix: vertex_ai/
+    models:
+      - {id: claude-opus-5, label: Claude Opus 5 (Vertex)}
+      - {id: claude-sonnet-5, label: Claude Sonnet 5 (Vertex)}
+      - {id: claude-fable-5, label: Claude Fable 5 (Vertex)}
+      - {id: claude-opus-4-8, label: Claude Opus 4.8 (Vertex)}
+      - {id: claude-opus-4-7, label: Claude Opus 4.7 (Vertex)}
+      - {id: claude-opus-4-6, label: Claude Opus 4.6 (Vertex)}
+      - {id: claude-opus-4-1, label: "Claude Opus 4.1 (Vertex, deprecated 2026-08-05)", models_dev_id: "claude-opus-4-1@20250805"}
+      - {id: claude-sonnet-4-6, label: Claude Sonnet 4.6 (Vertex)}
+      - {id: claude-sonnet-4-5, label: Claude Sonnet 4.5 (Vertex), models_dev_id: "claude-sonnet-4-5@20250929"}
+      - {id: claude-haiku-4-5, label: Claude Haiku 4.5 (Vertex), models_dev_id: "claude-haiku-4-5@20251001"}
+
+  # Aliases the marketing page hides:
+  #   - mistral-medium-latest is Medium 3.1, not Medium 3.5. Both are offered.
+  #   - mistral-large-latest is Large 3 (262K context).
+  #   - Magistral models cap context at 40K.
+  #   - codestral-latest still routes to the old 2405 build; codestral-2508
+  #     is cheaper and longer-context. Both are offered.
+  #   - Pixtral was folded into Large/Medium; no standalone vision entry.
+  mistral_api:
+    models_dev: mistral
+    litellm_prefix: mistral/
+    watch: [mistral-, magistral-, devstral-, codestral-, ministral-]
+    models:
+      - {id: mistral-large-latest, label: Mistral Large 3}
+      - {id: mistral-medium-latest, label: Mistral Medium 3.1}
+      - {id: mistral-medium-3-5, label: Mistral Medium 3.5}
+      - {id: mistral-small-latest, label: Mistral Small 3.2}
+      - {id: magistral-medium-latest, label: Magistral Medium (reasoning)}
+      - {id: magistral-small-latest, label: Magistral Small (reasoning)}
+      - {id: devstral-medium-latest, label: Devstral Medium 2 (coding)}
+      - {id: devstral-small-latest, label: Devstral Small 2 (coding)}
+      - {id: codestral-2508, label: Codestral 2508}
+      - {id: codestral-latest, label: Codestral (legacy 2405)}
+      - {id: ministral-3-14b-2512, label: Ministral 3 14B}
+      - {id: ministral-8b-latest, label: Ministral 8B}
+      - {id: ministral-3-3b-2512, label: Ministral 3 3B}
+      - {id: mistral-embed, label: Mistral Embed}
+
+  # kimi-k3 is the only model the platform serves newer accounts: K2-era ids
+  # and the kimi-latest alias return resource_not_found_error (verified
+  # 2026-07-21). Grandfathered accounts can still type K2 ids on their
+  # provider records. Kimi is priced on both the openai and anthropic
+  # surfaces, so its cache rate fills both the OpenAI and Anthropic fields.
+  kimi_api:
+    models_dev: moonshotai
+    litellm_prefix: moonshot/
+    models:
+      - {id: kimi-k3, label: Kimi K3}
