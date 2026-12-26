@@ -262,3 +262,40 @@ func TestServerPicker_ClosesSessionNobodyTook(t *testing.T) {
 	}, lifecycleTestTimeout, 5*time.Millisecond, "a connection that completes after the pick gave up must be closed")
 	assert.Equal(t, 1, proxy.acceptedConns(), "the candidate must have dialed once")
 }
+
+// A relay closes a connection that does not authenticate in time, which can
+// happen to a transport waiting behind stalled attempts. The picker must not
+// lose such a server.
+func TestServerPicker_RedialsTransportThatWaitedTooLong(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	sp := &ServerPicker{
+		TokenStore:        &relayAuth.TokenStore{},
+		PeerID:            "alice",
+		ConnectionTimeout: lifecycleTestTimeout,
+	}
+	cfg, auths := startCountingRelayServer(t)
+
+	results := make(chan connResult, 1)
+	sp.startConnection(ctx, results, "rel://"+cfg.Address, 0)
+	cr := <-results
+	require.NoError(t, cr.Err, "dial")
+
+	// Stand in for the relay giving up on the queued connection.
+	require.NoError(t, cr.transport.conn.Close())
+	cr.transport.dialedAt = time.Now().Add(-maxQueuedTransportAge)
+	results <- cr
+
+	picked := make(chan connResult)
+	go sp.processConnResults(ctx, ctx, results, picked, func() {})
+
+	select {
+	case winner := <-picked:
+		require.NoError(t, winner.Err, "the server must still be picked")
+		t.Cleanup(func() { _ = winner.Client.Close() })
+	case <-time.After(lifecycleTestTimeout):
+		t.Fatal("the picker did not hand over a result")
+	}
+	assert.Equal(t, int32(1), auths.count.Load(), "the relay must be authenticated once")
+}

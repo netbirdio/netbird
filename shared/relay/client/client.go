@@ -153,8 +153,9 @@ func (cc *connContainer) close(cause error) {
 // transportDial is a transport connection to the relay server that has not sent
 // the auth message yet, so the server knows nothing about it.
 type transportDial struct {
-	conn dialer.Conn
-	dial *sweep.Dial
+	conn     dialer.Conn
+	dial     *sweep.Dial
+	dialedAt time.Time
 }
 
 // discard closes the connection and releases the dial without authenticating.
@@ -427,7 +428,7 @@ func (c *Client) dialTransport(ctx context.Context) (*transportDial, error) {
 	}
 	conn = &registeredConn{Conn: conn, release: release}
 
-	return &transportDial{conn: conn, dial: dial}, nil
+	return &transportDial{conn: conn, dial: dial, dialedAt: time.Now()}, nil
 }
 
 // authenticate performs the relay handshake on td and returns the session. It

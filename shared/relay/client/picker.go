@@ -16,6 +16,10 @@ import (
 const (
 	maxConcurrentServers     = 7
 	defaultConnectionTimeout = 30 * time.Second
+	// maxQueuedTransportAge is how long a transport may wait for its turn to
+	// authenticate before it is dialed again. A relay closes a connection that
+	// has not authenticated within 10 seconds.
+	maxQueuedTransportAge = 5 * time.Second
 )
 
 type connResult struct {
@@ -155,7 +159,7 @@ func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resu
 			continue
 		}
 
-		s, err := cr.Client.connectSessionOn(sessionCtx, cr.transport)
+		s, err := authenticateQueued(ctx, sessionCtx, cr)
 		if err != nil {
 			log.Tracef("failed to authenticate on Relay server: %s: %v", cr.Url, err)
 			errs = append(errs, err)
@@ -178,6 +182,22 @@ func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resu
 	if !hasSuccess {
 		handOver(ctx, pickedChan, connResult{Err: pickErr(errs)})
 	}
+}
+
+// authenticateQueued authenticates on the transport of cr, dialing a new one
+// first if it waited too long for its turn.
+func authenticateQueued(ctx, sessionCtx context.Context, cr connResult) (*session, error) {
+	td := cr.transport
+	if age := time.Since(td.dialedAt); age >= maxQueuedTransportAge {
+		log.Infof("dialing Relay server %s again, its connection waited %s to authenticate", cr.Url, age.Round(time.Second))
+		td.discard()
+
+		var err error
+		if td, err = cr.Client.dialTransport(ctx); err != nil {
+			return nil, fmt.Errorf("dial again: %w", err)
+		}
+	}
+	return cr.Client.connectSessionOn(sessionCtx, td)
 }
 
 func handOver(ctx context.Context, pickedChan chan connResult, cr connResult) bool {
