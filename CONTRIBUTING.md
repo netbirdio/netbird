@@ -266,7 +266,7 @@ If you prefer using a dev container for development, NetBird now includes suppor
 
 Clone the repository following previous [Local NetBird setup](#local-netbird-setup).
 
-#### 3. Open in project in IDE of your choice:
+#### 3. Open the project in the IDE of your choice:
 
 **VScode**:
 
@@ -286,7 +286,7 @@ Open GoLand and select `"File" > "Open"` to open the NetBird project folder. GoL
 
 VsCode or GoLand will use the specified Docker image to build the dev container. This might take some time, depending on your internet connection.
 
-#### 6. Development:
+#### 5. Development:
 
 Once the container is built, you can start developing within the dev container. All the necessary dependencies and configurations are set up within the container.
 
@@ -299,9 +299,9 @@ cd client
 CGO_ENABLED=0 go build .
 ```
 
-> Windows clients have a Wireguard driver requirement. You can download the wintun driver from https://www.wintun.net/builds/wintun-0.14.1.zip, after decompressing, you can copy the file `windtun\bin\ARCH\wintun.dll` to the same path as your binary file or to `C:\Windows\System32\wintun.dll`.
+> Windows clients have a Wireguard driver requirement. You can download the wintun driver from https://www.wintun.net/builds/wintun-0.14.1.zip, after decompressing, you can copy the file `wintun\bin\ARCH\wintun.dll` to the same path as your binary file or to `C:\Windows\System32\wintun.dll`.
 
-> To test the client GUI application on Windows machines with RDP or vituralized environments (e.g. virtualbox or cloud), you need to download and extract the opengl32.dll from https://fdossena.com/?p=mesa/index.frag next to the built application.
+> To test the client GUI application on Windows machines with RDP or virtualized environments (e.g. virtualbox or cloud), you need to download and extract the opengl32.dll from https://fdossena.com/?p=mesa/index.frag next to the built application.
 
 Run the client only in a disposable VM or test host. Starting it with elevated privileges changes routes, firewall rules, DNS settings, and the overlay interface. Keep console access or another recovery path that does not depend on the NetBird connection, and avoid running a test client alongside an active NetBird service.
 
@@ -366,7 +366,7 @@ cd signal
 go build .
 ```
 
-To start NetBird the signal service:
+To start the NetBird signal service:
 
 ```
 ./signal run --log-level debug --log-file console
@@ -382,7 +382,7 @@ cd management
 go build .
 ```
 
-To start NetBird the management service:
+To start the NetBird management service:
 
 ```
 ./management management --log-level debug --log-file console --config ./management.json
@@ -405,7 +405,7 @@ Client
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o netbird.exe ./client/
 mv netbird.exe ./dist/netbird_windows_amd64/
 ```
-> Windows clients have a Wireguard driver requirement. You can download the wintun driver from https://www.wintun.net/builds/wintun-0.14.1.zip, after decompressing, you can copy the file `windtun\bin\ARCH\wintun.dll` to `./dist/netbird_windows_amd64/`.
+> Windows clients have a Wireguard driver requirement. You can download the wintun driver from https://www.wintun.net/builds/wintun-0.14.1.zip, after decompressing, you can copy the file `wintun\bin\ARCH\wintun.dll` to `./dist/netbird_windows_amd64/`.
 
 NSIS compiler
 - [Windows-nsis]( https://nsis.sourceforge.io/Download)

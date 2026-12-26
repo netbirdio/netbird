@@ -92,8 +92,9 @@ PRIV_RUN=TestNftablesManager PRIV_PKGS=./client/firewall/nftables/... make test-
 ./flow/proto/generate.sh
 
 # Run locally (lab only, never on a machine you rely on)
-sudo ./client/netbird up --log-level debug --log-file console
-sudo ./client/netbird down                   # teardown: restores routing, firewall, DNS
+sudo ./client/client service run --log-level debug --log-file console   # daemon, in its own terminal
+sudo ./client/client up
+sudo ./client/client down                    # teardown: restores routing, firewall, DNS
 ./signal/signal run --log-level debug --log-file console
 ./management/management management --log-level debug --log-file console --config ./management.json
 ```
@@ -101,9 +102,11 @@ sudo ./client/netbird down                   # teardown: restores routing, firew
 `netbird up` needs root and rewrites the host's routing table, firewall rules,
 DNS configuration, and WireGuard® interface. Run it only in a disposable test
 environment (a VM, container, or throwaway host) that you can rebuild, never on
-a workstation or server whose connectivity matters. Run `sudo netbird down`
-before you stop working, before rebuilding the binary, and on every failure
-path, so the host's networking state is restored instead of left half-applied.
+a workstation or server whose connectivity matters. Run
+`sudo ./client/client down` before you stop working, before rebuilding the
+binary, and on every failure path, so the host's networking state is restored
+instead of left half-applied. Then stop the daemon with Ctrl+C: `down` leaves it
+running, and a second `service run` cannot bind its socket.
 See [Pitfalls](#pitfalls) for why cleanup on every exit path matters.
 
 ## Structure
