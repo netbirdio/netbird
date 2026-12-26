@@ -1195,9 +1195,9 @@ func (s *Server) resolveDialFunc(accountID types.AccountID) (types.DialContextFu
 	if !s.netbird.HasClient(accountID) {
 		return nil, fmt.Errorf("no client for account %s", accountID)
 	}
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return types.GuardLoopbackDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return s.netbird.DialContext(ctx, accountID, network, addr)
-	}, nil
+	}), nil
 }
 
 // initPrivateInbound wires per-account inbound listeners when --private
