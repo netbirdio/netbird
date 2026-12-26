@@ -188,8 +188,10 @@ func (m *Manager) processOffer(remoteID RemoteID, o *OfferMsg, via string, seale
 	// key we could not apply. Route it through the failure path.
 	if err := m.cbHandler.OnNewPSKReady(remoteID, gen, psk); err != nil {
 		m.mu.Lock()
-		if c := m.exchanges[remoteID]; c != nil && c.id == o.ExchangeID {
-			delete(m.exchanges, remoteID)
+		if !m.dropFailedExchangeLocked(remoteID, o.ExchangeID) {
+			m.mu.Unlock()
+			m.debug("pqkem: ignoring PSK apply failure of a replaced exchange", "peer", remoteID, "exchange", idHex(o.ExchangeID), "role", "responder")
+			return nil, err
 		}
 		initial := !m.established[remoteID]
 		fail := m.registerFailureLocked(remoteID)
@@ -254,8 +256,10 @@ func (m *Manager) processAnswer(remoteID RemoteID, a *AnswerMsg, via string) err
 		// Finish failed: drop the exchange and raise the failure so recovery re-bootstraps
 		// (the responder already committed its PSK in processOffer, so the peers are split).
 		m.mu.Lock()
-		if cur := m.exchanges[remoteID]; cur != nil && cur.id == a.ExchangeID {
-			m.dropExchangeLocked(remoteID, cur)
+		if !m.dropFailedExchangeLocked(remoteID, a.ExchangeID) {
+			m.mu.Unlock()
+			m.debug("pqkem: ignoring finish failure of a replaced exchange", "peer", remoteID, "exchange", idHex(a.ExchangeID), "via", via)
+			return err
 		}
 		initial := !m.established[remoteID]
 		fail := m.registerFailureLocked(remoteID)
@@ -290,8 +294,10 @@ func (m *Manager) processAnswer(remoteID RemoteID, a *AnswerMsg, via string) err
 		// so a re-bootstrap re-derives and re-applies, instead of leaving the peer parked
 		// in awaitingRekey on a key the data path never adopted.
 		m.mu.Lock()
-		if c := m.exchanges[remoteID]; c != nil && c.id == a.ExchangeID {
-			m.dropExchangeLocked(remoteID, c)
+		if !m.dropFailedExchangeLocked(remoteID, a.ExchangeID) {
+			m.mu.Unlock()
+			m.debug("pqkem: ignoring PSK apply failure of a replaced exchange", "peer", remoteID, "exchange", idHex(a.ExchangeID), "role", "initiator", "via", via)
+			return err
 		}
 		fail := m.registerFailureLocked(remoteID)
 		m.mu.Unlock()
