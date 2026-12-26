@@ -100,6 +100,9 @@ type Request struct {
 	Region string
 	// APIKey is the operator's credential, exactly as stored on the record.
 	APIKey string
+	// Proxy is populated only by management after authorizing a registered
+	// private service. It is never accepted from the discovery HTTP request.
+	Proxy *ProxyTarget
 }
 
 // Client fetches model listings. The zero value is usable; Resolver and
@@ -157,7 +160,16 @@ func (c *Client) Fetch(ctx context.Context, req Request) ([]Model, error) {
 	}
 	httpReq.Header.Set("Accept", "application/json")
 
-	resp, err := c.httpClient().Do(httpReq)
+	client := c.httpClient()
+	if req.Proxy != nil {
+		proxyClient, closeIdle, err := c.proxyHTTPClient(req.Proxy)
+		if err != nil {
+			return nil, err
+		}
+		defer closeIdle()
+		client = proxyClient
+	}
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, &UnreachableError{Provider: entry.Name, Err: err}
 	}
@@ -218,6 +230,13 @@ func (c *Client) discoveryURL(ctx context.Context, entry catalog.Provider, req R
 	}
 
 	target := &url.URL{Scheme: "https", Host: host, Path: entry.Discovery.Path, RawQuery: entry.Discovery.Query}
+	if req.Proxy != nil {
+		if entry.Discovery.Host != "" || target.Hostname() != req.Proxy.Host ||
+			(target.Port() != "" && target.Port() != "443") {
+			return "", fmt.Errorf("%w: discovery does not match the authorized proxy", ErrInvalidRequest)
+		}
+		return target.String(), nil
+	}
 	if err := c.classifyHost(ctx, entry, target.Hostname()); err != nil {
 		return "", err
 	}

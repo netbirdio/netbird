@@ -457,11 +457,7 @@ func TestDiscoverProviderModels_SurfacesTheVendorRefusal(t *testing.T) {
 	require.EqualError(t, err, "the provider rejected the credential")
 }
 
-// TestDiscoverProviderModels_ListsAgainstTheUrlOnTheForm covers the edit the
-// operator cannot otherwise make: the upstream has been retyped and the
-// credential has not, because the API never returned it to be retyped. Naming
-// the record supplies the key; the request supplies the URL under test.
-func TestDiscoverProviderModels_ListsAgainstTheUrlOnTheForm(t *testing.T) {
+func TestDiscoverProviderModels_RejectsStoredCredentialUpstreamOverride(t *testing.T) {
 	ctx := context.Background()
 	f := newBootstrapFixture(t)
 	// Twice: the create, and the listing, which is gated on Create too.
@@ -476,11 +472,8 @@ func TestDiscoverProviderModels_ListsAgainstTheUrlOnTheForm(t *testing.T) {
 		CatalogID:   "openai_api",
 		UpstreamURL: "https://gateway.example.com",
 	}, created.ID)
-	require.NoError(t, err)
-
-	asked := f.vendor.only(t)
-	require.Equal(t, "https://gateway.example.com", asked.UpstreamURL, "the typed url must be the one listed against")
-	require.Equal(t, "sk-good", asked.APIKey, "and the stored key must be what lists it")
+	require.ErrorIs(t, err, modeldiscovery.ErrInvalidRequest)
+	require.Empty(t, f.vendor.requests, "a stored key must never be sent to a caller-supplied upstream")
 }
 
 // TestDiscoverProviderModels_FallsBackToTheStoredUrl keeps the plain refresh
