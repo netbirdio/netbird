@@ -2,6 +2,7 @@ package records
 
 import (
 	"errors"
+	"fmt"
 	"net"
 
 	"github.com/rs/xid"
@@ -16,7 +17,11 @@ const (
 	RecordTypeA     RecordType = "A"
 	RecordTypeAAAA  RecordType = "AAAA"
 	RecordTypeCNAME RecordType = "CNAME"
+	RecordTypeTXT   RecordType = "TXT"
 )
+
+// maxTXTBytes is the length limit of a single DNS character-string (RFC 1035 section 3.3).
+const maxTXTBytes = 255
 
 type Record struct {
 	AccountID string `gorm:"index"`
@@ -84,8 +89,12 @@ func (r *Record) Validate() error {
 		if !domain.IsValidDomainNoWildcard(r.Content) {
 			return errors.New("invalid CNAME target format")
 		}
+	case RecordTypeTXT:
+		if err := validateTXT(r.Content); err != nil {
+			return err
+		}
 	default:
-		return errors.New("invalid record type, must be A, AAAA, or CNAME")
+		return errors.New("invalid record type, must be A, AAAA, CNAME, or TXT")
 	}
 
 	if r.TTL < 0 {
@@ -113,6 +122,16 @@ func validateIPv4(content string) error {
 	ip := net.ParseIP(content)
 	if ip == nil || ip.To4() == nil {
 		return errors.New("A record must be a valid IPv4 address") //nolint:staticcheck
+	}
+	return nil
+}
+
+func validateTXT(content string) error {
+	if content == "" {
+		return errors.New("TXT record is required")
+	}
+	if len(content) > maxTXTBytes {
+		return fmt.Errorf("TXT record must be at most %d bytes", maxTXTBytes)
 	}
 	return nil
 }
