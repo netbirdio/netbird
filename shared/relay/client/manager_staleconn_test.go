@@ -193,4 +193,9 @@ func TestOpenConn_OverlappingOpensKeepNewestConn(t *testing.T) {
 	alice.closeStaleConns("bob", viaR2)
 	assert.True(t, isClosed(viaR1), "the newest open closes the older connection")
 	assert.False(t, isClosed(viaR2), "the newest connection must stay open")
+
+	alice.openedMu.Lock()
+	_, tracked := alice.openedConns["bob"]
+	alice.openedMu.Unlock()
+	assert.False(t, tracked, "a settled open must not stay recorded")
 }

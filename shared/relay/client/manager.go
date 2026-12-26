@@ -238,6 +238,10 @@ func (m *Manager) closeStaleConns(peerKey string, keep *Conn) {
 		log.Debugf("skip stale connection cleanup for peer %s: a newer connection was opened meanwhile", peerKey)
 		return
 	}
+	// The newest open is settled once its cleanup ran, so the entry is not kept
+	// for every peer ever opened. Only this open removes it: the check above
+	// guarantees no newer connection is recorded.
+	defer delete(m.openedConns, peerKey)
 
 	m.relayClientMu.RLock()
 	clients := []*Client{m.relayClient}
@@ -530,6 +534,9 @@ func (m *Manager) adoptHome(s *session) {
 	defer m.relayClientMu.Unlock()
 
 	m.relayClient = s.client
+	// Only the home relay session registers with hbwatch; foreign and
+	// picker-loser sessions never do.
+	s.startWatch()
 }
 
 func (m *Manager) isForeignServer(homeClient *Client, address string) (bool, error) {

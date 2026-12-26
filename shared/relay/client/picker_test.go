@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -13,28 +12,35 @@ import (
 )
 
 func TestServerPicker_UnavailableServers(t *testing.T) {
-	timeout := 5 * time.Second
+	const (
+		timeout = 5 * time.Second
+		margin  = 5 * time.Second
+	)
 	sp := ServerPicker{
 		TokenStore:        nil,
 		PeerID:            "test",
 		ConnectionTimeout: timeout,
 	}
-	sp.ServerURLs.Store([]string{"rel://dummy1", "rel://dummy2"})
+	// A name under .invalid never resolves (RFC 6761 section 6.4), so the dials
+	// fail without depending on how fast a DNS server answers.
+	sp.ServerURLs.Store([]string{"rel://dummy1.invalid", "rel://dummy2.invalid"})
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+1)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	picked := make(chan error, 1)
 	go func() {
 		_, err := sp.Pick(ctx)
-		if err == nil {
-			t.Error(err)
-		}
-		cancel()
+		picked <- err
 	}()
 
-	<-ctx.Done()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Errorf("Pick() took too long to complete")
+	// Pick gives up at its connection timeout when a dial hangs, so the wait
+	// needs room beyond it.
+	select {
+	case err := <-picked:
+		require.Error(t, err, "Pick must fail when no server is reachable")
+	case <-time.After(timeout + margin):
+		t.Fatal("Pick() took too long to complete")
 	}
 }
 

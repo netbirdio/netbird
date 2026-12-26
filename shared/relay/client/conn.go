@@ -5,6 +5,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/netbirdio/netbird/shared/relay/batch"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
@@ -19,6 +20,7 @@ type Conn struct {
 	writeFn      func(messages.PeerID, []byte) (int, error)
 	closeFn      func(messages.PeerID) error
 	localAddrFn  func() net.Addr
+	batchWriter  batch.Writer
 }
 
 // Context returns a context that is cancelled when the connection is torn down,
@@ -39,6 +41,11 @@ func (c *Conn) PeerReregistered() <-chan struct{} {
 
 func (c *Conn) Write(p []byte) (n int, err error) {
 	return c.writeFn(c.dstID, p)
+}
+
+// BatchWriter returns the writer shared by every Conn on the same relay connection.
+func (c *Conn) BatchWriter() batch.Writer {
+	return c.batchWriter
 }
 
 func (c *Conn) Read(b []byte) (n int, err error) {
