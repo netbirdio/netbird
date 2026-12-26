@@ -51,6 +51,10 @@ type Auth struct {
 	privateKey    wgtypes.Key
 	mgmURL        *url.URL
 	mgmTLSEnabled bool
+
+	// registered is how the peer is registered, as far as the last
+	// successful Login could tell; empty when it could not.
+	registered profilemanager.RegistrationKind
 }
 
 // NewAuth creates a new Auth instance that manages authentication flows
@@ -329,8 +333,16 @@ func (a *Auth) getDeviceFlow(client *mgm.GrpcClient) (*DeviceAuthorizationFlow, 
 func (a *Auth) doMgmLogin(client *mgm.GrpcClient, ctx context.Context, pubSSHKey []byte) error {
 	sysInfo := system.GetInfo(ctx)
 	a.setSystemInfoFlags(sysInfo)
-	_, err := client.Login(sysInfo, pubSSHKey, a.config.DNSLabels)
-	return err
+	resp, err := client.Login(sysInfo, pubSSHKey, a.config.DNSLabels)
+	if err != nil {
+		return err
+	}
+	if hasSessionDeadline(resp) {
+		a.mutex.Lock()
+		a.registered = profilemanager.RegistrationSSO
+		a.mutex.Unlock()
+	}
+	return nil
 }
 
 // registerPeer checks whether setupKey was provided via cmd line and if not then it prompts user to enter a key.
@@ -352,7 +364,27 @@ func (a *Auth) registerPeer(client *mgm.GrpcClient, ctx context.Context, setupKe
 
 	log.Infof("peer has been successfully registered on Management Service")
 
+	// Management registers by user when a JWT is present, even alongside a
+	// setup key.
+	kind := profilemanager.RegistrationSetupKey
+	if jwtToken != "" {
+		kind = profilemanager.RegistrationSSO
+	}
+	a.mutex.Lock()
+	a.registered = kind
+	a.mutex.Unlock()
+
 	return loginResp, nil
+}
+
+// Registered returns how the peer is registered, as learned by the last
+// successful Login: the credential it registered with, or SSO when
+// Management reports an SSO session deadline for an existing peer.
+// RegistrationUnknown means Login could not tell.
+func (a *Auth) Registered() profilemanager.RegistrationKind {
+	a.mutex.RLock()
+	defer a.mutex.RUnlock()
+	return a.registered
 }
 
 // setSystemInfoFlags sets all configuration flags on the provided system info
@@ -519,6 +551,14 @@ func isPermissionDenied(err error) bool {
 
 func isLoginNeeded(err error) bool {
 	return isAuthenticationError(err)
+}
+
+// hasSessionDeadline reports whether Management sent a login expiry deadline,
+// which it only does for a peer a user registered with SSO. A zero deadline
+// is ambiguous: expiry disabled, or a setup-key peer.
+func hasSessionDeadline(resp *mgmProto.LoginResponse) bool {
+	deadline := resp.GetSessionExpiresAt()
+	return deadline != nil && (deadline.GetSeconds() != 0 || deadline.GetNanos() != 0)
 }
 
 func isRegistrationNeeded(err error) bool {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -155,6 +156,18 @@ const (
 	// the connection up. Read by the app itself; the daemon ignores it.
 	KeyKeepConnectedOnQuit = "keepConnectedOnQuit"
 
+	// KeyStrictSessionIsolation opts a shared Windows device into strict
+	// session isolation: the NetBird interface is restricted to the owner and
+	// the service accounts, the connection also goes down when the owner
+	// leaves the console or signs out, and profiles registered before the
+	// registration kind was recorded are isolated too. Read by the daemon.
+	KeyStrictSessionIsolation = "strictSessionIsolation"
+
+	// KeyOpenLoginAtSignIn makes the desktop app start the SSO login when a
+	// user signs in to Windows and their profile needs a login. Read by the
+	// app itself; the daemon ignores it.
+	KeyOpenLoginAtSignIn = "openLoginAtSignIn"
+
 	// Default preferences of the desktop app: applied when the key appears or
 	// its value changes, and left for the user to change afterwards. Only
 	// cosmetic settings belong here.
@@ -229,6 +242,11 @@ type PolicyFetcher interface {
 // up package-level state.
 type Loader struct {
 	fetcher PolicyFetcher
+
+	// enrolledMu guards enrolledLogged, the managed key set last logged, so
+	// a caller that reads the policy often does not repeat the same line.
+	enrolledMu     sync.Mutex
+	enrolledLogged string
 }
 
 // NewLoader constructs a Loader. A non-nil fetcher takes precedence over
@@ -280,12 +298,24 @@ func (l *Loader) LoadWithError() (*Policy, error) {
 	if values == nil {
 		return &Policy{values: map[string]any{}}, nil
 	}
-	if len(values) == 0 {
-		log.Info("MDM enrolled (no managed keys)")
-	} else {
-		log.Infof("MDM enrolled with %d managed key(s): %v", len(values), sortedKeys(values))
-	}
+	l.logEnrolled(values)
 	return &Policy{values: dropUnusableValues(values)}, nil
+}
+
+// logEnrolled logs the managed key set when it differs from the one logged
+// last.
+func (l *Loader) logEnrolled(values map[string]any) {
+	msg := "MDM enrolled (no managed keys)"
+	if len(values) > 0 {
+		msg = fmt.Sprintf("MDM enrolled with %d managed key(s): %v", len(values), sortedKeys(values))
+	}
+	l.enrolledMu.Lock()
+	changed := msg != l.enrolledLogged
+	l.enrolledLogged = msg
+	l.enrolledMu.Unlock()
+	if changed {
+		log.Info(msg)
+	}
 }
 
 // IsEmpty reports whether the Policy has no managed keys.
