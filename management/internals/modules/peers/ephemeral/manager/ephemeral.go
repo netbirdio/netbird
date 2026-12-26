@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/activity"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/telemetry"
+	"github.com/netbirdio/netbird/shared/management/status"
 
 	"github.com/netbirdio/netbird/management/server/store"
 )
@@ -45,6 +47,7 @@ type EphemeralManager struct {
 	tailPeer  *ephemeralPeer
 	peersLock sync.Mutex
 	timer     *time.Timer
+	stopped   bool
 
 	lifeTime      time.Duration
 	cleanupWindow time.Duration
@@ -83,19 +86,28 @@ func (e *EphemeralManager) LoadInitialPeers(ctx context.Context) {
 	defer e.peersLock.Unlock()
 
 	e.loadEphemeralPeers(ctx)
-	if e.headPeer != nil {
-		e.scheduleCleanup(ctx, e.lifeTime)
-	}
+	e.startTimer(ctx)
 }
 
-// Stop timer
+// Stop stops the timer, drops the tracked peers and keeps a running cleanup from
+// scheduling another one or putting peers back on the list.
 func (e *EphemeralManager) Stop() {
 	e.peersLock.Lock()
 	defer e.peersLock.Unlock()
 
+	e.stopped = true
 	if e.timer != nil {
 		e.timer.Stop()
+		e.timer = nil
 	}
+
+	var pending int64
+	for p := e.headPeer; p != nil; p = p.next {
+		pending++
+	}
+	e.headPeer = nil
+	e.tailPeer = nil
+	e.metrics.DecPending(pending)
 }
 
 // OnPeerConnected remove the peer from the linked list of ephemeral peers. Because it has been called when the peer
@@ -133,19 +145,44 @@ func (e *EphemeralManager) OnPeerDisconnected(ctx context.Context, peer *nbpeer.
 	e.peersLock.Lock()
 	defer e.peersLock.Unlock()
 
-	if e.isPeerOnList(peer.ID) {
+	if e.stopped {
 		return
 	}
 
+	// a retried peer may have reconnected while on the list, so its deadline restarts
+	if !e.removePeer(peer.ID) {
+		e.metrics.IncPending()
+	}
 	e.addPeer(peer.AccountID, peer.ID, e.newDeadLine())
-	e.metrics.IncPending()
-	if e.timer == nil {
-		delay := e.headPeer.deadline.Sub(timeNow()) + e.cleanupWindow
-		if delay < 0 {
-			delay = 0
-		}
+	e.startTimer(ctx)
+}
+
+// startTimer schedules a cleanup for the head of the list, if none is pending,
+// on a detached copy of ctx. Use it for contexts from outside the cleanup.
+func (e *EphemeralManager) startTimer(ctx context.Context) {
+	if delay, ok := e.nextCleanupDelay(); ok {
 		e.scheduleCleanup(ctx, delay)
 	}
+}
+
+// startNextTimer is startTimer for the cleanup's own context, which is
+// already detached and is used as it is.
+func (e *EphemeralManager) startNextTimer(ctx context.Context) {
+	if delay, ok := e.nextCleanupDelay(); ok {
+		e.scheduleNextCleanup(ctx, delay)
+	}
+}
+
+func (e *EphemeralManager) nextCleanupDelay() (time.Duration, bool) {
+	if e.stopped || e.timer != nil || e.headPeer == nil {
+		return 0, false
+	}
+
+	delay := e.headPeer.deadline.Sub(timeNow()) + e.cleanupWindow
+	if delay < 0 {
+		delay = 0
+	}
+	return delay, true
 }
 
 // scheduleCleanup runs the cleanup after delay. The cleanup must not run on
@@ -167,6 +204,10 @@ func (e *EphemeralManager) scheduleNextCleanup(ctx context.Context, delay time.D
 }
 
 func (e *EphemeralManager) loadEphemeralPeers(ctx context.Context) {
+	if e.stopped {
+		return
+	}
+
 	peers, err := e.store.GetAllEphemeralPeers(ctx, store.LockingStrengthNone)
 	if err != nil {
 		log.WithContext(ctx).Debugf("failed to load ephemeral peers: %s", err)
@@ -200,22 +241,15 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 		}
 	}
 
-	if e.headPeer != nil {
-		delay := e.headPeer.deadline.Sub(timeNow()) + e.cleanupWindow
-		if delay < 0 {
-			delay = 0
-		}
-		e.scheduleNextCleanup(ctx, delay)
-	} else {
-		e.timer = nil
-	}
+	e.timer = nil
+	e.startNextTimer(ctx)
 
 	e.peersLock.Unlock()
 
 	// Drop the gauge by the number of entries we just took off the list,
 	// regardless of whether the subsequent DeletePeers call succeeds. The
-	// list invariant is what the gauge tracks; failed delete batches are
-	// counted separately via CountCleanupError so we can still see them.
+	// list invariant is what the gauge tracks; failed deletes are added back
+	// by requeuePeers and counted separately via CountCleanupError.
 	if len(deletePeers) > 0 {
 		e.metrics.CountCleanupRun()
 		e.metrics.DecPending(int64(len(deletePeers)))
@@ -232,10 +266,45 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 		if err != nil {
 			log.WithContext(ctx).Errorf("failed to delete ephemeral peers: %s", err)
 			e.metrics.CountCleanupError()
+			// the account is gone, there is nothing left to retry
+			if s, ok := status.FromError(err); ok && s.Type() == status.NotFound {
+				continue
+			}
+			failedIDs := peerIDs
+			var deleteErr *peers.DeletePeersError
+			if errors.As(err, &deleteErr) {
+				failedIDs = deleteErr.PeerIDs
+			}
+			e.requeuePeers(ctx, accountID, failedIDs)
+			e.metrics.CountPeersCleaned(int64(len(peerIDs) - len(failedIDs)))
 			continue
 		}
 		e.metrics.CountPeersCleaned(int64(len(peerIDs)))
 	}
+}
+
+// requeuePeers puts peers that could not be deleted back on the list to be retried later.
+func (e *EphemeralManager) requeuePeers(ctx context.Context, accountID string, peerIDs []string) {
+	e.peersLock.Lock()
+	defer e.peersLock.Unlock()
+
+	if e.stopped {
+		return
+	}
+
+	listed := make(map[string]struct{})
+	for p := e.headPeer; p != nil; p = p.next {
+		listed[p.id] = struct{}{}
+	}
+
+	for _, id := range peerIDs {
+		if _, ok := listed[id]; ok {
+			continue
+		}
+		e.addPeer(accountID, id, e.newDeadLine())
+		e.metrics.IncPending()
+	}
+	e.startNextTimer(ctx)
 }
 
 func (e *EphemeralManager) addPeer(accountID string, peerID string, deadline time.Time) {
@@ -277,15 +346,6 @@ func (e *EphemeralManager) removePeer(id string) bool {
 				e.tailPeer = p
 			}
 			p.next = p.next.next
-			return true
-		}
-	}
-	return false
-}
-
-func (e *EphemeralManager) isPeerOnList(id string) bool {
-	for p := e.headPeer; p != nil; p = p.next {
-		if p.id == id {
 			return true
 		}
 	}

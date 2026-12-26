@@ -46,11 +46,11 @@ type Controller struct {
 	id                string
 	pendingReRegister bool
 
-	// registryMu guards registry and pending. pending holds the peers whose disconnect or
-	// release failed, keyed by peer so it is bounded by the number of peers.
+	// registryMu guards registry and pending. pending holds the failed connection ends, keyed
+	// by peer and session because any of a peer's sessions may be the stored one.
 	registryMu sync.Mutex
 	registry   map[string]connection
-	pending    map[string]pendingEnd
+	pending    map[string]map[int64]pendingEnd
 
 	lifecycleMu sync.Mutex
 	cancel      context.CancelFunc
@@ -62,7 +62,7 @@ func NewController(store peerliveness.Store) *Controller {
 	return &Controller{
 		store:    store,
 		registry: make(map[string]connection),
-		pending:  make(map[string]pendingEnd),
+		pending:  make(map[string]map[int64]pendingEnd),
 	}
 }
 
@@ -109,8 +109,15 @@ func (c *Controller) Connect(ctx context.Context, accountID, peerID string, sess
 	}
 
 	applied, err := c.store.ConnectPeer(ctx, accountID, peerID, c.id, session)
-	if err != nil || !applied {
+	if err != nil {
+		// the write may have been stored despite the error, so the session is ended on the next heartbeat tick
+		c.registryMu.Lock()
+		c.queueEnd(peerID, pendingEnd{connection: connection{accountID: accountID, session: session}})
+		c.registryMu.Unlock()
 		return false, err
+	}
+	if !applied {
+		return false, nil
 	}
 
 	c.registryMu.Lock()
@@ -146,17 +153,26 @@ func (c *Controller) end(ctx context.Context, peerID string, e pendingEnd) (bool
 	c.registryMu.Lock()
 	defer c.registryMu.Unlock()
 
-	conn, registered := c.registry[peerID]
-	if registered && conn.session == e.session {
+	if conn, ok := c.registry[peerID]; ok && conn.session == e.session {
 		delete(c.registry, peerID)
 	}
 	if err != nil {
-		if !registered || conn.session == e.session {
-			c.pending[peerID] = e
-		}
+		c.queueEnd(peerID, e)
 		return false, err
 	}
 	return applied, nil
+}
+
+// queueEnd queues a connection end for retry unless a newer session owns the registry. The
+// caller must hold registryMu.
+func (c *Controller) queueEnd(peerID string, e pendingEnd) {
+	if conn, ok := c.registry[peerID]; ok && conn.session > e.session {
+		return
+	}
+	if c.pending[peerID] == nil {
+		c.pending[peerID] = make(map[int64]pendingEnd)
+	}
+	c.pending[peerID][e.session] = e
 }
 
 func (c *Controller) write(ctx context.Context, peerID string, e pendingEnd) (bool, error) {
@@ -188,9 +204,12 @@ func (c *Controller) ForgetAccount(accountID string) {
 			delete(c.registry, peerID)
 		}
 	}
-	for peerID, e := range c.pending {
-		if e.accountID == accountID {
-			delete(c.pending, peerID)
+	for peerID, ends := range c.pending {
+		for _, e := range ends {
+			if e.accountID == accountID {
+				delete(c.pending, peerID)
+				break
+			}
 		}
 	}
 }
@@ -369,19 +388,32 @@ func (c *Controller) sweepInstance(ctx context.Context, inst nbpeer.ManagementIn
 // applied or no longer matches the stored session. It stops at the first store error.
 func (c *Controller) retryPendingReleases(ctx context.Context) {
 	c.registryMu.Lock()
-	pending := maps.Clone(c.pending)
+	pending := make(map[string]map[int64]pendingEnd, len(c.pending))
+	for peerID, ends := range c.pending {
+		pending[peerID] = maps.Clone(ends)
+	}
 	c.registryMu.Unlock()
 
-	for peerID, e := range pending {
-		if _, err := c.write(ctx, peerID, e); err != nil {
-			log.WithContext(ctx).Errorf("retry peer connection end: %v", err)
-			return
+	for peerID, ends := range pending {
+		for _, e := range ends {
+			if _, err := c.write(ctx, peerID, e); err != nil {
+				log.WithContext(ctx).Errorf("retry peer connection end: %v", err)
+				return
+			}
+			c.dropPendingEnd(peerID, e)
 		}
+	}
+}
 
-		c.registryMu.Lock()
-		if c.pending[peerID] == e {
-			delete(c.pending, peerID)
-		}
-		c.registryMu.Unlock()
+func (c *Controller) dropPendingEnd(peerID string, e pendingEnd) {
+	c.registryMu.Lock()
+	defer c.registryMu.Unlock()
+
+	if c.pending[peerID][e.session] != e {
+		return
+	}
+	delete(c.pending[peerID], e.session)
+	if len(c.pending[peerID]) == 0 {
+		delete(c.pending, peerID)
 	}
 }

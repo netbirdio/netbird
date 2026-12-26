@@ -285,6 +285,93 @@ func TestCleanupSchedulingBehaviorIsBatched(t *testing.T) {
 	assert.Equal(t, ephemeralPeers, mockAM.GetDeletePeerCalls(), "should have deleted all peers")
 }
 
+func TestCleanupRetriesFailedDelete(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	p := &nbpeer.Peer{ID: "peer", AccountID: "account", Ephemeral: true}
+	deleted := make(chan struct{}, 1)
+
+	gomock.InOrder(
+		peersManager.EXPECT().
+			DeletePeers(gomock.Any(), p.AccountID, []string{p.ID}, gomock.Any(), true).
+			Return(fmt.Errorf("boom!")),
+		peersManager.EXPECT().
+			DeletePeers(gomock.Any(), p.AccountID, []string{p.ID}, gomock.Any(), true).
+			DoAndReturn(func(ctx context.Context, accountID string, peerIDs []string, userID string, checkConnected bool) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				deleted <- struct{}{}
+				return nil
+			}).
+			MinTimes(1),
+	)
+
+	mgr := NewEphemeralManager(&MockStore{}, peersManager)
+	mgr.lifeTime = 10 * time.Millisecond
+	mgr.cleanupWindow = 10 * time.Millisecond
+	t.Cleanup(mgr.Stop)
+
+	// the request that registered the peer is over before the cleanup runs
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr.OnPeerDisconnected(ctx, p)
+	cancel()
+
+	select {
+	case <-deleted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("peer was not deleted after a failed cleanup")
+	}
+}
+
+func TestCleanupDoesNotScheduleRetryAfterStop(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	mgr := NewEphemeralManager(&MockStore{}, peersManager)
+	mgr.lifeTime = 0
+
+	// the manager is stopped while the cleanup is deleting the peer
+	peersManager.EXPECT().
+		DeletePeers(gomock.Any(), "account", []string{"peer"}, gomock.Any(), true).
+		DoAndReturn(func(context.Context, string, []string, string, bool) error {
+			mgr.Stop()
+			return fmt.Errorf("boom!")
+		})
+
+	mgr.addPeer("account", "peer", mgr.newDeadLine())
+	mgr.cleanup(context.Background())
+
+	assert.Nil(t, mgr.timer, "no retry should be scheduled after Stop")
+	assert.Nil(t, mgr.headPeer, "the failed peer should not be put back on the list after Stop")
+}
+
+func TestStopDropsTrackedPeers(t *testing.T) {
+	mgr := NewEphemeralManager(&MockStore{}, peers.NewMockManager(gomock.NewController(t)))
+	mgr.OnPeerDisconnected(context.Background(), &nbpeer.Peer{ID: "peer", AccountID: "account", Ephemeral: true})
+
+	mgr.Stop()
+	assert.Nil(t, mgr.headPeer, "the list should be empty after Stop")
+	assert.Nil(t, mgr.tailPeer, "the list should be empty after Stop")
+	assert.Nil(t, mgr.timer, "the timer should be released after Stop")
+
+	mgr.OnPeerDisconnected(context.Background(), &nbpeer.Peer{ID: "other", AccountID: "account", Ephemeral: true})
+	assert.Nil(t, mgr.headPeer, "no peer should be tracked after Stop")
+}
+
+func TestLoadInitialPeersDoesNotScheduleCleanupAfterStop(t *testing.T) {
+	mockStore := &MockStore{}
+	seedPeers(mockStore, 0, 1)
+
+	mgr := NewEphemeralManager(mockStore, peers.NewMockManager(gomock.NewController(t)))
+	mgr.Stop()
+	mgr.LoadInitialPeers(context.Background())
+
+	assert.Nil(t, mgr.headPeer, "no peer should be loaded after Stop")
+	assert.Nil(t, mgr.timer, "no cleanup should be scheduled after Stop")
+}
+
 func TestCleanupOutlivesTrackingContext(t *testing.T) {
 	mockStore := &MockStore{}
 	account := newAccountWithId(context.Background(), "account", "", "", false)
