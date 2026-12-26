@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -59,6 +60,10 @@ type OfferAnswer struct {
 	RelaySrvIP netip.Addr
 	// SessionID is the unique identifier of the session, used to discard old messages
 	SessionID *ICESessionID
+
+	// received is when the message arrived, before any wait for the handshaker, or when
+	// the oldest unread message of the same session did.
+	received time.Time
 }
 
 func (o *OfferAnswer) hasICECredentials() bool {
@@ -89,6 +94,26 @@ type Handshaker struct {
 	remoteOffersCh chan OfferAnswer
 	// remoteAnswerCh is a channel used to wait for remote credentials answer (confirmation of our offer) to proceed with the connection
 	remoteAnswerCh chan OfferAnswer
+
+	// lastOffer and lastAnswer describe the latest message put on each channel, which is
+	// the unread one while that channel is not empty. Only the producer, the engine
+	// loop, uses them.
+	lastOffer  signalArrival
+	lastAnswer signalArrival
+}
+
+// signalArrival is the session of an offer or answer and the arrival time it carries.
+type signalArrival struct {
+	session  *ICESessionID
+	received time.Time
+}
+
+// earliest returns the earlier of received and a, if a is of the given session.
+func (a signalArrival) earliest(session ICESessionID, received time.Time) time.Time {
+	if a.session == nil || *a.session != session || received.Before(a.received) {
+		return received
+	}
+	return a.received
 }
 
 func NewHandshaker(log *log.Entry, config ConnConfig, signaler *Signaler, ice *WorkerICE, relay *WorkerRelay, metricsStages *MetricsStages) *Handshaker {
@@ -277,13 +302,34 @@ func (h *Handshaker) SendOffer() error {
 // OnRemoteOffer hands an offer to Listen without blocking, keeping only the most
 // recent one if several arrive before Listen reads them.
 func (h *Handshaker) OnRemoteOffer(offer OfferAnswer) {
+	offer.received = h.arrivalTime(offer.SessionID)
+	h.lastOffer = signalArrival{session: offer.SessionID, received: offer.received}
 	enqueueLatest(h.remoteOffersCh, offer)
 }
 
 // OnRemoteAnswer hands an answer to Listen without blocking, keeping only the most
 // recent one if several arrive before Listen reads them.
 func (h *Handshaker) OnRemoteAnswer(answer OfferAnswer) {
+	answer.received = h.arrivalTime(answer.SessionID)
+	h.lastAnswer = signalArrival{session: answer.SessionID, received: answer.received}
 	enqueueLatest(h.remoteAnswerCh, answer)
+}
+
+// arrivalTime returns the arrival time for a message received now. While an earlier
+// message of the same session is unread it returns the arrival of that one, because the
+// remote may have signalled candidates of the session since then.
+func (h *Handshaker) arrivalTime(session *ICESessionID) time.Time {
+	received := time.Now()
+	if session == nil {
+		return received
+	}
+	if len(h.remoteOffersCh) > 0 {
+		received = h.lastOffer.earliest(*session, received)
+	}
+	if len(h.remoteAnswerCh) > 0 {
+		received = h.lastAnswer.earliest(*session, received)
+	}
+	return received
 }
 
 // enqueueLatest delivers msg on a one-slot channel without blocking. When the slot

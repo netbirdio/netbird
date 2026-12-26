@@ -400,6 +400,7 @@ func (conn *Conn) Close(signalToRemote bool) {
 	conn.workerRelay.CloseConn()
 	if conn.workerICE != nil {
 		conn.workerICE.Close()
+		conn.workerICE.dropRemoteCandidates()
 	}
 
 	if conn.wgProxyRelay != nil {
@@ -441,10 +442,11 @@ func (conn *Conn) OnRemoteAnswer(answer OfferAnswer) {
 }
 
 // OnRemoteCandidate Handles ICE connection Candidate provided by the remote peer.
-func (conn *Conn) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap) {
+// received is when the candidate arrived, which orders it against offers and answers.
+func (conn *Conn) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap, received time.Time) {
 	conn.dumpState.RemoteCandidate()
 	if conn.workerICE != nil {
-		conn.workerICE.OnRemoteCandidate(candidate, haRoutes)
+		conn.workerICE.OnRemoteCandidate(candidate, haRoutes, received)
 	}
 }
 
