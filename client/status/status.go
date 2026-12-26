@@ -766,6 +766,7 @@ func ToProtoFullStatus(fullStatus peer.FullStatus) *proto.FullStatus {
 	pbFullStatus.LocalPeerState.MlkemStrict = fullStatus.MLKEMState.Strict
 	pbFullStatus.LocalPeerState.Networks = maps.Keys(fullStatus.LocalPeerState.Routes)
 	pbFullStatus.LazyConnectionEnabled = fullStatus.LazyConnectionEnabled
+	pbFullStatus.AlignedHeartbeat = peer.AlignedHeartbeatToProto(fullStatus.AlignedHeartbeat)
 
 	for _, peerState := range fullStatus.Peers {
 		pbPeerState := &proto.PeerState{
