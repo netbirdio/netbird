@@ -108,7 +108,7 @@ func (r *ActivityRecorder) record(address netip.AddrPort) {
 // per unknownWarnInterval, with the number of such packets since the last
 // report. The first one is logged right away.
 func (r *ActivityRecorder) reportUnknown(address netip.AddrPort) {
-	seen := r.unknownSeen.Add(1)
+	r.unknownSeen.Add(1)
 	now := int64(monotime.Now())
 	last := r.lastUnknownWarn.Load()
 	if last != 0 && now-last < unknownWarnInterval {
@@ -117,6 +117,7 @@ func (r *ActivityRecorder) reportUnknown(address netip.AddrPort) {
 	if !r.lastUnknownWarn.CompareAndSwap(last, now) {
 		return
 	}
-	r.unknownSeen.Add(-seen)
+	// Swap instead of subtracting seen: a later reporter may have reset the counter.
+	seen := r.unknownSeen.Swap(0)
 	log.Warnf("could not find record for address %s (%d packets from unknown addresses since the last report)", address, seen)
 }
