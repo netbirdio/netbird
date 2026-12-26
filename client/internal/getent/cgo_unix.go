@@ -29,6 +29,12 @@ func LookupGroupID(gid string) (*user.Group, error) {
 	return user.LookupGroupId(gid)
 }
 
+// LookupGroupIDStrict looks up a group by GID. With cgo the libc lookup goes through
+// NSS itself, so it is the same as LookupGroupID.
+func LookupGroupIDStrict(gid string) (*user.Group, error) {
+	return user.LookupGroupId(gid)
+}
+
 // LookupGroupName looks up a group by name.
 func LookupGroupName(name string) (*user.Group, error) {
 	return user.LookupGroup(name)
@@ -37,5 +43,11 @@ func LookupGroupName(name string) (*user.Group, error) {
 // GroupIDs returns the IDs of the groups the user is a member of; libc's
 // getgrouplist handles NSS groups natively.
 func GroupIDs(u *user.User) ([]string, error) {
+	return u.GroupIds()
+}
+
+// GroupIDsStrict returns the IDs of the groups the user is a member of. With cgo the
+// libc lookup is already complete, so it is the same as GroupIDs.
+func GroupIDsStrict(u *user.User) ([]string, error) {
 	return u.GroupIds()
 }
