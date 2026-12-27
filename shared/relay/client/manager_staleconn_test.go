@@ -15,6 +15,11 @@ import (
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
+type openResult struct {
+	conn *Conn
+	err  error
+}
+
 func startStaleTestRelay(t *testing.T, address string) server.ListenerConfig {
 	t.Helper()
 
@@ -39,6 +44,18 @@ func serveStaleTestManager(t *testing.T, ctx context.Context, peerID string, rel
 	m := NewManager(ctx, toURL(relay), peerID, iface.DefaultMTU)
 	require.NoError(t, m.Serve())
 	return m
+}
+
+func waitOpenResult(t *testing.T, results <-chan openResult) openResult {
+	t.Helper()
+
+	select {
+	case res := <-results:
+		return res
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the open to return")
+		return openResult{}
+	}
 }
 
 func isClosed(conn *Conn) bool {
@@ -162,10 +179,9 @@ func TestOpenConn_SameRelayKeepsExistingConn(t *testing.T) {
 	assert.False(t, isClosed(first), "the existing connection must stay open")
 }
 
-// Two opens for the same peer on different relays can overlap. Each connection
-// is stale from the other open's point of view, and cleaning up in both would
-// close both. Only the newest open may clean up, so one connection survives.
-func TestOpenConn_OverlappingOpensKeepNewestConn(t *testing.T) {
+// Two opens for the same peer on different relays run one after the other, so
+// the later one closes the connection of the earlier one and exactly one survives.
+func TestOpenConn_OverlappingOpensLeaveOneConn(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
@@ -177,25 +193,112 @@ func TestOpenConn_OverlappingOpensKeepNewestConn(t *testing.T) {
 	bobOnR2 := serveStaleTestManager(t, ctx, "bob", r2)
 	bobR2Addr, _, err := bobOnR2.RelayInstanceAddress()
 	require.NoError(t, err)
-
-	// Both dials finish before either open reaches its cleanup.
-	viaR1, err := alice.relayClient.OpenConn(ctx, "bob")
+	r1Addr, _, err := alice.RelayInstanceAddress()
 	require.NoError(t, err)
-	viaR2, err := alice.openConnVia(ctx, bobR2Addr, "bob", netip.Addr{})
+
+	results := make(chan openResult, 2)
+	for _, addr := range []string{r1Addr, bobR2Addr} {
+		go func(addr string) {
+			conn, err := alice.OpenConn(ctx, addr, "bob", netip.Addr{})
+			results <- openResult{conn: conn, err: err}
+		}(addr)
+	}
+
+	conns := make([]*Conn, 0, 2)
+	for range 2 {
+		res := waitOpenResult(t, results)
+		require.NoError(t, res.err)
+		conns = append(conns, res.conn)
+	}
+
+	open := 0
+	for _, conn := range conns {
+		if !isClosed(conn) {
+			open++
+		}
+	}
+	assert.Equal(t, 1, open, "exactly one connection to the peer must stay open")
+}
+
+// An open waits while another open for the same peer is running, and opens for
+// other peers go on meanwhile.
+func TestOpenConn_WaitsForRunningOpenOfSamePeer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	r1 := startStaleTestRelay(t, "localhost:52351")
+
+	alice := serveStaleTestManager(t, ctx, "alice", r1)
+	serveStaleTestManager(t, ctx, "bob", r1)
+	serveStaleTestManager(t, ctx, "carol", r1)
+	r1Addr, _, err := alice.RelayInstanceAddress()
 	require.NoError(t, err)
-	alice.markOpened("bob", viaR1)
-	alice.markOpened("bob", viaR2)
 
-	alice.closeStaleConns("bob", viaR1)
-	assert.False(t, isClosed(viaR1), "an open that is no longer the newest must not clean up")
-	assert.False(t, isClosed(viaR2), "an older open must not close the newer connection")
+	// Stands in for an open to bob that is still dialing.
+	require.NoError(t, alice.peerOpens.Lock(ctx, "bob"))
 
-	alice.closeStaleConns("bob", viaR2)
-	assert.True(t, isClosed(viaR1), "the newest open closes the older connection")
-	assert.False(t, isClosed(viaR2), "the newest connection must stay open")
+	results := make(chan openResult, 1)
+	go func() {
+		conn, err := alice.OpenConn(ctx, r1Addr, "bob", netip.Addr{})
+		results <- openResult{conn: conn, err: err}
+	}()
 
-	alice.openedMu.Lock()
-	_, tracked := alice.openedConns["bob"]
-	alice.openedMu.Unlock()
-	assert.False(t, tracked, "a settled open must not stay recorded")
+	carolConn, err := alice.OpenConn(ctx, r1Addr, "carol", netip.Addr{})
+	require.NoError(t, err, "an open for another peer must not wait")
+	assert.False(t, isClosed(carolConn), "the connection to the other peer must be open")
+
+	select {
+	case <-results:
+		t.Fatal("the open must wait for the running open of the same peer")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	alice.peerOpens.Unlock("bob")
+
+	res := waitOpenResult(t, results)
+	require.NoError(t, res.err)
+	assert.False(t, isClosed(res.conn), "the connection must be open once the earlier open is done")
+}
+
+// A caller that is cancelled while it waits for the running open of the same
+// peer returns without opening a connection.
+func TestOpenConn_CancelledWhileWaitingDoesNotOpen(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	r1 := startStaleTestRelay(t, "localhost:52361")
+
+	alice := serveStaleTestManager(t, ctx, "alice", r1)
+	serveStaleTestManager(t, ctx, "bob", r1)
+	r1Addr, _, err := alice.RelayInstanceAddress()
+	require.NoError(t, err)
+
+	require.NoError(t, alice.peerOpens.Lock(ctx, "bob"))
+
+	waitCtx, waitCancel := context.WithCancel(ctx)
+	t.Cleanup(waitCancel)
+	results := make(chan openResult, 1)
+	go func() {
+		conn, err := alice.OpenConn(waitCtx, r1Addr, "bob", netip.Addr{})
+		results <- openResult{conn: conn, err: err}
+	}()
+
+	select {
+	case <-results:
+		t.Fatal("the open must wait for the running open of the same peer")
+	case <-time.After(200 * time.Millisecond):
+	}
+	waitCancel()
+
+	res := waitOpenResult(t, results)
+	require.ErrorIs(t, res.err, context.Canceled)
+
+	alice.peerOpens.Unlock("bob")
+
+	session := alice.relayClient.CurrentSession()
+	require.NotNil(t, session, "the home client must have a session")
+	session.mu.Lock()
+	_, tracked := session.conns[messages.HashID("bob")]
+	session.mu.Unlock()
+	assert.False(t, tracked, "a cancelled open must not leave a connection to the peer")
 }

@@ -97,11 +97,7 @@ type Manager struct {
 	relayClients      map[string]*RelayTrack
 	relayClientsMutex sync.RWMutex
 
-	// openedMu guards openedConns and serializes the stale-connection cleanup, so
-	// a cleanup that finds a newer open for its peer leaves every connection alone.
-	openedMu sync.Mutex
-	// openedConns holds the most recently opened connection per peer key.
-	openedConns map[string]*Conn
+	peerOpens *peerLocks
 
 	onReconnectedListenerFn func()
 	listenerLock            sync.Mutex
@@ -139,7 +135,7 @@ func NewManager(ctx context.Context, serverURLs []string, peerID string, mtu uin
 			TransportFallback: tf,
 		},
 		relayClients:         make(map[string]*RelayTrack),
-		openedConns:          make(map[string]*Conn),
+		peerOpens:            newPeerLocks(),
 		cleanupInterval:      relayCleanupInterval,
 		keepUnusedServerTime: keepUnusedServerTime,
 	}
@@ -185,6 +181,11 @@ func (m *Manager) Serve() error {
 // serverIP, when valid and serverAddress is foreign, is used as a dial target if the FQDN-based dial fails.
 // Ignored for the local home-server path. TLS verification still uses the FQDN via SNI.
 func (m *Manager) OpenConn(ctx context.Context, serverAddress, peerKey string, serverIP netip.Addr) (*Conn, error) {
+	if err := m.peerOpens.Lock(ctx, peerKey); err != nil {
+		return nil, err
+	}
+	defer m.peerOpens.Unlock(peerKey)
+
 	m.relayClientMu.RLock()
 	homeClient := m.relayClient
 	m.relayClientMu.RUnlock()
@@ -210,39 +211,15 @@ func (m *Manager) OpenConn(ctx context.Context, serverAddress, peerKey string, s
 		return nil, err
 	}
 
-	m.markOpened(peerKey, netConn)
 	m.closeStaleConns(peerKey, netConn)
 	return netConn, nil
-}
-
-// markOpened records conn as the newest connection opened to peerKey.
-func (m *Manager) markOpened(peerKey string, conn *Conn) {
-	m.openedMu.Lock()
-	defer m.openedMu.Unlock()
-	m.openedConns[peerKey] = conn
 }
 
 // closeStaleConns closes the connections to peerKey on every relay client other
 // than the one that owns keep. A peer that moved to another relay leaves its old
 // connection behind, and nothing else would notice it is dead. It runs only after
 // the new connection is established, so a failed dial keeps the old one.
-//
-// Only the newest open for a peer cleans up. When opens for the same peer overlap,
-// the older one finds a newer connection recorded and returns, as it would
-// otherwise close the newer connection as if it were stale.
 func (m *Manager) closeStaleConns(peerKey string, keep *Conn) {
-	m.openedMu.Lock()
-	defer m.openedMu.Unlock()
-
-	if m.openedConns[peerKey] != keep {
-		log.Debugf("skip stale connection cleanup for peer %s: a newer connection was opened meanwhile", peerKey)
-		return
-	}
-	// The newest open is settled once its cleanup ran, so the entry is not kept
-	// for every peer ever opened. Only this open removes it: the check above
-	// guarantees no newer connection is recorded.
-	defer delete(m.openedConns, peerKey)
-
 	m.relayClientMu.RLock()
 	clients := []*Client{m.relayClient}
 	m.relayClientMu.RUnlock()
