@@ -246,6 +246,8 @@ func (s *session) handleMsg(msgType messages.MsgType, buf []byte, bufPtr *[]byte
 		s.handleHealthCheck()
 		s.client.bufPool.Put(bufPtr)
 	case messages.MsgTypeTransport:
+		// On QUIC the health check is a datagram and can be lost while data keeps
+		// arriving, so a transport message proves the relay alive too.
 		s.hc.MarkAlive()
 		return s.handleTransportMsg(buf, bufPtr)
 	case messages.MsgTypePeersOnline:
@@ -296,7 +298,8 @@ func rawConn(conn dialer.Conn) net.Conn {
 }
 
 // seenAligned records a server health check of an aligned session with hbwatch while the
-// session is registered.
+// session is registered. Transport messages are not recorded: an aligned session runs on
+// WebSocket only, where a health check cannot be lost while data keeps arriving.
 func (s *session) seenAligned() {
 	if s.alignedPeriod == 0 {
 		return
