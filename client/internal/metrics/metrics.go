@@ -69,11 +69,13 @@ type metricsImplementation interface {
 	RecordVNCSessionTick(ctx context.Context, agentInfo AgentInfo, tick VNCSessionTick)
 
 	// Export exports metrics in InfluxDB line protocol format
-	Export(w io.Writer) error
+	Export(w io.Writer) (exportMark, error)
 
-	// Reset clears all collected metrics
-	Reset()
+	// Discard drops the metrics covered by the mark of an earlier Export
+	Discard(mark exportMark)
 }
+
+type exportMark uint64
 
 type ClientMetrics struct {
 	impl metricsImplementation
@@ -229,7 +231,8 @@ func (c *ClientMetrics) Export(w io.Writer) error {
 		return nil
 	}
 
-	return c.impl.Export(w)
+	_, err := c.impl.Export(w)
+	return err
 }
 
 // StartPush starts periodic pushing of metrics with the given configuration.

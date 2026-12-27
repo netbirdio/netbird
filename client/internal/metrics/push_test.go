@@ -79,15 +79,15 @@ func (m *mockMetrics) RecordLoginDuration(_ context.Context, _ AgentInfo, _ time
 func (m *mockMetrics) RecordVNCSessionTick(_ context.Context, _ AgentInfo, _ VNCSessionTick) {
 }
 
-func (m *mockMetrics) Export(w io.Writer) error {
+func (m *mockMetrics) Export(w io.Writer) (exportMark, error) {
 	if m.exportData != "" {
 		_, err := w.Write([]byte(m.exportData))
-		return err
+		return 0, err
 	}
-	return nil
+	return 0, nil
 }
 
-func (m *mockMetrics) Reset() {
+func (m *mockMetrics) Discard(_ exportMark) {
 }
 
 func TestPush_OverrideIntervalPushes(t *testing.T) {
