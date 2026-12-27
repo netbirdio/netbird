@@ -27,8 +27,8 @@ func TestPeerLocks_SecondLockWaitsForUnlock(t *testing.T) {
 	}()
 
 	select {
-	case <-acquired:
-		t.Fatal("the second lock must wait while the first is held")
+	case err := <-acquired:
+		t.Fatalf("the second lock must wait while the first is held, got: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 
