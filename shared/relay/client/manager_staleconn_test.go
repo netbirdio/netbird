@@ -302,3 +302,50 @@ func TestOpenConn_CancelledWhileWaitingDoesNotOpen(t *testing.T) {
 	session.mu.Unlock()
 	assert.False(t, tracked, "a cancelled open must not leave a connection to the peer")
 }
+
+// A caller that is cancelled while its foreign relay dial is still running returns
+// right away, so the next open for the same peer does not wait for that dial.
+func TestOpenConn_CancelledForeignDialDoesNotHoldNextOpen(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	r1 := startStaleTestRelay(t, "localhost:52371")
+
+	alice := serveStaleTestManager(t, ctx, "alice", r1)
+	serveStaleTestManager(t, ctx, "bob", r1)
+	r1Addr, _, err := alice.RelayInstanceAddress()
+	require.NoError(t, err)
+	stalling := stallingRelayListener(t)
+
+	dialCtx, dialCancel := context.WithCancel(ctx)
+	t.Cleanup(dialCancel)
+	results := make(chan openResult, 1)
+	go func() {
+		conn, err := alice.OpenConn(dialCtx, stalling, "bob", netip.Addr{})
+		results <- openResult{conn: conn, err: err}
+	}()
+
+	// The track is published before the dial starts, so its presence means the
+	// dial is in flight.
+	require.Eventually(t, func() bool {
+		alice.relayClientsMutex.RLock()
+		defer alice.relayClientsMutex.RUnlock()
+		_, ok := alice.relayClients[stalling]
+		return ok
+	}, 5*time.Second, 5*time.Millisecond, "the foreign relay dial did not start")
+
+	dialCancel()
+
+	select {
+	case res := <-results:
+		require.ErrorIs(t, res.err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("a cancelled open must not wait for the foreign relay dial")
+	}
+
+	openCtx, openCancel := context.WithTimeout(ctx, 2*time.Second)
+	t.Cleanup(openCancel)
+	conn, err := alice.OpenConn(openCtx, r1Addr, "bob", netip.Addr{})
+	require.NoError(t, err, "the next open for the peer must not wait for the cancelled one")
+	assert.False(t, isClosed(conn), "the connection of the next open must be open")
+}

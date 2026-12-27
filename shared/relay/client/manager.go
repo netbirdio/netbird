@@ -394,6 +394,12 @@ func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey s
 	relayClient.SetTransportFallback(m.transportFallback)
 	relayClient.netEvents = m.netEvents
 	relayClient.authKey = m.authKey
+	go m.dialForeignTrack(serverAddress, rt, relayClient)
+
+	return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+}
+
+func (m *Manager) dialForeignTrack(serverAddress string, rt *RelayTrack, relayClient *Client) {
 	s, err := relayClient.ConnectSession(m.ctx)
 	if err != nil {
 		rt.Lock()
@@ -401,15 +407,13 @@ func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey s
 		rt.Unlock()
 		close(rt.ready)
 		m.removeForeignTrack(serverAddress, rt)
-		return nil, err
+		return
 	}
 	m.publishForeignSession(serverAddress, rt, s)
-
-	return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
 }
 
 // openConnOnTrack opens a peer connection through an existing relay track,
-// waiting for the dial started by another openConnVia call to finish. It waits
+// waiting for the dial of the track to finish. It waits
 // on rt.ready rather than the track lock, so it neither holds nor contends the
 // track lock across the dial.
 func (m *Manager) openConnOnTrack(ctx context.Context, serverAddress string, rt *RelayTrack, peerKey string) (*Conn, error) {
