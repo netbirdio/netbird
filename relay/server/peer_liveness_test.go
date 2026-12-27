@@ -23,7 +23,7 @@ func TestPeer_InboundFramesKeepBusyPeerConnected(t *testing.T) {
 		bob := newHealthCheckAnsweringConn()
 		bobID := acceptPeerOn(t, relay, "bob", bob)
 
-		transport, err := messages.MarshalTransportMsg(bobID, []byte("payload"))
+		transport, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, bobID, []byte("payload"))
 		require.NoError(t, err)
 
 		// The default health check interval is 25s and the timeout window 45s, so three
@@ -46,6 +46,8 @@ func TestPeer_InboundFramesKeepBusyPeerConnected(t *testing.T) {
 // TestPeer_IdlePeerWithoutHealthCheckReplyIsDisconnected keeps the health check as the
 // liveness signal for a peer that sends nothing.
 func TestPeer_IdlePeerWithoutHealthCheckReplyIsDisconnected(t *testing.T) {
+	// The timing below expects the default of one failed attempt.
+	t.Setenv("NB_RELAY_HC_ATTEMPT_THRESHOLD", "1")
 	synctest.Test(t, func(t *testing.T) {
 		relay := newTestRelay(t, &allow.Auth{})
 		alice, aliceID := acceptPeer(t, relay, "alice")
@@ -63,12 +65,14 @@ func TestPeer_IdlePeerWithoutHealthCheckReplyIsDisconnected(t *testing.T) {
 // TestPeer_DataStoppingStartsTheTimeout checks that data credits liveness only for the
 // window it arrived in: a peer that stops sending and does not answer is disconnected.
 func TestPeer_DataStoppingStartsTheTimeout(t *testing.T) {
+	// The timing below expects the default of one failed attempt.
+	t.Setenv("NB_RELAY_HC_ATTEMPT_THRESHOLD", "1")
 	synctest.Test(t, func(t *testing.T) {
 		relay := newTestRelay(t, &allow.Auth{})
 		alice, _ := acceptPeer(t, relay, "alice")
 		_, bobID := acceptPeer(t, relay, "bob")
 
-		transport, err := messages.MarshalTransportMsg(bobID, []byte("payload"))
+		transport, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, bobID, []byte("payload"))
 		require.NoError(t, err)
 		alice.deliver(t, transport)
 		synctest.Wait()

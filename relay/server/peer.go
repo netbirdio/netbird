@@ -141,7 +141,6 @@ func (p *Peer) Work() {
 			continue
 		}
 
-		hc.OnPeerActivity()
 		if p.handleMsgType(ctx, msgType, hc, msg, bufPtr) {
 			bufPtr = msgBufPool.Get().(*[]byte)
 		}
@@ -163,9 +162,11 @@ func (p *Peer) Version() messages.ProtocolVersion {
 }
 
 func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *healthcheck.Sender, msg []byte, bufPtr *[]byte) bool {
+	hc.MarkAlive()
+
 	switch msgType {
 	case messages.MsgTypeHealthCheck:
-		hc.OnHCResponse()
+		return false
 	case messages.MsgTypeTransport:
 		p.metrics.TransferBytesRecv.Add(ctx, int64(len(msg)))
 		p.activity.Mark()

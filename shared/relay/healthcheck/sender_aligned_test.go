@@ -28,7 +28,7 @@ func TestAlignedSenderSendsOnPhase(t *testing.T) {
 			if off := time.Now().UnixMilli() % schedule.Period.Milliseconds(); off != schedule.Phase.Milliseconds() {
 				t.Fatalf("send %d at offset %d ms, want %d", i, off, schedule.Phase.Milliseconds())
 			}
-			hc.OnHCResponse()
+			hc.MarkAlive()
 		}
 		cancel()
 		drainSender(hc, exited)
@@ -94,7 +94,7 @@ func TestAlignedSenderSilentPeerTimesOut(t *testing.T) {
 			exited := startSender(ctx, hc)
 
 			<-hc.HealthCheck
-			hc.OnHCResponse()
+			hc.MarkAlive()
 			answered := time.Now()
 			select {
 			case <-hc.Timeout:

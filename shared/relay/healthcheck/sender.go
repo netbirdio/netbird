@@ -39,7 +39,9 @@ type AlignedSchedule struct {
 
 // Sender is a healthcheck sender
 // It will send healthcheck signal to the receiver
-// If the receiver does not receive the signal in a certain time, it will send a timeout signal and stop to work
+// Any message from the peer, the answer to the signal included, proves the peer alive for
+// the current timeout window
+// If no message arrives in a window, it will send a timeout signal and stop to work
 // It will also stop if the context is canceled
 type Sender struct {
 	// HealthCheck is a channel to send health check signal to the peer
@@ -51,9 +53,7 @@ type Sender struct {
 	healthCheckInterval time.Duration
 	timeout             time.Duration
 
-	ack              chan struct{}
-	alive            bool
-	activity         atomic.Bool
+	seen             atomic.Bool
 	attemptThreshold int
 	aligned          *AlignedSchedule
 }
@@ -74,7 +74,6 @@ func NewSenderWithOpts(log *log.Entry, opts SenderOptions) *Sender {
 		log:                 log,
 		healthCheckInterval: opts.HealthCheckInterval,
 		timeout:             opts.HealthCheckInterval + opts.HealthCheckTimeout,
-		ack:                 make(chan struct{}, 1),
 		attemptThreshold:    opts.AttemptThreshold,
 	}
 	if opts.Aligned != nil && opts.Aligned.Period > 0 {
@@ -106,20 +105,9 @@ func NewAlignedSender(log *log.Entry, s AlignedSchedule) *Sender {
 	return NewSenderWithOpts(log, opts)
 }
 
-// OnHCResponse sends an acknowledgment signal to the sender
-func (hc *Sender) OnHCResponse() {
-	select {
-	case hc.ack <- struct{}{}:
-	default:
-	}
-}
-
-// OnPeerActivity records that a frame arrived from the peer. Any inbound frame proves
-// the peer is alive, so a peer busy sending data is not disconnected for one missed
-// health check reply. It does not wake the health check loop, so it is cheap enough
-// to call for every frame.
-func (hc *Sender) OnPeerActivity() {
-	hc.activity.Store(true)
+// MarkAlive records that a message arrived from the peer.
+func (hc *Sender) MarkAlive() {
+	hc.seen.Store(true)
 }
 
 func (hc *Sender) StartHealthCheck(ctx context.Context) {
@@ -138,10 +126,8 @@ func (hc *Sender) StartHealthCheck(ctx context.Context) {
 		case <-tick:
 			hc.requestHealthCheck()
 		case <-timeoutTicker.C:
-			// Swap first so activity only ever credits the window it arrived in.
-			if hc.activity.Swap(false) || hc.alive {
+			if hc.seen.Swap(false) {
 				failureCounter = 0
-				hc.alive = false
 				continue
 			}
 
@@ -152,9 +138,6 @@ func (hc *Sender) StartHealthCheck(ctx context.Context) {
 			}
 			hc.Timeout <- struct{}{}
 			return
-		case <-hc.ack:
-			failureCounter = 0
-			hc.alive = true
 		case <-ctx.Done():
 			return
 		}

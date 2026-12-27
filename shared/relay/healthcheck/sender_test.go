@@ -27,7 +27,7 @@ func TestNewHealthPeriod(t *testing.T) {
 		select {
 		case <-hc.HealthCheck:
 			iterations++
-			hc.OnHCResponse()
+			hc.MarkAlive()
 		case <-hc.Timeout:
 			t.Fatalf("health check is timed out")
 		case <-time.After(testOpts.HealthCheckInterval + 100*time.Millisecond):
@@ -86,7 +86,7 @@ func TestTimeoutReset(t *testing.T) {
 		select {
 		case <-hc.HealthCheck:
 			iterations++
-			hc.OnHCResponse()
+			hc.MarkAlive()
 		case <-hc.Timeout:
 			t.Fatalf("health check is timed out")
 		case <-time.After(testOpts.HealthCheckInterval + 100*time.Millisecond):
@@ -146,7 +146,7 @@ func TestSenderHealthCheckAttemptThreshold(t *testing.T) {
 						}
 						if tc.resetCounterOnce && !responded {
 							responded = true
-							sender.OnHCResponse()
+							sender.MarkAlive()
 						}
 					}
 				}
@@ -257,7 +257,7 @@ func TestSender_KeepsOnePendingHealthCheck(t *testing.T) {
 	})
 }
 
-func TestSender_PeerActivityCreditsOnlyItsWindow(t *testing.T) {
+func TestSender_MessageCreditsOnlyItsWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -274,7 +274,7 @@ func TestSender_PeerActivityCreditsOnlyItsWindow(t *testing.T) {
 		// The timeout ticker fires every 4s. Activity in each window keeps the sender
 		// running although no health check is ever answered.
 		for range 5 {
-			hc.OnPeerActivity()
+			hc.MarkAlive()
 			time.Sleep(4 * time.Second)
 			synctest.Wait()
 			select {
