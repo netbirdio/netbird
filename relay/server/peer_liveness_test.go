@@ -17,6 +17,8 @@ import (
 // the reply is an unreliable datagram. The relay must count the data as proof of
 // life and keep the peer connected for longer than one health check timeout window.
 func TestPeer_InboundFramesKeepBusyPeerConnected(t *testing.T) {
+	// With a higher threshold a silent peer outlives the test, and it would pass without the fix.
+	t.Setenv("NB_RELAY_HC_ATTEMPT_THRESHOLD", "1")
 	synctest.Test(t, func(t *testing.T) {
 		relay := newTestRelay(t, &allow.Auth{})
 		alice, _ := acceptPeer(t, relay, "alice")
