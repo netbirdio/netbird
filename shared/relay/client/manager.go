@@ -409,8 +409,8 @@ func (m *Manager) dialForeignTrack(ctx context.Context, serverAddress string, rt
 		rt.Lock()
 		rt.err = err
 		rt.Unlock()
-		close(rt.ready)
 		m.removeForeignTrack(serverAddress, rt)
+		close(rt.ready)
 		return
 	}
 	m.publishForeignSession(serverAddress, rt, s)
