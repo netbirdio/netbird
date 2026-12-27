@@ -366,12 +366,17 @@ func (m *Manager) openConnVia(ctx context.Context, serverAddress, peerKey string
 }
 
 func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey string, serverIP netip.Addr) (*Conn, error) {
+	rt := m.getOrStartForeignTrack(serverAddress, serverIP)
+	return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+}
+
+func (m *Manager) getOrStartForeignTrack(serverAddress string, serverIP netip.Addr) *RelayTrack {
 	// check if already has a connection to the desired relay server
 	m.relayClientsMutex.RLock()
 	rt, ok := m.relayClients[serverAddress]
 	m.relayClientsMutex.RUnlock()
 	if ok {
-		return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+		return rt
 	}
 
 	// if not, establish a new connection but check it again (because changed the lock type) before starting the
@@ -380,7 +385,7 @@ func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey s
 	rt, ok = m.relayClients[serverAddress]
 	if ok {
 		m.relayClientsMutex.Unlock()
-		return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+		return rt
 	}
 
 	// Publish the track and release the map lock BEFORE dialing, so the dial does
@@ -394,13 +399,12 @@ func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey s
 	relayClient.SetTransportFallback(m.transportFallback)
 	relayClient.netEvents = m.netEvents
 	relayClient.authKey = m.authKey
-	go m.dialForeignTrack(serverAddress, rt, relayClient)
-
-	return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+	go m.dialForeignTrack(m.ctx, serverAddress, rt, relayClient)
+	return rt
 }
 
-func (m *Manager) dialForeignTrack(serverAddress string, rt *RelayTrack, relayClient *Client) {
-	s, err := relayClient.ConnectSession(m.ctx)
+func (m *Manager) dialForeignTrack(ctx context.Context, serverAddress string, rt *RelayTrack, relayClient *Client) {
+	s, err := relayClient.ConnectSession(ctx)
 	if err != nil {
 		rt.Lock()
 		rt.err = err
