@@ -46,10 +46,10 @@ func (m *Manager) validateExposeTargetHost(ctx context.Context, accountID, peerI
 		return status.Errorf(status.Internal, "get validated peers: %v", err)
 	}
 
-	netMap := account.GetPeerNetworkMapFromComponents(ctx, peerID, "", nil, validatedPeers,
-		account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil, account.GetActiveGroupUsers())
-
 	dnsDomain := m.effectiveDNSDomain(account.Settings)
+
+	netMap := account.GetPeerNetworkMapFromComponents(ctx, peerID, dnsDomain, nil, validatedPeers,
+		account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil, account.GetActiveGroupUsers())
 
 	if exposeTargetReachable(account, peer, netMap, dnsDomain, host) {
 		return nil
