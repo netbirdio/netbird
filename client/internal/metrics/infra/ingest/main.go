@@ -34,6 +34,11 @@ type measurementSpec struct {
 	allowedTags   map[string]bool
 }
 
+type droppedLines struct {
+	count int
+	first error
+}
+
 var allowedMeasurements = map[string]measurementSpec{
 	"netbird_peer_connection": {
 		allowedFields: map[string]bool{
@@ -189,8 +194,8 @@ func handleIngest(client *http.Client, influxURL, influxToken string) http.Handl
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if len(dropped) > 0 {
-			log.Printf("WARN dropped %d invalid lines from %s, first: %v", len(dropped), r.RemoteAddr, dropped[0])
+		if dropped.count > 0 {
+			log.Printf("WARN dropped %d invalid lines from %s, first: %v", dropped.count, r.RemoteAddr, dropped.first)
 		}
 
 		forwardToInflux(w, r, client, influxURL, influxToken, validated)
@@ -259,10 +264,10 @@ func readBody(r *http.Request) ([]byte, error) {
 
 // validateLineProtocol parses InfluxDB line protocol lines,
 // whitelists measurements and fields, and checks value bounds.
-func validateLineProtocol(body []byte) ([]byte, []error, error) {
+func validateLineProtocol(body []byte) ([]byte, droppedLines, error) {
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
 	var valid []string
-	var dropped []error
+	var dropped droppedLines
 
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -271,7 +276,10 @@ func validateLineProtocol(body []byte) ([]byte, []error, error) {
 		}
 
 		if err := validateLine(line); err != nil {
-			dropped = append(dropped, err)
+			if dropped.count == 0 {
+				dropped.first = err
+			}
+			dropped.count++
 			continue
 		}
 
@@ -279,10 +287,10 @@ func validateLineProtocol(body []byte) ([]byte, []error, error) {
 	}
 
 	if len(valid) == 0 {
-		if len(dropped) > 0 {
-			return nil, dropped, dropped[0]
+		if dropped.count > 0 {
+			return nil, dropped, dropped.first
 		}
-		return nil, nil, fmt.Errorf("no valid lines")
+		return nil, dropped, fmt.Errorf("no valid lines")
 	}
 
 	return []byte(strings.Join(valid, "\n") + "\n"), dropped, nil

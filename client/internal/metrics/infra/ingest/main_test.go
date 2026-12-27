@@ -81,7 +81,7 @@ func TestValidateLineProtocol_MultipleLines(t *testing.T) {
 	)
 	validated, dropped, err := validateLineProtocol(body)
 	require.NoError(t, err)
-	assert.Empty(t, dropped, "no line should be dropped")
+	assert.Zero(t, dropped.count, "no line should be dropped")
 	assert.Contains(t, string(validated), "netbird_sync")
 	assert.Contains(t, string(validated), "netbird_login")
 }
@@ -93,7 +93,8 @@ func TestValidateLineProtocol_DropsBadLine(t *testing.T) {
 	)
 	validated, dropped, err := validateLineProtocol(body)
 	require.NoError(t, err)
-	assert.Len(t, dropped, 1, "the unknown measurement line should be dropped")
+	assert.Equal(t, 1, dropped.count, "the unknown measurement line should be dropped")
+	assert.Error(t, dropped.first, "the reason of the first dropped line should be kept")
 	assert.Contains(t, string(validated), "netbird_sync", "the valid line should be kept")
 	assert.NotContains(t, string(validated), "evil_metric", "the invalid line should not be forwarded")
 }
