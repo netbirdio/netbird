@@ -349,3 +349,56 @@ func TestOpenConn_CancelledForeignDialDoesNotHoldNextOpen(t *testing.T) {
 	require.NoError(t, err, "the next open for the peer must not wait for the cancelled one")
 	assert.False(t, isClosed(conn), "the connection of the next open must be open")
 }
+
+// A relay that stopped taking writes must not delay opens. The stale connection on
+// it is closed locally, and its unsubscribe stays behind in the background.
+func TestOpenConn_StuckRelayDoesNotDelayOpens(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	r1 := startStaleTestRelay(t, "localhost:52381")
+	r2 := startStaleTestRelay(t, "localhost:52382")
+
+	alice := serveStaleTestManager(t, ctx, "alice", r1)
+	serveStaleTestManager(t, ctx, "bob", r1)
+	bobOnR2 := serveStaleTestManager(t, ctx, "bob", r2)
+	serveStaleTestManager(t, ctx, "carol", r2)
+	r2Addr, _, err := bobOnR2.RelayInstanceAddress()
+	require.NoError(t, err)
+	r1Addr, _, err := alice.RelayInstanceAddress()
+	require.NoError(t, err)
+
+	viaR1, err := alice.OpenConn(ctx, r1Addr, "bob", netip.Addr{})
+	require.NoError(t, err)
+
+	// From here R1 takes no subscription message from alice.
+	home := alice.relayClient.CurrentSession()
+	require.NotNil(t, home, "the home client must have a session")
+	gate := newGatedRelayedConn(t, home.stateSubscription.relayConn)
+	home.stateSubscription.relayConn = gate
+
+	results := make(chan openResult, 1)
+	go func() {
+		conn, err := alice.OpenConn(ctx, r2Addr, "bob", netip.Addr{})
+		results <- openResult{conn: conn, err: err}
+	}()
+	res := waitOpenResult(t, results)
+	require.NoError(t, res.err, "the open of the moved peer must not wait for the stuck relay")
+	assert.True(t, isClosed(viaR1), "the connection on the stuck relay must be closed")
+	assert.False(t, isClosed(res.conn), "the new connection must be open")
+
+	require.Eventually(t, func() bool {
+		return gate.attempted() == 1
+	}, 2*time.Second, 5*time.Millisecond, "the unsubscribe write to the stuck relay must start")
+
+	// Carol never used R1, her open only looks for stale connections there.
+	go func() {
+		conn, err := alice.OpenConn(ctx, r2Addr, "carol", netip.Addr{})
+		results <- openResult{conn: conn, err: err}
+	}()
+	res = waitOpenResult(t, results)
+	require.NoError(t, res.err, "the open of another peer must not wait for the stuck relay")
+	assert.False(t, isClosed(res.conn), "the connection to the other peer must be open")
+
+	assert.Empty(t, gate.written(), "the unsubscribe must still be stuck when the opens returned")
+}

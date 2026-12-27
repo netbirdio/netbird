@@ -84,7 +84,7 @@ func TestWaitToBeOnlineAndSubscribe_Duplicate(t *testing.T) {
 	assert.Contains(t, err.Error(), "already waiting")
 }
 
-func TestUnsubscribeStateChange(t *testing.T) {
+func TestForget_ReleasesWaitingCaller(t *testing.T) {
 	peerID := messages.HashID("peer4")
 	mockConn := &mockRelayedConn{}
 	logger := logrus.New()
@@ -98,18 +98,16 @@ func TestUnsubscribeStateChange(t *testing.T) {
 	}()
 	time.Sleep(100 * time.Millisecond)
 
-	err := sub.UnsubscribeStateChange([]messages.PeerID{peerID})
-	assert.NoError(t, err)
+	sub.Forget([]messages.PeerID{peerID})
 
 	select {
 	case <-doneChan:
 	case <-time.After(200 * time.Millisecond):
-		// Expected timeout, meaning the subscription was successfully unsubscribed
-		t.Errorf("timeout")
+		t.Errorf("the waiting caller must return once the peer is forgotten")
 	}
 }
 
-func TestUnsubscribeStateChange_SplitsByMaxMessageSize(t *testing.T) {
+func TestUnsubscribe_SplitsByMaxMessageSize(t *testing.T) {
 	conn := &recordingRelayedConn{}
 	logger := logrus.New()
 	logger.SetOutput(&bytes.Buffer{})
@@ -119,7 +117,7 @@ func TestUnsubscribeStateChange_SplitsByMaxMessageSize(t *testing.T) {
 	for i := range peerIDs {
 		peerIDs[i] = messages.HashID(strconv.Itoa(i))
 	}
-	require.NoError(t, sub.UnsubscribeStateChange(peerIDs))
+	require.NoError(t, sub.Unsubscribe(peerIDs))
 	require.Greater(t, len(conn.writes), 1, "the connection limit must force a split")
 
 	var sent []messages.PeerID

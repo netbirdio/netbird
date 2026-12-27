@@ -119,7 +119,7 @@ func (s *PeersStateSubscription) WaitToBeOnlineAndSubscribe(ctx context.Context,
 		return nil
 	case <-timeoutCtx.Done():
 		s.log.Debugf("context timed out while waiting for peer %s to come online", peerID)
-		if err := s.unsubscribeStateChange([]messages.PeerID{peerID}); err != nil {
+		if err := s.Unsubscribe([]messages.PeerID{peerID}); err != nil {
 			s.log.Errorf("failed to unsubscribe from peer state: %s", err)
 		}
 		s.mu.Lock()
@@ -133,10 +133,11 @@ func (s *PeersStateSubscription) WaitToBeOnlineAndSubscribe(ctx context.Context,
 	}
 }
 
-func (s *PeersStateSubscription) UnsubscribeStateChange(peerIDs []messages.PeerID) error {
-	msgErr := s.unsubscribeStateChange(peerIDs)
-
+// Forget drops the local state of the given peers and releases the callers waiting for them.
+func (s *PeersStateSubscription) Forget(peerIDs []messages.PeerID) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	for _, peerID := range peerIDs {
 		if wch, ok := s.waitingPeers[peerID]; ok {
 			close(wch)
@@ -145,9 +146,22 @@ func (s *PeersStateSubscription) UnsubscribeStateChange(peerIDs []messages.PeerI
 
 		delete(s.listenForOfflinePeers, peerID)
 	}
-	s.mu.Unlock()
+}
 
-	return msgErr
+// Unsubscribe asks the relay server to stop reporting the state of the given peers.
+func (s *PeersStateSubscription) Unsubscribe(peerIDs []messages.PeerID) error {
+	msgs, err := s.encoder.UnsubPeerState(peerIDs)
+	if err != nil {
+		return err
+	}
+
+	var connWriteErr error
+	for _, msg := range msgs {
+		if _, err := s.relayConn.Write(msg); err != nil {
+			connWriteErr = err
+		}
+	}
+	return connWriteErr
 }
 
 func (s *PeersStateSubscription) Cleanup() {
@@ -175,19 +189,4 @@ func (s *PeersStateSubscription) subscribeStateChange(peerID messages.PeerID) er
 
 	}
 	return nil
-}
-
-func (s *PeersStateSubscription) unsubscribeStateChange(peerIDs []messages.PeerID) error {
-	msgs, err := s.encoder.UnsubPeerState(peerIDs)
-	if err != nil {
-		return err
-	}
-
-	var connWriteErr error
-	for _, msg := range msgs {
-		if _, err := s.relayConn.Write(msg); err != nil {
-			connWriteErr = err
-		}
-	}
-	return connWriteErr
 }
