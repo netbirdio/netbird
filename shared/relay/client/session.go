@@ -181,7 +181,6 @@ func (s *session) ReadLoop() {
 			continue
 		}
 
-		s.hc.MarkAlive()
 		if !s.handleMsg(msgType, buf, bufPtr) {
 			break
 		}
@@ -243,9 +242,11 @@ func (s *session) stopping() bool {
 func (s *session) handleMsg(msgType messages.MsgType, buf []byte, bufPtr *[]byte) (continueLoop bool) {
 	switch msgType {
 	case messages.MsgTypeHealthCheck:
+		s.hc.MarkAlive()
 		s.handleHealthCheck()
 		s.client.bufPool.Put(bufPtr)
 	case messages.MsgTypeTransport:
+		s.hc.MarkAlive()
 		return s.handleTransportMsg(buf, bufPtr)
 	case messages.MsgTypePeersOnline:
 		s.handlePeersOnlineMsg(buf)

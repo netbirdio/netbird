@@ -85,6 +85,30 @@ func TestPeer_DataStoppingStartsTheTimeout(t *testing.T) {
 	})
 }
 
+func TestPeer_ControlMessagesDoNotKeepPeerConnected(t *testing.T) {
+	// The timing below expects the default of one failed attempt.
+	t.Setenv("NB_RELAY_HC_ATTEMPT_THRESHOLD", "1")
+	synctest.Test(t, func(t *testing.T) {
+		relay := newTestRelay(t, &allow.Auth{})
+		alice, _ := acceptPeer(t, relay, "alice")
+
+		subscribe, err := messages.MarshalSubPeerStateMsg([]messages.PeerID{messages.HashID("bob")}, messages.MaxMessageSize)
+		require.NoError(t, err)
+
+		// One timeout window is 45s; a subscription every second fills two of them.
+		for range 90 {
+			if alice.isClosed() {
+				break
+			}
+			alice.deliver(t, subscribe[0])
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+
+		assert.True(t, alice.isClosed(), "subscriptions alone must not keep a peer connected")
+	})
+}
+
 // newHealthCheckAnsweringConn returns a scripted connection that echoes every health
 // check the relay sends, as a client does.
 func newHealthCheckAnsweringConn() *scriptedConn {

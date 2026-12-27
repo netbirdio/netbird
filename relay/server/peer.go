@@ -162,12 +162,11 @@ func (p *Peer) Version() messages.ProtocolVersion {
 }
 
 func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *healthcheck.Sender, msg []byte, bufPtr *[]byte) bool {
-	hc.MarkAlive()
-
 	switch msgType {
 	case messages.MsgTypeHealthCheck:
-		return false
+		hc.MarkAlive()
 	case messages.MsgTypeTransport:
+		hc.MarkAlive()
 		p.metrics.TransferBytesRecv.Add(ctx, int64(len(msg)))
 		p.activity.Mark()
 		return p.handleTransportMsg(msg, bufPtr)

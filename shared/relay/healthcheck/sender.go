@@ -39,9 +39,9 @@ type AlignedSchedule struct {
 
 // Sender is a healthcheck sender
 // It will send healthcheck signal to the receiver
-// Any message from the peer, the answer to the signal included, proves the peer alive for
+// The answer to the signal or a transport message from the peer proves the peer alive for
 // the current timeout window
-// If no message arrives in a window, it will send a timeout signal and stop to work
+// If neither arrives in a window, it will send a timeout signal and stop to work
 // It will also stop if the context is canceled
 type Sender struct {
 	// HealthCheck is a channel to send health check signal to the peer
@@ -105,7 +105,7 @@ func NewAlignedSender(log *log.Entry, s AlignedSchedule) *Sender {
 	return NewSenderWithOpts(log, opts)
 }
 
-// MarkAlive records that a message arrived from the peer.
+// MarkAlive records a health check answer or a transport message from the peer.
 func (hc *Sender) MarkAlive() {
 	hc.seen.Store(true)
 }

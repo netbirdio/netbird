@@ -18,9 +18,9 @@ type ReceiverOptions struct {
 }
 
 // Receiver is a healthcheck receiver
-// It will check if a message is received from the sender's side in a certain time
-// Any message proves the connection alive for the current timeout window, the heartbeat included
-// If no message is received in a window, it will send a timeout signal and stop to work
+// It will check if a heartbeat or a transport message is received in a certain time
+// Either one proves the connection alive for the current timeout window
+// If neither is received in a window, it will send a timeout signal and stop to work
 // The heartbeat timeout is a bit longer than the sender's healthcheck interval
 type Receiver struct {
 	OnTimeout        chan struct{}
@@ -74,7 +74,7 @@ func NewReceiverWithOpts(log *log.Entry, opts ReceiverOptions) *Receiver {
 	return r
 }
 
-// MarkAlive records that a message arrived from the sender's side.
+// MarkAlive records a heartbeat or a transport message from the sender's side.
 func (r *Receiver) MarkAlive() {
 	r.seen.Store(true)
 }
