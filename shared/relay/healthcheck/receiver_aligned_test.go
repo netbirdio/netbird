@@ -20,7 +20,7 @@ func TestReceiverWithTimeout(t *testing.T) {
 		start := time.Now()
 
 		time.Sleep(timeout - time.Second)
-		r.Heartbeat()
+		r.MarkAlive()
 		<-r.OnTimeout
 		if since := time.Since(start); since != 2*timeout {
 			t.Fatalf("timed out %s after the start, want %s: one heartbeat keeps one more timeout", since, 2*timeout)

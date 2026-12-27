@@ -2,6 +2,7 @@ package healthcheck
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -17,16 +18,16 @@ type ReceiverOptions struct {
 }
 
 // Receiver is a healthcheck receiver
-// It will listen for heartbeat and check if the heartbeat is not received in a certain time
-// If the heartbeat is not received in a certain time, it will send a timeout signal and stop to work
+// It will check if a message is received from the sender's side in a certain time
+// Any message proves the connection alive for the current timeout window, the heartbeat included
+// If no message is received in a window, it will send a timeout signal and stop to work
 // The heartbeat timeout is a bit longer than the sender's healthcheck interval
 type Receiver struct {
 	OnTimeout        chan struct{}
 	log              *log.Entry
 	ctx              context.Context
 	ctxCancel        context.CancelFunc
-	heartbeat        chan struct{}
-	alive            bool
+	seen             atomic.Bool
 	attemptThreshold int
 }
 
@@ -66,7 +67,6 @@ func NewReceiverWithOpts(log *log.Entry, opts ReceiverOptions) *Receiver {
 		log:              log,
 		ctx:              ctx,
 		ctxCancel:        ctxCancel,
-		heartbeat:        make(chan struct{}, 1),
 		attemptThreshold: attemptThreshold,
 	}
 
@@ -74,12 +74,9 @@ func NewReceiverWithOpts(log *log.Entry, opts ReceiverOptions) *Receiver {
 	return r
 }
 
-// Heartbeat acknowledge the heartbeat has been received
-func (r *Receiver) Heartbeat() {
-	select {
-	case r.heartbeat <- struct{}{}:
-	default:
-	}
+// MarkAlive records that a message arrived from the sender's side.
+func (r *Receiver) MarkAlive() {
+	r.seen.Store(true)
 }
 
 // Stop check the timeout and do not send new notifications
@@ -96,12 +93,9 @@ func (r *Receiver) waitForHealthcheck(heartbeatTimeout time.Duration) {
 	failureCounter := 0
 	for {
 		select {
-		case <-r.heartbeat:
-			r.alive = true
-			failureCounter = 0
 		case <-ticker.C:
-			if r.alive {
-				r.alive = false
+			if r.seen.Swap(false) {
+				failureCounter = 0
 				continue
 			}
 

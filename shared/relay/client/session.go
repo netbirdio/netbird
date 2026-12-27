@@ -181,6 +181,7 @@ func (s *session) ReadLoop() {
 			continue
 		}
 
+		s.hc.MarkAlive()
 		if !s.handleMsg(msgType, buf, bufPtr) {
 			break
 		}
@@ -273,7 +274,6 @@ func (s *session) handleHealthCheck() {
 			s.log.Errorf("failed to send heartbeat: %s", wErr)
 		}
 	}
-	s.hc.Heartbeat()
 }
 
 // startAligned sets the aligned TCP keepalive on the connection of an aligned session.
