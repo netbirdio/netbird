@@ -71,6 +71,9 @@ func TestSession_RelayMessagesKeepBusySessionConnected(t *testing.T) {
 		conn := newScriptedRelayConn()
 		t.Cleanup(func() { _ = conn.Close() })
 		s := newBatchTestSession(t, conn)
+		// Without an open connection to bob the frames land in the early message buffer,
+		// whose cleanup timer never settles on the bubble's clock.
+		addBatchTestConn(s, "bob")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		go s.ListenForStopEvents(ctx)
