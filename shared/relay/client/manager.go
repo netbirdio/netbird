@@ -362,6 +362,9 @@ func (m *Manager) openConnVia(ctx context.Context, serverAddress, peerKey string
 	if !errors.Is(err, errForeignTrackGone) {
 		return conn, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return m.openConnViaTrack(ctx, serverAddress, peerKey, serverIP)
 }
 
