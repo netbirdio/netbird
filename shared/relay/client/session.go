@@ -41,11 +41,12 @@ type session struct {
 	hc                *healthcheck.Receiver
 	internallyStopped *internalStopFlag
 
-	conns     map[messages.PeerID]*connContainer
-	earlyMsgs *earlyMsgBuffer
-	closed    bool
-	mu        sync.Mutex // protect conns and closed
-	closeOnce sync.Once
+	conns         map[messages.PeerID]*connContainer
+	unsubscribing map[messages.PeerID]chan struct{}
+	earlyMsgs     *earlyMsgBuffer
+	closed        bool
+	mu            sync.Mutex // protect conns, unsubscribing and closed
+	closeOnce     sync.Once
 
 	// datagramFallbackTriggered guards a single fallback per connection so a
 	// burst of oversized datagrams triggers one reconnect, not many.
@@ -75,6 +76,7 @@ func newSession(c *Client, conn dialer.Conn, instanceURL *RelayAddr, encoder mes
 		encoder:           encoder,
 		internallyStopped: newInternalStopFlag(),
 		conns:             make(map[messages.PeerID]*connContainer),
+		unsubscribing:     make(map[messages.PeerID]chan struct{}),
 		earlyMsgs:         newEarlyMsgBuffer(),
 		alignedPeriod:     alignedPeriod,
 		done:              make(chan struct{}),
@@ -99,27 +101,9 @@ func (s *session) Wait(ctx context.Context) bool {
 }
 
 func (s *session) OpenConn(ctx context.Context, peerID messages.PeerID) (*Conn, error) {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil, fmt.Errorf("relay connection is not established")
-	}
-	_, ok := s.conns[peerID]
-	if ok {
-		s.mu.Unlock()
-		return nil, ErrConnAlreadyExists
-	}
-
-	s.log.Infof("prepare the relayed connection, waiting for remote peer: %s", peerID)
-
-	container := newConnContainer(s.log, s, peerID, s.instanceURL)
-	s.conns[peerID] = container
-	earlyMsg, hasEarly := s.earlyMsgs.pop(peerID)
-	s.mu.Unlock()
-
-	if hasEarly {
-		container.writeMsg(earlyMsg)
-		s.log.Tracef("flushed buffered early message for peer: %s", peerID)
+	container, err := s.reserveConn(ctx, peerID)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := s.stateSubscription.WaitToBeOnlineAndSubscribe(ctx, peerID); err != nil {
@@ -460,49 +444,123 @@ func (s *session) onDatagramTooLarge(cause error) {
 	}
 }
 
-func (s *session) closeConnsByPeerID(peerIDs []messages.PeerID) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for _, peerID := range peerIDs {
-		container, ok := s.conns[peerID]
-		if !ok {
-			s.log.Warnf("can not close connection, peer not found: %s", peerID)
+func (s *session) reserveConn(ctx context.Context, peerID messages.PeerID) (*connContainer, error) {
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("relay connection is not established")
+		}
+		if _, ok := s.conns[peerID]; ok {
+			s.mu.Unlock()
+			return nil, ErrConnAlreadyExists
+		}
+		if pending, ok := s.unsubscribing[peerID]; ok {
+			s.mu.Unlock()
+			select {
+			case <-pending:
+			case <-s.done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 			continue
 		}
 
-		container.log.Infof("remote peer has been disconnected, free up connection: %s", peerID)
-		container.close(ErrPeerDisconnected)
-		delete(s.conns, peerID)
+		s.log.Infof("prepare the relayed connection, waiting for remote peer: %s", peerID)
+		container := newConnContainer(s.log, s, peerID, s.instanceURL)
+		s.conns[peerID] = container
+		earlyMsg, hasEarly := s.earlyMsgs.pop(peerID)
+		s.mu.Unlock()
+
+		if hasEarly {
+			container.writeMsg(earlyMsg)
+			s.log.Tracef("flushed buffered early message for peer: %s", peerID)
+		}
+		return container, nil
+	}
+}
+
+func (s *session) closeConnsByPeerID(peerIDs []messages.PeerID) {
+	pending := make(chan struct{})
+	closing := make([]messages.PeerID, 0, len(peerIDs))
+	containers := make([]*connContainer, 0, len(peerIDs))
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	for _, peerID := range peerIDs {
+		if _, ok := s.unsubscribing[peerID]; ok {
+			continue
+		}
+
+		container, ok := s.conns[peerID]
+		if ok {
+			delete(s.conns, peerID)
+			containers = append(containers, container)
+		} else {
+			s.log.Warnf("can not close connection, peer not found: %s", peerID)
+		}
+		s.unsubscribing[peerID] = pending
+		closing = append(closing, peerID)
+	}
+	s.mu.Unlock()
+
+	if len(closing) == 0 {
+		return
 	}
 
-	if err := s.stateSubscription.UnsubscribeStateChange(peerIDs); err != nil {
-		s.log.Errorf("failed to unsubscribe from peer state change: %s, %s", peerIDs, err)
+	s.stateSubscription.Forget(closing)
+	for _, container := range containers {
+		container.log.Infof("remote peer has been disconnected, free up connection: %s", container.conn.dstID)
+		container.close(ErrPeerDisconnected)
 	}
+
+	go s.unsubscribe(closing, pending)
 }
 
 func (s *session) closeConn(containerRef *connContainer, id messages.PeerID) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	current, ok := s.conns[id]
 	if !ok {
+		s.mu.Unlock()
 		return net.ErrClosed
 	}
 
 	if current != containerRef {
+		s.mu.Unlock()
 		return fmt.Errorf("conn reference mismatch")
 	}
 
-	if err := s.stateSubscription.UnsubscribeStateChange([]messages.PeerID{id}); err != nil {
-		current.log.Errorf("failed to unsubscribe from peer state change: %s", err)
-	}
+	pending := make(chan struct{})
+	delete(s.conns, id)
+	s.unsubscribing[id] = pending
+	s.mu.Unlock()
 
 	s.log.Infof("free up connection to peer: %s", id)
-	delete(s.conns, id)
+	closing := []messages.PeerID{id}
+	s.stateSubscription.Forget(closing)
 	current.close(net.ErrClosed)
 
+	go s.unsubscribe(closing, pending)
 	return nil
+}
+
+func (s *session) unsubscribe(peerIDs []messages.PeerID, pending chan struct{}) {
+	if err := s.stateSubscription.Unsubscribe(peerIDs); err != nil && !s.stopping() {
+		s.log.Errorf("failed to unsubscribe from peer state change: %s, %s", peerIDs, err)
+	}
+
+	s.mu.Lock()
+	for _, peerID := range peerIDs {
+		if s.unsubscribing[peerID] == pending {
+			delete(s.unsubscribing, peerID)
+		}
+	}
+	s.mu.Unlock()
+
+	close(pending)
 }
 
 func (s *session) confirmContainer(peerID messages.PeerID, container *connContainer) error {
