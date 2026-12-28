@@ -49,7 +49,7 @@ install_deb() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q
   apt-get install -y -q ca-certificates curl gnupg
-  curl -fsSL "$REPO_URL/debian/public.key" |
+  curl -fsSL --proto "=https" --proto-redir "=https" "$REPO_URL/debian/public.key" |
     gpg --dearmor -o /usr/share/keyrings/netbird-archive-keyring.gpg
   echo "deb [signed-by=/usr/share/keyrings/netbird-archive-keyring.gpg] $REPO_URL/debian stable main" \
     >/etc/apt/sources.list.d/netbird.list

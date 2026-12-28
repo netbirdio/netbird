@@ -1299,7 +1299,9 @@ jobs:
               fi && exec /sbin/init'
           for _ in $(seq 60); do
             state=$(docker exec install-test systemctl is-system-running 2>/dev/null || true)
-            case "$state" in running | degraded) exit 0 ;; esac
+            if [[ "$state" == running || "$state" == degraded ]]; then
+              exit 0
+            fi
             sleep 3
           done
           echo "::error::systemd did not come up in $IMAGE"
