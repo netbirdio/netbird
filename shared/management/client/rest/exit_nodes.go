@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/url"
 
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
@@ -30,7 +31,7 @@ func (a *ExitNodesAPI) List(ctx context.Context) ([]api.ExitNode, error) {
 // Get retrieves an exit node.
 // See more: https://docs.netbird.io/api/resources/exit-nodes#retrieve-an-exit-node
 func (a *ExitNodesAPI) Get(ctx context.Context, exitNodeID string) (*api.ExitNode, error) {
-	resp, err := a.c.NewRequest(ctx, "GET", "/api/exit-nodes/"+exitNodeID, nil, nil)
+	resp, err := a.c.NewRequest(ctx, "GET", "/api/exit-nodes/"+url.PathEscape(exitNodeID), nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +67,7 @@ func (a *ExitNodesAPI) Update(ctx context.Context, exitNodeID string, request ap
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.c.NewRequest(ctx, "PUT", "/api/exit-nodes/"+exitNodeID, bytes.NewReader(requestBytes), nil)
+	resp, err := a.c.NewRequest(ctx, "PUT", "/api/exit-nodes/"+url.PathEscape(exitNodeID), bytes.NewReader(requestBytes), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +81,7 @@ func (a *ExitNodesAPI) Update(ctx context.Context, exitNodeID string, request ap
 // Delete deletes an exit node and the policies that grant access to it.
 // See more: https://docs.netbird.io/api/resources/exit-nodes#delete-an-exit-node-and-its-policies
 func (a *ExitNodesAPI) Delete(ctx context.Context, exitNodeID string) error {
-	resp, err := a.c.NewRequest(ctx, "DELETE", "/api/exit-nodes/"+exitNodeID, nil, nil)
+	resp, err := a.c.NewRequest(ctx, "DELETE", "/api/exit-nodes/"+url.PathEscape(exitNodeID), nil, nil)
 	if err != nil {
 		return err
 	}

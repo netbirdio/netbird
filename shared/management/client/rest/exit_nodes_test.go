@@ -185,3 +185,15 @@ func TestExitNodes_Delete_Err(t *testing.T) {
 		assert.Equal(t, "Not found", err.Error())
 	})
 }
+
+func TestExitNodes_Delete_EscapesID(t *testing.T) {
+	withMockClient(func(c *rest.Client, mux *http.ServeMux) {
+		mux.HandleFunc("/api/exit-nodes/", func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/exit-nodes/abc%3Fx", r.URL.EscapedPath())
+			assert.Empty(t, r.URL.RawQuery)
+			w.WriteHeader(200)
+		})
+		err := c.ExitNodes.Delete(context.Background(), "abc?x")
+		require.NoError(t, err)
+	})
+}
