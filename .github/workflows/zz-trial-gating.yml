@@ -1,4 +1,4 @@
-name: Trial final command
+name: Trial Fedora 45
 on:
   push:
     branches: [work/zealous-goldberg-tt98ul-trial-0861]
@@ -11,13 +11,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:24.04", "fedora:43"]
+        image: ["fedora:45"]
         arch: [amd64, arm64]
     steps:
       - name: Wait for the package proxy cache to expire
         # pkgs.netbird.io caches the package indexes for 1 minute and answers the first
         # request after that from the stale copy while it refreshes in the background.
-        run: docker run --rm fedora:43 rpm -q curl ca-certificates
+        run: |
+          for t in 43 44 45 latest; do echo "TAG $t: $(docker run --rm fedora:$t sh -c '. /etc/os-release; echo "$VERSION support_end=$SUPPORT_END"; rpm -q curl ca-certificates' | tr '\n' ' ')"; done
 
       - name: Start a systemd container
         # The packages start a systemd service, and on Fedora they fail to install without it.
