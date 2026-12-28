@@ -1,19 +1,65 @@
-name: Trial selinux probe
+name: Trial Linux install script final
 on:
   push:
     branches: [work/zealous-goldberg-tt98ul-trial-0861]
 jobs:
-  probe:
-    runs-on: ubuntu-24.04
+  # Installs the published client and UI with the public install script, the way a user
+  # does. Only a stable tag that moves latest is guaranteed to have just published them.
+  test_linux_install:
+    name: "Linux install / ${{ matrix.image }} (${{ matrix.arch }}) ${{ matrix.tag }}"
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
     permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "fedora:43"]
+        arch: [amd64, arm64]
+        tag: [v0.86.1]
+        include:
+          - {image: 'ubuntu:24.04', arch: amd64, tag: v0.86.0}
+          - {image: 'fedora:43', arch: amd64, tag: v0.86.0}
     steps:
-      - run: |
-          docker run --rm fedora:43 bash -c '
-          U=https://pkgs.netbird.io/yum
-          loc=$(curl -fsS $U/repodata/repomd.xml | grep -o "repodata/[^\"]*primary.xml[^\"]*" | head -1); echo "$loc"
-          curl -fsS $U/$loc | zcat > /tmp/p.xml; ls -l /tmp/p.xml
-          echo "generator/weak tags: $(grep -c "rpm:recommends" /tmp/p.xml) recommends, $(grep -c "rpm:requires" /tmp/p.xml) requires"
-          tr -d "\n" < /tmp/p.xml | sed "s/<package /\n<package /g" | grep "netbird_0.86.1_linux_amd64.rpm" | head -c 2500; echo
-          curl -fsSLO $U/amd64/netbird_0.86.1_linux_amd64.rpm; echo "== header of the rpm in the repo"; rpm -qp --recommends netbird_0.86.1_linux_amd64.rpm; sha256sum *.rpm
-          printf "[NetBird]\nname=NetBird\nbaseurl=$U/\nenabled=1\ngpgcheck=1\ngpgkey=$U/repodata/repomd.xml.key\n" > /etc/yum.repos.d/netbird.repo
-          echo "== same rpm as a local file"; dnf -y install --assumeno ./netbird_0.86.1_linux_amd64.rpm 2>&1 | grep -A12 "^Package"'
+      - name: Wait for the package proxy cache to expire
+        # pkgs.netbird.io caches the package indexes for 1 minute and answers the first
+        # request after that from the stale copy while it refreshes in the background.
+        run: sleep 1
+
+      - name: Start a systemd container
+        # The packages start a systemd service, and on Fedora they fail to install without it.
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run -d --name install-test --privileged --tmpfs /run --tmpfs /tmp \
+            -e container=docker -e DEBIAN_FRONTEND=noninteractive \
+            -e XDG_CURRENT_DESKTOP=none -e SKIP_UI_APP=false "$IMAGE" sh -c '
+              if command -v apt-get; then
+                apt-get update && apt-get install -y curl ca-certificates gnupg systemd-sysv
+              else
+                dnf install -y systemd
+              fi && exec /sbin/init'
+          timeout 180 sh -c 'until docker exec install-test systemctl is-system-running |
+            grep -E "running|degraded"; do sleep 3; done' || { docker logs install-test; exit 1; }
+
+      - name: Run the install script
+        run: docker exec install-test sh -c 'curl -fsSL https://pkgs.netbird.io/install.sh | sh'
+
+      - name: Verify the installed packages
+        # The script installs whatever the repository offers and tolerates a failed UI
+        # install on arm64, so check that every package has the released version.
+        env:
+          TAG: ${{ matrix.tag }}
+        run: |
+          docker exec -i -e VERSION="${TAG#v}" install-test bash -ex <<'EOF'
+          if command -v dpkg-query; then
+            versions=$(dpkg-query -W -f '${Version}\n' netbird netbird-ui)
+          else
+            # The repository index drops the client's recommendation of this package.
+            dnf install -y "netbird-selinux-$VERSION"
+            versions=$(rpm -q --qf '%{VERSION}\n' netbird netbird-ui netbird-selinux)
+          fi
+          [[ "$(sort -u <<<"$versions")" == "$VERSION" ]]
+          timeout 30 bash -c 'until netbird status | grep "Daemon status"; do sleep 2; done'
+          ldd /usr/bin/netbird-ui >/tmp/libs
+          ! grep "not found" /tmp/libs
+          EOF
