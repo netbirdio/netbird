@@ -211,6 +211,23 @@ func TestDecodeDexUserID_LongDexSubject(t *testing.T) {
 	assert.Equal(t, "okta", connectorID)
 }
 
+// A raw ID can happen to decode, but then it names no connector.
+func TestGetUserByID_RawIDThatDecodes(t *testing.T) {
+	ctx := context.Background()
+	provider, err := NewProvider(ctx, &Config{Issuer: "http://localhost:5556/dex", Port: 5556, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = provider.Storage().Close() })
+
+	const rawID = "ggEBeA"
+	_, _, err = DecodeDexUserID(rawID)
+	require.NoError(t, err)
+	require.NoError(t, provider.Storage().CreatePassword(ctx, storage.Password{Email: "user@example.com", UserID: rawID, Hash: []byte("hash")}))
+
+	user, err := provider.GetUserByID(ctx, rawID)
+	require.NoError(t, err)
+	assert.Equal(t, "user@example.com", user.Email)
+}
+
 func TestEncodeDexUserID_MatchesDexFormat(t *testing.T) {
 	// This is an actual ID from Dex - verify our encoding matches
 	knownEncodedID := "CiQ3YWFkOGMwNS0zMjg3LTQ3M2YtYjQyYS0zNjU1MDRiZjI1ZTcSBWxvY2Fs"

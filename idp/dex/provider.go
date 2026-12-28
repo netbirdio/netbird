@@ -669,8 +669,8 @@ func (p *Provider) GetUser(ctx context.Context, email string) (storage.Password,
 func (p *Provider) GetUserByID(ctx context.Context, userID string) (storage.Password, error) {
 	// Try to decode the user ID in case it's encoded
 	rawUserID, connectorID, err := DecodeDexUserID(userID)
-	if err != nil {
-		// If decoding fails, assume it's already a raw UUID
+	if err != nil || connectorID == "" {
+		// Dex always names a connector, so this is already a raw ID
 		rawUserID = userID
 	} else if connectorID != LocalConnectorID {
 		return storage.Password{}, storage.ErrNotFound

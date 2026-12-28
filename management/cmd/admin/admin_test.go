@@ -115,6 +115,9 @@ func TestRunResetMFAUserOfOtherConnector(t *testing.T) {
 	identity, err := st.GetUserIdentity(ctx, "user-1", idp.LocalConnectorID)
 	require.NoError(t, err)
 	require.NotEmpty(t, identity.MFASecrets, "local user must keep the enrollment")
+	require.NotEmpty(t, identity.WebAuthnCredentials, "local user must keep the credentials")
+	_, err = st.GetAuthSession(ctx, "user-1", idp.LocalConnectorID)
+	require.NoError(t, err, "local user must keep the session")
 }
 
 func TestRunResetMFAWithoutEnrollment(t *testing.T) {
