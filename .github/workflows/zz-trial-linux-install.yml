@@ -9,10 +9,11 @@ jobs:
     steps:
       - run: |
           docker run --rm fedora:43 bash -c '
-          cat /etc/dnf/dnf.conf; ls -R /etc/dnf /usr/share/dnf5 2>/dev/null | head -40; grep -rn weak /etc/dnf /usr/share/dnf5 /usr/lib/dnf* 2>/dev/null
-          dnf --dump-main-config 2>/dev/null | grep -i weak
-          printf "[NetBird]\nname=NetBird\nbaseurl=https://pkgs.netbird.io/yum/\nenabled=1\ngpgcheck=1\ngpgkey=https://pkgs.netbird.io/yum/repodata/repomd.xml.key\nrepo_gpgcheck=1\n" > /etc/yum.repos.d/netbird.repo
-          echo "== recommends"; dnf -y -q repoquery --recommends netbird-0.86.1 
-          echo "== requires"; dnf -q repoquery --requires netbird-selinux-0.86.1
-          echo "== default"; dnf install --assumeno netbird 2>&1 | tail -25
-          echo "== weak on"; dnf install --assumeno --setopt=install_weak_deps=True netbird 2>&1 | grep -v "^ *lib" | tail -40'
+          U=https://pkgs.netbird.io/yum
+          loc=$(curl -fsS $U/repodata/repomd.xml | grep -o "repodata/[^\"]*primary.xml[^\"]*" | head -1); echo "$loc"
+          curl -fsS $U/$loc | zcat > /tmp/p.xml; ls -l /tmp/p.xml
+          echo "generator/weak tags: $(grep -c "rpm:recommends" /tmp/p.xml) recommends, $(grep -c "rpm:requires" /tmp/p.xml) requires"
+          tr -d "\n" < /tmp/p.xml | sed "s/<package /\n<package /g" | grep "netbird_0.86.1_linux_amd64.rpm" | head -c 2500; echo
+          curl -fsSLO $U/amd64/netbird_0.86.1_linux_amd64.rpm; echo "== header of the rpm in the repo"; rpm -qp --recommends netbird_0.86.1_linux_amd64.rpm; sha256sum *.rpm
+          printf "[NetBird]\nname=NetBird\nbaseurl=$U/\nenabled=1\ngpgcheck=1\ngpgkey=$U/repodata/repomd.xml.key\n" > /etc/yum.repos.d/netbird.repo
+          echo "== same rpm as a local file"; dnf -y install --assumeno ./netbird_0.86.1_linux_amd64.rpm 2>&1 | grep -A12 "^Package"'
