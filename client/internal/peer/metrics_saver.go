@@ -28,9 +28,14 @@ func (s *MetricsStages) RecordSignalingReceived() {
 func (s *MetricsStages) RecordConnectionReady(when time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stageTimestamps.ConnectionReady.IsZero() {
-		s.stageTimestamps.ConnectionReady = when
+
+	if !s.stageTimestamps.ConnectionReady.IsZero() {
+		return
 	}
+	if s.stageTimestamps.SignalingReceived.IsZero() || when.Before(s.stageTimestamps.SignalingReceived) {
+		return
+	}
+	s.stageTimestamps.ConnectionReady = when
 }
 
 func (s *MetricsStages) RecordWGHandshakeSuccess(handshakeTime time.Time) {
