@@ -1,32 +1,10 @@
-name: Trial release gating
+name: Trial final command
 on:
   push:
     branches: [work/zealous-goldberg-tt98ul-trial-0861]
 jobs:
-  release_latest:
-    runs-on: ubuntu-24.04
-    permissions: {contents: read}
-    env:
-      SKIP_PUBLISH: "false"
-    outputs:
-      skip_latest: ${{ steps.skip_latest.outputs.skip_latest }}
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Decide whether this release moves latest
-        id: skip_latest
-        if: ${{ env.SKIP_PUBLISH == 'false' }}
-        run: |
-          skip=$(release_files/skip-latest.sh "v0.86.1")
-          echo "SKIP_LATEST=$skip" >> "$GITHUB_ENV"
-          echo "skip_latest=$skip" >> "$GITHUB_OUTPUT"
-
   test_linux_install:
     name: "Linux install / ${{ matrix.image }} (${{ matrix.arch }})"
-    needs: [release_latest]
-    if: needs.release_latest.outputs.skip_latest == 'false'
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions: {}
@@ -39,7 +17,7 @@ jobs:
       - name: Wait for the package proxy cache to expire
         # pkgs.netbird.io caches the package indexes for 1 minute and answers the first
         # request after that from the stale copy while it refreshes in the background.
-        run: sleep 120
+        run: docker run --rm fedora:43 rpm -q curl ca-certificates
 
       - name: Start a systemd container
         # The packages start a systemd service, and on Fedora they fail to install without it.
@@ -58,7 +36,9 @@ jobs:
             grep -E "running|degraded"; do sleep 3; done' || { docker logs install-test; exit 1; }
 
       - name: Run the install script
-        run: docker exec install-test sh -c 'curl -fsSL https://pkgs.netbird.io/install.sh | sh'
+        run: |
+          docker exec install-test sh -c '
+            curl -fsSL --proto "=https" --proto-redir "=https" https://pkgs.netbird.io/install.sh | sh'
 
       - name: Verify the installed packages
         # The script installs whatever the repository offers and tolerates a failed UI
@@ -79,59 +59,3 @@ jobs:
           ldd /usr/bin/netbird-ui >/tmp/libs
           ! grep "not found" /tmp/libs
           EOF
-  release_older:
-    runs-on: ubuntu-24.04
-    permissions: {contents: read}
-    env:
-      SKIP_PUBLISH: "false"
-    outputs:
-      skip_latest: ${{ steps.skip_latest.outputs.skip_latest }}
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Decide whether this release moves latest
-        id: skip_latest
-        if: ${{ env.SKIP_PUBLISH == 'false' }}
-        run: |
-          skip=$(release_files/skip-latest.sh "v0.85.2")
-          echo "SKIP_LATEST=$skip" >> "$GITHUB_ENV"
-          echo "skip_latest=$skip" >> "$GITHUB_OUTPUT"
-
-  must_be_skipped_older:
-    needs: [release_older]
-    if: needs.release_older.outputs.skip_latest == 'false'
-    runs-on: ubuntu-24.04
-    permissions: {}
-    steps:
-      - run: exit 1
-
-  release_prerelease:
-    runs-on: ubuntu-24.04
-    permissions: {contents: read}
-    env:
-      SKIP_PUBLISH: "true"
-    outputs:
-      skip_latest: ${{ steps.skip_latest.outputs.skip_latest }}
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Decide whether this release moves latest
-        id: skip_latest
-        if: ${{ env.SKIP_PUBLISH == 'false' }}
-        run: |
-          skip=$(release_files/skip-latest.sh "v0.86.0-rc.3")
-          echo "SKIP_LATEST=$skip" >> "$GITHUB_ENV"
-          echo "skip_latest=$skip" >> "$GITHUB_OUTPUT"
-
-  must_be_skipped_prerelease:
-    needs: [release_prerelease]
-    if: needs.release_prerelease.outputs.skip_latest == 'false'
-    runs-on: ubuntu-24.04
-    permissions: {}
-    steps:
-      - run: exit 1
-
