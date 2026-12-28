@@ -1291,7 +1291,9 @@ jobs:
             grep -E "running|degraded"; do sleep 3; done' || { docker logs install-test; exit 1; }
 
       - name: Run the install script
-        run: docker exec install-test sh -c 'curl -fsSL https://pkgs.netbird.io/install.sh | sh'
+        run: |
+          docker exec install-test sh -c '
+            curl -fsSL --proto "=https" --proto-redir "=https" https://pkgs.netbird.io/install.sh | sh'
 
       - name: Verify the installed packages
         # The script installs whatever the repository offers and tolerates a failed UI
