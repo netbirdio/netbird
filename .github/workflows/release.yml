@@ -1266,7 +1266,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:24.04", "fedora:43"]
+        image: ["ubuntu:24.04", "fedora:45"]
         arch: [amd64, arm64]
     steps:
       - name: Wait for the package proxy cache to expire
