@@ -2,6 +2,7 @@ package dex
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/netbirdio/dex/storage"
@@ -182,6 +185,30 @@ func TestEncodeDexUserID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, userID, decodedUserID)
 	assert.Equal(t, connectorID, decodedConnID)
+}
+
+func TestDexUserIDRoundTripLongValues(t *testing.T) {
+	for _, length := range []int{0, 127, 128, 300} {
+		t.Run(strconv.Itoa(length), func(t *testing.T) {
+			wantUserID := strings.Repeat("u", length)
+
+			userID, connectorID, err := DecodeDexUserID(EncodeDexUserID(wantUserID, "okta"))
+			require.NoError(t, err)
+			assert.Equal(t, wantUserID, userID, "user ID should survive the round trip")
+			assert.Equal(t, "okta", connectorID, "connector ID should survive the round trip")
+		})
+	}
+}
+
+// Dex writes the length of a value of 128 characters or more in two bytes.
+func TestDecodeDexUserID_LongDexSubject(t *testing.T) {
+	wantUserID := strings.Repeat("u", 200)
+	subject := base64.RawURLEncoding.EncodeToString([]byte("\x0a\xc8\x01" + wantUserID + "\x12\x04okta"))
+
+	userID, connectorID, err := DecodeDexUserID(subject)
+	require.NoError(t, err)
+	assert.Equal(t, wantUserID, userID)
+	assert.Equal(t, "okta", connectorID)
 }
 
 func TestEncodeDexUserID_MatchesDexFormat(t *testing.T) {

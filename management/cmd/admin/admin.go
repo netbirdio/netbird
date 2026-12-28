@@ -480,7 +480,7 @@ func findLocalUser(ctx context.Context, idpStorage storage.Storage, selector use
 	}
 
 	rawUserID := selector.userID
-	if decodedUserID, _, err := nbdex.DecodeDexUserID(selector.userID); err == nil && decodedUserID != "" {
+	if decodedUserID, connectorID, err := nbdex.DecodeDexUserID(selector.userID); err == nil && connectorID == nbdex.LocalConnectorID {
 		rawUserID = decodedUserID
 	}
 
