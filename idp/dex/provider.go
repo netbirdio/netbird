@@ -53,6 +53,7 @@ type Provider struct {
 	grpcListener net.Listener
 	storage      storage.Storage
 	logger       *slog.Logger
+	totpLimiter  *totpLimiter
 	mu           sync.Mutex
 	running      bool
 }
@@ -136,10 +137,11 @@ func NewProvider(ctx context.Context, config *Config) (*Provider, error) {
 	}
 
 	return &Provider{
-		config:    config,
-		dexServer: dexSrv,
-		storage:   stor,
-		logger:    logger,
+		config:      config,
+		dexServer:   dexSrv,
+		storage:     stor,
+		logger:      logger,
+		totpLimiter: newTOTPLimiter(),
 	}, nil
 }
 
@@ -193,11 +195,12 @@ func NewProviderFromYAML(ctx context.Context, yamlConfig *YAMLConfig) (*Provider
 	}
 
 	return &Provider{
-		config:     &Config{Issuer: yamlConfig.Issuer, GRPCAddr: yamlConfig.GRPC.Addr},
-		yamlConfig: yamlConfig,
-		dexServer:  dexSrv,
-		storage:    stor,
-		logger:     logger,
+		config:      &Config{Issuer: yamlConfig.Issuer, GRPCAddr: yamlConfig.GRPC.Addr},
+		yamlConfig:  yamlConfig,
+		dexServer:   dexSrv,
+		storage:     stor,
+		logger:      logger,
+		totpLimiter: newTOTPLimiter(),
 	}, nil
 }
 
@@ -345,7 +348,7 @@ func (p *Provider) Start(_ context.Context) error {
 	// Mount Dex at /oauth2/ path for reverse proxy compatibility
 	// Don't strip the prefix - Dex's issuer includes /oauth2 so it expects the full path
 	mux := http.NewServeMux()
-	mux.Handle("/oauth2/", p.dexServer)
+	mux.Handle("/oauth2/", p.limitTOTPAttempts(p.dexServer))
 
 	p.httpServer = &http.Server{Handler: mux}
 	p.running = true
@@ -553,6 +556,7 @@ func (p *Provider) SetClientsMFAChain(ctx context.Context, clientIDs []string, m
 // Handler returns the Dex server as an http.Handler for embedding in another server.
 // The handler expects requests with path prefix "/oauth2/".
 func (p *Provider) Handler() http.Handler {
+	dexHandler := p.limitTOTPAttempts(p.dexServer)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Dex's /logout endpoint requires id_token_hint for RP-initiated logout with
 		// post_logout_redirect_uri. If the dashboard calls logout without one, avoid
@@ -562,7 +566,7 @@ func (p *Provider) Handler() http.Handler {
 			return
 		}
 
-		p.dexServer.ServeHTTP(w, r)
+		dexHandler.ServeHTTP(w, r)
 	})
 }
 
