@@ -58,7 +58,7 @@ jobs:
       - name: Wait for the package proxy cache to expire
         # pkgs.netbird.io caches the package indexes for 1 minute and answers the first
         # request after that from the stale copy while it refreshes in the background.
-        run: sleep 120
+        run: sleep 1
 
       - name: Install and verify the packages
         env:
