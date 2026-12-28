@@ -1254,67 +1254,61 @@ jobs:
           token: ${{ secrets.SIGN_GITHUB_TOKEN }}
           inputs: '{ "tag": "${{ github.ref }}", "skipRelease": false }'
 
-  # Installs the published packages from pkgs.netbird.io the way a user does. Only a
-  # stable tag that moves latest is guaranteed to have just published them.
+  # Installs the published client and UI with the public install script, the way a user
+  # does. Only a stable tag that moves latest is guaranteed to have just published them.
   test_linux_install:
-    name: "Linux install / ${{ matrix.image }} (${{ matrix.arch }}, ${{ matrix.ui }})"
-    needs: [release, release_ui, release_ui_linux_arm64, release_ui_gtk3]
+    name: "Linux install / ${{ matrix.image }} (${{ matrix.arch }})"
+    needs: [release, release_ui, release_ui_linux_arm64]
     if: startsWith(github.ref, 'refs/tags/v') && needs.release.outputs.skip_latest == 'false'
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
+    timeout-minutes: 20
+    permissions: {}
     strategy:
       fail-fast: false
       matrix:
         image: ["ubuntu:24.04", "fedora:43"]
         arch: [amd64, arm64]
-        ui: [netbird-ui]
-        include:
-          # The GTK3 UI is built for amd64 only.
-          - image: "debian:12"
-            arch: amd64
-            ui: netbird-ui-gtk3
-          - image: "fedora:43"
-            arch: amd64
-            ui: netbird-ui-gtk3
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-
-      - name: Start a systemd container
-        # The package scripts install and start a systemd service, and the base images
-        # ship without an init, so add one and hand over PID 1 to it.
-        env:
-          IMAGE: ${{ matrix.image }}
-        run: |
-          docker run -d --name install-test --privileged -e container=docker \
-            --tmpfs /run --tmpfs /tmp -v "$PWD/release_files:/release_files:ro" "$IMAGE" sh -c '
-              if command -v apt-get >/dev/null; then
-                apt-get update -q && apt-get install -y -q systemd systemd-sysv
-              else
-                dnf install -y -q systemd
-              fi && exec /sbin/init'
-          for _ in $(seq 60); do
-            state=$(docker exec install-test systemctl is-system-running 2>/dev/null || true)
-            if [[ "$state" == running || "$state" == degraded ]]; then
-              exit 0
-            fi
-            sleep 3
-          done
-          echo "::error::systemd did not come up in $IMAGE"
-          docker logs install-test
-          exit 1
-
       - name: Wait for the package proxy cache to expire
         # pkgs.netbird.io caches the package indexes for 1 minute and answers the first
         # request after that from the stale copy while it refreshes in the background.
         run: sleep 120
 
-      - name: Install and verify the packages
+      - name: Start a systemd container
+        # The packages start a systemd service, and on Fedora they fail to install without it.
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run -d --name install-test --privileged --tmpfs /run --tmpfs /tmp \
+            -e container=docker -e DEBIAN_FRONTEND=noninteractive \
+            -e XDG_CURRENT_DESKTOP=none -e SKIP_UI_APP=false "$IMAGE" sh -c '
+              if command -v apt-get; then
+                apt-get update && apt-get install -y curl ca-certificates gnupg systemd-sysv
+              else
+                dnf install -y systemd
+              fi && exec /sbin/init'
+          timeout 180 sh -c 'until docker exec install-test systemctl is-system-running |
+            grep -E "running|degraded"; do sleep 3; done' || { docker logs install-test; exit 1; }
+
+      - name: Run the install script
+        run: docker exec install-test sh -c 'curl -fsSL https://pkgs.netbird.io/install.sh | sh'
+
+      - name: Verify the installed packages
+        # The script installs whatever the repository offers and tolerates a failed UI
+        # install on arm64, so check that every package has the released version.
         env:
           TAG: ${{ github.ref_name }}
-          UI: ${{ matrix.ui }}
-        run: docker exec install-test /release_files/test-linux-install.sh "$TAG" "$UI"
+        run: |
+          docker exec -i -e VERSION="${TAG#v}" install-test bash -ex <<'EOF'
+          if command -v dpkg-query; then
+            versions=$(dpkg-query -W -f '${Version}\n' netbird netbird-ui)
+          else
+            # The repository index drops the client's recommendation of this package.
+            dnf install -y "netbird-selinux-$VERSION"
+            versions=$(rpm -q --qf '%{VERSION}\n' netbird netbird-ui netbird-selinux)
+          fi
+          [[ "$(sort -u <<<"$versions")" == "$VERSION" ]]
+          timeout 30 bash -c 'until netbird status | grep "Daemon status"; do sleep 2; done'
+          ldd /usr/bin/netbird-ui >/tmp/libs
+          ! grep "not found" /tmp/libs
+          EOF
