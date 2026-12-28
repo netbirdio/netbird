@@ -717,3 +717,62 @@ func TestHandler_AllowsDeviceEndpointsWhenGrantsDefault(t *testing.T) {
 	provider.Handler().ServeHTTP(rec, req)
 	assert.NotEqual(t, http.StatusNotFound, rec.Code)
 }
+
+func TestProvider_GetUserByID_RejectsExternalConnector(t *testing.T) {
+	ctx := context.Background()
+	st := memory.New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	provider := &Provider{
+		storage: st,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+
+	rawID := "shared-user-id"
+	localID := EncodeDexUserID(rawID, LocalConnectorID)
+	externalID := EncodeDexUserID(rawID, "entra")
+	emptyConnectorID := EncodeDexUserID(rawID, "")
+
+	encodedID, err := provider.CreateUser(ctx, "local@example.com", "localuser", "password123")
+	require.NoError(t, err)
+	localUser, err := provider.GetUser(ctx, "local@example.com")
+	require.NoError(t, err)
+
+	// Store a second local user with the known rawID to collide directly with externalID.
+	require.NoError(t, st.CreatePassword(ctx, storage.Password{
+		Email:    "shared@example.com",
+		Username: "shareduser",
+		UserID:   rawID,
+		Hash:     localUser.Hash,
+	}))
+
+	// Encoded local ID and raw ID continue to resolve.
+	gotLocal, err := provider.GetUserByID(ctx, localID)
+	require.NoError(t, err, "encoded local user ID should resolve")
+	assert.Equal(t, "shared@example.com", gotLocal.Email, "should return the local user")
+
+	gotRaw, err := provider.GetUserByID(ctx, rawID)
+	require.NoError(t, err, "raw user ID should remain supported")
+	assert.Equal(t, "shared@example.com", gotRaw.Email, "should return the matching local user")
+
+	gotCreated, err := provider.GetUserByID(ctx, encodedID)
+	require.NoError(t, err, "created local user should resolve")
+	assert.Equal(t, "local@example.com", gotCreated.Email, "should return created local user")
+
+	// Encoded IDs for non-local connectors sharing the same raw ID must not resolve.
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{name: "external connector", id: externalID},
+		{name: "empty connector", id: emptyConnectorID},
+		{name: "empty id", id: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := provider.GetUserByID(ctx, tc.id)
+			assert.ErrorIs(t, err, storage.ErrNotFound, "non-local ID must not match local user")
+		})
+	}
+
+	// UpdateUserPassword shares GetUserByID and must also reject external connector IDs.
+	err = provider.UpdateUserPassword(ctx, externalID, "password123", "newpassword456")
+	assert.ErrorIs(t, err, storage.ErrNotFound, "external ID must not update local user password")
+}

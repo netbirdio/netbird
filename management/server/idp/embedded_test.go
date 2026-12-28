@@ -698,3 +698,48 @@ func TestEmbeddedIdPManager_LocalAuthDisabled(t *testing.T) {
 		assert.Contains(t, err.Error(), "local user creation is disabled")
 	})
 }
+
+func TestEmbeddedIdPManager_ExternalConnectorDoesNotCollideWithLocalUser(t *testing.T) {
+	ctx := context.Background()
+
+	tmpDir := t.TempDir()
+	config := &EmbeddedIdPConfig{
+		Enabled: true,
+		Issuer:  "http://localhost:5556/dex",
+		Storage: EmbeddedStorageConfig{
+			Type: "sqlite3",
+			Config: EmbeddedStorageTypeConfig{
+				File: filepath.Join(tmpDir, "dex.db"),
+			},
+		},
+	}
+
+	manager, err := NewEmbeddedIdPManager(ctx, config, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = manager.Stop(ctx) })
+
+	localUser, err := manager.CreateUser(ctx, "local@example.com", "Local User", "account1", "admin@example.com")
+	require.NoError(t, err)
+
+	rawUserID, connectorID, err := dex.DecodeDexUserID(localUser.ID)
+	require.NoError(t, err)
+	require.Equal(t, LocalConnectorID, connectorID, "created user should belong to local connector")
+
+	externalUserID := dex.EncodeDexUserID(rawUserID, "entra")
+
+	_, err = manager.GetUserDataByID(ctx, externalUserID, AppMetadata{WTAccountID: "account1"})
+	assert.Error(t, err, "external connector user ID must not resolve to local user data")
+
+	err = manager.DeleteUser(ctx, externalUserID)
+	assert.Error(t, err, "deleting external connector user ID must fail as not found")
+
+	stillExists, err := manager.GetUserDataByID(ctx, localUser.ID, AppMetadata{WTAccountID: "account1"})
+	require.NoError(t, err, "local user must remain after failed external deletion")
+	assert.Equal(t, "local@example.com", stillExists.Email, "local user email should be unchanged")
+
+	err = manager.DeleteUser(ctx, localUser.ID)
+	require.NoError(t, err, "deleting the local user should still succeed")
+
+	_, err = manager.GetUserDataByID(ctx, localUser.ID, AppMetadata{WTAccountID: "account1"})
+	assert.Error(t, err, "local user should be gone after local deletion")
+}

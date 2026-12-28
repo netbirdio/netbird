@@ -676,13 +676,16 @@ func (p *Provider) GetUser(ctx context.Context, email string) (storage.Password,
 
 // GetUserByID returns a user by user ID.
 // The userID can be either an encoded Dex ID (base64 protobuf) or a raw UUID.
+// Encoded IDs must belong to the local connector.
 // Note: This requires iterating through all users since dex storage doesn't index by userID.
 func (p *Provider) GetUserByID(ctx context.Context, userID string) (storage.Password, error) {
 	// Try to decode the user ID in case it's encoded
-	rawUserID, _, err := DecodeDexUserID(userID)
+	rawUserID, connectorID, err := DecodeDexUserID(userID)
 	if err != nil {
 		// If decoding fails, assume it's already a raw UUID
 		rawUserID = userID
+	} else if connectorID != LocalConnectorID {
+		return storage.Password{}, storage.ErrNotFound
 	}
 
 	users, err := p.storage.ListPasswords(ctx)
