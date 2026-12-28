@@ -1,0 +1,137 @@
+name: Trial release gating
+on:
+  push:
+    branches: [work/zealous-goldberg-tt98ul-trial-0861]
+jobs:
+  release_latest:
+    runs-on: ubuntu-24.04
+    permissions: {contents: read}
+    env:
+      SKIP_PUBLISH: "false"
+    outputs:
+      skip_latest: ${{ steps.skip_latest.outputs.skip_latest }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide whether this release moves latest
+        id: skip_latest
+        if: ${{ env.SKIP_PUBLISH == 'false' }}
+        run: |
+          skip=$(release_files/skip-latest.sh "v0.86.1")
+          echo "SKIP_LATEST=$skip" >> "$GITHUB_ENV"
+          echo "skip_latest=$skip" >> "$GITHUB_OUTPUT"
+
+  test_linux_install:
+    name: "Linux install / ${{ matrix.image }} (${{ matrix.arch }})"
+    needs: [release_latest]
+    if: needs.release_latest.outputs.skip_latest == 'false'
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "fedora:43"]
+        arch: [amd64, arm64]
+    steps:
+      - name: Wait for the package proxy cache to expire
+        # pkgs.netbird.io caches the package indexes for 1 minute and answers the first
+        # request after that from the stale copy while it refreshes in the background.
+        run: sleep 120
+
+      - name: Start a systemd container
+        # The packages start a systemd service, and on Fedora they fail to install without it.
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run -d --name install-test --privileged --tmpfs /run --tmpfs /tmp \
+            -e container=docker -e DEBIAN_FRONTEND=noninteractive \
+            -e XDG_CURRENT_DESKTOP=none -e SKIP_UI_APP=false "$IMAGE" sh -c '
+              if command -v apt-get; then
+                apt-get update && apt-get install -y curl ca-certificates gnupg systemd-sysv
+              else
+                dnf install -y systemd
+              fi && exec /sbin/init'
+          timeout 180 sh -c 'until docker exec install-test systemctl is-system-running |
+            grep -E "running|degraded"; do sleep 3; done' || { docker logs install-test; exit 1; }
+
+      - name: Run the install script
+        run: docker exec install-test sh -c 'curl -fsSL https://pkgs.netbird.io/install.sh | sh'
+
+      - name: Verify the installed packages
+        # The script installs whatever the repository offers and tolerates a failed UI
+        # install on arm64, so check that every package has the released version.
+        env:
+          TAG: v0.86.1
+        run: |
+          docker exec -i -e VERSION="${TAG#v}" install-test bash -ex <<'EOF'
+          if command -v dpkg-query; then
+            versions=$(dpkg-query -W -f '${Version}\n' netbird netbird-ui)
+          else
+            # The repository index drops the client's recommendation of this package.
+            dnf install -y "netbird-selinux-$VERSION"
+            versions=$(rpm -q --qf '%{VERSION}\n' netbird netbird-ui netbird-selinux)
+          fi
+          [[ "$(sort -u <<<"$versions")" == "$VERSION" ]]
+          timeout 30 bash -c 'until netbird status | grep "Daemon status"; do sleep 2; done'
+          ldd /usr/bin/netbird-ui >/tmp/libs
+          ! grep "not found" /tmp/libs
+          EOF
+  release_older:
+    runs-on: ubuntu-24.04
+    permissions: {contents: read}
+    env:
+      SKIP_PUBLISH: "false"
+    outputs:
+      skip_latest: ${{ steps.skip_latest.outputs.skip_latest }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide whether this release moves latest
+        id: skip_latest
+        if: ${{ env.SKIP_PUBLISH == 'false' }}
+        run: |
+          skip=$(release_files/skip-latest.sh "v0.85.2")
+          echo "SKIP_LATEST=$skip" >> "$GITHUB_ENV"
+          echo "skip_latest=$skip" >> "$GITHUB_OUTPUT"
+
+  must_be_skipped_older:
+    needs: [release_older]
+    if: needs.release_older.outputs.skip_latest == 'false'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: exit 1
+
+  release_prerelease:
+    runs-on: ubuntu-24.04
+    permissions: {contents: read}
+    env:
+      SKIP_PUBLISH: "true"
+    outputs:
+      skip_latest: ${{ steps.skip_latest.outputs.skip_latest }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide whether this release moves latest
+        id: skip_latest
+        if: ${{ env.SKIP_PUBLISH == 'false' }}
+        run: |
+          skip=$(release_files/skip-latest.sh "v0.86.0-rc.3")
+          echo "SKIP_LATEST=$skip" >> "$GITHUB_ENV"
+          echo "skip_latest=$skip" >> "$GITHUB_OUTPUT"
+
+  must_be_skipped_prerelease:
+    needs: [release_prerelease]
+    if: needs.release_prerelease.outputs.skip_latest == 'false'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: exit 1
+
