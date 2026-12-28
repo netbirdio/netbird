@@ -7,6 +7,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -56,7 +57,8 @@ func newTOTPTestServer(t *testing.T) (*Provider, *httptest.Server) {
 		}}},
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = provider.Stop(context.Background()) })
+	// Stop leaves the storage of a provider that wasn't started open.
+	t.Cleanup(func() { _ = provider.Storage().Close() })
 
 	server.Config.Handler = provider.Handler()
 	server.Start()
@@ -110,6 +112,8 @@ func (s totpSignIn) enter(t *testing.T, code string) totpAnswer {
 		return totpAnswer{}
 	}
 	defer response.Body.Close()
+	_, err = io.Copy(io.Discard, response.Body)
+	assert.NoError(t, err)
 	return totpAnswer{status: response.StatusCode, retryAfter: response.Header.Get("Retry-After")}
 }
 
@@ -181,17 +185,43 @@ func TestParallelTOTPAttemptsAreLimited(t *testing.T) {
 	createTOTPUser(t, provider, "user@example.com")
 	signIn := startTOTPSignIn(t, server, "user@example.com")
 
-	var checked atomic.Int32
+	var checked, refused atomic.Int32
 	var wg sync.WaitGroup
 	for range 4 * maxTOTPAttempts {
 		wg.Go(func() {
-			if signIn.enter(t, invalidTOTPCode).status != http.StatusTooManyRequests {
+			switch status := signIn.enter(t, invalidTOTPCode).status; status {
+			case http.StatusUnauthorized:
 				checked.Add(1)
+			case http.StatusTooManyRequests:
+				refused.Add(1)
+			default:
+				assert.Fail(t, "unexpected answer", "status %d", status)
 			}
 		})
 	}
 	wg.Wait()
 	assert.EqualValues(t, maxTOTPAttempts, checked.Load(), "codes that were checked")
+	assert.EqualValues(t, 3*maxTOTPAttempts, refused.Load(), "codes that were refused")
+}
+
+func TestOnlyCheckedTOTPCodesCount(t *testing.T) {
+	provider, server := newTOTPTestServer(t)
+	userID := createTOTPUser(t, provider, "user@example.com")
+
+	finished := startTOTPSignIn(t, server, "user@example.com")
+	require.Equal(t, http.StatusSeeOther, finished.enter(t, currentTOTPCode(t, provider, userID)).status)
+
+	signIn := startTOTPSignIn(t, server, "user@example.com")
+	for range maxTOTPAttempts {
+		require.Equal(t, http.StatusUnauthorized, signIn.enter(t, "").status, "an empty form doesn't count")
+	}
+	for range maxTOTPAttempts {
+		require.Equal(t, http.StatusUnauthorized, signIn.enter(t, invalidTOTPCode).status)
+	}
+
+	// The first sign-in passed the step already, so Dex redirects it without checking the code.
+	require.Equal(t, http.StatusSeeOther, finished.enter(t, invalidTOTPCode).status)
+	assert.Equal(t, http.StatusTooManyRequests, signIn.enter(t, invalidTOTPCode).status, "the count stays")
 }
 
 func TestTOTPLimiterExpires(t *testing.T) {

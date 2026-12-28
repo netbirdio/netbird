@@ -29,7 +29,8 @@ type totpAttempts struct {
 }
 
 // totpLimiter counts the one-time codes a user entered since the last valid one. After
-// maxTOTPAttempts the user has to wait for totpRetryAfter, in every sign-in.
+// maxTOTPAttempts the user has to wait for totpRetryAfter, in every sign-in. A count that
+// didn't change for as long is dropped as well.
 type totpLimiter struct {
 	mu       sync.Mutex
 	attempts map[totpUser]totpAttempts
@@ -69,7 +70,7 @@ func (l *totpLimiter) reset(user totpUser) {
 // limitTOTPAttempts passes requests to next, except one-time codes of users without attempts left.
 func (p *Provider) limitTOTPAttempts(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, totpPathSuffix) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, totpPathSuffix) || r.FormValue("totp") == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -80,7 +81,8 @@ func (p *Provider) limitTOTPAttempts(next http.Handler) http.Handler {
 			http.Error(w, "The code can't be checked right now. Try again later.", http.StatusInternalServerError)
 			return
 		}
-		if err != nil || !authReq.LoggedIn {
+		// Dex redirects a sign-in that passed the step before, without checking the code.
+		if err != nil || !authReq.LoggedIn || authReq.MFAValidated {
 			next.ServeHTTP(w, r)
 			return
 		}
