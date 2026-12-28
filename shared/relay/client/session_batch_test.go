@@ -163,7 +163,7 @@ func newBatchTestSession(t *testing.T, transport dialer.Conn) *session {
 	c := NewClient(address, hmacTokenStore, "alice", iface.DefaultMTU)
 	conn := &registeredConn{Conn: transport, release: func() {}}
 	encoder := messages.NewEncoder(messages.CurrentProtocolVersion, messages.MaxMessageSize)
-	s := newSession(c, conn, &RelayAddr{addr: address}, encoder)
+	s := newSession(c, conn, &RelayAddr{addr: address}, encoder, 0)
 	t.Cleanup(s.hc.Stop)
 	return s
 }
