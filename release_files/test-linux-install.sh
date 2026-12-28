@@ -83,26 +83,28 @@ REPO
 }
 
 daemon_answers() {
-  netbird status | grep "Daemon status"
+  systemctl is-active netbird && netbird status | grep "Daemon status"
 }
 
 verify() {
-  local installed missing
+  local installed libs
   installed=$(netbird version)
   if [[ "$installed" != "$version" ]]; then
     echo "::error::netbird reports version $installed, expected $version" >&2
     return 1
   fi
 
-  systemctl is-active netbird
   if ! retry 10 2 "the daemon to answer" daemon_answers; then
     journalctl -u netbird --no-pager | tail -n 50
     return 1
   fi
 
-  missing=$(ldd /usr/bin/netbird-ui | grep "not found" || true)
-  if [[ -n "$missing" ]]; then
-    echo "::error::$ui does not declare every library it needs: $missing" >&2
+  if ! libs=$(ldd /usr/bin/netbird-ui); then
+    echo "::error::$ui did not install a usable /usr/bin/netbird-ui" >&2
+    return 1
+  fi
+  if grep "not found" <<<"$libs"; then
+    echo "::error::$ui does not declare every library it needs" >&2
     return 1
   fi
 }
