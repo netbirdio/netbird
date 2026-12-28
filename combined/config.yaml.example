@@ -8,7 +8,8 @@
 # Architecture:
 #   - Management: Always runs locally (this IS the management server)
 #   - Signal: Local by default; set 'signalUri' to use external (disables local)
-#   - Relay: Local by default; set 'relays' to use external (disables local)
+#   - Relay: Local by default; set 'additionalRelays' to advertise more relays,
+#     or set 'relays' to replace the local relay with external relays
 #   - STUN: Local on port 3478 by default; set 'stuns' to use external instead
 
 server:
@@ -52,6 +53,16 @@ server:
 
   # Data directory for all services
   dataDir: "/var/lib/netbird/"
+
+  # Additional relay servers - keeps the local relay and advertises these too (ignored if relays.addresses is set).
+  # Entries must be valid rel:// or rels:// URLs.
+  # In legacy relay auth mode, Management uses one shared server.authSecret to issue credentials for both the
+  # local relay and all additional relays, so only add relays you trust with server.authSecret.
+  # When peerAuth.required is enabled, server.authSecret is forbidden; configure standalone additional relays
+  # with --peer-auth-required and this server's derived peerAuth public key (--peer-auth-public-keys) instead.
+  # additionalRelays:
+  #   - "rels://relay-eu.example.com:443"
+  #   - "rels://relay-us.example.com:443"
 
   # ============================================================================
   # External Service Overrides (optional)

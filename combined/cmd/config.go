@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	filePath "path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,7 +40,8 @@ const (
 // Architecture:
 //   - Management: Always runs locally (this IS the management server)
 //   - Signal: Runs locally by default; disabled if server.signalUri is set
-//   - Relay: Runs locally by default; disabled if server.relays is set
+//   - Relay: Runs locally by default; server.additionalRelays adds more relay
+//     addresses, while server.relays disables the local relay and replaces them
 //   - STUN: Runs locally on port 3478 by default; disabled if server.stuns is set
 //
 // All user-facing settings are under "server". The relay/signal/management
@@ -66,6 +70,14 @@ type ServerConfig struct {
 	StunPorts      []int  `yaml:"stunPorts"`      // STUN ports (empty to disable local STUN)
 	AuthSecret     string `yaml:"authSecret"`     // Shared secret for relay authentication
 	DataDir        string `yaml:"dataDir"`        // Data directory for all services
+
+	// Additional relay addresses (rel:// or rels://) advertised alongside the local relay
+	// (ignored when server.relays.addresses is set). In legacy relay auth mode, Management
+	// issues one shared credential from server.authSecret for the local relay and all
+	// additional relays, so every additional relay must be trusted with server.authSecret.
+	// When server.peerAuth.required is set, server.authSecret is forbidden and additional
+	// relays authenticate peers with the derived peerAuth public key instead.
+	AdditionalRelays []string `yaml:"additionalRelays"`
 
 	// External service overrides (simplified mode)
 	// When these are set, the corresponding local service is NOT started
@@ -310,6 +322,8 @@ func parseExposedAddress(exposedAddress string) (protocol, hostname, hostPort st
 // ApplySimplifiedDefaults populates internal relay/signal/management configs from server settings.
 // Management is always enabled. Signal, Relay, and STUN are enabled unless external
 // overrides are configured (server.signalUri, server.relays, server.stuns).
+// server.additionalRelays does not override the local relay; its addresses are
+// advertised to clients in addition to the auto-configured local relay address.
 func (c *CombinedConfig) ApplySimplifiedDefaults() {
 	if !c.hasRequiredSettings() {
 		return
@@ -445,10 +459,9 @@ func (c *CombinedConfig) autoConfigureClientSettings(exposedProto, exposedHost, 
 		// Use external relay config from server
 		c.Management.Relays = c.Server.Relays
 	} else if len(c.Management.Relays.Addresses) == 0 {
-		// Auto-configure local relay
-		c.Management.Relays.Addresses = []string{
-			fmt.Sprintf("%s://%s", relayProto, exposedHostPort),
-		}
+		// Auto-configure the local relay, then advertise any additional relays.
+		localRelay := fmt.Sprintf("%s://%s", relayProto, exposedHostPort)
+		c.Management.Relays.Addresses = buildLocalRelayAddresses(localRelay, c.Server.AdditionalRelays)
 	}
 	if c.Management.Relays.Secret == "" {
 		c.Management.Relays.Secret = c.Server.AuthSecret
@@ -530,8 +543,120 @@ func (c *CombinedConfig) Validate() error {
 	if c.Server.PeerAuth.Required && c.Server.PeerAuth.SigningKeyFile == "" {
 		return fmt.Errorf("server.peerAuth.required needs server.peerAuth.signingKeyFile")
 	}
+	if !hasExternalRelay {
+		if err := validateAdditionalRelays(c.Server.AdditionalRelays); err != nil {
+			return err
+		}
+	}
 
 	return nil
+}
+
+// buildLocalRelayAddresses returns the local relay address followed by unique,
+// non-blank trimmed additional relay addresses in their configured order.
+func buildLocalRelayAddresses(localRelay string, additional []string) []string {
+	dedupKey := func(addr string) string {
+		if canonical, err := parseRelayAddress(addr); err == nil {
+			return canonical
+		}
+		return addr
+	}
+
+	addresses := make([]string, 0, 1+len(additional))
+	addresses = append(addresses, localRelay)
+
+	seen := map[string]struct{}{
+		dedupKey(localRelay): {},
+	}
+	for _, raw := range additional {
+		addr := strings.TrimSpace(raw)
+		if addr == "" {
+			continue
+		}
+		key := dedupKey(addr)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		addresses = append(addresses, addr)
+	}
+	return addresses
+}
+
+func validateAdditionalRelays(relays []string) error {
+	for i, raw := range relays {
+		addr := strings.TrimSpace(raw)
+		if addr == "" {
+			continue
+		}
+		if _, err := parseRelayAddress(addr); err != nil {
+			return fmt.Errorf("invalid server.additionalRelays[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// parseRelayAddress validates a trimmed rel:// or rels:// address against the
+// format accepted by the WebSocket and QUIC relay dialers and returns a
+// canonical key for duplicate detection. Diagnostics intentionally omit raw
+// input and url.Parse errors so rejected credentials or tokens are never echoed.
+func parseRelayAddress(addr string) (string, error) {
+	if !strings.HasPrefix(addr, "rel://") && !strings.HasPrefix(addr, "rels://") {
+		return "", errors.New("must use rel:// or rels:// scheme")
+	}
+
+	parsed, err := url.Parse(addr)
+	if err != nil {
+		return "", errors.New("invalid URL")
+	}
+	if parsed.User != nil {
+		return "", errors.New("must not include userinfo")
+	}
+	if parsed.Path != "" || strings.ContainsAny(addr, "?#") {
+		return "", errors.New("must not include path, query, or fragment")
+	}
+	if parsed.Host == "" {
+		return "", errors.New("missing host")
+	}
+	if addr != parsed.Scheme+"://"+parsed.Host {
+		return "", errors.New("must be in rel://host[:port] or rels://host[:port] format")
+	}
+	if strings.HasSuffix(parsed.Host, ":") {
+		return "", errors.New("empty port")
+	}
+
+	hostname := parsed.Hostname()
+	if hostname == "" {
+		return "", errors.New("missing host")
+	}
+
+	var canonicalHost string
+	if strings.HasPrefix(parsed.Host, "[") {
+		ip, err := netip.ParseAddr(hostname)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return "", errors.New("invalid IPv6 host")
+		}
+		canonicalHost = ip.String()
+	} else {
+		if strings.ContainsAny(hostname, ":,[]@/?#% \t\r\n") {
+			return "", errors.New("invalid host")
+		}
+		canonicalHost = strings.ToLower(hostname)
+	}
+
+	canonicalPort := "80"
+	if parsed.Scheme == "rels" {
+		canonicalPort = "443"
+	}
+	if portStr := parsed.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return "", errors.New("invalid port: must be between 1 and 65535")
+		}
+		canonicalPort = strconv.Itoa(port)
+	}
+
+	return parsed.Scheme + "://" + net.JoinHostPort(canonicalHost, canonicalPort), nil
 }
 
 // HasTLSCert returns true if TLS certificate files are configured
