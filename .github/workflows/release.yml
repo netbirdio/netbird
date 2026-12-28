@@ -330,6 +330,8 @@ jobs:
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           UPLOAD_DEBIAN_SECRET: ${{ secrets.PKG_UPLOAD_SECRET }}
           UPLOAD_YUM_SECRET: ${{ secrets.PKG_UPLOAD_SECRET }}
+          UPLOAD_YUM-SELINUX-AMD64_SECRET: ${{ secrets.PKG_UPLOAD_SECRET }}
+          UPLOAD_YUM-SELINUX-ARM64_SECRET: ${{ secrets.PKG_UPLOAD_SECRET }}
           GPG_RPM_KEY_FILE: ${{ env.GPG_RPM_KEY_FILE }}
           # One per nfpm id: GoReleaser looks the passphrase up as NFPM_<ID>_PASSPHRASE.
           NFPM_NETBIRD_RPM_AMD64_PASSPHRASE: ${{ secrets.GPG_RPM_PASSPHRASE }}
