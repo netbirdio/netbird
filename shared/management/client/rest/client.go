@@ -78,6 +78,10 @@ type Client struct {
 	// see more: https://docs.netbird.io/api/resources/routes
 	Routes *RoutesAPI
 
+	// ExitNodes NetBird exit nodes APIs
+	// see more: https://docs.netbird.io/api/resources/exit-nodes
+	ExitNodes *ExitNodesAPI
+
 	// DNS NetBird DNS APIs
 	// see more: https://docs.netbird.io/api/resources/dns
 	DNS *DNSAPI
@@ -190,6 +194,7 @@ func (c *Client) initialize() {
 	c.PostureChecks = &PostureChecksAPI{c}
 	c.Networks = &NetworksAPI{c}
 	c.Routes = &RoutesAPI{c}
+	c.ExitNodes = &ExitNodesAPI{c}
 	c.DNS = &DNSAPI{c}
 	c.DNSZones = &DNSZonesAPI{c}
 	c.GeoLocation = &GeoLocationAPI{c}
