@@ -1,0 +1,67 @@
+name: Trial Linux install v0.86.1
+on:
+  push:
+    branches: [work/zealous-goldberg-tt98ul-trial-0861]
+jobs:
+  # Installs the published packages from pkgs.netbird.io the way a user does. Only a
+  # stable tag that moves latest is guaranteed to have just published them.
+  test_linux_install:
+    name: "Linux install / ${{ matrix.image }} (${{ matrix.arch }}, ${{ matrix.ui }})"
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "fedora:43"]
+        arch: [amd64, arm64]
+        ui: [netbird-ui]
+        include:
+          # The GTK3 UI is built for amd64 only.
+          - image: "debian:12"
+            arch: amd64
+            ui: netbird-ui-gtk3
+          - image: "fedora:43"
+            arch: amd64
+            ui: netbird-ui-gtk3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Start a systemd container
+        # The package scripts install and start a systemd service, and the base images
+        # ship without an init, so add one and hand over PID 1 to it.
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run -d --name install-test --privileged -e container=docker \
+            --tmpfs /run --tmpfs /tmp -v "$PWD/release_files:/release_files:ro" "$IMAGE" sh -c '
+              if command -v apt-get >/dev/null; then
+                apt-get update -q && apt-get install -y -q systemd systemd-sysv
+              else
+                dnf install -y -q systemd
+              fi && exec /sbin/init'
+          for _ in $(seq 60); do
+            state=$(docker exec install-test systemctl is-system-running 2>/dev/null || true)
+            if [[ "$state" == running || "$state" == degraded ]]; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::systemd did not come up in $IMAGE"
+          docker logs install-test
+          exit 1
+
+      - name: Wait for the package proxy cache to expire
+        # pkgs.netbird.io caches the package indexes for 1 minute and answers the first
+        # request after that from the stale copy while it refreshes in the background.
+        run: sleep 120
+
+      - name: Install and verify the packages
+        env:
+          TAG: v0.86.1
+          UI: ${{ matrix.ui }}
+        run: docker exec install-test /release_files/test-linux-install.sh "$TAG" "$UI"
