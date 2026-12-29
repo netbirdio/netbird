@@ -232,6 +232,7 @@ func NewTray(app *application.App, window *application.WebviewWindow, svc TraySe
 		go t.loadProfiles()
 		go t.refreshRestrictions()
 		go t.runSessionExpiryTicker()
+		go t.openOwnProfileAtSignIn(context.Background())
 		// Category registration must run after the notifications service
 		// Startup populates appName/registry path on Windows; before app.Run()
 		// the category lookup silently falls back to a plain notification.
