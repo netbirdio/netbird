@@ -28,6 +28,11 @@ const (
 	// asking. A policy with another key is tried at once.
 	machineTunnelRefusedDelay = time.Hour
 
+	// machinePolicySettleDelay is how long a changed policy must stay the same
+	// before a running connection restarts with it. Windows may still be
+	// applying the group policy that made the change, over this connection.
+	machinePolicySettleDelay = 15 * time.Second
+
 	// machineTunnelStopTimeout is the default stopTimeout.
 	machineTunnelStopTimeout = 10 * time.Second
 
@@ -55,6 +60,11 @@ type machineTunnel struct {
 	run    *machineRun
 	// policy is the last policy reconcile acted on.
 	policy *mdm.Policy
+	// pending is a policy that differs from policy, first seen at pendingSince.
+	pending      *mdm.Policy
+	pendingSince time.Time
+	// settleDelay is how long pending must stay the same to be acted on.
+	settleDelay time.Duration
 	// retryAt is when a connection that ended on its own may start again.
 	retryAt time.Time
 	// closed is set when the daemon stops, so that nothing starts anymore.
@@ -68,7 +78,7 @@ type machineTunnel struct {
 }
 
 func newMachineTunnel(s *Server) *machineTunnel {
-	return &machineTunnel{server: s, stopTimeout: machineTunnelStopTimeout}
+	return &machineTunnel{server: s, stopTimeout: machineTunnelStopTimeout, settleDelay: machinePolicySettleDelay}
 }
 
 // machineRun is one connection attempt series of the machine peer.
@@ -136,6 +146,9 @@ func (m *machineTunnel) reconcile() {
 
 	setupKey, wanted := machineSetupKey(policy)
 	policyChanged := !policy.Equal(m.policy)
+	if policyChanged && m.run != nil && !m.settledLocked(policy) {
+		return
+	}
 	if !wanted || policyChanged {
 		if err := m.stopLocked("the policy changed"); err != nil {
 			log.Errorf("machine tunnel: %v", err)
@@ -143,6 +156,9 @@ func (m *machineTunnel) reconcile() {
 		}
 		m.policy = policy
 		m.retryAt = time.Time{}
+	}
+	if !policyChanged {
+		m.pendingSince = time.Time{}
 	}
 	if !wanted || m.run != nil || m.server.connectionGoroutineRunning() || time.Now().Before(m.retryAt) {
 		return
@@ -152,6 +168,15 @@ func (m *machineTunnel) reconcile() {
 		m.retryAt = time.Now().Add(machineTunnelRetryDelay)
 		log.Errorf("machine tunnel: not connecting, retrying in %s: %v", machineTunnelRetryDelay, err)
 	}
+}
+
+// settledLocked reports whether policy has been the pending one for
+// settleDelay. The caller holds Server.mutex.
+func (m *machineTunnel) settledLocked(policy *mdm.Policy) bool {
+	if m.pendingSince.IsZero() || !policy.Equal(m.pending) {
+		m.pending, m.pendingSince = policy, time.Now()
+	}
+	return time.Since(m.pendingSince) >= m.settleDelay
 }
 
 // connected reports whether the machine connection is up.

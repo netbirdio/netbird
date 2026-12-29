@@ -40,6 +40,7 @@ func machineServer(t *testing.T) (*Server, context.Context, *mutableFetcher) {
 	policy := &mutableFetcher{values: machinePolicy()}
 	s.mdmLoader = mdm.NewLoader(policy)
 	s.machine = newMachineTunnel(s)
+	s.machine.settleDelay = 0
 	s.machine.connectFn = func(ctx context.Context) error {
 		internal.CtxGetState(ctx).Set(internal.StatusConnected)
 		<-ctx.Done()
@@ -134,6 +135,31 @@ func TestMachineTunnelFollowsThePolicy(t *testing.T) {
 	s.machine.reconcile()
 	assert.True(t, second.finished())
 	assert.Nil(t, s.machine.run, "removing the key turns the tunnel off")
+}
+
+// Windows applies a group policy over this very connection, and rewrites the
+// values one by one.
+func TestMachineTunnelOutlastsAPolicyBeingApplied(t *testing.T) {
+	s, _, policy := machineServer(t)
+	s.machine.settleDelay = time.Hour
+	s.machine.reconcile()
+	run := s.machine.run
+	require.NotNil(t, run)
+
+	policy.values = map[string]any{}
+	s.machine.reconcile()
+	assert.Same(t, run, s.machine.run, "the values are gone for a moment")
+	policy.values = machinePolicy()
+	s.machine.reconcile()
+	assert.True(t, s.machine.pendingSince.IsZero(), "and back")
+
+	policy.values = machinePolicy()
+	policy.values[mdm.KeyBlockInbound] = true
+	s.machine.reconcile()
+	assert.Same(t, run, s.machine.run, "a new policy waits")
+	s.machine.pendingSince = time.Now().Add(-s.machine.settleDelay)
+	s.machine.reconcile()
+	assert.NotSame(t, run, s.machine.run, "until it has settled")
 }
 
 func TestMachineTunnelWaitsAfterItEnded(t *testing.T) {
