@@ -369,13 +369,10 @@ func isRegistrationProbe(md metadata.MD, msg *proto.EncryptedMessage) bool {
 }
 
 // withProbeCredentials returns md with the peer auth credentials of probe in place of
-// any the metadata carries. Only the peer auth keys are taken, so a probe cannot
-// rewrite the peer ID or the stream version.
+// any the metadata carries, which are dropped even when the probe has none. Only the
+// peer auth keys are taken, so a probe cannot rewrite the peer ID or the stream version.
 func withProbeCredentials(md metadata.MD, probe *proto.EncryptedMessage) metadata.MD {
 	creds := probe.GetPeerAuth()
-	if len(creds) == 0 {
-		return md
-	}
 	out := md.Copy()
 	for _, key := range peerauth.MetadataKeys() {
 		out.Delete(key)
