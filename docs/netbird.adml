@@ -22,6 +22,8 @@
 
       <string id="SetupKey_Name">Setup key</string>
       <string id="SetupKey_Help">Setup key the client registers with whenever the management server does not know the device: on first start without a user login, and again after the device was removed from the account or logged out, for as long as the key is in the policy. A device that is already registered never spends a use of it, but every registration does, including one after the device was removed or logged out. Ignored unless Management URL is set too, to a valid URL with a host, so the key only reaches your server. Secret value, readable by every local user, and by every domain user when set through a domain Group Policy: use a reusable key with a usage limit that leaves room for registrations again, a short expiry and restricted auto-groups.</string>
+      <string id="MachineSetupKey_Name">Machine tunnel setup key</string>
+      <string id="MachineSetupKey_Help">Windows only. Turns on the machine tunnel: while no user profile is connected, the device connects with a peer of its own that registers with this setup key. A domain controller is then reachable at the logon screen, before the user signs in to NetBird, and after they sign out or disconnect. A user's profile connects only while that user is signed in to Windows, and replaces the machine tunnel. Each device appears as a second peer named after the computer with the suffix "-machine". Ignored unless Management URL is set too. What the device can reach is decided by the groups the setup key assigns: grant them access to the domain controllers only. Users need access to the domain controllers through their own groups as well. Secret value, readable by every local user, and by every domain user when set through a domain Group Policy: use a reusable key with a usage limit, a short expiry and restricted auto-groups.</string>
 
       <!-- Settings: engine / runtime behavior -->
       <string id="DisableAutoConnect_Name">Disable auto-connect</string>
@@ -130,6 +132,10 @@
       <string id="SSHJWTCacheTTL_Help">How long, in seconds, this device keeps the login token it uses to open NetBird SSH sessions to other peers, so the user does not log in again for every connection. 0 disables the cache. Equivalent to --ssh-jwt-cache-ttl.</string>
       <string id="KeepConnectedOnQuit_Name">Keep connected when the app quits</string>
       <string id="KeepConnectedOnQuit_Help">When enabled, quitting the NetBird desktop app leaves the connection up. Disabled disconnects on quit. The user cannot change it in the app.</string>
+      <string id="StrictSessionIsolation_Name">Strict session isolation</string>
+      <string id="StrictSessionIsolation_Help">Windows only, for shared devices. When enabled, only the Windows account that owns the connected profile and the system service accounts can use the NetBird interface, and the connection goes down when that user leaves the console or signs out.</string>
+      <string id="OpenLoginAtSignIn_Name">Open the login at Windows sign-in</string>
+      <string id="OpenLoginAtSignIn_Help">Windows only. When enabled, the NetBird desktop app opens the SSO login when a user signs in to Windows and their profile needs a login.</string>
       <string id="DefaultLanguage_Name">Default app language</string>
       <string id="DefaultLanguage_Help">Language code the NetBird desktop app switches to when this policy is first applied or its value changes, for example it, de or zh-CN. The user can pick another language afterwards. Supported: en, de, es, fr, gl, he, hu, it, ja, ko, pl, pt, ru, uk, zh-CN, zh-HK.</string>
       <string id="DefaultViewMode_Name">Default app view</string>
@@ -193,6 +199,12 @@
       <presentation id="SetupKey_Pres">
         <textBox refId="SetupKey_Text">
           <label>Setup key:</label>
+        </textBox>
+      </presentation>
+
+      <presentation id="MachineSetupKey_Pres">
+        <textBox refId="MachineSetupKey_Text">
+          <label>Machine tunnel setup key:</label>
         </textBox>
       </presentation>
 

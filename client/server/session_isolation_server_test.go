@@ -31,7 +31,7 @@ func TestSessionOwnerFollowsTheConnection(t *testing.T) {
 	_, err = s.SwitchProfile(withTarget(ctx, other), &proto.SwitchProfileRequest{ProfileName: &name})
 	require.NoError(t, err)
 
-	owner, _, running := s.sessionOwner(false)
+	owner, _, running := s.sessionOwner(isolationMode{})
 	assert.True(t, running, "still connected")
 	assert.True(t, owner.owned, "the connection keeps its owner")
 	assert.Equal(t, active.ID, owner.profile, "and is still the connected profile's")
@@ -72,7 +72,7 @@ func TestLearnRegistrationFromEnrollment(t *testing.T) {
 	s.running.config = config
 	s.learnRegistration()
 
-	owner, _, _ := s.sessionOwner(true)
+	owner, _, _ := s.sessionOwner(isolationMode{strict: true})
 	assert.False(t, owner.owned, "a setup-key connection is not isolated")
 	stored, err := profilemanager.GetExistingConfig(cfgPath)
 	require.NoError(t, err)
@@ -208,7 +208,7 @@ func TestMDMRestartHonoursIsolation(t *testing.T) {
 func TestStrictModeRefusesNetstackBeforeConnecting(t *testing.T) {
 	t.Setenv(netstack.EnvUseNetstackMode, "true")
 	s, _, config, _ := isolatedServer(t, profilemanager.RegistrationSSO)
-	owner := isolationSubject(config, true).principal
+	owner := isolationSubject(config, isolationMode{strict: true}).principal
 	s.isolation.observer = fixedObserver{consoleState{Console: owner, Active: principals(owner), SignedIn: principals(owner)}}
 	id := profilemanager.ID("owned")
 
@@ -235,6 +235,6 @@ func TestSessionOwnerKeepsTheInterfaceOfTheConnection(t *testing.T) {
 	s.reloadActiveConfig()
 	require.Equal(t, renamed, s.running.config.WgIface, "the reload picked up the saved name")
 
-	_, ifaceName, _ := s.sessionOwner(true)
+	_, ifaceName, _ := s.sessionOwner(isolationMode{strict: true})
 	assert.Equal(t, config.WgIface, ifaceName, "the filter stays on the connected interface")
 }

@@ -1,0 +1,295 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/cenkalti/backoff/v4"
+	log "github.com/sirupsen/logrus"
+
+	"github.com/netbirdio/netbird/client/internal"
+	"github.com/netbirdio/netbird/client/internal/peer"
+	"github.com/netbirdio/netbird/client/internal/profilemanager"
+	"github.com/netbirdio/netbird/client/mdm"
+	"github.com/netbirdio/netbird/client/system"
+)
+
+const (
+	// machineTunnelRetryDelay spaces out machine connections that ended on
+	// their own, such as when the network failed during the enrollment.
+	machineTunnelRetryDelay = time.Minute
+
+	// machineTunnelRefusedDelay is the same after Management refused the peer
+	// and its setup key, so that a fleet with an expired key does not keep
+	// asking. A policy with another key is tried at once.
+	machineTunnelRefusedDelay = time.Hour
+
+	// machineTunnelStopTimeout is the default stopTimeout.
+	machineTunnelStopTimeout = 10 * time.Second
+
+	// machineHostnameSuffix tells the machine peer from the peers of the users
+	// of the same device in the list of peers.
+	machineHostnameSuffix = "-machine"
+)
+
+var errMachineTunnelBusy = errors.New("the machine connection did not stop in time")
+
+// machineTunnel connects the device with its own peer while no profile is
+// connected, so that a domain controller is reachable at the logon screen and
+// until the user has signed in to NetBird. Access is what Management grants to
+// the peers of the setup key.
+//
+// It has its own identity, status and state file and is not a profile: the
+// status a user sees and every daemon request are about their profile only.
+// Only one connection can hold the interface, so a profile that connects
+// replaces the machine connection.
+//
+// All fields are guarded by Server.mutex. The connection goroutine must not
+// take that mutex, since it is held while waiting for the goroutine to exit.
+type machineTunnel struct {
+	server *Server
+	run    *machineRun
+	// policy is the last policy reconcile acted on.
+	policy *mdm.Policy
+	// retryAt is when a connection that ended on its own may start again.
+	retryAt time.Time
+	// closed is set when the daemon stops, so that nothing starts anymore.
+	closed bool
+	// stopTimeout bounds the wait for the connection to release the interface,
+	// routes and DNS before another one takes them.
+	stopTimeout time.Duration
+
+	// connectFn stands in for one engine run. Tests set it.
+	connectFn func(ctx context.Context) error
+}
+
+func newMachineTunnel(s *Server) *machineTunnel {
+	return &machineTunnel{server: s, stopTimeout: machineTunnelStopTimeout}
+}
+
+// machineRun is one connection attempt series of the machine peer.
+type machineRun struct {
+	cancel context.CancelFunc
+	// done is closed once the connection has been torn down.
+	done chan struct{}
+	// recorder holds the status of this connection.
+	recorder *peer.Status
+	// refused is set before done is closed when Management refused the peer.
+	refused bool
+	// stuck is set when the connection was told to stop and did not in time.
+	// Guarded by Server.mutex.
+	stuck bool
+}
+
+func (r *machineRun) finished() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// machineSetupKey returns the setup key of the machine peer. It needs the
+// Management URL in the same policy, as the key must not reach another server.
+func machineSetupKey(policy *mdm.Policy) (string, bool) {
+	key, _ := policy.GetString(mdm.KeyMachineSetupKey)
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "", false
+	}
+	url, _ := policy.GetString(mdm.KeyManagementURL)
+	return key, strings.TrimSpace(url) != ""
+}
+
+// reconcile starts or stops the machine connection to match the policy and the
+// profile connection. An unreadable policy leaves a running connection alone
+// and starts none.
+func (m *machineTunnel) reconcile() {
+	m.server.mutex.Lock()
+	defer m.server.mutex.Unlock()
+
+	if m.closed || m.server.mdmLoader == nil {
+		return
+	}
+	policy, err := m.server.mdmLoader.LoadWithError()
+	if err != nil {
+		return
+	}
+
+	if m.run != nil && m.run.finished() {
+		delay := machineTunnelRetryDelay
+		if m.run.refused {
+			delay = machineTunnelRefusedDelay
+		}
+		m.run = nil
+		m.retryAt = time.Now().Add(delay)
+		log.Infof("machine tunnel: connection ended, next attempt in %s", delay)
+	}
+	if m.run != nil && m.run.stuck {
+		return
+	}
+
+	setupKey, wanted := machineSetupKey(policy)
+	policyChanged := !policy.Equal(m.policy)
+	if !wanted || policyChanged {
+		if err := m.stopLocked("the policy changed"); err != nil {
+			log.Errorf("machine tunnel: %v", err)
+			return
+		}
+		m.policy = policy
+		m.retryAt = time.Time{}
+	}
+	if !wanted || m.run != nil || m.server.connectionGoroutineRunning() || time.Now().Before(m.retryAt) {
+		return
+	}
+
+	if err := m.startLocked(policy, setupKey); err != nil {
+		m.retryAt = time.Now().Add(machineTunnelRetryDelay)
+		log.Errorf("machine tunnel: not connecting, retrying in %s: %v", machineTunnelRetryDelay, err)
+	}
+}
+
+// connected reports whether the machine connection is up.
+func (m *machineTunnel) connected() bool {
+	m.server.mutex.Lock()
+	defer m.server.mutex.Unlock()
+	return m.run != nil && !m.run.finished() && m.run.recorder.GetManagementState().Connected
+}
+
+// startLocked connects the machine peer. The caller holds Server.mutex.
+func (m *machineTunnel) startLocked(policy *mdm.Policy, setupKey string) error {
+	config, err := profilemanager.LoadMachineConfig(policy)
+	if err != nil {
+		return err
+	}
+	if !config.ManagementURLPinnedByMDM() {
+		return fmt.Errorf("the policy does not set a usable %s", mdm.KeyManagementURL)
+	}
+	if err := RestoreResidualState(m.server.rootCtx, profilemanager.MachineStatePath()); err != nil {
+		log.Warnf(errRestoreResidualState, err)
+	}
+
+	// A state of its own keeps the machine connection out of the status the
+	// profile connection reports.
+	ctx, cancel := context.WithCancel(internal.CtxInitState(m.server.rootCtx))
+	if hostname := machineHostname(); hostname != "" {
+		//nolint:staticcheck // the key is a plain string for every caller
+		ctx = context.WithValue(ctx, system.DeviceNameCtxKey, hostname)
+	}
+	recorder := peer.NewRecorder(config.ManagementURL.String())
+	recorder.UpdateRosenpass(config.RosenpassEnabled, config.RosenpassPermissive)
+	recorder.UpdateMLKEM(config.MLKEMInEffect())
+	run := &machineRun{cancel: cancel, done: make(chan struct{}), recorder: recorder}
+	m.run = run
+
+	log.Info("machine tunnel: no profile is connected, connecting the device")
+	go m.connectOnce(ctx, config, setupKey, run)
+	return nil
+}
+
+// stopLocked takes the machine connection down and waits until it released the
+// interface. The caller holds Server.mutex. A connection that does not stop in
+// time stays recorded, so that nothing starts next to it, and is not waited for
+// again: the mutex is needed by every daemon request.
+func (m *machineTunnel) stopLocked(reason string) error {
+	if m.run == nil {
+		return nil
+	}
+	if !m.run.finished() {
+		if m.run.stuck {
+			return errMachineTunnelBusy
+		}
+		log.Infof("machine tunnel: disconnecting the device: %s", reason)
+	}
+	start := time.Now()
+	m.run.cancel()
+	select {
+	case <-m.run.done:
+	case <-time.After(m.stopTimeout):
+		m.run.stuck = true
+		return errMachineTunnelBusy
+	}
+	log.Debugf("machine tunnel: disconnected in %s", time.Since(start).Round(time.Millisecond))
+	m.run = nil
+	return nil
+}
+
+// close takes the machine connection down for good.
+func (m *machineTunnel) close() {
+	m.server.mutex.Lock()
+	defer m.server.mutex.Unlock()
+	m.closed = true
+	if err := m.stopLocked("the service is stopping"); err != nil {
+		log.Errorf("machine tunnel: %v", err)
+	}
+}
+
+// connectOnce keeps the machine peer connected until ctx ends or the connection
+// fails for good. It leaves retrying to reconcile.
+func (m *machineTunnel) connectOnce(ctx context.Context, config *profilemanager.Config, setupKey string, run *machineRun) {
+	defer close(run.done)
+	defer run.cancel()
+
+	enrollment := mdmEnrollment{machineKey: setupKey}
+	err := m.server.connectOnce(ctx, config, &enrollment, func() error {
+		return m.connect(ctx, config, run.recorder)
+	})
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	var permanent *backoff.PermanentError
+	run.refused = errors.As(err, &permanent)
+	log.Errorf("machine tunnel: %v", err)
+}
+
+func (m *machineTunnel) connect(ctx context.Context, config *profilemanager.Config, recorder *peer.Status) error {
+	if m.connectFn != nil {
+		return m.connectFn(ctx)
+	}
+	// No user stands behind this peer, so no user's certificates answer its
+	// posture checks. Those of the machine store do.
+	client := internal.NewConnectClient(ctx, config, recorder,
+		internal.WithUnknownProfileOwner(),
+		internal.WithNetEventsWhenUsed(m.server.netEvents),
+		internal.WithStatePath(profilemanager.MachineStatePath()),
+	)
+	client.SetUpdateManager(m.server.updateManager)
+	return client.Run(make(chan struct{}), m.server.logFile)
+}
+
+func machineHostname() string {
+	hostname, err := os.Hostname()
+	if err != nil {
+		log.Warnf("machine tunnel: read the hostname: %v", err)
+		return ""
+	}
+	return strings.ToLower(hostname) + machineHostnameSuffix
+}
+
+// StopMachineTunnel takes the machine connection down before the daemon exits.
+func (s *Server) StopMachineTunnel() {
+	s.mutex.Lock()
+	machine := s.machine
+	s.mutex.Unlock()
+	if machine != nil {
+		machine.close()
+	}
+}
+
+// restoreMachineTunnelState cleans up what a machine connection left behind
+// when the daemon was killed. The tunnel may not start again to do it: the
+// policy may be gone, or a profile may connect first.
+func (s *Server) restoreMachineTunnelState() {
+	path := profilemanager.MachineStatePath()
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	if err := RestoreResidualState(s.rootCtx, path); err != nil {
+		log.Warnf(errRestoreResidualState, err)
+	}
+}

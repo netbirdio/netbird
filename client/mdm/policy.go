@@ -53,7 +53,12 @@ const (
 	// does not know the peer, the daemon registers with this key instead of
 	// waiting for a login. A peer Management already knows never spends a use.
 	// Ignored unless the same policy sets KeyManagementURL.
-	KeySetupKey            = "setupKey"
+	KeySetupKey = "setupKey"
+	// KeyMachineSetupKey turns on the machine tunnel on Windows: while no
+	// profile is connected, the device connects with a peer of its own that
+	// registers with this key. A user's profile then connects only while that
+	// user is signed in. Ignored unless the same policy sets KeyManagementURL.
+	KeyMachineSetupKey     = "machineSetupKey"
 	KeyPreSharedKey        = "preSharedKey"
 	KeyRosenpassEnabled    = "rosenpassEnabled"
 	KeyRosenpassPermissive = "rosenpassPermissive"
@@ -188,7 +193,8 @@ const (
 var SecretKeys = map[string]struct{}{
 	KeyPreSharedKey: {},
 	// A setup key grants enrollment into the account.
-	KeySetupKey: {},
+	KeySetupKey:        {},
+	KeyMachineSetupKey: {},
 	// The upload URL can embed credentials or signed query tokens.
 	KeyBundleUploadURL: {},
 }
@@ -330,6 +336,12 @@ func (p *Policy) HasKey(key string) bool {
 	}
 	_, ok := p.values[key]
 	return ok
+}
+
+// Equal reports whether both policies manage the same keys with the same
+// values. A nil Policy equals an empty one.
+func (p *Policy) Equal(other *Policy) bool {
+	return policiesEqual(p, other)
 }
 
 // ManagedKeys returns the sorted list of managed key names. Returns an empty
