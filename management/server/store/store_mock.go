@@ -2106,6 +2106,21 @@ func (mr *MockStoreMockRecorder) GetEmbeddedProxyPeerIDsByCluster(ctx, accountID
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetEmbeddedProxyPeerIDsByCluster", reflect.TypeOf((*MockStore)(nil).GetEmbeddedProxyPeerIDsByCluster), ctx, accountID)
 }
 
+// GetExitNodeRoutingPeers mocks base method.
+func (m *MockStore) GetExitNodeRoutingPeers(ctx context.Context, lockStrength LockingStrength, accountID string) (map[string][]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetExitNodeRoutingPeers", ctx, lockStrength, accountID)
+	ret0, _ := ret[0].(map[string][]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetExitNodeRoutingPeers indicates an expected call of GetExitNodeRoutingPeers.
+func (mr *MockStoreMockRecorder) GetExitNodeRoutingPeers(ctx, lockStrength, accountID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetExitNodeRoutingPeers", reflect.TypeOf((*MockStore)(nil).GetExitNodeRoutingPeers), ctx, lockStrength, accountID)
+}
+
 // GetExpiredCustomDomains mocks base method.
 func (m *MockStore) GetExpiredCustomDomains(ctx context.Context, now time.Time, afterID domain.ID, limit int) ([]*domain.Domain, error) {
 	m.ctrl.T.Helper()
@@ -2433,6 +2448,21 @@ func (m *MockStore) GetPeerByPeerPubKey(ctx context.Context, lockStrength Lockin
 func (mr *MockStoreMockRecorder) GetPeerByPeerPubKey(ctx, lockStrength, peerKey any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPeerByPeerPubKey", reflect.TypeOf((*MockStore)(nil).GetPeerByPeerPubKey), ctx, lockStrength, peerKey)
+}
+
+// GetPeerExitNodeID mocks base method.
+func (m *MockStore) GetPeerExitNodeID(ctx context.Context, lockStrength LockingStrength, accountID, peerID string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetPeerExitNodeID", ctx, lockStrength, accountID, peerID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetPeerExitNodeID indicates an expected call of GetPeerExitNodeID.
+func (mr *MockStoreMockRecorder) GetPeerExitNodeID(ctx, lockStrength, accountID, peerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPeerExitNodeID", reflect.TypeOf((*MockStore)(nil).GetPeerExitNodeID), ctx, lockStrength, accountID, peerID)
 }
 
 // GetPeerGroupIDs mocks base method.

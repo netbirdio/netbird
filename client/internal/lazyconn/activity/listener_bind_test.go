@@ -36,10 +36,12 @@ func (m *mockEndpointManager) SetEndpoint(fakeIP netip.Addr, conn net.Conn) {
 	m.endpoints[fakeIP] = conn
 }
 
-func (m *mockEndpointManager) RemoveEndpoint(fakeIP netip.Addr) {
+func (m *mockEndpointManager) RemoveEndpoint(fakeIP netip.Addr, conn net.Conn) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.endpoints, fakeIP)
+	if m.endpoints[fakeIP] == conn {
+		delete(m.endpoints, fakeIP)
+	}
 }
 
 func (m *mockEndpointManager) GetEndpoint(fakeIP netip.Addr) net.Conn {

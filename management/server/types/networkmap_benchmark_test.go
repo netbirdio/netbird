@@ -6,7 +6,6 @@ import (
 	"os"
 	"testing"
 
-	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/server/types"
 )
 
@@ -50,7 +49,7 @@ func BenchmarkNetworkMapGeneration_Components(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				_ = account.GetPeerNetworkMapFromComponents(ctx, "peer-0", nbdns.CustomZone{}, nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
+				_ = account.GetPeerNetworkMapFromComponents(ctx, "peer-0", "", nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
 			}
 		})
 	}
@@ -88,7 +87,7 @@ func BenchmarkNetworkMapGeneration_AllPeers(b *testing.B) {
 			for range b.N {
 				account.PrecomputePostureValidation(ctx)
 				for _, peerID := range peerIDs {
-					_ = account.GetPeerNetworkMapFromComponents(ctx, peerID, nbdns.CustomZone{}, nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
+					_ = account.GetPeerNetworkMapFromComponents(ctx, peerID, "", nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
 				}
 			}
 		})
@@ -124,7 +123,7 @@ func BenchmarkNetworkMapGeneration_AllPeersPostureChecks(b *testing.B) {
 			for range b.N {
 				account.PrecomputePostureValidation(ctx)
 				for _, peerID := range peerIDs {
-					_ = account.GetPeerNetworkMapFromComponents(ctx, peerID, nbdns.CustomZone{}, nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
+					_ = account.GetPeerNetworkMapFromComponents(ctx, peerID, "", nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
 				}
 			}
 		})
@@ -148,7 +147,7 @@ func BenchmarkNetworkMapGeneration_ComponentsCreation(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				_ = account.GetPeerNetworkMapComponents(ctx, "peer-0", nbdns.CustomZone{}, nil, validatedPeers, resourcePolicies, routers, groupIDToUserIDs)
+				_ = account.GetPeerNetworkMapComponents(ctx, "peer-0", "", nil, validatedPeers, resourcePolicies, routers, groupIDToUserIDs)
 			}
 		})
 	}
@@ -164,7 +163,7 @@ func BenchmarkNetworkMapGeneration_ComponentsCalculation(b *testing.B) {
 			resourcePolicies := account.GetResourcePoliciesMap()
 			routers := account.GetResourceRoutersMap()
 			groupIDToUserIDs := account.GetActiveGroupUsers()
-			components := account.GetPeerNetworkMapComponents(ctx, "peer-0", nbdns.CustomZone{}, nil, validatedPeers, resourcePolicies, routers, groupIDToUserIDs)
+			components := account.GetPeerNetworkMapComponents(ctx, "peer-0", "", nil, validatedPeers, resourcePolicies, routers, groupIDToUserIDs)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
@@ -223,7 +222,7 @@ func BenchmarkNetworkMapGeneration_GroupScaling(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				_ = account.GetPeerNetworkMapFromComponents(ctx, "peer-0", nbdns.CustomZone{}, nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
+				_ = account.GetPeerNetworkMapFromComponents(ctx, "peer-0", "", nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
 			}
 		})
 	}
@@ -247,7 +246,7 @@ func BenchmarkNetworkMapGeneration_PeerScaling(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				_ = account.GetPeerNetworkMapFromComponents(ctx, "peer-0", nbdns.CustomZone{}, nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
+				_ = account.GetPeerNetworkMapFromComponents(ctx, "peer-0", "", nil, validatedPeers, resourcePolicies, routers, nil, groupIDToUserIDs)
 			}
 		})
 	}

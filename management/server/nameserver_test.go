@@ -236,7 +236,7 @@ func TestCreateNameServerGroup(t *testing.T) {
 			shouldCreate: false,
 		},
 		{
-			name: "Create A NS Group With More Than 3 Nameservers Should Fail",
+			name: "Create A NS Group With More Than 3 Nameservers",
 			inputArgs: input{
 				name:        "super",
 				description: "super",
@@ -266,8 +266,37 @@ func TestCreateNameServerGroup(t *testing.T) {
 				},
 				enabled: true,
 			},
-			errFunc:      require.Error,
-			shouldCreate: false,
+			errFunc:      require.NoError,
+			shouldCreate: true,
+			expectedNSGroup: &nbdns.NameServerGroup{
+				Name:        "super",
+				Description: "super",
+				Primary:     true,
+				Groups:      []string{group1ID},
+				NameServers: []nbdns.NameServer{
+					{
+						IP:     netip.MustParseAddr("1.1.1.1"),
+						NSType: nbdns.UDPNameServerType,
+						Port:   nbdns.DefaultDNSPort,
+					},
+					{
+						IP:     netip.MustParseAddr("1.1.2.2"),
+						NSType: nbdns.UDPNameServerType,
+						Port:   nbdns.DefaultDNSPort,
+					},
+					{
+						IP:     netip.MustParseAddr("1.1.3.3"),
+						NSType: nbdns.UDPNameServerType,
+						Port:   nbdns.DefaultDNSPort,
+					},
+					{
+						IP:     netip.MustParseAddr("1.1.4.4"),
+						NSType: nbdns.UDPNameServerType,
+						Port:   nbdns.DefaultDNSPort,
+					},
+				},
+				Enabled: true,
+			},
 		},
 		{
 			name: "Should Not Create If Groups Is Empty",
@@ -467,7 +496,7 @@ func TestSaveNameServerGroup(t *testing.T) {
 			Port:   nbdns.DefaultDNSPort,
 		},
 	}
-	invalidNameServerListLarge := []nbdns.NameServer{
+	validNameServerListLarge := []nbdns.NameServer{
 		{
 			IP:     netip.MustParseAddr("1.1.1.1"),
 			NSType: nbdns.UDPNameServerType,
@@ -566,11 +595,20 @@ func TestSaveNameServerGroup(t *testing.T) {
 			shouldCreate:    false,
 		},
 		{
-			name:            "Should Not Config If Nameserver List Is Large",
+			name:            "Should Config If Nameserver List Has More Than 3 Nameservers",
 			existingNSGroup: existingNSGroup,
-			newNSList:       invalidNameServerListLarge,
-			errFunc:         require.Error,
-			shouldCreate:    false,
+			newNSList:       validNameServerListLarge,
+			errFunc:         require.NoError,
+			shouldCreate:    true,
+			expectedNSGroup: &nbdns.NameServerGroup{
+				ID:          "testingNSGroup",
+				Name:        "super",
+				Description: "super",
+				Primary:     true,
+				NameServers: validNameServerListLarge,
+				Groups:      []string{group1ID},
+				Enabled:     true,
+			},
 		},
 		{
 			name:            "Should Not Config If Groups List Is Empty",

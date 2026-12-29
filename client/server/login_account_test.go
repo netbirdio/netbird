@@ -52,7 +52,7 @@ func (f *stubOAuthFlow) GetClientID(context.Context) string {
 func TestWaitSSOLogin_WrongAccountArmsPromptAndFails(t *testing.T) {
 	s := newSSOTestServer(t, "user@example.com", false, "other@example.com")
 	attempts := 0
-	s.loginAttemptFn = func(context.Context, string, string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(context.Context, *profilemanager.Config, string, string) (internal.StatusType, error) {
 		attempts++
 		return "", nil
 	}
@@ -72,7 +72,7 @@ func TestWaitSSOLogin_WrongAccountArmsPromptAndFails(t *testing.T) {
 func TestWaitSSOLogin_WrongAccountAfterPromptProceeds(t *testing.T) {
 	s := newSSOTestServer(t, "user@example.com", true, "other@example.com")
 	attempts := 0
-	s.loginAttemptFn = func(context.Context, string, string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(context.Context, *profilemanager.Config, string, string) (internal.StatusType, error) {
 		attempts++
 		return "", nil
 	}
@@ -88,7 +88,7 @@ func TestWaitSSOLogin_WrongAccountAfterPromptProceeds(t *testing.T) {
 func TestWaitSSOLogin_MatchingAccountProceeds(t *testing.T) {
 	s := newSSOTestServer(t, "user@example.com", false, "User@Example.com")
 	attempts := 0
-	s.loginAttemptFn = func(context.Context, string, string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(context.Context, *profilemanager.Config, string, string) (internal.StatusType, error) {
 		attempts++
 		return "", nil
 	}
@@ -103,7 +103,7 @@ func TestWaitSSOLogin_MatchingAccountProceeds(t *testing.T) {
 func TestWaitSSOLogin_NoHintIsNotJudged(t *testing.T) {
 	s := newSSOTestServer(t, "", false, "whoever@example.com")
 	attempts := 0
-	s.loginAttemptFn = func(context.Context, string, string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(context.Context, *profilemanager.Config, string, string) (internal.StatusType, error) {
 		attempts++
 		return "", nil
 	}
@@ -250,7 +250,7 @@ func TestLogin_SameProfileKeepsPendingFlow(t *testing.T) {
 func TestWaitSSOLogin_JudgesTheFlowThatProducedTheToken(t *testing.T) {
 	s := newSSOTestServer(t, "user@example.com", false, "user@example.com")
 	attempts := 0
-	s.loginAttemptFn = func(context.Context, string, string) (internal.StatusType, error) {
+	s.loginAttemptFn = func(context.Context, *profilemanager.Config, string, string) (internal.StatusType, error) {
 		attempts++
 		return "", nil
 	}
@@ -271,26 +271,32 @@ func TestWaitSSOLogin_JudgesTheFlowThatProducedTheToken(t *testing.T) {
 
 func TestReuseOAuthFlow_ForcedPromptRefusesTheCachedFlow(t *testing.T) {
 	s := New(internal.CtxInitState(context.Background()), "console", "", false, false, false, false)
+	config, err := profilemanager.CreateInMemoryConfig(profilemanager.ConfigInput{ManagementURL: "https://own.example:443"})
+	require.NoError(t, err)
 	cancelled := false
 	s.oauthAuthFlow = oauthAuthFlow{
 		flow:       &stubOAuthFlow{},
 		info:       auth.AuthFlowInfo{UserCode: "code"},
+		config:     config,
 		expiresAt:  time.Now().Add(time.Hour),
 		waitCancel: func() { cancelled = true },
 	}
 
 	state := internal.CtxGetState(s.rootCtx)
-	resp := s.reuseOAuthFlow(context.Background(), &stubOAuthFlow{}, state, true)
+	resp := s.reuseOAuthFlow(context.Background(), &stubOAuthFlow{}, config, state, true)
 	require.Nil(t, resp, "a forced account prompt reused the flow that skipped it")
 	require.True(t, cancelled, "the predecessor wait was orphaned")
 
-	resp = s.reuseOAuthFlow(context.Background(), &stubOAuthFlow{}, state, false)
+	resp = s.reuseOAuthFlow(context.Background(), &stubOAuthFlow{}, config, state, false)
 	require.NotNil(t, resp, "an unforced login stopped reusing a live flow")
 	require.Equal(t, "code", resp.UserCode)
 }
 
 func TestReplaceOAuthFlow_CancelsTheDisplacedWait(t *testing.T) {
 	s := New(internal.CtxInitState(context.Background()), "console", "", false, false, false, false)
+	config, err := profilemanager.CreateInMemoryConfig(profilemanager.ConfigInput{ManagementURL: "https://own.example:443"})
+	require.NoError(t, err)
+	s.config = config
 	cancelled := false
 	s.oauthAuthFlow = oauthAuthFlow{
 		flow:            &stubOAuthFlow{},
@@ -302,7 +308,7 @@ func TestReplaceOAuthFlow_CancelsTheDisplacedWait(t *testing.T) {
 	}
 
 	next := &stubOAuthFlow{}
-	s.replaceOAuthFlow(oauthAuthFlow{flow: next, info: auth.AuthFlowInfo{UserCode: "next"}})
+	require.NoError(t, s.replaceOAuthFlow(oauthAuthFlow{flow: next, info: auth.AuthFlowInfo{UserCode: "next"}, config: config}))
 
 	require.True(t, cancelled, "the displaced wait was left without an owner")
 	require.Equal(t, next, s.oauthAuthFlow.flow)

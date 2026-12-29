@@ -7,6 +7,7 @@ import (
 	"github.com/rs/xid"
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/server/permissions/modules"
 	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
@@ -170,6 +171,10 @@ func (am *DefaultAccountManager) ListPolicies(ctx context.Context, accountID, us
 // validatePolicy validates the policy and its rules. For updates it returns
 // the existing policy loaded from the store so callers can avoid a second read.
 func validatePolicy(ctx context.Context, transaction store.Store, accountID string, policy *types.Policy) (*types.Policy, error) {
+	if err := validateExitNodeRules(policy); err != nil {
+		return nil, err
+	}
+
 	var existingPolicy *types.Policy
 	if policy.ID != "" {
 		var err error
@@ -221,6 +226,21 @@ func validatePolicy(ctx context.Context, transaction store.Store, accountID stri
 	}
 
 	return existingPolicy, nil
+}
+
+// validateExitNodeRules requires a rule targeting an exit node to be its policy's only
+// rule. Deleting an exit node deletes the policies targeting it, and the network map
+// grants a policy's exit route to all of its sources, so other rules would be caught up.
+func validateExitNodeRules(policy *types.Policy) error {
+	if len(policy.Rules) < 2 {
+		return nil
+	}
+	for _, rule := range policy.Rules {
+		if rule != nil && rule.DestinationResource.Type == exitnodes.PolicyResourceType {
+			return status.Errorf(status.InvalidArgument, "a policy with an exit node destination must have only that rule")
+		}
+	}
+	return nil
 }
 
 // getValidPostureCheckIDs filters and returns only the valid posture check IDs from the provided list.

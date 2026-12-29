@@ -19,7 +19,7 @@ import (
 // that group — they carry the group -> user mapping — even though no peer moved
 // between groups.
 func TestAffectedPeers_UserGroupChange_RefreshesSSHAuthorizedDestinations(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	_, err := manager.SavePolicy(ctx, accountID, userID, &types.Policy{
@@ -48,7 +48,7 @@ func TestAffectedPeers_UserGroupChange_RefreshesSSHAuthorizedDestinations(t *tes
 // Creating, blocking or unblocking a user changes the account's allowed-user set, which
 // reaches only the destinations of the SSH rules that ship it.
 func TestAffectedPeers_AllowedUsersChange_RefreshesSSHDestinations(t *testing.T) {
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	// Ships the allowed-user set: an SSH rule naming no groups and no user.

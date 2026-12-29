@@ -185,7 +185,10 @@ func execute(cmd *cobra.Command, args []string) error {
 		TrustedProxies: trustedProxies,
 	}
 
-	tlsConfig, tlsSupport, err := handleTLSConfig(cobraConfig)
+	certCtx, stopCertWatcher := context.WithCancel(cmd.Context())
+	defer stopCertWatcher()
+
+	tlsConfig, tlsSupport, err := handleTLSConfig(certCtx, cobraConfig)
 	if err != nil {
 		log.Debugf("failed to setup TLS config: %s", err)
 		return fmt.Errorf("failed to setup TLS config: %s", err)
@@ -384,7 +387,9 @@ func createSTUNListeners() ([]*net.UDPConn, error) {
 	return stunListeners, nil
 }
 
-func handleTLSConfig(cfg *Config) (*tls.Config, bool, error) {
+// handleTLSConfig returns the listener TLS config. A certificate loaded from files is
+// reloaded when they change, until ctx is done.
+func handleTLSConfig(ctx context.Context, cfg *Config) (*tls.Config, bool, error) {
 	if cfg.LetsencryptAWSRoute53 {
 		log.Debugf("using Let's Encrypt DNS resolver with Route 53 support")
 		r53 := encryption.Route53TLS{
@@ -410,10 +415,11 @@ func handleTLSConfig(cfg *Config) (*tls.Config, bool, error) {
 
 	if cfg.HasCertConfig() {
 		log.Debugf("using file based TLS config")
-		tlsCfg, err := encryption.LoadTLSConfig(cfg.TlsCertFile, cfg.TlsKeyFile)
+		tlsCfg, certWatcher, err := encryption.LoadTLSConfig(cfg.TlsCertFile, cfg.TlsKeyFile)
 		if err != nil {
 			return nil, false, fmt.Errorf("%s", err)
 		}
+		go certWatcher.Watch(ctx)
 		return tlsCfg, true, nil
 	}
 	return nil, false, nil

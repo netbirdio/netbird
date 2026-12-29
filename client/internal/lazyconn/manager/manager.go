@@ -29,6 +29,9 @@ type managedPeer struct {
 
 type Config struct {
 	InactivityThreshold *time.Duration
+	// InactivityTick, when set, runs the inactivity check on each aligned heartbeat tick.
+	// It uses the short aligned threshold unless a threshold is configured.
+	InactivityTick inactivity.TickSubscriber
 	// ReconcileAllowedIPs re-applies a peer's routed allowed IPs after its wake endpoint is
 	// armed. The activity listener creates the wake peer with the overlay /32 only; without the
 	// routed prefixes WireGuard would not steer subnet-bound traffic to the wake endpoint, so an
@@ -85,7 +88,7 @@ func NewManager(config Config, engineCtx context.Context, peerStore *peerstore.S
 	}
 
 	if wgIface.IsUserspaceBind() {
-		m.inactivityManager = inactivity.NewManager(wgIface, config.InactivityThreshold)
+		m.inactivityManager = inactivity.NewManager(wgIface, config.InactivityThreshold, m.isPeerConnected, config.InactivityTick)
 	} else {
 		log.Warnf("inactivity manager not supported for kernel mode, wait for remote peer to close the connection")
 	}
@@ -473,6 +476,13 @@ func (m *Manager) close() {
 	log.Infof("lazy connection manager closed")
 }
 
+// isPeerConnected reports whether the peer has an open connection that is up. It takes no
+// manager lock, so it is safe to call from the inactivity manager's goroutine.
+func (m *Manager) isPeerConnected(peerKey string) bool {
+	conn, ok := m.peerStore.PeerConn(peerKey)
+	return ok && conn.IsConnected()
+}
+
 // shouldDeferIdleForHA checks if peer should stay connected due to HA group requirements
 // armRoutedAllowedIPs re-applies the peer's routed allowed IPs onto its freshly armed wake
 // endpoint. The activity listener creates the wake peer with the overlay /32 only, so without
@@ -482,6 +492,7 @@ func (m *Manager) close() {
 // re-applies its routed allowed IPs, so traffic to a routed subnet can wake an idle routing
 // peer. The routed prefixes must be re-applied after the wake endpoint exists because the
 // listener creates it with the overlay /32 only.
+
 func (m *Manager) armActivityListener(peerCfg lazyconn.PeerConfig) error {
 	if err := m.activityManager.MonitorPeerActivity(peerCfg); err != nil {
 		return err

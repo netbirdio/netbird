@@ -26,8 +26,9 @@ func newUpstreamResolver(
 	statusRecorder *peer.Status,
 	_ *hostsDNSHolder,
 	d domain.Domain,
+	keepOrder bool,
 ) (*upstreamResolver, error) {
-	upstreamResolverBase := newUpstreamResolverBase(ctx, statusRecorder, d)
+	upstreamResolverBase := newUpstreamResolverBase(ctx, statusRecorder, d, keepOrder)
 	nonIOS := &upstreamResolver{
 		upstreamResolverBase: upstreamResolverBase,
 		nsNet:                wgIface.GetNet(),

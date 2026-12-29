@@ -275,7 +275,7 @@ func startServer(
 		settingsMockManager,
 		jobManager,
 		secretsManager,
-		nil,
+		metrics,
 		nil,
 		server.MockIntegratedValidator{},
 		networkMapController,
