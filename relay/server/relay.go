@@ -208,6 +208,7 @@ func (r *Relay) Accept(conn listener.Conn) {
 	activity := metrics.NewPeerActivity()
 	peer := NewPeer(r.metrics, activity, *peerID, h.selectedVersion, conn, r.store, r.notifier)
 	peer.authenticated = h.authenticated
+	peer.alignedPeriod = h.alignedPeriod
 	storeTime := time.Now()
 	isReconnection, err := r.store.AddPeer(peer)
 	if err != nil {

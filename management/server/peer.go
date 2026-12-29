@@ -708,6 +708,9 @@ func (am *DefaultAccountManager) handleUserAddedPeer(ctx context.Context, accoun
 	if user.PendingApproval {
 		return status.Errorf(status.PermissionDenied, "user pending approval cannot add peers")
 	}
+	if user.IsBlocked() {
+		return status.Errorf(status.PermissionDenied, "user is blocked")
+	}
 
 	if temporary {
 		allowed, _, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Peers, operations.Create)
@@ -1185,15 +1188,8 @@ func (am *DefaultAccountManager) accountSettings(ctx context.Context, accountID 
 
 // checkPeerMaySync rejects a peer whose owner is blocked or whose login expired.
 func checkPeerMaySync(ctx context.Context, st store.Store, peer *nbpeer.Peer, settings *types.Settings) error {
-	if peer.UserID != "" {
-		user, err := st.GetUserByUserID(ctx, store.LockingStrengthNone, peer.UserID)
-		if err != nil {
-			return err
-		}
-
-		if err = checkIfPeerOwnerIsBlocked(peer, user); err != nil {
-			return err
-		}
+	if err := checkPeerOwnerNotBlocked(ctx, st, peer); err != nil {
+		return err
 	}
 
 	if peerLoginExpired(ctx, peer, settings) {
@@ -1349,21 +1345,16 @@ func (am *DefaultAccountManager) applyPeerLoginChanges(ctx context.Context, tran
 }
 
 // checkPeerLogin rejects a login whose user does not own the peer, whose owner is
-// blocked, or that requests extra DNS labels the peer is not allowed to use.
+// blocked, or that requests extra DNS labels the peer is not allowed to use. The
+// owner is checked with and without a JWT.
 func (am *DefaultAccountManager) checkPeerLogin(ctx context.Context, st store.Store, peer *nbpeer.Peer, login types.PeerLogin) error {
-	if login.UserID != "" {
-		if peer.UserID != login.UserID {
-			log.Warnf("user mismatch when logging in peer %s: peer user %s, login user %s ", peer.ID, peer.UserID, login.UserID)
-			return status.NewPeerLoginMismatchError()
-		}
+	if login.UserID != "" && peer.UserID != login.UserID {
+		log.Warnf("user mismatch when logging in peer %s: peer user %s, login user %s ", peer.ID, peer.UserID, login.UserID)
+		return status.NewPeerLoginMismatchError()
+	}
 
-		user, err := st.GetUserByUserID(ctx, store.LockingStrengthNone, peer.UserID)
-		if err != nil {
-			return err
-		}
-		if err = checkIfPeerOwnerIsBlocked(peer, user); err != nil {
-			return err
-		}
+	if err := checkPeerOwnerNotBlocked(ctx, st, peer); err != nil {
+		return err
 	}
 
 	if !peer.AllowExtraDNSLabels && len(login.ExtraDNSLabels) > 0 {
@@ -1406,6 +1397,7 @@ func peerLoginChangesPeer(ctx context.Context, peer *nbpeer.Peer, login types.Pe
 //     LoginExpirationEnabled.
 //   - Account-level PeerLoginExpirationEnabled must be true.
 //   - The JWT user must match peer.UserID (mirrors LoginPeer at peer.go ~1028).
+//   - The peer owner must not be blocked or pending approval.
 //
 // Returns the new absolute UTC deadline.
 func (am *DefaultAccountManager) ExtendPeerSession(ctx context.Context, peerPubKey, userID string) (time.Time, error) {
@@ -1440,6 +1432,10 @@ func (am *DefaultAccountManager) ExtendPeerSession(ctx context.Context, peerPubK
 		if peer.UserID != userID {
 			log.WithContext(ctx).Warnf("user mismatch when extending session for peer %s: peer user %s, jwt user %s", peer.ID, peer.UserID, userID)
 			return status.NewPeerLoginMismatchError()
+		}
+
+		if err := checkPeerOwnerNotBlocked(ctx, transaction, peer); err != nil {
+			return err
 		}
 
 		peer = peer.UpdateLastLogin()
@@ -1606,6 +1602,19 @@ func (am *DefaultAccountManager) handleExpiredPeer(ctx context.Context, transact
 
 	am.StoreEvent(ctx, user.Id, peer.ID, user.AccountID, activity.UserLoggedInPeer, peer.EventMeta(am.networkMapController.GetDNSDomain(settings)))
 	return nil
+}
+
+// checkPeerOwnerNotBlocked rejects an SSO peer whose owning user is blocked or pending approval.
+func checkPeerOwnerNotBlocked(ctx context.Context, st store.Store, peer *nbpeer.Peer) error {
+	if !peer.AddedWithSSOLogin() {
+		return nil
+	}
+
+	user, err := st.GetUserByUserID(ctx, store.LockingStrengthNone, peer.UserID)
+	if err != nil {
+		return err
+	}
+	return checkIfPeerOwnerIsBlocked(peer, user)
 }
 
 func checkIfPeerOwnerIsBlocked(peer *nbpeer.Peer, user *types.User) error {

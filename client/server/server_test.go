@@ -67,7 +67,8 @@ func TestServer_Up(t *testing.T) {
 	err = s.Start()
 	require.NoError(t, err)
 
-	upCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	// Up acts on the running connection only for a caller allowed to hold it.
+	upCtx, cancel := context.WithTimeout(rootCtx(), 1*time.Second)
 	defer cancel()
 
 	upReq := &daemonProto.UpRequest{

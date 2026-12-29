@@ -2572,6 +2572,91 @@ func TestLoginPeer_ApprovedUserCanLogin(t *testing.T) {
 	require.NoError(t, err, "Regular user should be able to login peers")
 }
 
+func TestBlockedPeerOwnerCannotReadmitPeer(t *testing.T) {
+	ctx := context.Background()
+	manager, _, _ := createManagerWithNetworkMapStore(t)
+
+	account := newAccountWithId(ctx, "test-account", "owner", "", "", "", false)
+	account.Settings.PeerLoginExpirationEnabled = true
+	account.Settings.PeerLoginExpiration = 24 * time.Hour
+	require.NoError(t, manager.Store.SaveAccount(ctx, account))
+
+	user := types.NewRegularUser("blocked-user", "", "")
+	user.AccountID = account.Id
+	require.NoError(t, manager.Store.SaveUser(ctx, user))
+
+	key, err := wgtypes.GenerateKey()
+	require.NoError(t, err)
+	meta := nbpeer.PeerSystemMeta{Hostname: "blocked-peer", OS: "linux", WtVersion: "0.85.2"}
+	added, _, _, _, err := manager.AddPeer(ctx, "", "", user.Id, &nbpeer.Peer{Key: key.PublicKey().String(), Meta: meta}, false)
+	require.NoError(t, err)
+	require.True(t, added.LoginExpirationEnabled)
+
+	setLoginExpired := func(t *testing.T, expired bool) {
+		t.Helper()
+		peer, err := manager.Store.GetPeerByPeerPubKey(ctx, nbstore.LockingStrengthNone, added.Key)
+		require.NoError(t, err)
+		peer.Status.LoginExpired = expired
+		require.NoError(t, manager.Store.SavePeer(ctx, account.Id, peer))
+	}
+	setBlocked := func(t *testing.T, blocked bool) {
+		t.Helper()
+		user.Blocked = blocked
+		require.NoError(t, manager.Store.SaveUser(ctx, user))
+	}
+	requirePermissionDenied := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		e, ok := status.FromError(err)
+		require.True(t, ok, "error is not a status error: %v", err)
+		assert.Equal(t, status.PermissionDenied, e.Type())
+	}
+
+	setBlocked(t, true)
+	setLoginExpired(t, true)
+
+	t.Run("session extend keeps the peer expired", func(t *testing.T) {
+		_, err := manager.ExtendPeerSession(ctx, added.Key, user.Id)
+		requirePermissionDenied(t, err)
+
+		peer, err := manager.Store.GetPeerByPeerPubKey(ctx, nbstore.LockingStrengthNone, added.Key)
+		require.NoError(t, err)
+		assert.True(t, peer.Status.LoginExpired, "a refused extend must not clear the login-expired flag")
+	})
+
+	t.Run("login without JWT of a peer that is not expired", func(t *testing.T) {
+		setLoginExpired(t, false)
+		t.Cleanup(func() { setLoginExpired(t, true) })
+
+		_, _, _, _, err := manager.LoginPeer(ctx, types.PeerLogin{WireGuardPubKey: added.Key, Meta: meta})
+		requirePermissionDenied(t, err)
+	})
+
+	t.Run("registering a new peer with a JWT", func(t *testing.T) {
+		newKey, err := wgtypes.GenerateKey()
+		require.NoError(t, err)
+
+		_, _, _, _, err = manager.AddPeer(ctx, "", "", user.Id, &nbpeer.Peer{Key: newKey.PublicKey().String(), Meta: meta}, false)
+		requirePermissionDenied(t, err)
+
+		_, err = manager.Store.GetPeerByPeerPubKey(ctx, nbstore.LockingStrengthNone, newKey.PublicKey().String())
+		e, ok := status.FromError(err)
+		require.True(t, ok, "error is not a status error: %v", err)
+		assert.Equal(t, status.NotFound, e.Type(), "the refused peer must not be stored")
+	})
+
+	t.Run("unblocked user extends the session again", func(t *testing.T) {
+		setBlocked(t, false)
+
+		_, err := manager.ExtendPeerSession(ctx, added.Key, user.Id)
+		require.NoError(t, err)
+
+		peer, err := manager.Store.GetPeerByPeerPubKey(ctx, nbstore.LockingStrengthNone, added.Key)
+		require.NoError(t, err)
+		assert.False(t, peer.Status.LoginExpired)
+	})
+}
+
 func TestHandleUserAddedPeer(t *testing.T) {
 	manager, _, _ := createManagerWithNetworkMapStore(t)
 
@@ -2610,6 +2695,18 @@ func TestHandleUserAddedPeer(t *testing.T) {
 		err = manager.handleUserAddedPeer(context.Background(), account.Id, pendingUser.Id, false, opEvent, config)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "user pending approval cannot add peers")
+	})
+
+	t.Run("blocked user cannot add peer", func(t *testing.T) {
+		blockedUser := types.NewRegularUser("blocked-user", "", "")
+		blockedUser.AccountID = account.Id
+		blockedUser.Blocked = true
+		err = manager.Store.SaveUser(context.Background(), blockedUser)
+		require.NoError(t, err)
+
+		err = manager.handleUserAddedPeer(context.Background(), account.Id, blockedUser.Id, false, &activity.Event{}, &peerAddAuthConfig{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "user is blocked")
 	})
 
 	t.Run("user not found", func(t *testing.T) {

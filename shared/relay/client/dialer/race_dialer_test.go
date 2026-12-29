@@ -49,6 +49,10 @@ func (m *MockConn) Write(b []byte) (n int, err error) {
 	return 0, nil
 }
 
+func (m *MockConn) WriteBatch([][]byte) error {
+	return nil
+}
+
 func (m *MockConn) Close() error {
 	return nil
 }

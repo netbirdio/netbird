@@ -21,6 +21,7 @@ var allKeys = []string{
 	KeyDisableAutostart,
 	KeyDisableUpdateNotifications,
 	KeyPreSharedKey,
+	KeySetupKey,
 	KeyRosenpassEnabled,
 	KeyRosenpassPermissive,
 	KeyMLKEMEnabled,

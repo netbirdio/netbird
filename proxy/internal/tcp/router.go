@@ -462,6 +462,14 @@ func (r *Router) lookupRoute(host SNIHost) (Route, bool) {
 	return best, true
 }
 
+// HasPassthroughRoute reports whether a TLS connection with host as its SNI
+// is relayed to a backend instead of being served by the HTTP handler. Only
+// routes registered for the host count, not the fallback route.
+func (r *Router) HasPassthroughRoute(host SNIHost) bool {
+	route, ok := r.lookupRoute(SNIHost(strings.ToLower(string(host))))
+	return ok && route.Type != RouteHTTP
+}
+
 // sendToHTTP feeds the connection to the HTTP handler via the channel.
 // When isTLS is false and a plain channel is configured the connection
 // is forwarded to the plain channel; otherwise it lands on the TLS

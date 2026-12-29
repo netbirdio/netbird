@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/hashicorp/go-multierror"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/metric"
@@ -100,7 +100,11 @@ func execute(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("management must be enabled when signal or relay are enabled (provides the base HTTP server)")
 	}
 
-	servers, err := createAllServers(cmd.Context(), config)
+	// Cancelled after shutdown, which also stops the certificate file watcher.
+	srvCtx, cancelSrv := context.WithCancel(cmd.Context())
+	defer cancelSrv()
+
+	servers, err := createAllServers(srvCtx, config)
 	if err != nil {
 		return err
 	}
@@ -220,7 +224,7 @@ func createAllServers(ctx context.Context, cfg *CombinedConfig) (*serverInstance
 		metricsServer: metricsServer,
 	}
 
-	tlsConfig, tlsSupport, err := handleTLSConfig(cfg)
+	tlsConfig, tlsSupport, err := handleTLSConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to setup TLS config: %w", err)
 	}
@@ -550,7 +554,9 @@ func createSTUNListeners(cfg *CombinedConfig) ([]*net.UDPConn, error) {
 	return stunListeners, nil
 }
 
-func handleTLSConfig(cfg *CombinedConfig) (*tls.Config, bool, error) {
+// handleTLSConfig returns the listener TLS config. A certificate loaded from files is
+// reloaded when they change, until ctx is done.
+func handleTLSConfig(ctx context.Context, cfg *CombinedConfig) (*tls.Config, bool, error) {
 	tlsCfg := cfg.Server.TLS
 
 	if tlsCfg.LetsEncrypt.AWSRoute53 {
@@ -578,10 +584,11 @@ func handleTLSConfig(cfg *CombinedConfig) (*tls.Config, bool, error) {
 
 	if cfg.HasTLSCert() {
 		log.Debugf("using file based TLS config")
-		tc, err := encryption.LoadTLSConfig(tlsCfg.CertFile, tlsCfg.KeyFile)
+		tc, certWatcher, err := encryption.LoadTLSConfig(tlsCfg.CertFile, tlsCfg.KeyFile)
 		if err != nil {
 			return nil, false, err
 		}
+		go certWatcher.Watch(ctx)
 		return tc, true, nil
 	}
 

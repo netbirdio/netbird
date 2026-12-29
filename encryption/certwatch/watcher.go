@@ -3,12 +3,14 @@
 package certwatch
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -18,6 +20,11 @@ import (
 const (
 	defaultPollInterval = 30 * time.Second
 	debounceDelay       = 500 * time.Millisecond
+
+	// k8sDataLink is the symlink Kubernetes secret and configmap volumes swap
+	// atomically on update. The visible files are symlinks through it, so their
+	// own names never see an event.
+	k8sDataLink = "..data"
 )
 
 // Watcher monitors TLS certificate files on disk and caches the loaded
@@ -28,9 +35,13 @@ type Watcher struct {
 	certPath string
 	keyPath  string
 
-	mu   sync.RWMutex
-	cert *tls.Certificate
-	leaf *x509.Certificate
+	// cert is read on every TLS handshake, so the read path is a single
+	// atomic load. reloadMu only serializes writers.
+	cert     atomic.Pointer[tls.Certificate]
+	reloadMu sync.Mutex
+
+	armed     chan struct{}
+	armedOnce sync.Once
 
 	pollInterval time.Duration
 	logger       *log.Logger
@@ -49,11 +60,15 @@ func NewWatcher(certPath, keyPath string, logger *log.Logger) (*Watcher, error) 
 		keyPath:      keyPath,
 		pollInterval: defaultPollInterval,
 		logger:       logger,
+		armed:        make(chan struct{}),
 	}
 
-	if err := w.reload(); err != nil {
+	cert, err := w.load()
+	if err != nil {
 		return nil, fmt.Errorf("initial certificate load: %w", err)
 	}
+	w.cert.Store(cert)
+	w.logCertDetails("loaded certificate", cert.Leaf)
 
 	return w, nil
 }
@@ -61,17 +76,22 @@ func NewWatcher(certPath, keyPath string, logger *log.Logger) (*Watcher, error) 
 // GetCertificate returns the current in-memory certificate.
 // It is safe for concurrent use and compatible with tls.Config.GetCertificate.
 func (w *Watcher) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-
-	return w.cert, nil
+	return w.cert.Load(), nil
 }
 
-// Leaf returns the parsed leaf certificate, or nil if not yet loaded.
+// Leaf returns the parsed leaf certificate currently served.
 func (w *Watcher) Leaf() *x509.Certificate {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	return w.leaf
+	return w.cert.Load().Leaf
+}
+
+// Armed returns a channel that is closed once Watch observes the files, through
+// fsnotify or polling. A change made before that may only be seen by a later poll.
+func (w *Watcher) Armed() <-chan struct{} {
+	return w.armed
+}
+
+func (w *Watcher) markArmed() {
+	w.armedOnce.Do(func() { close(w.armed) })
 }
 
 // Watch starts watching for certificate file changes. It blocks until
@@ -79,9 +99,9 @@ func (w *Watcher) Leaf() *x509.Certificate {
 // back to polling if fsnotify is unavailable (e.g. on NFS).
 // Even with fsnotify active, a periodic poll runs as a safety net.
 func (w *Watcher) Watch(ctx context.Context) {
-	// Watch the parent directory rather than individual files. Some volume
-	// mounts use an atomic symlink swap (..data -> timestamped dir), so
-	// watching the parent directory catches the link replacement.
+	// Watch the parent directory rather than individual files: atomic writers
+	// replace the file, and Kubernetes volumes swap the ..data symlink, both of
+	// which a watch on the file itself would miss.
 	certDir := filepath.Dir(w.certPath)
 	keyDir := filepath.Dir(w.keyPath)
 
@@ -110,6 +130,7 @@ func (w *Watcher) Watch(ctx context.Context) {
 	}
 
 	w.logger.Infof("watching certificate files in %s", certDir)
+	w.markArmed()
 	w.fsnotifyLoop(ctx, watcher)
 }
 
@@ -117,12 +138,9 @@ func (w *Watcher) fsnotifyLoop(ctx context.Context, watcher *fsnotify.Watcher) {
 	certBase := filepath.Base(w.certPath)
 	keyBase := filepath.Base(w.keyPath)
 
-	var debounce *time.Timer
-	defer func() {
-		if debounce != nil {
-			debounce.Stop()
-		}
-	}()
+	// The debounce fires in this loop rather than on a timer goroutine, so a
+	// reload never runs after Watch returns.
+	var debounce <-chan time.Time
 
 	// Periodic poll as a safety net for missed fsnotify events.
 	pollTicker := time.NewTicker(w.pollInterval)
@@ -137,30 +155,18 @@ func (w *Watcher) fsnotifyLoop(ctx context.Context, watcher *fsnotify.Watcher) {
 			if !ok {
 				return
 			}
-
-			base := filepath.Base(event.Name)
-			if !isRelevantFile(base, certBase, keyBase) {
-				w.logger.Debugf("fsnotify: ignoring event %s on %s", event.Op, event.Name)
-				continue
-			}
-			if !event.Has(fsnotify.Create) && !event.Has(fsnotify.Write) && !event.Has(fsnotify.Rename) {
-				w.logger.Debugf("fsnotify: ignoring op %s on %s", event.Op, base)
+			if !w.isReloadEvent(event, certBase, keyBase) {
 				continue
 			}
 
-			w.logger.Debugf("fsnotify: detected %s on %s, scheduling reload", event.Op, base)
+			w.logger.Debugf("fsnotify: detected %s on %s, scheduling reload", event.Op, event.Name)
+			// cert-manager and similar writers may update the certificate and
+			// key as separate operations. Wait briefly to load both at once.
+			debounce = time.After(debounceDelay)
 
-			// Debounce: cert-manager may write cert and key as separate
-			// operations. Wait briefly to load both at once.
-			if debounce != nil {
-				debounce.Stop()
-			}
-			debounce = time.AfterFunc(debounceDelay, func() {
-				if ctx.Err() != nil {
-					return
-				}
-				w.tryReload()
-			})
+		case <-debounce:
+			debounce = nil
+			w.tryReload()
 
 		case err, ok := <-watcher.Errors:
 			if !ok {
@@ -174,9 +180,23 @@ func (w *Watcher) fsnotifyLoop(ctx context.Context, watcher *fsnotify.Watcher) {
 	}
 }
 
+func (w *Watcher) isReloadEvent(event fsnotify.Event, certBase, keyBase string) bool {
+	base := filepath.Base(event.Name)
+	if !isRelevantFile(base, certBase, keyBase) {
+		w.logger.Tracef("fsnotify: ignoring event %s on %s", event.Op, event.Name)
+		return false
+	}
+	if !event.Has(fsnotify.Create) && !event.Has(fsnotify.Write) && !event.Has(fsnotify.Rename) {
+		w.logger.Debugf("fsnotify: ignoring op %s on %s", event.Op, base)
+		return false
+	}
+	return true
+}
+
 func (w *Watcher) pollLoop(ctx context.Context) {
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
+	w.markArmed()
 
 	for {
 		select {
@@ -188,74 +208,61 @@ func (w *Watcher) pollLoop(ctx context.Context) {
 	}
 }
 
-// reload loads the certificate from disk and updates the in-memory cache.
-func (w *Watcher) reload() error {
+// load reads the certificate pair from disk. tls.LoadX509KeyPair rejects a
+// key that does not match the certificate, so a half-written rotation fails
+// here instead of replacing a working pair.
+func (w *Watcher) load() (*tls.Certificate, error) {
 	cert, err := tls.LoadX509KeyPair(w.certPath, w.keyPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Parse the leaf for comparison on subsequent reloads.
-	if cert.Leaf == nil && len(cert.Certificate) > 0 {
+	if cert.Leaf == nil {
 		leaf, err := x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
-			return fmt.Errorf("parse leaf certificate: %w", err)
+			return nil, fmt.Errorf("parse leaf certificate: %w", err)
 		}
 		cert.Leaf = leaf
 	}
 
-	w.mu.Lock()
-	w.cert = &cert
-	w.leaf = cert.Leaf
-	w.mu.Unlock()
-
-	w.logCertDetails("loaded certificate", cert.Leaf)
-
-	return nil
+	return &cert, nil
 }
 
-// tryReload attempts to reload the certificate. It skips the update
-// if the certificate on disk is identical to the one in memory (same
-// serial number and issuer) to avoid redundant log noise.
+// tryReload loads the certificate pair from disk and swaps it in when it
+// differs from the one served. On failure the current certificate stays in
+// place and the next event or poll retries.
 func (w *Watcher) tryReload() {
-	cert, err := tls.LoadX509KeyPair(w.certPath, w.keyPath)
+	w.reloadMu.Lock()
+	defer w.reloadMu.Unlock()
+
+	next, err := w.load()
 	if err != nil {
-		w.logger.Warnf("reload certificate: %v", err)
+		w.logger.Warnf("reload certificate, keeping the current one: %v", err)
 		return
 	}
 
-	if cert.Leaf == nil && len(cert.Certificate) > 0 {
-		leaf, err := x509.ParseCertificate(cert.Certificate[0])
-		if err != nil {
-			w.logger.Warnf("parse reloaded leaf certificate: %v", err)
-			return
+	prev := w.cert.Load()
+	if sameChain(prev, next) {
+		return
+	}
+
+	w.cert.Store(next)
+	w.logCertChange(prev.Leaf, next.Leaf)
+}
+
+func sameChain(a, b *tls.Certificate) bool {
+	if len(a.Certificate) != len(b.Certificate) {
+		return false
+	}
+	for i := range a.Certificate {
+		if !bytes.Equal(a.Certificate[i], b.Certificate[i]) {
+			return false
 		}
-		cert.Leaf = leaf
 	}
-
-	w.mu.Lock()
-
-	if w.leaf != nil && cert.Leaf != nil &&
-		w.leaf.SerialNumber.Cmp(cert.Leaf.SerialNumber) == 0 &&
-		w.leaf.Issuer.CommonName == cert.Leaf.Issuer.CommonName {
-		w.mu.Unlock()
-		return
-	}
-
-	prev := w.leaf
-	w.cert = &cert
-	w.leaf = cert.Leaf
-	w.mu.Unlock()
-
-	w.logCertChange(prev, cert.Leaf)
+	return true
 }
 
 func (w *Watcher) logCertDetails(msg string, leaf *x509.Certificate) {
-	if leaf == nil {
-		w.logger.Info(msg)
-		return
-	}
-
 	w.logger.Infof("%s: subject=%q serial=%s SANs=%v notAfter=%s",
 		msg,
 		leaf.Subject.CommonName,
@@ -266,11 +273,6 @@ func (w *Watcher) logCertDetails(msg string, leaf *x509.Certificate) {
 }
 
 func (w *Watcher) logCertChange(prev, next *x509.Certificate) {
-	if prev == nil || next == nil {
-		w.logCertDetails("certificate reloaded from disk", next)
-		return
-	}
-
 	w.logger.Infof("certificate reloaded from disk: subject=%q -> %q serial=%s -> %s notAfter=%s -> %s",
 		prev.Subject.CommonName, next.Subject.CommonName,
 		prev.SerialNumber.Text(16), next.SerialNumber.Text(16),
@@ -278,9 +280,9 @@ func (w *Watcher) logCertChange(prev, next *x509.Certificate) {
 	)
 }
 
-// isRelevantFile returns true if the changed file name is one we care about.
-// This includes the cert/key files themselves and the ..data symlink used
-// by atomic volume mounts.
+// isRelevantFile returns true if the changed file name is one we care about:
+// the cert and key files themselves, or the ..data symlink that atomic
+// volume mounts swap.
 func isRelevantFile(changed, certBase, keyBase string) bool {
-	return changed == certBase || changed == keyBase || changed == "..data"
+	return changed == certBase || changed == keyBase || changed == k8sDataLink
 }

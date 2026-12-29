@@ -9,6 +9,8 @@ import (
 type Conn interface {
 	Read(ctx context.Context, b []byte) (n int, err error)
 	Write(b []byte) (n int, err error)
+	// WriteBatch writes every buffer as its own message.
+	WriteBatch(bufs [][]byte) error
 	LocalAddr() net.Addr
 	RemoteAddr() net.Addr
 	Close() error

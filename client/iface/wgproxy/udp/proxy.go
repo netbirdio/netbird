@@ -17,6 +17,7 @@ import (
 	"github.com/netbirdio/netbird/client/iface/bufsize"
 	"github.com/netbirdio/netbird/client/iface/wgproxy/listener"
 	nbnet "github.com/netbirdio/netbird/client/net"
+	"github.com/netbirdio/netbird/shared/relay/batch"
 )
 
 // WGUDPProxy proxies
@@ -215,9 +216,9 @@ func (p *WGUDPProxy) proxyToRemote(ctx context.Context) {
 		}
 	}()
 
-	buf := make([]byte, p.mtu+bufsize.WGBufferOverhead)
+	rb := newReadBatch(p.localConn, int(p.mtu+bufsize.WGBufferOverhead))
 	for ctx.Err() == nil {
-		n, err := p.localConn.Read(buf)
+		bufs, err := rb.read()
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -227,8 +228,7 @@ func (p *WGUDPProxy) proxyToRemote(ctx context.Context) {
 			return
 		}
 
-		_, err = p.remoteConn.Write(buf[:n])
-		if err != nil {
+		if err := p.writeToRemote(rb, bufs); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
@@ -237,6 +237,19 @@ func (p *WGUDPProxy) proxyToRemote(ctx context.Context) {
 			return
 		}
 	}
+}
+
+func (p *WGUDPProxy) writeToRemote(rb *readBatch, bufs [][]byte) error {
+	writer := batch.WriterOf(p.remoteConn)
+	if writer == nil || len(bufs) < 2 {
+		for _, buf := range bufs {
+			if _, err := p.remoteConn.Write(buf); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return writer.WritePackets(rb.packets(p.remoteConn, bufs))
 }
 
 // proxyToLocal proxies from the Remote peer to local WireGuard
