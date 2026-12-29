@@ -604,6 +604,7 @@ var mdmOnlyKeys = []string{
 	mdm.KeyDisableUpdateSettings,
 	mdm.KeyDisableProfiles,
 	mdm.KeyDisableNetworks,
+	mdm.KeyLockNetworks,
 	mdm.KeyDisableAdvancedView,
 	mdm.KeyDisableAutostart,
 	mdm.KeyDisableUpdateNotifications,

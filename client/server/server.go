@@ -3156,6 +3156,7 @@ func (s *Server) GetFeatures(ctx context.Context, msg *proto.GetFeaturesRequest)
 		DisableUpdateSettings: s.checkUpdateSettingsDisabled(),
 		DisableNetworks:       s.checkNetworksDisabled(),
 		DisableAdvancedView:   s.checkDisableAdvancedView(),
+		LockNetworks:          s.checkNetworksLocked(),
 	}
 
 	return features, nil
@@ -3215,7 +3216,7 @@ func (s *Server) connect(ctx context.Context, config *profilemanager.Config, sta
 	client := internal.NewConnectClient(ctx, config, statusRecorder,
 		profileOwnerOption(config),
 		internal.WithNetEventsWhenUsed(s.netEvents),
-		internal.WithNetworkSelectionLocked(s.networksDisabledFor(config)),
+		internal.WithNetworkSelectionLocked(s.networkSelectionLockedFor(config)),
 	)
 	client.SetUpdateManager(s.updateManager)
 	client.SetSyncResponsePersistence(s.persistSyncResponse)
@@ -3267,6 +3268,42 @@ func (s *Server) networksDisabledFor(config *profilemanager.Config) bool {
 		}
 	}
 	return s.networksDisabled
+}
+
+// checkNetworksLocked reports whether the MDM policy keeps the network list
+// visible but refuses selection changes. MDM is the only source.
+func (s *Server) checkNetworksLocked() bool {
+	return networksLockedFor(s.config)
+}
+
+func networksLockedFor(config *profilemanager.Config) bool {
+	v, ok := config.Policy().GetBool(mdm.KeyLockNetworks)
+	return ok && v
+}
+
+// checkNetworksHidden reports whether the network list is withheld from the
+// user: lockNetworks shows the list even when networks are disabled.
+func (s *Server) checkNetworksHidden() bool {
+	return s.checkNetworksDisabled() && !s.checkNetworksLocked()
+}
+
+// networkSelectionLockedFor reports whether the user cannot change the network
+// selection under the given config, whether the list is hidden or locked.
+func (s *Server) networkSelectionLockedFor(config *profilemanager.Config) bool {
+	return s.networksDisabledFor(config) || networksLockedFor(config)
+}
+
+// rejectNetworkSelectionChange refuses a selection change the policy forbids.
+// A locked selection is reported as an MDM-managed field so the UI can say so,
+// without a warning: any local process can repeat the request.
+func (s *Server) rejectNetworkSelectionChange() error {
+	if s.checkNetworksLocked() {
+		return mdmManagedFieldsError([]string{mdm.KeyLockNetworks})
+	}
+	if s.checkNetworksDisabled() {
+		return gstatus.Errorf(codes.Unavailable, errNetworksDisabled)
+	}
+	return nil
 }
 
 func (s *Server) checkUpdateSettingsDisabled() bool {

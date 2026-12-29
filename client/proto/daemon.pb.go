@@ -6126,8 +6126,11 @@ type GetFeaturesResponse struct {
 	// enable. Sourced exclusively from the MDM policy — no CLI /
 	// config flag backs this value.
 	DisableAdvancedView *bool `protobuf:"varint,4,opt,name=disable_advanced_view,json=disableAdvancedView,proto3,oneof" json:"disable_advanced_view,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// lock_networks keeps the network list visible but refuses any change to
+	// the selection. Takes precedence over disable_networks for the list.
+	LockNetworks  bool `protobuf:"varint,5,opt,name=lock_networks,json=lockNetworks,proto3" json:"lock_networks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetFeaturesResponse) Reset() {
@@ -6184,6 +6187,13 @@ func (x *GetFeaturesResponse) GetDisableNetworks() bool {
 func (x *GetFeaturesResponse) GetDisableAdvancedView() bool {
 	if x != nil && x.DisableAdvancedView != nil {
 		return *x.DisableAdvancedView
+	}
+	return false
+}
+
+func (x *GetFeaturesResponse) GetLockNetworks() bool {
+	if x != nil {
+		return x.LockNetworks
 	}
 	return false
 }
@@ -8539,12 +8549,13 @@ const file_daemon_proto_rawDesc = "" +
 	"\x0eLogoutResponse\"\x15\n" +
 	"\x13WailsUIReadyRequest\"\x16\n" +
 	"\x14WailsUIReadyResponse\"\x14\n" +
-	"\x12GetFeaturesRequest\"\xf6\x01\n" +
+	"\x12GetFeaturesRequest\"\x9b\x02\n" +
 	"\x13GetFeaturesResponse\x12)\n" +
 	"\x10disable_profiles\x18\x01 \x01(\bR\x0fdisableProfiles\x126\n" +
 	"\x17disable_update_settings\x18\x02 \x01(\bR\x15disableUpdateSettings\x12)\n" +
 	"\x10disable_networks\x18\x03 \x01(\bR\x0fdisableNetworks\x127\n" +
-	"\x15disable_advanced_view\x18\x04 \x01(\bH\x00R\x13disableAdvancedView\x88\x01\x01B\x18\n" +
+	"\x15disable_advanced_view\x18\x04 \x01(\bH\x00R\x13disableAdvancedView\x88\x01\x01\x12#\n" +
+	"\rlock_networks\x18\x05 \x01(\bR\flockNetworksB\x18\n" +
 	"\x16_disable_advanced_view\"3\n" +
 	"\x19MDMManagedFieldsViolation\x12\x16\n" +
 	"\x06fields\x18\x01 \x03(\tR\x06fields\"\x16\n" +

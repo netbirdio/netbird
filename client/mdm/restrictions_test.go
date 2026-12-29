@@ -132,3 +132,17 @@ func TestBuildRestrictions_ForcedOn(t *testing.T) {
 		})
 	}
 }
+
+// The mobile bridges read the feature gates from this JSON, so lockNetworks has
+// to reach it under its policy key name.
+func TestBuildRestrictions_LockNetworks(t *testing.T) {
+	raw, err := BuildRestrictions(NewPolicy(map[string]any{KeyLockNetworks: true})).JSON()
+	require.NoError(t, err)
+
+	var got struct {
+		Features map[string]any `json:"features"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &got))
+	assert.Equal(t, true, got.Features[KeyLockNetworks], "lockNetworks must be reported to the UIs")
+	assert.Equal(t, false, got.Features[KeyDisableNetworks], "lockNetworks must not hide the list")
+}
