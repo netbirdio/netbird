@@ -661,6 +661,18 @@
       <disabledValue><decimal value="0" /></disabledValue>
     </policy>
 
+    <policy name="LockNetworks"
+            class="Machine"
+            displayName="$(string.LockNetworks_Name)"
+            explainText="$(string.LockNetworks_Help)"
+            key="Software\Policies\NetBird"
+            valueName="LockNetworks">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+
     <policy name="DisableAdvancedView"
             class="Machine"
             displayName="$(string.DisableAdvancedView_Name)"
