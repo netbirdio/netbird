@@ -135,23 +135,28 @@ func TestApplyAccountLoginSettings(t *testing.T) {
 		require.NoError(t, testStore.SaveAccountSettings(ctx, accountID, settings))
 	}
 
+	// Each flow starts with SelectAccount set to the opposite of the expected value so
+	// that a value left untouched fails the test.
 	tests := []struct {
-		name     string
-		enabled  bool
-		peerKey  string
-		initial  bool
-		expected bool
+		name          string
+		enabled       bool
+		serverDefault bool
+		peerKey       string
+		expected      bool
 	}{
 		{name: "registered peer of an account with the setting on", enabled: true, peerKey: registeredPeer, expected: true},
-		{name: "registered peer of an account with the setting off", enabled: false, peerKey: registeredPeer, initial: true, expected: false},
-		// The flow starts with SelectAccount set so that leaving it untouched is visible.
-		{name: "unregistered peer leaves the flow untouched", enabled: false, peerKey: unknownPeer, initial: true, expected: true},
+		{name: "registered peer of an account with the setting off", enabled: false, peerKey: registeredPeer, expected: false},
+		{name: "account setting off overrides the server default", enabled: false, serverDefault: true, peerKey: registeredPeer, expected: false},
+		{name: "account setting on overrides the server default", enabled: true, serverDefault: false, peerKey: registeredPeer, expected: true},
+		{name: "unregistered peer gets the server default off", enabled: true, serverDefault: false, peerKey: unknownPeer, expected: false},
+		{name: "unregistered peer gets the server default on", enabled: false, serverDefault: true, peerKey: unknownPeer, expected: true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			setSelectAccount(t, tc.enabled)
-			flow := &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{SelectAccount: tc.initial}}
+			srv.selectAccountByDefault = tc.serverDefault
+			flow := &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{SelectAccount: !tc.expected}}
 
 			srv.applyAccountLoginSettings(ctx, tc.peerKey, flow)
 
@@ -203,25 +208,52 @@ func TestApplyAccountLoginSettingsLookupFailures(t *testing.T) {
 	assert.Equal(t, 0, warnings(hook), "an unregistered peer must not log a warning")
 	assert.False(t, flow.GetProviderConfig().GetSelectAccount(), "an unregistered peer keeps the default")
 
-	// The peer resolves to its account, but reading the account settings fails.
-	settingsFailure := &Server{accountManager: &mock_server.MockAccountManager{
-		GetStoreFunc: func() store.Store { return failingSettingsStore{Store: testStore} },
-	}}
+	// The peer resolves to its account, but reading the account settings fails. The
+	// server default is on and the account setting would be off, so only a flow that
+	// kept the default carries SelectAccount.
+	settingsFailure := &Server{
+		accountManager: &mock_server.MockAccountManager{
+			GetStoreFunc: func() store.Store { return failingSettingsStore{Store: testStore} },
+		},
+		selectAccountByDefault: true,
+	}
 	flow = &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{}}
 	settingsFailure.applyAccountLoginSettings(ctx, registeredPeer, flow)
 	assert.Equal(t, 1, warnings(hook), "a settings lookup failure must be logged at warn")
 	assert.Contains(t, hook.LastEntry().Message, "settings", "the warning must come from the settings lookup")
 	hook.Reset()
-	assert.False(t, flow.GetProviderConfig().GetSelectAccount(), "a settings lookup failure keeps the default")
+	assert.True(t, flow.GetProviderConfig().GetSelectAccount(), "a settings lookup failure keeps the server default")
 
 	require.NoError(t, testStore.Close(ctx))
 	hook.Reset()
 
+	srv.selectAccountByDefault = true
 	flow = &proto.PKCEAuthorizationFlow{ProviderConfig: &proto.ProviderConfig{}}
 	srv.applyAccountLoginSettings(ctx, unknownPeer, flow)
 	assert.Equal(t, 1, warnings(hook), "a store failure must be logged at warn")
 	assert.NotNil(t, flow.GetProviderConfig(), "the flow must still be returned to the peer")
-	assert.False(t, flow.GetProviderConfig().GetSelectAccount(), "a store failure keeps the default")
+	assert.True(t, flow.GetProviderConfig().GetSelectAccount(), "a store failure keeps the server default")
+}
+
+func TestSelectAccountByDefaultFromEnv(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected bool
+	}{
+		{name: "unset", value: "", expected: false},
+		{name: "true", value: "true", expected: true},
+		{name: "one", value: "1", expected: true},
+		{name: "false", value: "false", expected: false},
+		{name: "unparseable value is off", value: "yes please", expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envPeerLoginSelectAccount, tc.value)
+			assert.Equal(t, tc.expected, selectAccountByDefaultFromEnv(), "default parsed from %q", tc.value)
+		})
+	}
 }
 
 // failingSettingsStore serves every call from the wrapped store except the account

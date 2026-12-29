@@ -57,6 +57,9 @@ const (
 	envLogBlockedPeers = "NB_LOG_BLOCKED_PEERS"
 	envBlockPeers      = "NB_BLOCK_SAME_PEERS"
 	envConcurrentSyncs = "NB_MAX_CONCURRENT_SYNCS"
+	// envPeerLoginSelectAccount sets the deployment-wide default for SelectAccount in
+	// the PKCE flow. The account setting overrides it for registered peers.
+	envPeerLoginSelectAccount = "NB_PEER_LOGIN_SELECT_ACCOUNT"
 
 	defaultSyncLim = 1000
 )
@@ -88,6 +91,8 @@ type Server struct {
 	syncSem        atomic.Int32
 	syncLimEnabled bool
 	syncLim        int32
+
+	selectAccountByDefault bool
 
 	reverseProxyManager rpservice.Manager
 	reverseProxyMu      sync.RWMutex
@@ -164,7 +169,22 @@ func NewServer(
 
 		syncLim:        syncLim,
 		syncLimEnabled: syncLimEnabled,
+
+		selectAccountByDefault: selectAccountByDefaultFromEnv(),
 	}, nil
+}
+
+func selectAccountByDefaultFromEnv() bool {
+	val := os.Getenv(envPeerLoginSelectAccount)
+	if val == "" {
+		return false
+	}
+	enabled, err := strconv.ParseBool(val)
+	if err != nil {
+		log.Warnf("failed to parse %s: %v", envPeerLoginSelectAccount, err)
+		return false
+	}
+	return enabled
 }
 
 func (s *Server) GetServerKey(ctx context.Context, req *proto.Empty) (*proto.ServerKeyResponse, error) {
@@ -1247,13 +1267,15 @@ func (s *Server) GetPKCEAuthorizationFlow(ctx context.Context, req *proto.Encryp
 }
 
 // applyAccountLoginSettings sets the login options the peer's account configures. A peer
-// that is not registered yet has no account, so its first login keeps the defaults. A
-// lookup failure is logged and also keeps the defaults: the peer can still log in.
+// that is not registered yet has no account, so its first login uses the deployment
+// default from NB_PEER_LOGIN_SELECT_ACCOUNT. A lookup failure is logged and also keeps
+// that default: the peer can still log in.
 func (s *Server) applyAccountLoginSettings(ctx context.Context, peerKey string, flow *proto.PKCEAuthorizationFlow) {
 	cfg := flow.GetProviderConfig()
 	if cfg == nil {
 		return
 	}
+	cfg.SelectAccount = s.selectAccountByDefault
 
 	accountID, err := s.accountManager.GetStore().GetAccountIDByPeerPubKey(ctx, peerKey)
 	if err != nil {
