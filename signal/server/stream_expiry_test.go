@@ -152,13 +152,21 @@ func TestConnectStreamAuthenticatesFromTheRegistrationProbe(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, registeredAuthenticated(srv, client.id()), "the stream must be authenticated")
 	})
-	t.Run("metadata credentials still authenticate", func(t *testing.T) {
+	t.Run("metadata credentials are ignored", func(t *testing.T) {
 		srv, conn := serveAuthTestSignal(t)
 		client := newStreamAuthClient(t)
 		stream := client.open(t, conn, client.credentials(t, time.Now().Add(time.Hour)), nil)
 		_, err := stream.Header()
 		require.NoError(t, err)
-		assert.True(t, registeredAuthenticated(srv, client.id()), "the stream must be authenticated")
+		assert.False(t, registeredAuthenticated(srv, client.id()), "a versioned stream must authenticate from its probe only")
+	})
+	t.Run("metadata credentials do not satisfy required peer auth", func(t *testing.T) {
+		srv := newPeerAuthTestSignal(t, PeerAuthConfig{Keys: signalAuthTestKeys(t), Required: true})
+		conn := serveTestSignal(t, srv)
+		client := newStreamAuthClient(t)
+		stream := client.open(t, conn, client.credentials(t, time.Now().Add(time.Hour)), nil)
+		_, err := stream.Recv()
+		assert.Equal(t, codes.Unauthenticated, status.Code(err), "only the probe credentials count on a versioned stream")
 	})
 	t.Run("no credentials register a legacy stream", func(t *testing.T) {
 		srv, conn := serveAuthTestSignal(t)
