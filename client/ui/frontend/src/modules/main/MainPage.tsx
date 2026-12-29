@@ -13,7 +13,7 @@ import { Peers } from "@/modules/main/advanced/peers/Peers";
 import { Networks } from "@/modules/main/advanced/networks/Networks";
 import { NetworksProvider } from "@/contexts/NetworksContext";
 import { PeerDetailProvider, usePeerDetail } from "@/contexts/PeerDetailContext";
-import { useRestrictions } from "@/contexts/RestrictionsContext";
+import { networksHidden, useRestrictions } from "@/contexts/RestrictionsContext";
 import { PeerDetailPanel } from "@/modules/main/advanced/peers/PeerDetailPanel";
 import { isWindows } from "@/lib/platform.ts";
 
@@ -54,7 +54,7 @@ const MainBody = () => {
                 )}
             >
                 <MainConnectionStatusSwitch />
-                {!features.disableNetworks && (
+                {!networksHidden(features) && (
                     <div className={"wails-no-draggable absolute inset-x-5 bottom-5"}>
                         <MainExitNodeSwitcher />
                     </div>

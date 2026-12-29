@@ -28,7 +28,8 @@ func (t *Tray) fillExitNodeSubmenu(nodes []exitNodeEntry) {
 	if t.exitNodeSubmenu == nil {
 		return
 	}
-	_, disableNetworks, clientRoutesDisabled := t.featuresDisabled()
+	_, _, clientRoutesDisabled := t.featuresDisabled()
+	locked := t.networkSelectionLocked()
 	t.exitNodeSubmenu.Clear()
 	for _, n := range nodes {
 		id := n.ID
@@ -41,7 +42,7 @@ func (t *Tray) fillExitNodeSubmenu(nodes []exitNodeEntry) {
 		item.OnClick(func(*application.Context) {
 			t.toggleExitNode(id, selected)
 		})
-		item.SetEnabled(!disableNetworks && !clientRoutesDisabled)
+		item.SetEnabled(!locked)
 	}
 }
 
@@ -88,7 +89,7 @@ func (t *Tray) refreshExitNodes() {
 // selection (default-on semantics), turning off every other routed network the
 // user had enabled. Mutual exclusion of exit nodes is enforced daemon-side.
 func (t *Tray) toggleExitNode(id string, selected bool) {
-	if _, _, clientRoutesDisabled := t.featuresDisabled(); clientRoutesDisabled {
+	if t.networkSelectionLocked() {
 		return
 	}
 	go func() {

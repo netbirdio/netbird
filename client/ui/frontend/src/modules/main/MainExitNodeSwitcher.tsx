@@ -17,11 +17,11 @@ export const MainExitNodeSwitcher = () => {
     const dir = useDirection();
     const { t } = useTranslation();
     const { status } = useStatus();
-    const { exitNodes, toggleExitNode, clientRoutesDisabled } = useNetworks();
+    const { exitNodes, toggleExitNode, clientRoutesDisabled, selectionLocked } = useNetworks();
     const active = exitNodes.find((n) => n.selected) ?? null;
     const isConnected = status?.status === "Connected";
     const hasAny = exitNodes.length > 0;
-    const disabled = !isConnected || !hasAny || clientRoutesDisabled;
+    const disabled = !isConnected || !hasAny || selectionLocked;
 
     const [openRequested, setOpen] = useState(false);
     if (disabled && openRequested) setOpen(false);
@@ -55,9 +55,11 @@ export const MainExitNodeSwitcher = () => {
     const activeDescription = active
         ? t("exitNodes.card.statusActive")
         : t("exitNodes.card.statusInactive");
-    const availableDescription = clientRoutesDisabled
-        ? t("exitNodes.card.statusClientRoutesDisabled")
-        : activeDescription;
+    const availableDescription = (() => {
+        if (clientRoutesDisabled) return t("exitNodes.card.statusClientRoutesDisabled");
+        if (selectionLocked) return t("exitNodes.card.statusManaged");
+        return activeDescription;
+    })();
     const description = hasAny ? availableDescription : t("exitNodes.empty.title");
 
     return (

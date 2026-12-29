@@ -12,6 +12,7 @@ import { Events } from "@wailsio/runtime";
 import { Networks as NetworksSvc, Settings as SettingsSvc } from "@bindings/services";
 import type { Network } from "@bindings/services/models.js";
 import { useStatus } from "@/contexts/StatusContext";
+import { useRestrictions } from "@/contexts/RestrictionsContext";
 
 // A route that covers all traffic (0.0.0.0/0 or ::/0) is an exit node.
 // The daemon may merge a v4+v6 pair into a single comma-joined range string.
@@ -43,6 +44,8 @@ type NetworksContextValue = {
     activeExitNode: Network | null;
     clientRoutesDisabled: boolean;
     clientRoutesPendingReconnect: boolean;
+    // selectionLocked means no toggle can change the selection, for any reason.
+    selectionLocked: boolean;
     refresh: () => Promise<void>;
     toggleNetwork: (id: string, selected: boolean) => Promise<void>;
     toggleExitNode: (id: string, selected: boolean) => Promise<void>;
@@ -74,10 +77,12 @@ export const NetworksProvider = ({ children }: { children: ReactNode }) => {
         runningClientRoutesDisabled !== null &&
         storedClientRoutesDisabled !== null &&
         runningClientRoutesDisabled !== storedClientRoutesDisabled;
-    const clientRoutesDisabledRef = useRef(clientRoutesDisabled);
+    const { features } = useRestrictions();
+    const selectionLocked = clientRoutesDisabled || features.lockNetworks;
+    const selectionLockedRef = useRef(selectionLocked);
     useEffect(() => {
-        clientRoutesDisabledRef.current = clientRoutesDisabled;
-    }, [clientRoutesDisabled]);
+        selectionLockedRef.current = selectionLocked;
+    }, [selectionLocked]);
     const [pending, setPending] = useState<Map<string, boolean>>(new Map());
     const pendingRef = useRef(pending);
     useEffect(() => {
@@ -222,7 +227,7 @@ export const NetworksProvider = ({ children }: { children: ReactNode }) => {
 
     const toggleNetwork = useCallback(
         async (id: string, selected: boolean) => {
-            if (clientRoutesDisabledRef.current) return;
+            if (selectionLockedRef.current) return;
             const target = !selected;
             setPendingFor([[id, target]]);
             await mutate([id], target, [[id, selected]]).catch(() => {});
@@ -232,7 +237,7 @@ export const NetworksProvider = ({ children }: { children: ReactNode }) => {
 
     const setNetworksSelected = useCallback(
         async (ids: string[], selected: boolean) => {
-            if (ids.length === 0 || clientRoutesDisabledRef.current) return;
+            if (ids.length === 0 || selectionLockedRef.current) return;
             const prevById = new Map(routes.map((r) => [r.id, r.selected]));
             const rollback: Array<[string, boolean]> = ids.map((id) => [
                 id,
@@ -247,7 +252,7 @@ export const NetworksProvider = ({ children }: { children: ReactNode }) => {
     // Daemon enforces exit-node mutual exclusion; mirror it locally so the optimistic paint matches.
     const toggleExitNode = useCallback(
         async (id: string, selected: boolean) => {
-            if (clientRoutesDisabledRef.current) return;
+            if (selectionLockedRef.current) return;
             const target = !selected;
             const updates: Array<[string, boolean]> = [[id, target]];
             const rollback: Array<[string, boolean]> = [[id, selected]];
@@ -279,6 +284,7 @@ export const NetworksProvider = ({ children }: { children: ReactNode }) => {
             activeExitNode,
             clientRoutesDisabled,
             clientRoutesPendingReconnect,
+            selectionLocked,
             refresh,
             toggleNetwork,
             toggleExitNode,
@@ -289,6 +295,7 @@ export const NetworksProvider = ({ children }: { children: ReactNode }) => {
         pending,
         clientRoutesDisabled,
         clientRoutesPendingReconnect,
+        selectionLocked,
         refresh,
         toggleNetwork,
         toggleExitNode,

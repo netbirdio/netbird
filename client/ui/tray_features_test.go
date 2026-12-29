@@ -48,3 +48,31 @@ func TestTrayClientRoutesFallsBackToStoredWhenEngineStops(t *testing.T) {
 	_, _, locked := tray.featuresDisabled()
 	assert.True(t, locked, "stored disabled setting should lock again once no engine runs")
 }
+
+func TestTrayLockNetworksShowsButLocks(t *testing.T) {
+	tests := []struct {
+		name       string
+		disable    bool
+		lock       bool
+		routesOff  bool
+		wantHidden bool
+		wantLocked bool
+	}{
+		{name: "no policy"},
+		{name: "disableNetworks hides", disable: true, wantHidden: true, wantLocked: true},
+		{name: "lockNetworks shows but locks", lock: true, wantLocked: true},
+		{name: "lockNetworks wins over disableNetworks", disable: true, lock: true, wantLocked: true},
+		{name: "client routes off locks", routesOff: true, wantLocked: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tray := &Tray{disableNetworks: tc.disable, lockNetworks: tc.lock, clientRoutesDisabled: tc.routesOff}
+
+			_, hidden, _ := tray.featuresDisabled()
+
+			assert.Equal(t, tc.wantHidden, hidden, "the exit node menu is greyed out only when networks are hidden")
+			assert.Equal(t, tc.wantLocked, tray.networkSelectionLocked(), "exit node rows must not be clickable while the selection is locked")
+		})
+	}
+}
