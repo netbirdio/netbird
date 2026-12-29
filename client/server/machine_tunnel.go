@@ -212,6 +212,9 @@ func (m *machineTunnel) startLocked(policy *mdm.Policy, setupKey string) error {
 	if config.ManagementURL.Scheme != "https" {
 		return fmt.Errorf("the policy sets a %s without TLS, which would expose the setup key", mdm.KeyManagementURL)
 	}
+	if err := profilemanager.DiscardForeignMachineState(); err != nil {
+		return fmt.Errorf("check the state file: %w", err)
+	}
 	if err := RestoreResidualState(m.server.rootCtx, profilemanager.MachineStatePath()); err != nil {
 		log.Warnf(errRestoreResidualState, err)
 	}
@@ -328,6 +331,10 @@ func (s *Server) StopMachineTunnel() {
 // policy may be gone, or a profile may connect first.
 func (s *Server) restoreMachineTunnelState() {
 	path := profilemanager.MachineStatePath()
+	if err := profilemanager.DiscardForeignMachineState(); err != nil {
+		log.Warnf("machine tunnel: not restoring its state: %v", err)
+		return
+	}
 	if _, err := os.Stat(path); err != nil {
 		return
 	}

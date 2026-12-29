@@ -73,29 +73,26 @@ func LoadMachineConfig(policy *mdm.Policy) (*Config, error) {
 	return config, nil
 }
 
+// DiscardForeignMachineState removes the state file of the machine connection
+// when someone other than the daemon may have written it. The daemon undoes
+// with its own rights what the file lists.
+func DiscardForeignMachineState() error {
+	_, err := readMachineFile(MachineStatePath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // readMachineIdentity returns the stored identity, or an empty one when there
 // is none yet. A file that cannot be parsed or that someone else may know is
 // replaced by a new identity, which the setup key can enroll again; one that
 // cannot be read is an error.
 func readMachineIdentity(path string) (machineIdentity, error) {
-	f, err := os.Open(path)
+	data, err := readMachineFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return machineIdentity{}, nil
 	}
-	if err != nil {
-		return machineIdentity{}, fmt.Errorf("open machine identity: %w", err)
-	}
-	defer func() {
-		if err := f.Close(); err != nil {
-			log.Debugf("close machine identity: %v", err)
-		}
-	}()
-
-	if err := checkIdentityFile(f); err != nil {
-		log.Warnf("machine identity %s is not only the daemon's, creating a new one: %v", path, err)
-		return machineIdentity{}, nil
-	}
-	data, err := io.ReadAll(f)
 	if err != nil {
 		return machineIdentity{}, fmt.Errorf("read machine identity: %w", err)
 	}
@@ -106,4 +103,47 @@ func readMachineIdentity(path string) (machineIdentity, error) {
 		return machineIdentity{}, nil
 	}
 	return identity, nil
+}
+
+// readMachineFile reads a file only the daemon may have written. It removes one
+// that others own or can access and reports os.ErrNotExist for it, also when
+// they shut the daemon out of it.
+func readMachineFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrPermission) {
+		return nil, removeForeignFile(path, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, foreign, err := readIfOwn(f)
+	if closeErr := f.Close(); closeErr != nil {
+		log.Debugf("close %s: %v", path, closeErr)
+	}
+	if foreign != nil {
+		return nil, removeForeignFile(path, foreign)
+	}
+	return data, err
+}
+
+// readIfOwn reads f unless it is foreign, for the reason it then returns.
+func readIfOwn(f *os.File) (data []byte, foreign, err error) {
+	if foreign := checkMachineFile(f); foreign != nil {
+		return nil, foreign, nil
+	}
+	data, err = io.ReadAll(f)
+	return data, nil, err
+}
+
+// removeForeignFile removes path and returns os.ErrNotExist once it is gone.
+func removeForeignFile(path string, reason error) error {
+	log.Warnf("removing %s, which is not only the daemon's: %v", path, reason)
+	// Takes the directory back too, which allows removing any file in it.
+	if err := util.EnforcePermission(path); err != nil {
+		return fmt.Errorf("take over the directory of %s: %w", path, err)
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return os.ErrNotExist
 }

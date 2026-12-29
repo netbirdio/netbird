@@ -9,12 +9,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// checkIdentityFile reports an error unless f belongs to a privileged account
+// checkMachineFile reports an error unless f belongs to a privileged account
 // and grants access to nobody else. Every user can create the directory of the
 // daemon before it is installed, and an ACL they protected on a file in it
 // outlasts the one the daemon puts on the directory.
-func checkIdentityFile(f *os.File) error {
-	trusted, err := identityFileAccounts()
+func checkMachineFile(f *os.File) error {
+	trusted, err := machineFileAccounts()
 	if err != nil {
 		return err
 	}
@@ -59,9 +59,9 @@ func checkIdentityFile(f *os.File) error {
 	return nil
 }
 
-// identityFileAccounts are the accounts that may own and access the identity:
+// machineFileAccounts are the accounts that may own and access these files:
 // the ones that administer the device and the one the daemon runs as.
-func identityFileAccounts() ([]*windows.SID, error) {
+func machineFileAccounts() ([]*windows.SID, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, fmt.Errorf("read the user of this process: %w", err)
