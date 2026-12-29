@@ -29,6 +29,9 @@ import (
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
@@ -57,14 +60,18 @@ const (
 	envLogBlockedPeers = "NB_LOG_BLOCKED_PEERS"
 	envBlockPeers      = "NB_BLOCK_SAME_PEERS"
 	envConcurrentSyncs = "NB_MAX_CONCURRENT_SYNCS"
+	// envNewPeerLoginSelectAccount sets SelectAccount in the PKCE flow for peers that are
+	// not registered yet. Registered peers follow their account setting.
+	envNewPeerLoginSelectAccount = "NB_NEW_PEER_LOGIN_SELECT_ACCOUNT"
 
 	defaultSyncLim = 1000
 )
 
 // Server an instance of a Management gRPC API server
 type Server struct {
-	accountManager  account.Manager
-	settingsManager settings.Manager
+	accountManager     account.Manager
+	settingsManager    settings.Manager
+	permissionsManager permissions.Manager
 	proto.UnimplementedManagementServiceServer
 	jobManager     *job.Manager
 	config         *nbconfig.Config
@@ -89,6 +96,8 @@ type Server struct {
 	syncLimEnabled bool
 	syncLim        int32
 
+	newPeerSelectAccount bool
+
 	reverseProxyManager rpservice.Manager
 	reverseProxyMu      sync.RWMutex
 
@@ -102,6 +111,7 @@ func NewServer(
 	config *nbconfig.Config,
 	accountManager account.Manager,
 	settingsManager settings.Manager,
+	permissionsManager permissions.Manager,
 	jobManager *job.Manager,
 	secretsManager SecretsManager,
 	appMetrics telemetry.AppMetrics,
@@ -149,6 +159,7 @@ func NewServer(
 		jobManager:               jobManager,
 		accountManager:           accountManager,
 		settingsManager:          settingsManager,
+		permissionsManager:       permissionsManager,
 		config:                   config,
 		secretsManager:           secretsManager,
 		authManager:              authManager,
@@ -164,7 +175,22 @@ func NewServer(
 
 		syncLim:        syncLim,
 		syncLimEnabled: syncLimEnabled,
+
+		newPeerSelectAccount: newPeerSelectAccountFromEnv(),
 	}, nil
+}
+
+func newPeerSelectAccountFromEnv() bool {
+	val := os.Getenv(envNewPeerLoginSelectAccount)
+	if val == "" {
+		return false
+	}
+	enabled, err := strconv.ParseBool(val)
+	if err != nil {
+		log.Warnf("failed to parse %s: %v", envNewPeerLoginSelectAccount, err)
+		return false
+	}
+	return enabled
 }
 
 func (s *Server) GetServerKey(ctx context.Context, req *proto.Empty) (*proto.ServerKeyResponse, error) {
@@ -1247,8 +1273,9 @@ func (s *Server) GetPKCEAuthorizationFlow(ctx context.Context, req *proto.Encryp
 }
 
 // applyAccountLoginSettings sets the login options the peer's account configures. A peer
-// that is not registered yet has no account, so its first login keeps the defaults. A
-// lookup failure is logged and also keeps the defaults: the peer can still log in.
+// that is not registered yet has no account, so its first login uses
+// NB_NEW_PEER_LOGIN_SELECT_ACCOUNT. A lookup failure is logged and keeps the provider
+// defaults, since the peer may be registered: it can still log in.
 func (s *Server) applyAccountLoginSettings(ctx context.Context, peerKey string, flow *proto.PKCEAuthorizationFlow) {
 	cfg := flow.GetProviderConfig()
 	if cfg == nil {
@@ -1258,7 +1285,8 @@ func (s *Server) applyAccountLoginSettings(ctx context.Context, peerKey string, 
 	accountID, err := s.accountManager.GetStore().GetAccountIDByPeerPubKey(ctx, peerKey)
 	if err != nil {
 		if errStatus, ok := internalStatus.FromError(err); ok && errStatus.Type() == internalStatus.NotFound {
-			log.WithContext(ctx).Tracef("peer is not registered, using default login options for pkce flow")
+			log.WithContext(ctx).Tracef("peer is not registered, using new peer login options for pkce flow")
+			cfg.SelectAccount = s.newPeerSelectAccount
 			return
 		}
 		log.WithContext(ctx).Warnf("failed to get account of peer for pkce flow, using default login options: %v", err)
@@ -1386,6 +1414,14 @@ func (s *Server) Logout(ctx context.Context, req *proto.EncryptedMessage) (*prot
 	userID := peer.UserID
 	if userID == "" {
 		userID = activity.SystemInitiator
+	}
+
+	allowed, ctx, err := s.permissionsManager.ValidateUserPermissions(ctx, peer.AccountID, userID, modules.Peers, operations.Delete)
+	if err != nil {
+		return nil, mapError(ctx, internalStatus.NewPermissionValidationError(err))
+	}
+	if !allowed {
+		return nil, mapError(ctx, internalStatus.NewPermissionDeniedError())
 	}
 
 	if err = s.accountManager.DeletePeer(ctx, peer.AccountID, peer.ID, userID); err != nil {

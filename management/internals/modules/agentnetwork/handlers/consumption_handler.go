@@ -6,7 +6,9 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 )
@@ -14,16 +16,10 @@ import (
 // addConsumptionEndpoints registers the read-only Agent Network
 // consumption listing — backs the dashboard's basic counter view.
 func (h *handler) addConsumptionEndpoints(router *mux.Router) {
-	router.HandleFunc("/agent-network/consumption", h.listConsumption).Methods("GET", "OPTIONS")
+	router.HandleFunc("/agent-network/consumption", h.permissionsManager.WithPermission(modules.AgentNetworkUsage, operations.Read, h.listConsumption)).Methods("GET", "OPTIONS")
 }
 
-func (h *handler) listConsumption(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) listConsumption(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	rows, err := h.manager.ListConsumption(r.Context(), userAuth.AccountId, userAuth.UserId)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
