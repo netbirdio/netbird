@@ -15,61 +15,41 @@ import (
 	"github.com/netbirdio/netbird/management/server/account"
 	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
-	"github.com/netbirdio/netbird/management/server/permissions"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
 
 type managerImpl struct {
-	repo               exitnodes.Repository
-	conn               *db.Conn
-	store              store.Store
-	accountManager     account.Manager
-	permissionsManager permissions.Manager
+	repo           exitnodes.Repository
+	conn           *db.Conn
+	store          store.Store
+	accountManager account.Manager
 }
 
 // NewManager returns the exit nodes manager. Peers and policies are read through the store,
 // and policies are deleted through the account manager.
-func NewManager(repo exitnodes.Repository, conn *db.Conn, store store.Store, accountManager account.Manager, permissionsManager permissions.Manager) exitnodes.Manager {
+func NewManager(repo exitnodes.Repository, conn *db.Conn, store store.Store, accountManager account.Manager) exitnodes.Manager {
 	return &managerImpl{
-		repo:               repo,
-		conn:               conn,
-		store:              store,
-		accountManager:     accountManager,
-		permissionsManager: permissionsManager,
+		repo:           repo,
+		conn:           conn,
+		store:          store,
+		accountManager: accountManager,
 	}
 }
 
 // GetAllExitNodes returns all exit nodes of the account.
 func (m *managerImpl) GetAllExitNodes(ctx context.Context, accountID, userID string) ([]*exitnodes.ExitNode, error) {
-	ctx, err := m.validatePermission(ctx, accountID, userID, operations.Read)
-	if err != nil {
-		return nil, err
-	}
-
 	return m.repo.ListByAccount(ctx, db.LockingStrengthNone, accountID)
 }
 
 // GetExitNode returns one exit node of the account.
 func (m *managerImpl) GetExitNode(ctx context.Context, accountID, userID string, exitNodeID exitnodes.ID) (*exitnodes.ExitNode, error) {
-	ctx, err := m.validatePermission(ctx, accountID, userID, operations.Read)
-	if err != nil {
-		return nil, err
-	}
-
 	return m.repo.Get(ctx, db.LockingStrengthNone, accountID, exitNodeID)
 }
 
 // CreateExitNode validates and stores a new exit node with a generated ID.
 func (m *managerImpl) CreateExitNode(ctx context.Context, accountID, userID string, exitNode *exitnodes.ExitNode) (*exitnodes.ExitNode, error) {
-	ctx, err := m.validatePermission(ctx, accountID, userID, operations.Create)
-	if err != nil {
-		return nil, err
-	}
-
 	node := exitNode.Copy()
 	node.ID = exitnodes.ID(xid.New().String())
 	node.AccountID = accountID
@@ -83,7 +63,7 @@ func (m *managerImpl) CreateExitNode(ctx context.Context, accountID, userID stri
 		return nil, err
 	}
 
-	err = m.conn.RunInTx(ctx, func(tx *db.Tx) error {
+	err := m.conn.RunInTx(ctx, func(tx *db.Tx) error {
 		repo := m.repo.WithTx(tx)
 		if err := repo.Create(ctx, node); err != nil {
 			return err
@@ -101,11 +81,6 @@ func (m *managerImpl) CreateExitNode(ctx context.Context, accountID, userID stri
 
 // UpdateExitNode replaces an existing exit node.
 func (m *managerImpl) UpdateExitNode(ctx context.Context, accountID, userID string, exitNode *exitnodes.ExitNode) (*exitnodes.ExitNode, error) {
-	ctx, err := m.validatePermission(ctx, accountID, userID, operations.Update)
-	if err != nil {
-		return nil, err
-	}
-
 	node := exitNode.Copy()
 	node.AccountID = accountID
 	node.BindPeers()
@@ -145,11 +120,6 @@ func (m *managerImpl) UpdateExitNode(ctx context.Context, accountID, userID stri
 
 // DeleteExitNode deletes an exit node and the policies whose destination it is.
 func (m *managerImpl) DeleteExitNode(ctx context.Context, accountID, userID string, exitNodeID exitnodes.ID) error {
-	ctx, err := m.validatePermission(ctx, accountID, userID, operations.Delete)
-	if err != nil {
-		return err
-	}
-
 	node, err := m.repo.Get(ctx, db.LockingStrengthNone, accountID, exitNodeID)
 	if err != nil {
 		return err
@@ -217,17 +187,6 @@ func routingPeerIDs(versions ...*exitnodes.ExitNode) []string {
 		}
 	}
 	return ids
-}
-
-func (m *managerImpl) validatePermission(ctx context.Context, accountID, userID string, operation operations.Operation) (context.Context, error) {
-	ok, ctx, err := m.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Routes, operation)
-	if err != nil {
-		return ctx, status.NewPermissionValidationError(err)
-	}
-	if !ok {
-		return ctx, status.NewPermissionDeniedError()
-	}
-	return ctx, nil
 }
 
 // validate checks the exit node itself and that its new peers belong to the account. Peers
