@@ -57,9 +57,9 @@ const (
 	envLogBlockedPeers = "NB_LOG_BLOCKED_PEERS"
 	envBlockPeers      = "NB_BLOCK_SAME_PEERS"
 	envConcurrentSyncs = "NB_MAX_CONCURRENT_SYNCS"
-	// envPeerLoginSelectAccount sets the deployment-wide default for SelectAccount in
-	// the PKCE flow. The account setting overrides it for registered peers.
-	envPeerLoginSelectAccount = "NB_PEER_LOGIN_SELECT_ACCOUNT"
+	// envNewPeerLoginSelectAccount sets SelectAccount in the PKCE flow for peers that are
+	// not registered yet. Registered peers follow their account setting.
+	envNewPeerLoginSelectAccount = "NB_NEW_PEER_LOGIN_SELECT_ACCOUNT"
 
 	defaultSyncLim = 1000
 )
@@ -92,7 +92,7 @@ type Server struct {
 	syncLimEnabled bool
 	syncLim        int32
 
-	selectAccountByDefault bool
+	newPeerSelectAccount bool
 
 	reverseProxyManager rpservice.Manager
 	reverseProxyMu      sync.RWMutex
@@ -170,18 +170,18 @@ func NewServer(
 		syncLim:        syncLim,
 		syncLimEnabled: syncLimEnabled,
 
-		selectAccountByDefault: selectAccountByDefaultFromEnv(),
+		newPeerSelectAccount: newPeerSelectAccountFromEnv(),
 	}, nil
 }
 
-func selectAccountByDefaultFromEnv() bool {
-	val := os.Getenv(envPeerLoginSelectAccount)
+func newPeerSelectAccountFromEnv() bool {
+	val := os.Getenv(envNewPeerLoginSelectAccount)
 	if val == "" {
 		return false
 	}
 	enabled, err := strconv.ParseBool(val)
 	if err != nil {
-		log.Warnf("failed to parse %s: %v", envPeerLoginSelectAccount, err)
+		log.Warnf("failed to parse %s: %v", envNewPeerLoginSelectAccount, err)
 		return false
 	}
 	return enabled
@@ -1267,20 +1267,20 @@ func (s *Server) GetPKCEAuthorizationFlow(ctx context.Context, req *proto.Encryp
 }
 
 // applyAccountLoginSettings sets the login options the peer's account configures. A peer
-// that is not registered yet has no account, so its first login uses the deployment
-// default from NB_PEER_LOGIN_SELECT_ACCOUNT. A lookup failure is logged and also keeps
-// that default: the peer can still log in.
+// that is not registered yet has no account, so its first login uses
+// NB_NEW_PEER_LOGIN_SELECT_ACCOUNT. A lookup failure is logged and keeps the provider
+// defaults, since the peer may be registered: it can still log in.
 func (s *Server) applyAccountLoginSettings(ctx context.Context, peerKey string, flow *proto.PKCEAuthorizationFlow) {
 	cfg := flow.GetProviderConfig()
 	if cfg == nil {
 		return
 	}
-	cfg.SelectAccount = s.selectAccountByDefault
 
 	accountID, err := s.accountManager.GetStore().GetAccountIDByPeerPubKey(ctx, peerKey)
 	if err != nil {
 		if errStatus, ok := internalStatus.FromError(err); ok && errStatus.Type() == internalStatus.NotFound {
-			log.WithContext(ctx).Tracef("peer is not registered, using default login options for pkce flow")
+			log.WithContext(ctx).Tracef("peer is not registered, using new peer login options for pkce flow")
+			cfg.SelectAccount = s.newPeerSelectAccount
 			return
 		}
 		log.WithContext(ctx).Warnf("failed to get account of peer for pkce flow, using default login options: %v", err)
