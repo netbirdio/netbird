@@ -141,6 +141,9 @@ type Status struct {
 	VNCSessions          []VNCSession   `json:"vncSessions,omitempty"`
 	ClientRoutesDisabled *bool          `json:"clientRoutesDisabled,omitempty"`
 	RunningConfig        *RunningConfig `json:"runningConfig,omitempty"`
+	// MachineTunnelConnected is set while the device is connected with its own
+	// peer, which gives limited access until the user's profile connects.
+	MachineTunnelConnected bool `json:"machineTunnelConnected"`
 }
 
 type RunningConfig struct {
@@ -546,9 +549,10 @@ func statusFromProto(resp *proto.StatusResponse) Status {
 	local := full.GetLocalPeerState()
 
 	st := Status{
-		Status:           resp.GetStatus(),
-		DaemonVersion:    resp.GetDaemonVersion(),
-		NetworksRevision: full.GetNetworksRevision(),
+		Status:                 resp.GetStatus(),
+		DaemonVersion:          resp.GetDaemonVersion(),
+		NetworksRevision:       full.GetNetworksRevision(),
+		MachineTunnelConnected: resp.GetMachineTunnelConnected(),
 		Management: PeerLink{
 			URL:       mgmt.GetURL(),
 			Connected: mgmt.GetConnected(),

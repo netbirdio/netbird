@@ -68,6 +68,8 @@ type machineTunnel struct {
 	settleDelay time.Duration
 	// retryAt is when a connection that ended on its own may start again.
 	retryAt time.Time
+	// reportedUp is the state status subscribers were last told about.
+	reportedUp bool
 	// closed is set when the daemon stops, so that nothing starts anymore.
 	closed bool
 	// stopTimeout bounds the wait for the connection to release the interface,
@@ -123,6 +125,7 @@ func machineSetupKey(policy *mdm.Policy) (string, bool) {
 func (m *machineTunnel) reconcile() {
 	m.server.mutex.Lock()
 	defer m.server.mutex.Unlock()
+	defer m.reportLocked()
 
 	if m.closed || m.server.mdmLoader == nil {
 		return
@@ -180,6 +183,17 @@ func (m *machineTunnel) settledLocked(policy *mdm.Policy) bool {
 	return time.Since(m.pendingSince) >= m.settleDelay
 }
 
+// reportLocked wakes the status subscribers when the machine connection went up
+// or down: its own recorder has none. The caller holds Server.mutex.
+func (m *machineTunnel) reportLocked() {
+	up := m.connectedLocked()
+	if up == m.reportedUp {
+		return
+	}
+	m.reportedUp = up
+	m.server.statusRecorder.NotifyStateChange()
+}
+
 // holdsInterface reports whether the machine connection was started and has not
 // been replaced. It is nil-safe.
 func (m *machineTunnel) holdsInterface() bool {
@@ -195,6 +209,11 @@ func (m *machineTunnel) holdsInterface() bool {
 func (m *machineTunnel) connected() bool {
 	m.server.mutex.Lock()
 	defer m.server.mutex.Unlock()
+	return m.connectedLocked()
+}
+
+// connectedLocked is connected for a caller that holds Server.mutex.
+func (m *machineTunnel) connectedLocked() bool {
 	return m.run != nil && !m.run.finished() && m.run.recorder.GetManagementState().Connected
 }
 
@@ -314,6 +333,15 @@ func machineHostname() string {
 		return ""
 	}
 	return strings.ToLower(hostname) + machineHostnameSuffix
+}
+
+// machineTunnelConnected reports whether the device is connected with its own
+// peer.
+func (s *Server) machineTunnelConnected() bool {
+	s.mutex.Lock()
+	machine := s.machine
+	s.mutex.Unlock()
+	return machine != nil && machine.connected()
 }
 
 // StopMachineTunnel takes the machine connection down before the daemon exits.

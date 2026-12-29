@@ -31,6 +31,14 @@
         "message": "Login required",
         "description": "Tray status: the user must sign in before connecting."
     },
+    "tray.status.limitedAccess": {
+        "message": "Limited access",
+        "description": "Tray status: the user is not connected, but the computer itself is, with the limited access the administrator gave it. Keep short."
+    },
+    "tray.status.limitedAccessLogin": {
+        "message": "Limited access, login required",
+        "description": "Tray status: the computer itself is connected with limited access, and the user must sign in to get their own access. Keep short."
+    },
     "tray.status.loginFailed": {
         "message": "Login failed",
         "description": "Tray status: the last sign-in attempt failed."
@@ -346,6 +354,18 @@
     "connect.status.loginRequired": {
         "message": "Login required",
         "description": "Connection toggle label when sign-in is required before connecting."
+    },
+    "connect.status.limitedAccess": {
+        "message": "Limited access",
+        "description": "Connection toggle label when the user is not connected, but the computer itself is, with the limited access the administrator gave it."
+    },
+    "connect.limitedAccess.loginHint": {
+        "message": "This device has limited access to your organization's network. Log in to get your own access.",
+        "description": "Text below the 'Limited access' label when the user must sign in."
+    },
+    "connect.limitedAccess.connectHint": {
+        "message": "This device has limited access to your organization's network. Connect to get your own access.",
+        "description": "Text below the 'Limited access' label when the user is signed in but not connected."
     },
     "connect.error.loginTitle": {
         "message": "Login Failed",

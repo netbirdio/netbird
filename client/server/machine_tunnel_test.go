@@ -359,6 +359,43 @@ type changingObserver struct{ state consoleState }
 
 func (o *changingObserver) observe() (consoleState, error) { return o.state, nil }
 
+// The machine connection has its own status recorder, so the subscribers of the
+// profile's status must be told about it.
+func TestStatusReportsMachineTunnel(t *testing.T) {
+	s, ctx, _ := machineServer(t)
+	subID, changes := s.statusRecorder.SubscribeToStateChanges()
+	defer s.statusRecorder.UnsubscribeFromStateChanges(subID)
+	reported := func() bool {
+		s.machine.reconcile()
+		select {
+		case <-changes:
+			return true
+		default:
+			return false
+		}
+	}
+	connected := func() bool {
+		resp, err := s.buildStatusResponse(ctx, &proto.StatusRequest{})
+		require.NoError(t, err)
+		return resp.GetMachineTunnelConnected()
+	}
+
+	assert.False(t, reported(), "connecting is not connected")
+	assert.False(t, connected())
+
+	s.machine.run.recorder.MarkManagementConnected()
+	assert.True(t, reported(), "went up")
+	assert.True(t, connected())
+	assert.False(t, reported(), "reported once")
+
+	s.machine.run.recorder.MarkManagementDisconnected(errors.New("network lost"))
+	assert.True(t, reported(), "went down")
+	assert.False(t, connected())
+
+	s.machine = nil
+	assert.False(t, connected(), "a daemon without a machine connection")
+}
+
 // Windows writes the values one by one, so a new key can be next to the old
 // Management URL.
 func TestMachineTunnelWaitsForANewPolicyBeforeConnecting(t *testing.T) {
