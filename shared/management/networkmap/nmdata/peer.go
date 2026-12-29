@@ -12,6 +12,7 @@ const (
 	PeerCapabilitySourcePrefixes      int32 = 1
 	PeerCapabilityIPv6Overlay         int32 = 2
 	PeerCapabilityComponentNetworkMap int32 = 3
+	PeerCapabilityPQMLKEM             int32 = 6
 )
 
 // Peer is the slim twin of peer.Peer.
@@ -33,6 +34,7 @@ type Peer struct {
 	Meta                   PeerSystemMeta
 	ProxyMeta              ProxyMeta
 	Location               PeerLocation
+	PQMLKEMMode            int32
 }
 
 // ProxyMeta is the slim twin of peer.ProxyMeta.
@@ -67,6 +69,8 @@ type PeerSystemMeta struct {
 type Flags struct {
 	ServerSSHAllowed bool
 	DisableIPv6      bool
+	PQMLKEMEnabled   bool
+	PQMLKEMStrict    bool
 }
 
 // NetworkAddress is the slim twin of peer.NetworkAddress.

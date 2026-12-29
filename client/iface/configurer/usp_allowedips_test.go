@@ -87,7 +87,7 @@ func TestRemoveEndpointAddressPreservesRoutedAllowedIPs(t *testing.T) {
 	before := peerAllowedIPs(t, c, peerKey)
 	require.Len(t, before, 3, "peer should hold its overlay address plus both routed prefixes")
 
-	require.NoError(t, c.RemoveEndpointAddress(peerKey), "remove endpoint address")
+	require.NoError(t, c.RemoveEndpointAddress(peerKey, nil), "remove endpoint address")
 
 	assert.ElementsMatch(t, before, peerAllowedIPs(t, c, peerKey),
 		"allowed IPs must survive the endpoint removal unchanged")
@@ -103,7 +103,7 @@ func TestRemoveEndpointAddressDoesNotScaleWithPeerCount(t *testing.T) {
 		peerKey := seedPeers(t, c, peerCount)[peerCount/2]
 
 		return testing.AllocsPerRun(5, func() {
-			require.NoError(t, c.RemoveEndpointAddress(peerKey), "remove endpoint address")
+			require.NoError(t, c.RemoveEndpointAddress(peerKey, nil), "remove endpoint address")
 		})
 	}
 
@@ -149,7 +149,7 @@ func TestAddAllowedIPOnAbsentPeerDoesNotResurrectIt(t *testing.T) {
 	require.NoError(t, err, "read device stats")
 	require.Len(t, stats.Peers, 2, "the absent peer must not have been created by AddAllowedIP")
 
-	assert.ErrorIs(t, c.RemoveEndpointAddress(absent), ErrPeerNotFound,
+	assert.ErrorIs(t, c.RemoveEndpointAddress(absent, nil), ErrPeerNotFound,
 		"clearing the endpoint of a peer the device does not have must fail")
 
 	stats, err = c.FullStats()
@@ -175,7 +175,7 @@ func TestRemoveEndpointAddressDoesNotStealAPrefixFromAnotherPeer(t *testing.T) {
 	require.Contains(t, peerAllowedIPs(t, c, peerB), routed.String(), "B must hold the prefix")
 	require.NotContains(t, peerAllowedIPs(t, c, peerA), routed.String(), "the device must have taken it from A")
 
-	require.NoError(t, c.RemoveEndpointAddress(peerA), "clear A's endpoint")
+	require.NoError(t, c.RemoveEndpointAddress(peerA, nil), "clear A's endpoint")
 
 	assert.NotContains(t, peerAllowedIPs(t, c, peerA), routed.String(),
 		"clearing A's endpoint must not take the prefix back from B")
@@ -204,7 +204,7 @@ func TestPresharedKeyCreatedPeerTakesPartInPrefixHandover(t *testing.T) {
 	require.NoError(t, c.AddAllowedIP(peerB, routed), "hand the prefix over to B")
 	require.Contains(t, peerAllowedIPs(t, c, peerB), routed.String(), "B must hold the prefix")
 
-	require.NoError(t, c.RemoveEndpointAddress(peerA), "clear A's endpoint")
+	require.NoError(t, c.RemoveEndpointAddress(peerA, nil), "clear A's endpoint")
 
 	assert.NotContains(t, peerAllowedIPs(t, c, peerA), routed.String(),
 		"clearing A's endpoint must not take the prefix back from B")

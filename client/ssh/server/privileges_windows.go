@@ -4,6 +4,7 @@ package server
 
 import (
 	"fmt"
+	"os/user"
 	"strings"
 	"unsafe"
 
@@ -45,10 +46,23 @@ func isProcessElevated() bool {
 // is why the name says "or unknown". That is fail-closed for a caller that
 // refuses privileged accounts, and fail-open for a caller that grants something
 // to them, so only the former may use this.
-func isWindowsAccountPrivilegedOrUnknown(username string) bool {
+//
+// The account is evaluated through its name, so the name has to lead back to
+// the SID the account carries. For the process's own account it may not:
+// os/user takes that name from GetUserNameEx, which on a domain member names
+// LocalSystem and NetworkService after the computer account (DOMAIN\HOST$), an
+// ordinary domain account. Such an account cannot be evaluated by name and
+// counts as privileged.
+func isWindowsAccountPrivilegedOrUnknown(account *user.User) bool {
+	username := account.Username
 	sid, _, _, err := windows.LookupSID("", username)
 	if err != nil {
 		log.Warnf("privilege check: SID lookup for %q failed, treating as privileged: %v", username, err)
+		return true
+	}
+
+	if sid.String() != account.Uid {
+		log.Warnf("privilege check: %q resolves to %s, not to the account's own SID %s, treating as privileged", username, sid, account.Uid)
 		return true
 	}
 

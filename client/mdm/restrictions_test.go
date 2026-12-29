@@ -99,3 +99,36 @@ func TestBuildRestrictions_ForceRelay(t *testing.T) {
 	assert.True(t, BuildRestrictions(NewPolicy(map[string]any{KeyForceRelay: false})).MDM.ForceRelay, "managed whatever its value")
 	assert.False(t, BuildRestrictions(NewPolicy(map[string]any{KeyMTU: int64(1300)})).MDM.ForceRelay, "not managed when absent")
 }
+
+func TestBuildRestrictions_MLKEM(t *testing.T) {
+	r := BuildRestrictions(NewPolicy(map[string]any{KeyMLKEMEnabled: false}))
+	assert.True(t, r.MDM.MLKEMEnabled, "managed whatever its value")
+	assert.False(t, r.MDM.MLKEMStrict, "strict is not managed when only the enable key is set")
+
+	r = BuildRestrictions(NewPolicy(map[string]any{KeyMLKEMStrict: true}))
+	assert.True(t, r.MDM.MLKEMStrict, "managed whatever its value")
+	assert.False(t, r.MDM.MLKEMEnabled, "the enable key is not managed when only strict is set")
+}
+
+func TestBuildRestrictions_ForcedOn(t *testing.T) {
+	tests := []struct {
+		name          string
+		policy        map[string]any
+		wantMLKEM     bool
+		wantRosenpass bool
+	}{
+		{name: "nothing managed", policy: map[string]any{KeyMTU: int64(1300)}},
+		{name: "ML-KEM forced on", policy: map[string]any{KeyMLKEMEnabled: true}, wantMLKEM: true},
+		{name: "ML-KEM forced off", policy: map[string]any{KeyMLKEMEnabled: false}},
+		{name: "Rosenpass forced on", policy: map[string]any{KeyRosenpassEnabled: true}, wantRosenpass: true},
+		{name: "Rosenpass forced off", policy: map[string]any{KeyRosenpassEnabled: false}},
+		{name: "strict alone does not force ML-KEM on", policy: map[string]any{KeyMLKEMStrict: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := BuildRestrictions(NewPolicy(tc.policy))
+			assert.Equal(t, tc.wantMLKEM, r.MDM.MLKEMForcedOn, "ML-KEM forced on")
+			assert.Equal(t, tc.wantRosenpass, r.MDM.RosenpassForcedOn, "Rosenpass forced on")
+		})
+	}
+}

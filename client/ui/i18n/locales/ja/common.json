@@ -676,7 +676,7 @@
         "message": "このデバイスがピアのトラフィックをルーティングする際に、ピアがローカルネットワークやそのデバイスに到達できないようにします。"
     },
     "settings.security.rosenpass.label": {
-        "message": "量子耐性を有効にする"
+        "message": "Rosenpass を有効にする"
     },
     "settings.security.rosenpass.help": {
         "message": "WireGuard® に加えて Rosenpass によるポスト量子鍵交換を追加します。"

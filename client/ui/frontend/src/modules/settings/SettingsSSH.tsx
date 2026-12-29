@@ -7,6 +7,10 @@ import { cn } from "@/lib/cn";
 import { SectionGroup } from "@/modules/settings/SettingsSection.tsx";
 import { useGuardedControl } from "@/modules/settings/PrivilegeGuard.tsx";
 import { useSettings } from "@/contexts/SettingsContext.tsx";
+import {
+    PendingReconnectNote,
+    usePendingReconnect,
+} from "@/modules/settings/PendingReconnectNote.tsx";
 import { useRestrictions } from "@/contexts/RestrictionsContext.tsx";
 import type { Restrictions } from "@bindings/services/models.js";
 import { type ChangeEvent, useEffect, useId, useState } from "react";
@@ -28,6 +32,7 @@ export function sshTabHasControls(mdm: Restrictions["mdm"]): boolean {
 export function SettingsSSH() {
     const { t } = useTranslation();
     const { config, setField } = useSettings();
+    const pending = usePendingReconnect();
     const { mdm } = useRestrictions();
     const guarded = useGuardedControl();
     const isSSHServerEnabled = config.serverSshAllowed;
@@ -80,6 +85,7 @@ export function SettingsSSH() {
                 <SectionGroup title={t("settings.ssh.section.server")}>
                     <FancyToggleSwitch
                         value={config.serverSshAllowed}
+                        note={<PendingReconnectNote pending={pending("serverSshAllowed")} />}
                         onChange={sshServer.apply}
                         disabled={sshServer.disabled}
                         label={t("settings.ssh.server.label")}
@@ -98,6 +104,7 @@ export function SettingsSSH() {
                         <>
                             <FancyToggleSwitch
                                 value={config.enableSshRoot}
+                                note={<PendingReconnectNote pending={pending("enableSshRoot")} />}
                                 onChange={sshRoot.apply}
                                 disabled={sshRoot.disabled}
                                 label={t("settings.ssh.root.label")}
@@ -109,6 +116,7 @@ export function SettingsSSH() {
                     {!mdm.enableSSHSFTP && (
                         <FancyToggleSwitch
                             value={config.enableSshSftp}
+                            note={<PendingReconnectNote pending={pending("enableSshSftp")} />}
                             onChange={(v) => setField("enableSshSftp", v)}
                             label={t("settings.ssh.sftp.label")}
                             helpText={t("settings.ssh.sftp.help")}
@@ -117,6 +125,11 @@ export function SettingsSSH() {
                     {!mdm.enableSSHLocalPortForwarding && (
                         <FancyToggleSwitch
                             value={config.enableSshLocalPortForwarding}
+                            note={
+                                <PendingReconnectNote
+                                    pending={pending("enableSshLocalPortForwarding")}
+                                />
+                            }
                             onChange={(v) => setField("enableSshLocalPortForwarding", v)}
                             label={t("settings.ssh.localForward.label")}
                             helpText={t("settings.ssh.localForward.help")}
@@ -125,6 +138,11 @@ export function SettingsSSH() {
                     {!mdm.enableSSHRemotePortForwarding && (
                         <FancyToggleSwitch
                             value={config.enableSshRemotePortForwarding}
+                            note={
+                                <PendingReconnectNote
+                                    pending={pending("enableSshRemotePortForwarding")}
+                                />
+                            }
                             onChange={(v) => setField("enableSshRemotePortForwarding", v)}
                             label={t("settings.ssh.remoteForward.label")}
                             helpText={t("settings.ssh.remoteForward.help")}
@@ -142,6 +160,7 @@ export function SettingsSSH() {
                         <>
                             <FancyToggleSwitch
                                 value={!config.disableSshAuth}
+                                note={<PendingReconnectNote pending={pending("disableSshAuth")} />}
                                 onChange={(v) => sshAuth.apply(!v)}
                                 disabled={sshAuth.disabled}
                                 label={t("settings.ssh.jwt.label")}

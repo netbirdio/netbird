@@ -40,6 +40,8 @@ func MDMConflicts(input ConfigInput, policy *mdm.Policy) []string {
 		mdm.ConflictStringPtr(mdm.KeyPreSharedKey, pskGot),
 		mdm.ConflictBool(mdm.KeyRosenpassEnabled, input.RosenpassEnabled),
 		mdm.ConflictBool(mdm.KeyRosenpassPermissive, input.RosenpassPermissive),
+		mdm.ConflictBool(mdm.KeyMLKEMEnabled, input.MLKEMEnabled),
+		mdm.ConflictBool(mdm.KeyMLKEMStrict, input.MLKEMStrict),
 		mdm.ConflictBool(mdm.KeyDisableAutoConnect, input.DisableAutoConnect),
 		mdm.ConflictBool(mdm.KeyAllowServerSSH, input.ServerSSHAllowed),
 		mdm.ConflictBool(mdm.KeyRemoteJobsAllowed, input.RemoteJobsAllowed),

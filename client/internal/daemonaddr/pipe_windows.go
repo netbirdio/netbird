@@ -62,6 +62,8 @@ func dialPipePaths(ctx context.Context, paths []string) (net.Conn, error) {
 // cannot read the caller's token at all. Identification lets the daemon read the
 // caller's SID and groups without granting it the ability to act as the caller.
 func dialPipe(ctx context.Context, path string) (net.Conn, error) {
-	access := uint32(windows.GENERIC_READ | windows.GENERIC_WRITE)
+	// FILE_WRITE_DATA, not GENERIC_WRITE: the latter carries FILE_APPEND_DATA
+	// (FILE_CREATE_PIPE_INSTANCE), which the control pipe no longer grants clients.
+	access := uint32(windows.GENERIC_READ | windows.FILE_WRITE_DATA)
 	return winio.DialPipeAccessImpLevel(ctx, path, access, winio.PipeImpLevelIdentification)
 }

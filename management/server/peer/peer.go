@@ -22,6 +22,7 @@ const (
 	PeerCapabilitySourcePrefixes      = nmdata.PeerCapabilitySourcePrefixes
 	PeerCapabilityIPv6Overlay         = nmdata.PeerCapabilityIPv6Overlay
 	PeerCapabilityComponentNetworkMap = nmdata.PeerCapabilityComponentNetworkMap
+	PeerCapabilityPQMLKEM             = nmdata.PeerCapabilityPQMLKEM
 )
 
 // Peer represents a machine connected to the network.
@@ -126,9 +127,9 @@ type Location struct {
 	GeoNameID    uint // city level geoname id
 }
 
-// equal reports whether two locations match. ConnectionIP is a net.IP slice, so it uses
+// Equal reports whether two locations match. ConnectionIP is a net.IP slice, so it uses
 // IP.Equal, not ==.
-func (l Location) equal(other Location) bool {
+func (l Location) Equal(other Location) bool {
 	return l.CountryCode == other.CountryCode &&
 		l.CityName == other.CityName &&
 		l.GeoNameID == other.GeoNameID &&
@@ -171,6 +172,9 @@ type Flags struct {
 	DisableIPv6         bool
 
 	LazyConnectionEnabled bool
+
+	PQMLKEMEnabled bool
+	PQMLKEMStrict  bool
 }
 
 // PeerSystemMeta is a metadata of a Peer machine system
@@ -303,8 +307,8 @@ func (p *Peer) Copy() *Peer {
 // UpdateMetaIfNew updates peer's system metadata and connection geo location if
 // new information is provided. newLocation is the geo location resolved from the
 // peer's current connection IP, or nil when there is nothing to apply (geo
-// disabled, no real IP, or the IP is unchanged); the caller owns the expensive
-// lookup and the same-IP guard. It returns a MetaDiff describing what changed;
+// disabled, no real IP, or the location is unchanged); the caller owns the
+// lookup and the unchanged-location guard. It returns a MetaDiff describing what changed;
 // diff.Updated() reports whether the peer needs to be persisted.
 func (p *Peer) UpdateMetaIfNew(ctx context.Context, meta PeerSystemMeta, newLocation *Location) MetaDiff {
 	if meta.isEmpty() {
@@ -451,8 +455,8 @@ func diffMeta(oldMeta, newMeta PeerSystemMeta, oldLocation, newLocation Location
 		add("sync_meta_version", fmt.Sprintf("%d", oldMeta.SyncMessageVersion), fmt.Sprintf("%d", newMeta.SyncMessageVersion))
 	}
 
-	if !oldLocation.equal(newLocation) {
-		add("connection_ip", oldLocation.ConnectionIP, newLocation.ConnectionIP)
+	if !oldLocation.Equal(newLocation) {
+		add("location", fmt.Sprintf("%+v", oldLocation), fmt.Sprintf("%+v", newLocation))
 	}
 
 	return d
@@ -601,6 +605,23 @@ func (p *Peer) FromAPITemporaryAccessRequest(a *api.PeerTemporaryAccessRequest) 
 	}
 }
 
+// PQMLKEMSetting is what a peer reports about ML-KEM: whether its binary supports it and its local mode.
+type PQMLKEMSetting struct {
+	Capable bool
+	Enabled bool
+	Strict  bool
+}
+
+// PQMLKEMSetting returns the peer's reported ML-KEM capability and local mode, which decide the
+// ML-KEM mode other peers expect it to run.
+func (p *Peer) PQMLKEMSetting() PQMLKEMSetting {
+	return PQMLKEMSetting{
+		Capable: p.HasCapability(PeerCapabilityPQMLKEM),
+		Enabled: p.Meta.Flags.PQMLKEMEnabled,
+		Strict:  p.Meta.Flags.PQMLKEMStrict,
+	}
+}
+
 func (f Flags) isEqual(other Flags) bool {
 	return f.RosenpassEnabled == other.RosenpassEnabled &&
 		f.RosenpassPermissive == other.RosenpassPermissive &&
@@ -614,5 +635,7 @@ func (f Flags) isEqual(other Flags) bool {
 		f.BlockLANAccess == other.BlockLANAccess &&
 		f.BlockInbound == other.BlockInbound &&
 		f.LazyConnectionEnabled == other.LazyConnectionEnabled &&
-		f.DisableIPv6 == other.DisableIPv6
+		f.DisableIPv6 == other.DisableIPv6 &&
+		f.PQMLKEMEnabled == other.PQMLKEMEnabled &&
+		f.PQMLKEMStrict == other.PQMLKEMStrict
 }

@@ -15,3 +15,7 @@ func (c *Client) getDialers(_ TransportMode) []dialer.DialeFn {
 func (c *Client) baseDialers(_ TransportMode) []dialer.DialeFn {
 	return []dialer.DialeFn{ws.Dialer{}}
 }
+
+func (c *Client) serverIPDialAllowed() bool {
+	return true
+}

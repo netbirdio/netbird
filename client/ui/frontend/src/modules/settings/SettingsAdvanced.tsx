@@ -7,6 +7,10 @@ import { Input } from "@/components/inputs/Input";
 import { Label } from "@/components/typography/Label";
 import { SectionGroup, SettingsBottomBar } from "@/modules/settings/SettingsSection.tsx";
 import { useSettings } from "@/contexts/SettingsContext.tsx";
+import {
+    PendingReconnectNote,
+    usePendingReconnect,
+} from "@/modules/settings/PendingReconnectNote.tsx";
 import { useRestrictions } from "@/contexts/RestrictionsContext.tsx";
 
 // macOS daemon/CLI only accept utun<N> (Darwin parses digits as the utun unit); Linux caps at IFNAMSIZ-1 = 15 chars.
@@ -29,6 +33,7 @@ const PSK_MASK = "**********";
 export function SettingsAdvanced() {
     const { t } = useTranslation();
     const { config, saveFields } = useSettings();
+    const pending = usePendingReconnect();
     const { mdm } = useRestrictions();
 
     const initialPsk = config.preSharedKeySet ? PSK_MASK : "";
@@ -85,6 +90,9 @@ export function SettingsAdvanced() {
         (!mdm.mtu && values.mtu !== config.mtu) ||
         (!mdm.preSharedKey && pskChanged);
     const showInterfaceSection = !(mdm.interfaceName && mdm.wireguardPort && mdm.mtu);
+    const interfacePending = pending(
+        ...(["interfaceName", "wireguardPort", "mtu"] as const).filter((f) => !mdm[f]),
+    );
 
     const handleSave = async () => {
         if (!hasChanges || saving || hasErrors) return;
@@ -159,6 +167,7 @@ export function SettingsAdvanced() {
                             />
                         )}
                     </div>
+                    <PendingReconnectNote pending={interfacePending} />
                 </SectionGroup>
             )}
 

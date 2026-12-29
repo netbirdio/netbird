@@ -226,14 +226,23 @@ func (s *systemConfigurator) addLocalDNS() error {
 			return fmt.Errorf("recordSystemDNSSettings(): %w", err)
 		}
 	}
+	return s.applyLocalDNS(s.systemDNSSettings)
+}
+
+// applyLocalDNS writes the local resolver key for the host's domains, or removes a previous
+// one when the host has no usable resolver or domains.
+func (s *systemConfigurator) applyLocalDNS(settings SystemDNSSettings) error {
 	localKey := getKeyWithInput(netbirdDNSStateKeyFormat, localSuffix)
-	if !s.systemDNSSettings.ServerIP.IsValid() || len(s.systemDNSSettings.Domains) == 0 {
+	if !settings.ServerIP.IsValid() || len(settings.Domains) == 0 {
 		log.Info("Not enabling local DNS server")
+		if err := s.removeKeysContaining(localSuffix); err != nil {
+			return fmt.Errorf("remove stale local DNS state: %w", err)
+		}
 		return nil
 	}
 
-	domainsStr := strings.Join(s.systemDNSSettings.Domains, " ")
-	if err := s.addDNSState(localKey, domainsStr, s.systemDNSSettings.ServerIP, s.systemDNSSettings.ServerPort, true); err != nil {
+	domainsStr := strings.Join(settings.Domains, " ")
+	if err := s.addDNSState(localKey, domainsStr, settings.ServerIP, settings.ServerPort, true); err != nil {
 		return fmt.Errorf("add local dns state: %w", err)
 	}
 	s.createdKeys[localKey] = struct{}{}
@@ -303,7 +312,7 @@ func parseSystemDNSSettings(out []byte) (SystemDNSSettings, []netip.Addr, error)
 		switch {
 		case strings.HasPrefix(line, "DomainName :"):
 			domainName := strings.TrimSpace(strings.TrimPrefix(line, "DomainName :"))
-			if domainName != "" {
+			if !isRootDomain(domainName) {
 				dnsSettings.Domains = append(dnsSettings.Domains, domainName)
 			}
 			continue
@@ -334,7 +343,9 @@ func parseSystemDNSSettings(out []byte) (SystemDNSSettings, []netip.Addr, error)
 		}
 
 		if inSearchDomainsArray {
-			dnsSettings.Domains = append(dnsSettings.Domains, value)
+			if !isRootDomain(value) {
+				dnsSettings.Domains = append(dnsSettings.Domains, value)
+			}
 			continue
 		}
 
@@ -355,6 +366,13 @@ func parseSystemDNSSettings(out []byte) (SystemDNSSettings, []netip.Addr, error)
 	}
 
 	return dnsSettings, serverAddresses, nil
+}
+
+// isRootDomain reports whether a domain from the system's DNS settings is empty or the DNS
+// root ("."). A DHCP server can hand out "." as its domain name; used as a match domain for
+// the local resolver it would catch every name and bypass NetBird's resolver.
+func isRootDomain(domain string) bool {
+	return strings.Trim(domain, ".") == ""
 }
 
 func (s *systemConfigurator) getOriginalNameservers() []netip.Addr {

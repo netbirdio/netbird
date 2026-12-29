@@ -15,6 +15,7 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/client/netevents/sweep"
+	"github.com/netbirdio/netbird/shared/alignedhb"
 	"github.com/netbirdio/netbird/shared/peerauth"
 	auth "github.com/netbirdio/netbird/shared/relay/auth/hmac"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer"
@@ -96,10 +97,11 @@ func newConnContainer(log *log.Entry, s *session, peerID messages.PeerID, instan
 	ctx, cancel := context.WithCancelCause(context.Background())
 	msgChan := make(chan Msg, connChannelSize)
 	cn := &Conn{
-		dstID:       peerID,
-		messageChan: msgChan,
-		instanceURL: instanceURL,
-		ctx:         ctx,
+		dstID:        peerID,
+		messageChan:  msgChan,
+		reregistered: make(chan struct{}, 1),
+		instanceURL:  instanceURL,
+		ctx:          ctx,
 	}
 	cc := &connContainer{
 		log:      log,
@@ -119,6 +121,7 @@ func newConnContainer(log *log.Entry, s *session, peerID messages.PeerID, instan
 	cn.localAddrFn = func() net.Addr {
 		return s.conn.LocalAddr()
 	}
+	cn.batchWriter = s
 	return cc
 }
 
@@ -140,6 +143,13 @@ func (cc *connContainer) writeMsg(msg Msg) {
 	}
 }
 
+func (cc *connContainer) notifyPeerReregistered() {
+	select {
+	case cc.conn.reregistered <- struct{}{}:
+	default:
+	}
+}
+
 func (cc *connContainer) close(cause error) {
 	cc.cancel(cause)
 
@@ -156,15 +166,6 @@ func (cc *connContainer) close(cause error) {
 	for msg := range cc.messages {
 		msg.Free()
 	}
-}
-
-// transportConn is implemented by relay connections that know their transport.
-type transportConn interface {
-	Protocol() string
-}
-
-type sizedConn interface {
-	MaxMessageSize() int
 }
 
 // NetEvents is the OS network event view the relay consumes: availability
@@ -206,6 +207,10 @@ type Client struct {
 	// the manager.
 	netEvents NetEvents
 
+	// alignedRequest returns the aligned heartbeat period to ask for, ok
+	// false for none.
+	alignedRequest func() (period time.Duration, ok bool)
+
 	// legacyRelayUntil is when connects stop skipping the v2 attempt after the Relay accepted the
 	// legacy token only with v1. Guarded by connectMu.
 	legacyRelayUntil time.Time
@@ -242,6 +247,7 @@ func NewClientWithServerIP(serverURL string, serverIP netip.Addr, authTokenStore
 				return &buf
 			},
 		},
+		alignedRequest: alignedhb.ClientPeriod,
 	}
 
 	c.log.Infof("create new relay connection: local peerID: %s, local peer hashedID: %s", peerID, hashedID)
@@ -345,6 +351,15 @@ func (c *Client) CurrentSession() *session {
 	return c.session
 }
 
+// askedPeriod returns the aligned heartbeat period this client asks for, ok
+// false for none, also on a Client built without NewClient.
+func (c *Client) askedPeriod() (time.Duration, bool) {
+	if c.alignedRequest == nil {
+		return 0, false
+	}
+	return c.alignedRequest()
+}
+
 // connectWithV1Fallback retries once with v1 when the Relay closed the v2 handshake of a legacy
 // token, and remembers v1 only when that retry succeeds: a Relay that refuses the token itself
 // fails both, and must not lose v2 for later connects.
@@ -379,8 +394,13 @@ func (c *Client) connect(ctx context.Context, legacyV1 bool) (*session, error) {
 	mode := transportModeFromEnv()
 	dialers := c.getDialers(mode)
 
-	var conn net.Conn
-	if c.serverIP.IsValid() {
+	var conn dialer.Conn
+	useServerIP := c.serverIP.IsValid()
+	if useServerIP && !c.serverIPDialAllowed() {
+		c.log.Debugf("not dialing server IP %s: an HTTP proxy applies, dialing by name", c.serverIP)
+		useServerIP = false
+	}
+	if useServerIP {
 		var err error
 		conn, err = c.dialRaceDirect(ctx, mode, dialers)
 		if err != nil {
@@ -400,20 +420,14 @@ func (c *Client) connect(ctx context.Context, legacyV1 bool) (*session, error) {
 			return nil, fmt.Errorf("dial via FQDN: %w", err)
 		}
 	}
-	// Read the transport off the concrete connection: the sweeper's wrapper
-	// embeds net.Conn only, so it does not promote Protocol().
-	var transport string
-	if tc, ok := conn.(transportConn); ok {
-		transport = tc.Protocol()
-	}
-	maxMsgSize := maxMessageSize(conn)
 
-	conn, err := dial.WrapConn(conn)
+	release, err := dial.Register(conn)
 	if err != nil {
 		return nil, fmt.Errorf("register connection: %w", err)
 	}
+	conn = &registeredConn{Conn: conn, release: release}
 
-	instanceURL, version, err := c.handShake(ctx, conn, legacyV1)
+	instanceURL, version, alignedPeriod, err := c.handShake(ctx, conn, legacyV1)
 	if err != nil {
 		cErr := conn.Close()
 		if cErr != nil {
@@ -422,11 +436,11 @@ func (c *Client) connect(ctx context.Context, legacyV1 bool) (*session, error) {
 		return nil, err
 	}
 
-	return newSession(c, conn, instanceURL, transport, messages.NewEncoder(version, maxMsgSize)), nil
+	return newSession(c, conn, instanceURL, messages.NewEncoder(version, conn.MaxMessageSize()), alignedPeriod), nil
 }
 
 // dialRaceDirect dials c.serverIP, preserving the original FQDN as the TLS ServerName for SNI.
-func (c *Client) dialRaceDirect(ctx context.Context, mode TransportMode, dialers []dialer.DialeFn) (net.Conn, error) {
+func (c *Client) dialRaceDirect(ctx context.Context, mode TransportMode, dialers []dialer.DialeFn) (dialer.Conn, error) {
 	directURL, serverName, err := substituteHost(c.connectionURL, c.serverIP)
 	if err != nil {
 		return nil, fmt.Errorf("substitute host: %w", err)
@@ -474,55 +488,91 @@ func substituteHost(serverURL string, ip netip.Addr) (string, string, error) {
 	return u.String(), origHost, nil
 }
 
-func (c *Client) handShake(ctx context.Context, conn net.Conn, legacyV1 bool) (*RelayAddr, messages.ProtocolVersion, error) {
+// handShake authenticates the connection and returns the relay instance URL, the selected
+// protocol version and the aligned heartbeat period the relay confirmed, zero for a stock
+// connection.
+func (c *Client) handShake(ctx context.Context, conn dialer.Conn, legacyV1 bool) (*RelayAddr, messages.ProtocolVersion, time.Duration, error) {
 	msg, advertised, bound, err := c.authMsg(legacyV1)
 	if err != nil {
 		c.log.Errorf("failed to marshal auth message: %s", err)
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 
 	_, err = conn.Write(msg)
 	if err != nil {
 		c.log.Errorf("failed to send auth message: %s", err)
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	buf := make([]byte, messages.MaxHandshakeRespSize)
 	n, err := c.readWithTimeout(ctx, conn, buf)
 	if err != nil {
 		if canRetryWithV1(ctx, advertised, bound, err) {
 			c.log.Debugf("failed to read auth response to protocol version %d: %s", advertised, err)
-			return nil, 0, fmt.Errorf("%w: %w", errClosedWithoutAuthResponse, err)
+			return nil, 0, 0, fmt.Errorf("%w: %w", errClosedWithoutAuthResponse, err)
 		}
 		c.log.Errorf("failed to read auth response, protocol version: %d, bound token presented: %t: %s", advertised, bound, err)
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 
 	version, err := messages.ValidateSelectedVersion(buf[:n], advertised)
 	if err != nil {
-		return nil, 0, fmt.Errorf("validate version: %w", err)
+		return nil, 0, 0, fmt.Errorf("validate version: %w", err)
 	}
 
 	msgType, err := messages.DetermineServerMessageType(buf[:n])
 	if err != nil {
 		c.log.Errorf("failed to determine message type: %s", err)
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 
 	if msgType != messages.MsgTypeAuthResponse {
 		c.log.Errorf("unexpected message type: %s", msgType)
-		return nil, 0, fmt.Errorf("unexpected message type")
+		return nil, 0, 0, fmt.Errorf("unexpected message type")
 	}
 
 	addr, err := messages.UnmarshalAuthResponse(buf[:n])
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 
-	return &RelayAddr{addr: addr}, version, nil
+	var alignedPeriod time.Duration
+	if c.asksAligned(advertised) {
+		alignedPeriod = c.confirmedPeriod(buf[:n])
+	}
+	return &RelayAddr{addr: addr}, version, alignedPeriod, nil
+}
+
+// confirmedPeriod returns the clamped aligned heartbeat period of an AuthResponse, zero when
+// the relay did not confirm one. A malformed entry never fails the handshake; the connection
+// stays stock.
+func (c *Client) confirmedPeriod(resp []byte) time.Duration {
+	ext, err := messages.UnmarshalAuthResponseExtension(resp)
+	if err != nil {
+		c.log.Debugf("relay answer without an aligned heartbeat period: %s", err)
+		return 0
+	}
+	periodSeconds, ok, err := messages.AlignedHeartbeatEntry(ext)
+	switch {
+	case err != nil:
+		c.log.Debugf("relay answer without an aligned heartbeat period: %s", err)
+		return 0
+	case !ok:
+		c.log.Debugf("relay did not confirm the aligned heartbeat, staying stock")
+		return 0
+	}
+	return alignedhb.ClampPeriod(time.Duration(periodSeconds) * time.Second)
+}
+
+// asksAligned reports whether an Auth message of the advertised version carries the aligned
+// heartbeat request: only the envelope of a bound token has room for it.
+func (c *Client) asksAligned(advertised messages.ProtocolVersion) bool {
+	_, ok := c.askedPeriod()
+	return ok && advertised >= messages.ProtocolV2
 }
 
 // authMsg builds the auth envelope with a proof when the store holds the auth token, otherwise
 // the legacy token message, and returns the version it advertises and whether the token is bound.
+// A client that asks for the aligned heartbeat puts the period after the proof.
 func (c *Client) authMsg(legacyV1 bool) ([]byte, messages.ProtocolVersion, bool, error) {
 	token, isAuthToken := c.authTokenStore.Credentials()
 	if !isAuthToken {
@@ -544,6 +594,9 @@ func (c *Client) authMsg(legacyV1 bool) ([]byte, messages.ProtocolVersion, bool,
 	ext, err := peerauth.MarshalRelayExtension(proof)
 	if err != nil {
 		return nil, 0, true, fmt.Errorf("marshal proof: %w", err)
+	}
+	if period, ok := c.askedPeriod(); ok {
+		ext = messages.AppendAlignedHeartbeatEntry(ext, uint16(alignedhb.ClampPeriod(period)/time.Second))
 	}
 	msg, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, c.hashedID, token, ext)
 	return msg, messages.ProtocolV2, true, err
@@ -568,27 +621,35 @@ func (c *Client) serverInstanceAddress() (string, netip.Addr, error) {
 	return s.instanceURL.String(), connectedIP(s.conn), nil
 }
 
-func (c *Client) readWithTimeout(ctx context.Context, conn net.Conn, buf []byte) (int, error) {
+// closeConnExcept closes the connection to dstPeerID unless it is keep. It
+// reports whether a connection was closed.
+func (c *Client) closeConnExcept(dstPeerID string, keep *Conn) bool {
+	s := c.CurrentSession()
+	if s == nil {
+		return false
+	}
+	peerID := messages.HashID(dstPeerID)
+
+	s.mu.Lock()
+	container, ok := s.conns[peerID]
+	s.mu.Unlock()
+	if !ok || container.conn == keep {
+		return false
+	}
+
+	// closeConn rejects the container if it was replaced in the meantime.
+	return s.closeConn(container, peerID) == nil
+}
+
+func (c *Client) readWithTimeout(ctx context.Context, conn dialer.Conn, buf []byte) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, serverResponseTimeout)
 	defer cancel()
 
-	readDone := make(chan struct{})
-	var (
-		n   int
-		err error
-	)
-
-	go func() {
-		n, err = conn.Read(buf)
-		close(readDone)
-	}()
-
-	select {
-	case <-ctx.Done():
+	n, err := conn.Read(ctx, buf)
+	if err != nil && ctx.Err() != nil {
 		return 0, errReadTimeout
-	case <-readDone:
-		return n, err
 	}
+	return n, err
 }
 
 // canRetryWithV1 reports whether a failed read of the auth response looks like a Relay predating
@@ -598,7 +659,7 @@ func canRetryWithV1(ctx context.Context, advertised messages.ProtocolVersion, bo
 	return advertised >= messages.ProtocolV2 && !bound && ctx.Err() == nil && !errors.Is(readErr, errReadTimeout)
 }
 
-func connectedIP(conn net.Conn) netip.Addr {
+func connectedIP(conn dialer.Conn) netip.Addr {
 	if conn == nil {
 		return netip.Addr{}
 	}
@@ -625,11 +686,4 @@ func extractIPLiteral(s string) netip.Addr {
 		return netip.Addr{}
 	}
 	return ip.Unmap()
-}
-
-func maxMessageSize(conn net.Conn) int {
-	if sc, ok := conn.(sizedConn); ok {
-		return sc.MaxMessageSize()
-	}
-	return messages.MaxMessageSize
 }

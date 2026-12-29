@@ -118,6 +118,7 @@ type Router struct {
 	observer          RelayObserver
 	accessLog         l4Logger
 	geo               restrict.GeoResolver
+	connLimiter       ConnLimiter
 	// svcCtxs tracks a context per service ID. All relay goroutines for a
 	// service derive from its context; canceling it kills them immediately.
 	svcCtxs    map[types.ServiceID]context.Context
@@ -324,7 +325,11 @@ func (r *Router) Serve(ctx context.Context, ln net.Listener) error {
 		r.activeConns.Add(1)
 		go func() {
 			defer r.activeConns.Done()
-			r.handleConn(ctx, conn)
+			admitted, ok := r.admit(conn)
+			if !ok {
+				return
+			}
+			r.handleConn(ctx, admitted)
 		}()
 	}
 }
@@ -455,6 +460,14 @@ func (r *Router) lookupRoute(host SNIHost) (Route, bool) {
 		}
 	}
 	return best, true
+}
+
+// HasPassthroughRoute reports whether a TLS connection with host as its SNI
+// is relayed to a backend instead of being served by the HTTP handler. Only
+// routes registered for the host count, not the fallback route.
+func (r *Router) HasPassthroughRoute(host SNIHost) bool {
+	route, ok := r.lookupRoute(SNIHost(strings.ToLower(string(host))))
+	return ok && route.Type != RouteHTTP
 }
 
 // sendToHTTP feeds the connection to the HTTP handler via the channel.

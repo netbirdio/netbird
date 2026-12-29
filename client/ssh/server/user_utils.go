@@ -298,7 +298,8 @@ func isWindowsSameUser(requestedUsername, currentUsername string) bool {
 // On Windows: well-known service accounts, built-in Administrator accounts,
 // and members of the local Administrators group; handles domain-qualified
 // usernames like "DOMAIN\user" or "user@domain.com". An account that cannot be
-// resolved or evaluated is reported as privileged.
+// resolved or evaluated is reported as privileged, and so is one whose name
+// leads to a different account than the SID it carries.
 //
 // Use this to refuse privileged accounts, never to grant them anything: the
 // undetermined case is safe for a refusal and unsafe for a grant.
@@ -309,7 +310,7 @@ func isPrivilegedOrUnknown(account *user.User) bool {
 		uid, err := strconv.ParseUint(account.Uid, 10, 32)
 		return err != nil || uid == 0 || account.Username == "root"
 	}
-	return getWindowsAccountPrivilegedOrUnknown(account.Username)
+	return getWindowsAccountPrivilegedOrUnknown(account)
 }
 
 // isCurrentProcessPrivileged checks if the current process is running with elevated privileges.

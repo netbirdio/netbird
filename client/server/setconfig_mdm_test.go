@@ -567,6 +567,28 @@ func TestLoginRequestMDMConflicts_ForceRelay(t *testing.T) {
 		"a divergent value must be reported")
 }
 
+func TestSetConfig_MDMReject_MLKEM(t *testing.T) {
+	s, ctx, profName, username, _ := setupServerWithProfile(t)
+	withMDMPolicy(t, s, mdm.NewPolicy(map[string]any{mdm.KeyMLKEMEnabled: true, mdm.KeyMLKEMStrict: true}))
+
+	off := false
+	_, err := s.SetConfig(ctx, &proto.SetConfigRequest{ProfileName: profName, Username: username, PqMlkemEnabled: &off, PqMlkemStrict: &off})
+
+	v := extractViolation(t, err)
+	assert.Equal(t, []string{mdm.KeyMLKEMEnabled, mdm.KeyMLKEMStrict}, v.GetFields(), "divergent ML-KEM settings must be reported")
+}
+
+func TestLoginRequestMDMConflicts_MLKEM(t *testing.T) {
+	policy := mdm.NewPolicy(map[string]any{mdm.KeyMLKEMEnabled: true, mdm.KeyMLKEMStrict: false})
+	off, on := false, true
+
+	assert.Empty(t, loginRequestMDMConflicts(&proto.LoginRequest{PqMlkemEnabled: &on, PqMlkemStrict: &off}, policy),
+		"values equal to the enforced ones are an echo")
+	assert.Equal(t, []string{mdm.KeyMLKEMEnabled, mdm.KeyMLKEMStrict},
+		loginRequestMDMConflicts(&proto.LoginRequest{PqMlkemEnabled: &off, PqMlkemStrict: &on}, policy),
+		"divergent values must be reported")
+}
+
 // A settings write while a policy is active must persist only the user's own
 // values: the enforced copy lives in memory, and a write that started from it
 // would pin the policy in the profile after the policy goes away.

@@ -32,6 +32,11 @@ var (
 
 func TestMain(m *testing.M) {
 	_ = util.InitLog("debug", util.LogConsole)
+	// The dialer selection reads the proxy environment, which must not leak
+	// in from the machine running the tests.
+	for _, k := range []string{"NB_PROXY_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"} {
+		_ = os.Unsetenv(k)
+	}
 	code := m.Run()
 	os.Exit(code)
 }
@@ -394,7 +399,7 @@ func TestBindReconnect(t *testing.T) {
 
 	chBob, err := clientBob.OpenConn(ctx, "alice")
 	if err != nil {
-		t.Errorf("failed to bind channel: %s", err)
+		t.Fatalf("failed to bind channel: %s", err)
 	}
 
 	log.Infof("closing client Alice")
@@ -402,6 +407,15 @@ func TestBindReconnect(t *testing.T) {
 	if err != nil {
 		t.Errorf("failed to close client: %s", err)
 	}
+
+	// A reconnect that reaches the relay before the old peer is removed replaces it
+	// without an offline notification, so Bob's connection would stay open.
+	select {
+	case <-chBob.Context().Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Bob's connection was not closed after Alice disconnected")
+	}
+	require.ErrorIs(t, context.Cause(chBob.Context()), ErrPeerDisconnected, "Bob's connection must close because Alice went offline")
 
 	clientAlice = NewClient(serverCfg.ExposedAddress, hmacTokenStore, "alice", iface.DefaultMTU)
 	err = clientAlice.Connect(ctx)
@@ -411,7 +425,7 @@ func TestBindReconnect(t *testing.T) {
 
 	chAlice, err := clientAlice.OpenConn(ctx, "bob")
 	if err != nil {
-		t.Errorf("failed to bind channel: %s", err)
+		t.Fatalf("failed to bind channel: %s", err)
 	}
 
 	testString := "hello alice, I am bob"
@@ -422,7 +436,7 @@ func TestBindReconnect(t *testing.T) {
 
 	chBob, err = clientBob.OpenConn(ctx, "alice")
 	if err != nil {
-		t.Errorf("failed to bind channel: %s", err)
+		t.Fatalf("failed to bind channel: %s", err)
 	}
 
 	_, err = chBob.Write([]byte(testString))

@@ -175,6 +175,10 @@ type fakeNmdataStore struct {
 	stall    bool
 	begins   atomic.Int32
 	finishes atomic.Int32
+
+	policies          []nmdata.Policy
+	policyResourceIdx map[string]map[string]any
+	exitNodePeers     []ExitNodePeer
 }
 
 func (f *fakeNmdataStore) BeginTx(ctx context.Context) (NetworkMapDBStoreConn, error) {
@@ -207,7 +211,7 @@ func (c *fakeNmdataConn) GetGroups(context.Context, string) ([]nmdata.Group, map
 }
 func (c *fakeNmdataConn) GetDomains(context.Context, string) ([]Domain, error) { return nil, nil }
 func (c *fakeNmdataConn) GetPolicies(context.Context, string) ([]nmdata.Policy, map[string]map[string]any, map[string]map[string]any, error) {
-	return nil, nil, nil, nil
+	return c.store.policies, c.store.policyResourceIdx, nil, nil
 }
 func (c *fakeNmdataConn) GetRoutes(context.Context, string) ([]nmdata.Route, error) { return nil, nil }
 func (c *fakeNmdataConn) GetNameServerGroups(context.Context, string) ([]nmdata.NameServerGroup, error) {
@@ -215,6 +219,9 @@ func (c *fakeNmdataConn) GetNameServerGroups(context.Context, string) ([]nmdata.
 }
 func (c *fakeNmdataConn) GetNetworkResources(context.Context, string) ([]nmdata.NetworkResource, error) {
 	return nil, nil
+}
+func (c *fakeNmdataConn) GetExitNodePeers(context.Context, string) ([]ExitNodePeer, error) {
+	return c.store.exitNodePeers, nil
 }
 func (c *fakeNmdataConn) GetNetworkRouters(context.Context, string) (map[string]map[string]*nmdata.NetworkRouter, error) {
 	return map[string]map[string]*nmdata.NetworkRouter{}, nil

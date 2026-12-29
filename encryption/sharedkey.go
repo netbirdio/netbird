@@ -38,11 +38,15 @@ func NewSharedKeyCache(privateKey wgtypes.Key) *SharedKeyCache {
 
 // Encrypt encrypts msg for peerPublicKey. It is safe for concurrent use.
 func (c *SharedKeyCache) Encrypt(msg []byte, peerPublicKey wgtypes.Key) ([]byte, error) {
+	shared, err := c.sharedKey(peerPublicKey)
+	if err != nil {
+		return nil, err
+	}
 	nonce, err := genNonce()
 	if err != nil {
 		return nil, err
 	}
-	return box.SealAfterPrecomputation(nonce[:], msg, nonce, c.sharedKey(peerPublicKey)), nil
+	return box.SealAfterPrecomputation(nonce[:], msg, nonce, shared), nil
 }
 
 // Decrypt decrypts a message that peerPublicKey encrypted for this cache's private
@@ -57,7 +61,10 @@ func (c *SharedKeyCache) Decrypt(encryptedMsg []byte, peerPublicKey wgtypes.Key)
 
 	shared, cached := c.cached(peerPublicKey)
 	if !cached {
-		shared = c.derive(peerPublicKey)
+		var err error
+		if shared, err = c.derive(peerPublicKey); err != nil {
+			return nil, err
+		}
 	}
 
 	opened, ok := box.OpenAfterPrecomputation(nil, encryptedMsg[nonceSize:], &nonce, shared)
@@ -104,14 +111,17 @@ func (c *SharedKeyCache) Close() {
 	clear(c.keys)
 }
 
-func (c *SharedKeyCache) sharedKey(peerPublicKey wgtypes.Key) *[32]byte {
+func (c *SharedKeyCache) sharedKey(peerPublicKey wgtypes.Key) (*[32]byte, error) {
 	if shared, ok := c.cached(peerPublicKey); ok {
-		return shared
+		return shared, nil
 	}
 
-	shared := c.derive(peerPublicKey)
+	shared, err := c.derive(peerPublicKey)
+	if err != nil {
+		return nil, err
+	}
 	c.store(peerPublicKey, shared)
-	return shared
+	return shared, nil
 }
 
 func (c *SharedKeyCache) cached(peerPublicKey wgtypes.Key) (*[32]byte, bool) {
@@ -124,10 +134,8 @@ func (c *SharedKeyCache) cached(peerPublicKey wgtypes.Key) (*[32]byte, bool) {
 // derive computes the shared key outside the lock: two goroutines racing on a new
 // peer compute the same value, and holding the lock would serialise the x25519 work
 // this cache avoids.
-func (c *SharedKeyCache) derive(peerPublicKey wgtypes.Key) *[32]byte {
-	shared := new([32]byte)
-	box.Precompute(shared, toByte32(peerPublicKey), toByte32(c.privateKey))
-	return shared
+func (c *SharedKeyCache) derive(peerPublicKey wgtypes.Key) (*[32]byte, error) {
+	return precompute(peerPublicKey, c.privateKey)
 }
 
 func (c *SharedKeyCache) store(peerPublicKey wgtypes.Key, shared *[32]byte) {
