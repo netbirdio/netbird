@@ -29,8 +29,9 @@ const (
 	machineTunnelRefusedDelay = time.Hour
 
 	// machinePolicySettleDelay is how long a changed policy must stay the same
-	// before a running connection restarts with it. Windows may still be
-	// applying the group policy that made the change, over this connection.
+	// before it is acted on. Windows writes the values one by one, so a new
+	// setup key can be next to the previous Management URL for a moment, and it
+	// may be applying the group policy over this very connection.
 	machinePolicySettleDelay = 15 * time.Second
 
 	// machineTunnelStopTimeout is the default stopTimeout.
@@ -58,7 +59,7 @@ var errMachineTunnelBusy = errors.New("the machine connection did not stop in ti
 type machineTunnel struct {
 	server *Server
 	run    *machineRun
-	// policy is the last policy reconcile acted on.
+	// policy is the last policy reconcile acted on, nil before the first one.
 	policy *mdm.Policy
 	// pending is a policy that differs from policy, first seen at pendingSince.
 	pending      *mdm.Policy
@@ -145,8 +146,8 @@ func (m *machineTunnel) reconcile() {
 	}
 
 	setupKey, wanted := machineSetupKey(policy)
-	policyChanged := !policy.Equal(m.policy)
-	if policyChanged && m.run != nil && !m.settledLocked(policy) {
+	policyChanged := m.policy == nil || !policy.Equal(m.policy)
+	if policyChanged && m.policy != nil && !m.settledLocked(policy) {
 		return
 	}
 	if !wanted || policyChanged {
@@ -179,6 +180,17 @@ func (m *machineTunnel) settledLocked(policy *mdm.Policy) bool {
 	return time.Since(m.pendingSince) >= m.settleDelay
 }
 
+// holdsInterface reports whether the machine connection was started and has not
+// been replaced. It is nil-safe.
+func (m *machineTunnel) holdsInterface() bool {
+	if m == nil {
+		return false
+	}
+	m.server.mutex.Lock()
+	defer m.server.mutex.Unlock()
+	return m.run != nil
+}
+
 // connected reports whether the machine connection is up.
 func (m *machineTunnel) connected() bool {
 	m.server.mutex.Lock()
@@ -194,6 +206,11 @@ func (m *machineTunnel) startLocked(policy *mdm.Policy, setupKey string) error {
 	}
 	if !config.ManagementURLPinnedByMDM() {
 		return fmt.Errorf("the policy does not set a usable %s", mdm.KeyManagementURL)
+	}
+	// The setup key is sent before anyone is signed in, on whatever network the
+	// device is on.
+	if config.ManagementURL.Scheme != "https" {
+		return fmt.Errorf("the policy sets a %s without TLS, which would expose the setup key", mdm.KeyManagementURL)
 	}
 	if err := RestoreResidualState(m.server.rootCtx, profilemanager.MachineStatePath()); err != nil {
 		log.Warnf(errRestoreResidualState, err)

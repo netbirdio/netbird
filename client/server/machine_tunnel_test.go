@@ -229,6 +229,8 @@ func TestMachineTunnelModeKeepsUsersOffTheLogonScreen(t *testing.T) {
 		{name: "owner signed in", mode: tunnel, owner: ownedByA, st: signedIn, want: true},
 		{name: "logon screen", mode: tunnel, owner: ownedByA, want: false},
 		{name: "logon screen without machine tunnel", owner: ownedByA, want: true},
+		{name: "switched away, logon screen", mode: tunnel, owner: ownedByA, st: consoleState{SignedIn: principals(sidA)}, want: false},
+		{name: "remote session", mode: tunnel, owner: ownedByA, st: consoleState{Active: principals(sidA), SignedIn: principals(sidA)}, want: true},
 		{name: "another user", mode: tunnel, owner: ownedByA, st: consoleState{Console: sidB, SignedIn: principals(sidA, sidB)}, want: false},
 		{name: "sessions unreadable", mode: tunnel, owner: ownedByA, st: signedIn, err: errors.New("wts"), want: false},
 		{name: "device-wide profile", mode: tunnel, owner: unowned, want: true},
@@ -356,3 +358,47 @@ func TestProfileDoesNotWaitForADisconnectedMachineTunnel(t *testing.T) {
 type changingObserver struct{ state consoleState }
 
 func (o *changingObserver) observe() (consoleState, error) { return o.state, nil }
+
+// Windows writes the values one by one, so a new key can be next to the old
+// Management URL.
+func TestMachineTunnelWaitsForANewPolicyBeforeConnecting(t *testing.T) {
+	s, _, policy := machineServer(t)
+	s.machine.settleDelay = time.Hour
+	policy.values = map[string]any{mdm.KeyManagementURL: "https://old.example.com:443"}
+	s.machine.reconcile()
+
+	policy.values = machinePolicy()
+	s.machine.reconcile()
+	assert.Nil(t, s.machine.run, "the values may still be changing")
+	s.machine.pendingSince = time.Now().Add(-s.machine.settleDelay)
+	s.machine.reconcile()
+	assert.NotNil(t, s.machine.run)
+}
+
+func TestMachineTunnelRefusesPlaintextManagement(t *testing.T) {
+	s, _, policy := machineServer(t)
+	policy.values[mdm.KeyManagementURL] = "http://vpn.example.com:80"
+	s.machine.reconcile()
+	assert.Nil(t, s.machine.run, "the setup key must not travel without TLS")
+}
+
+// A profile that waits for a login keeps counting as running after its
+// connection ended, but the machine tunnel is not its owner's to use alone.
+func TestStrictModeDoesNotRestrictTheMachineTunnel(t *testing.T) {
+	s, ctx, policy := machineServer(t)
+	policy.values[mdm.KeyStrictSessionIsolation] = true
+	filter := &recordingFilter{}
+	s.isolation.filter = filter
+	s.clientRunning = true
+	s.running = runningProfile{id: "work", config: s.config, ifaceName: "wt0"}
+
+	s.isolation.tick(ctx)
+	require.NotEmpty(t, filter.applied, "the profile's interface is its owner's")
+
+	s.machine.reconcile()
+	require.NotNil(t, s.machine.run)
+	filter.applied, filter.removed = nil, 0
+	s.isolation.tick(ctx)
+	assert.Empty(t, filter.applied)
+	assert.Positive(t, filter.removed)
+}

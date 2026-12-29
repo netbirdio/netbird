@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -73,20 +74,35 @@ func LoadMachineConfig(policy *mdm.Policy) (*Config, error) {
 }
 
 // readMachineIdentity returns the stored identity, or an empty one when there
-// is none yet. A file that cannot be parsed is replaced by a new identity,
-// which the setup key can enroll again; one that cannot be read is an error.
+// is none yet. A file that cannot be parsed or that someone else may know is
+// replaced by a new identity, which the setup key can enroll again; one that
+// cannot be read is an error.
 func readMachineIdentity(path string) (machineIdentity, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return machineIdentity{}, nil
 	}
+	if err != nil {
+		return machineIdentity{}, fmt.Errorf("open machine identity: %w", err)
+	}
+	defer func() {
+		if err := f.Close(); err != nil {
+			log.Debugf("close machine identity: %v", err)
+		}
+	}()
+
+	if err := checkIdentityFile(f); err != nil {
+		log.Warnf("machine identity %s is not only the daemon's, creating a new one: %v", path, err)
+		return machineIdentity{}, nil
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return machineIdentity{}, fmt.Errorf("read machine identity: %w", err)
 	}
 
 	var identity machineIdentity
 	if err := json.Unmarshal(data, &identity); err != nil {
-		log.Warnf("machine identity %s is not readable, creating a new one: %v", path, err)
+		log.Warnf("machine identity %s cannot be parsed, creating a new one: %v", path, err)
 		return machineIdentity{}, nil
 	}
 	return identity, nil

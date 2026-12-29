@@ -231,14 +231,16 @@ func (m isolationMode) followsOwner() bool {
 }
 
 // mayHold is mayHoldConnection plus what the mode adds: with a machine tunnel,
-// a user's connection never serves the logon screen.
+// a user's connection never serves the logon screen. A user who switched away
+// is still signed in and can still run programs, so only an active session
+// counts.
 func (m isolationMode) mayHold(owner isolationOwner, st consoleState, observeErr error) (bool, string) {
 	allowed, reason := mayHoldConnection(owner, st, observeErr)
 	if !allowed || !owner.owned || !m.machineTunnel {
 		return allowed, reason
 	}
-	if !containsPrincipal(st.SignedIn, owner.principal) {
-		return false, "the owner is not signed in"
+	if !containsPrincipal(st.Active, owner.principal) {
+		return false, "the owner has no active session"
 	}
 	return true, ""
 }
@@ -532,7 +534,10 @@ func (i *sessionIsolation) tickRunning(ctx context.Context, owner isolationOwner
 		i.park(ctx, owner, d.reason)
 		return
 	}
-	if reason := i.enforceFilter(owner, ifaceName, mode.strict); reason != "" {
+	// A profile that waits for a login still counts as running, while the
+	// machine tunnel holds the interface. That one serves whoever signs in.
+	strict := mode.strict && !i.server.machine.holdsInterface()
+	if reason := i.enforceFilter(owner, ifaceName, strict); reason != "" {
 		i.park(ctx, owner, reason)
 		// The filter would fail again right after a reconnect.
 		i.deferRestore(owner.principal)
