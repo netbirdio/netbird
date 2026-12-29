@@ -1,4 +1,4 @@
-//go:build (linux && !android) || freebsd
+//go:build (linux && !android) || freebsd || openbsd
 
 package dns
 
@@ -23,6 +23,17 @@ nameserver 192.168.0.1
 			expectedSearch: []string{"example.org"},
 			expectedNS:     []string{"192.168.0.1"},
 			expectedOther:  []string{},
+		},
+		{
+			// resolvd(8) on OpenBSD tags the entries it writes with a trailing comment.
+			input: `nameserver 10.173.10.100 # resolvd: vio0
+nameserver 100.64.255.254
+nameserver 192.0.2.1 bogus trailing fields
+lookup file bind
+`,
+			expectedSearch: []string{},
+			expectedNS:     []string{"10.173.10.100", "100.64.255.254"},
+			expectedOther:  []string{"lookup file bind"},
 		},
 		{
 			input: `# This is /run/systemd/resolve/resolv.conf managed by man:systemd-resolved(8).

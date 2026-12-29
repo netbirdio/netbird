@@ -1,4 +1,4 @@
-//go:build (dragonfly || freebsd || netbsd || openbsd) && !darwin
+//go:build dragonfly || freebsd || netbsd
 
 package systemops
 

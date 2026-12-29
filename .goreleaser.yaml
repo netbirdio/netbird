@@ -41,6 +41,21 @@ builds:
     tags:
       - load_wgnt_from_rsrc
 
+  # Separate from the netbird build so its archive can carry the rc.d script.
+  # amd64 and arm64 only until the other architectures are tested.
+  - id: netbird-openbsd
+    dir: client
+    binary: netbird
+    env: [CGO_ENABLED=0]
+    goos:
+      - openbsd
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X github.com/netbirdio/netbird/version.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.CommitDate}} -X main.builtBy=goreleaser
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
   # deb and rpm packages target glibc distributions, so on amd64 and arm64, the only
   # architectures with a PKCS#11 driver, they carry the PKCS#11 store, which links libc.
   # Tarballs, the Alpine-based images and the other architectures keep the static build.
@@ -288,6 +303,14 @@ archives:
   - builds:
       - netbird
       - netbird-static
+  - id: netbird-openbsd
+    builds:
+      - netbird-openbsd
+    files:
+      - LICENSE
+      - README.md
+      - src: release_files/openbsd/netbird
+        dst: rc.d/netbird
   - id: netbird-wasm
     builds:
       - netbird-wasm
