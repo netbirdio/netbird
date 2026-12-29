@@ -125,6 +125,15 @@ func boundTestClient(t *testing.T, serverURL string, asking bool) *Client {
 	return c
 }
 
+// legacyTestClient returns a client holding the legacy token, asking for the aligned heartbeat
+// or not.
+func legacyTestClient(t *testing.T, serverURL string, asking bool) *Client {
+	t.Helper()
+	c := NewClient(serverURL, legacyTokenStore(t), "alice", iface.DefaultMTU)
+	c.alignedRequest = newAlignedTestClient(t, asking).alignedRequest
+	return c
+}
+
 // handShakeWith runs the client handshake against a scripted relay that answers resp, and
 // returns the Auth message the relay read and the period the client accepted.
 func handShakeWith(t *testing.T, c *Client, resp []byte) ([]byte, time.Duration) {
@@ -218,23 +227,67 @@ func TestHandShakeNotAskingStaysStock(t *testing.T) {
 	assert.Equal(t, proofOnly, ext, "the extension area holds only the proof")
 }
 
-// A mobile client with a legacy token does not ask: its v2 envelope has no extension entry,
-// and it stays stock.
-func TestHandShakeLegacyTokenStaysStock(t *testing.T) {
-	store := &auth.TokenStore{}
-	require.NoError(t, store.UpdateToken(&auth.Token{Payload: "payload", Signature: "c2ln"}))
-	c := NewClient("rels://relay.example.com:443", store, "alice", iface.DefaultMTU)
-	c.alignedRequest = newAlignedTestClient(t, true).alignedRequest
+// A mobile client with a legacy token asks too: its v2 envelope carries the period and no
+// proof, and the relay decides. A relay from before the aligned heartbeat answers without the
+// entry, a 0.82 or 0.83 relay with v1; both keep the client stock.
+func TestHandShakeLegacyTokenAsks(t *testing.T) {
+	cases := []struct {
+		name    string
+		version messages.ProtocolVersion
+		ext     []byte
+		want    time.Duration
+	}{
+		{"confirmed", messages.ProtocolV2, messages.AppendAlignedHeartbeatEntry(nil, 60), time.Minute},
+		{"envelope without entry", messages.ProtocolV2, nil, 0},
+		{"v1 answer", messages.ProtocolV1, nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := legacyTestClient(t, "rels://relay.example.com:443", true)
+			msg, period := handShakeWith(t, c, authResponse(t, tc.version, tc.ext))
+			assert.Equal(t, tc.want, period, "accepted period")
 
-	msg, period := handShakeWith(t, c, authResponse(t, messages.ProtocolV1, nil))
-	want, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, messages.HashID("alice"), store.TokenBinary(), nil)
-	require.NoError(t, err)
-	assert.Equal(t, want, msg, "a legacy token is sent without a request")
-	assert.Zero(t, period, "a legacy token stays stock")
+			_, token, err := messages.UnmarshalAuthMsg(msg)
+			require.NoError(t, err)
+			assert.Equal(t, c.authTokenStore.TokenBinary(), token, "the legacy token is sent unchanged")
+			ext, err := messages.UnmarshalAuthExtension(msg)
+			require.NoError(t, err)
+			_, err = peerauth.UnmarshalRelayExtension(ext)
+			assert.ErrorIs(t, err, peerauth.ErrNoProof, "a legacy token carries no proof")
+			asked, ok, err := messages.AlignedHeartbeatEntry(ext)
+			require.NoError(t, err)
+			assert.True(t, ok, "the Auth message carries the request")
+			assert.Equal(t, uint16(60), asked, "the Auth message carries the asked period")
+		})
+	}
 }
 
-// End to end against a relay with this change: the asking bound-token client gets an aligned
-// session, the one that does not ask stays stock.
+// A client that does not ask (desktop) sends its legacy token with an empty extension area.
+func TestHandShakeLegacyTokenNotAskingStaysStock(t *testing.T) {
+	c := legacyTestClient(t, "rels://relay.example.com:443", false)
+	msg, period := handShakeWith(t, c, authResponse(t, messages.ProtocolV2, messages.AppendAlignedHeartbeatEntry(nil, 60)))
+	assert.Zero(t, period, "an answer to no request is ignored")
+	want, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, messages.HashID("alice"), c.authTokenStore.TokenBinary(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, want, msg, "the envelope holds only the token")
+}
+
+// A relay older than 0.82 closes the v2 envelope with the request. The v1 retry has no room
+// for it, so the client connects and stays stock.
+func TestClientAskingFallsBackToStockV1(t *testing.T) {
+	t.Setenv(EnvRelayTransport, string(TransportModeWS))
+	stub := newStubRelay(t, stubPreV2)
+	c := legacyTestClient(t, stub.url, true)
+
+	require.NoError(t, c.Connect(t.Context()), "the client must reach a pre-v2 relay")
+	t.Cleanup(func() { _ = c.Close() })
+	assert.Equal(t, []messages.ProtocolVersion{messages.ProtocolV2, messages.ProtocolV1}, stub.takeVersions(),
+		"the client must ask with v2, then retry with v1")
+	assert.Zero(t, c.CurrentSession().alignedPeriod, "a v1 session stays stock")
+}
+
+// End to end against a relay with the aligned heartbeat: the asking client gets an aligned
+// session with a bound and with a legacy token, the one that does not ask stays stock.
 func TestClientAlignedWithRelay(t *testing.T) {
 	ctx := context.Background()
 	address, _ := freeAddr(t)
@@ -280,6 +333,11 @@ func TestClientAlignedWithRelay(t *testing.T) {
 
 	assert.Equal(t, time.Minute, connect("mobile", true).alignedPeriod, "the relay confirms the asked period")
 	assert.Zero(t, connect("desktop", false).alignedPeriod, "a client that does not ask stays stock")
+
+	legacy := legacyTestClient(t, serverCfg.ExposedAddress, true)
+	require.NoError(t, legacy.Connect(ctx), "connect with the legacy token")
+	t.Cleanup(func() { _ = legacy.Close() })
+	assert.Equal(t, time.Minute, legacy.CurrentSession().alignedPeriod, "the relay confirms the period for a legacy token")
 }
 
 // An aligned session waits the aligned receive timeout for server health checks from the

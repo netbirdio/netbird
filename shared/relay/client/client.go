@@ -564,7 +564,7 @@ func (c *Client) confirmedPeriod(resp []byte) time.Duration {
 }
 
 // asksAligned reports whether an Auth message of the advertised version carries the aligned
-// heartbeat request: only the envelope of a bound token has room for it.
+// heartbeat request: only the v2 envelope has room for it.
 func (c *Client) asksAligned(advertised messages.ProtocolVersion) bool {
 	_, ok := c.askedPeriod()
 	return ok && advertised >= messages.ProtocolV2
@@ -572,7 +572,7 @@ func (c *Client) asksAligned(advertised messages.ProtocolVersion) bool {
 
 // authMsg builds the auth envelope with a proof when the store holds the auth token, otherwise
 // the legacy token message, and returns the version it advertises and whether the token is bound.
-// A client that asks for the aligned heartbeat puts the period after the proof.
+// A client that asks for the aligned heartbeat adds the period with either token.
 func (c *Client) authMsg(legacyV1 bool) ([]byte, messages.ProtocolVersion, bool, error) {
 	token, isAuthToken := c.authTokenStore.Credentials()
 	if !isAuthToken {
@@ -595,22 +595,30 @@ func (c *Client) authMsg(legacyV1 bool) ([]byte, messages.ProtocolVersion, bool,
 	if err != nil {
 		return nil, 0, true, fmt.Errorf("marshal proof: %w", err)
 	}
-	if period, ok := c.askedPeriod(); ok {
-		ext = messages.AppendAlignedHeartbeatEntry(ext, uint16(alignedhb.ClampPeriod(period)/time.Second))
-	}
-	msg, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, c.hashedID, token, ext)
+	msg, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, c.hashedID, token, c.appendAlignedRequest(ext))
 	return msg, messages.ProtocolV2, true, err
 }
 
 // legacyAuthMsg sends the legacy token in the v2 envelope with no proof entry, which the Relay
-// validates as before. An empty token has no envelope form and keeps the v1 message.
+// validates as before. An empty token has no envelope form and keeps the v1 message, which has
+// no room for the aligned heartbeat request.
 func (c *Client) legacyAuthMsg(token []byte, legacyV1 bool) ([]byte, messages.ProtocolVersion, error) {
 	if legacyV1 || len(token) == 0 {
 		msg, err := messages.MarshalAuthMsg(c.hashedID, token)
 		return msg, messages.CurrentProtocolVersion, err
 	}
-	msg, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, c.hashedID, token, nil)
+	msg, err := messages.MarshalAuthEnvelope(messages.ProtocolV2, c.hashedID, token, c.appendAlignedRequest(nil))
 	return msg, messages.ProtocolV2, err
+}
+
+// appendAlignedRequest adds the asked aligned heartbeat period to the extension area ext, and
+// returns ext as it is for a client that does not ask.
+func (c *Client) appendAlignedRequest(ext []byte) []byte {
+	period, ok := c.askedPeriod()
+	if !ok {
+		return ext
+	}
+	return messages.AppendAlignedHeartbeatEntry(ext, uint16(alignedhb.ClampPeriod(period)/time.Second))
 }
 
 func (c *Client) serverInstanceAddress() (string, netip.Addr, error) {
