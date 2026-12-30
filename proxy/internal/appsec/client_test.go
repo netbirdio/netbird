@@ -678,14 +678,15 @@ func TestInspect_FakeUpgradeHeadersDoNotSkipBody(t *testing.T) {
 	}
 }
 
-// A real upgrade handshake carries no body, and is reported as a bypass so the
-// coverage gap is visible.
-func TestInspect_RealUpgradeIsReportedAsBypass(t *testing.T) {
+// Upgrade headers on a request with a body do not stop the forwarder from
+// delivering that body to a backend that ignores the upgrade.
+func TestInspect_InspectsBodyDespiteUpgradeHeaders(t *testing.T) {
 	eng := &engine{body: `{"action":"allow"}`}
 	srv := eng.start(t)
 	client := newClient(t, srv.URL)
 
-	r := inbound(http.MethodPost, "http://svc.example.com/ws", "ignored")
+	const payload = `q=' OR 1=1--`
+	r := inbound(http.MethodPost, "http://svc.example.com/ws", payload)
 	r.Header.Set("Connection", "Upgrade")
 	r.Header.Set("Upgrade", "websocket")
 
@@ -694,8 +695,28 @@ func TestInspect_RealUpgradeIsReportedAsBypass(t *testing.T) {
 		ClientIP: netip.MustParseAddr("203.0.113.7"),
 	})
 	require.NoError(t, err)
-	assert.Equal(t, BypassUpgrade, res.BodyBypass)
-	assert.Empty(t, eng.gotBody)
+	assert.Equal(t, payload, string(eng.gotBody), "the body must be inspected")
+	assert.Empty(t, res.BodyBypass)
+}
+
+// A header credential can be configured on User-Agent, which the protocol also
+// carries in a header of its own.
+func TestInspect_RedactsUserAgentCredential(t *testing.T) {
+	eng := &engine{body: `{"action":"allow"}`}
+	srv := eng.start(t)
+	client := newClient(t, srv.URL)
+
+	r := inbound(http.MethodGet, "http://svc.example.com/", "")
+	r.Header.Set("User-Agent", "s3cret-token")
+
+	_, err := client.Inspect(context.Background(), Request{
+		HTTP:          r,
+		ClientIP:      netip.MustParseAddr("203.0.113.7"),
+		RedactHeaders: []string{"User-Agent"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, redactedPlaceholder, eng.gotHeader.Get(headerUserAgent), "the credential must not be mirrored")
+	assert.Equal(t, redactedPlaceholder, eng.gotHeader.Get("User-Agent"))
 }
 
 func TestInspect_ReportsOversizeBypass(t *testing.T) {

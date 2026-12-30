@@ -24,7 +24,6 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	"github.com/netbirdio/netbird/proxy/internal/netutil"
 	"github.com/netbirdio/netbird/proxy/internal/restrict"
 )
 
@@ -91,7 +90,6 @@ const (
 // oversize opt-out is visible rather than silent.
 const (
 	BypassOversize = "oversize"
-	BypassUpgrade  = "upgrade"
 	BypassDisabled = "disabled"
 	BypassBudget   = "budget_exhausted"
 )
@@ -356,7 +354,7 @@ func (c *Client) releaseSlot() {
 
 // readBody buffers the body so it can be mirrored, always restoring it on the
 // original request. Returns nil when there is no body to forward: no body at
-// all, an upgrade request, or a body over the cap. A login form is forwarded
+// all, or a body over the cap. A login form is forwarded
 // with its credential values redacted rather than suppressed.
 // release is never nil; the caller invokes it once the request has been served.
 func (c *Client) readBody(req Request) (body []byte, bypass string, release func(), err error) {
@@ -366,14 +364,6 @@ func (c *Client) readBody(req Request) (body []byte, bypass string, release func
 	}
 	if c.maxBodyBytes < 0 {
 		return nil, BypassDisabled, noopRelease, nil
-	}
-	// A genuine upgrade request carries no body to inspect (net/http hands us
-	// http.NoBody, caught above); the hijacked stream is reached through
-	// Hijacker, never r.Body. The test has to be the forwarder's own, because a
-	// looser one would skip inspection for requests the forwarder still
-	// delivers to the backend with their body intact.
-	if netutil.IsUpgradeRequest(r.Header) {
-		return nil, BypassUpgrade, noopRelease, nil
 	}
 	// A Content-Length over the cap is known to be too large before reading.
 	if r.ContentLength > c.maxBodyBytes {
@@ -435,7 +425,8 @@ func (c *Client) buildRequest(ctx context.Context, req Request, body []byte) (*h
 	outbound.Header.Set(headerURI, mirroredURI(r.URL, req.RedactQueryParams))
 	outbound.Header.Set(headerVerb, r.Method)
 	outbound.Header.Set(headerHost, r.Host)
-	if ua := r.UserAgent(); ua != "" {
+	// Read after redaction: User-Agent can itself be a configured credential.
+	if ua := outbound.Header.Get("User-Agent"); ua != "" {
 		outbound.Header.Set(headerUserAgent, ua)
 	}
 	outbound.Header.Set(headerHTTPVersion, httpVersion(r))
