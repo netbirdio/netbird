@@ -4552,14 +4552,30 @@ func (*SubscribeRequest) Descriptor() ([]byte, []int) {
 }
 
 type SystemEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Severity      SystemEvent_Severity   `protobuf:"varint,2,opt,name=severity,proto3,enum=daemon.SystemEvent_Severity" json:"severity,omitempty"`
-	Category      SystemEvent_Category   `protobuf:"varint,3,opt,name=category,proto3,enum=daemon.SystemEvent_Category" json:"category,omitempty"`
-	Message       string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
-	UserMessage   string                 `protobuf:"bytes,5,opt,name=userMessage,proto3" json:"userMessage,omitempty"`
-	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	Metadata      map[string]string      `protobuf:"bytes,7,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Id       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Severity SystemEvent_Severity   `protobuf:"varint,2,opt,name=severity,proto3,enum=daemon.SystemEvent_Severity" json:"severity,omitempty"`
+	Category SystemEvent_Category   `protobuf:"varint,3,opt,name=category,proto3,enum=daemon.SystemEvent_Category" json:"category,omitempty"`
+	Message  string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	// userMessage is the daemon's English rendering of messageKey, kept for the
+	// CLI and for UIs that predate messageKey. UIs that localise read messageKey
+	// and treat this as the fallback.
+	UserMessage string                 `protobuf:"bytes,5,opt,name=userMessage,proto3" json:"userMessage,omitempty"`
+	Timestamp   *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Metadata    map[string]string      `protobuf:"bytes,7,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// messageKey names a user-facing message in a stable, locale-independent
+	// form. A UI resolves it against its own translation bundle and substitutes
+	// messageArgs; an unrecognised key falls back to userMessage. Empty on events
+	// that carry no user-facing text.
+	MessageKey string `protobuf:"bytes,8,opt,name=messageKey,proto3" json:"messageKey,omitempty"`
+	// messageArgs holds the placeholder name/value pairs for messageKey, e.g.
+	// {"version": "0.60.1"} for a "{version}" template. Values are data the
+	// daemon cannot localise (versions, addresses, error text).
+	MessageArgs map[string]string `protobuf:"bytes,9,rep,name=messageArgs,proto3" json:"messageArgs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// titleKey names the notification title in the same way as messageKey. Empty
+	// when the event has no dedicated title, in which case a UI composes one from
+	// severity and category.
+	TitleKey      string `protobuf:"bytes,10,opt,name=titleKey,proto3" json:"titleKey,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4641,6 +4657,27 @@ func (x *SystemEvent) GetMetadata() map[string]string {
 		return x.Metadata
 	}
 	return nil
+}
+
+func (x *SystemEvent) GetMessageKey() string {
+	if x != nil {
+		return x.MessageKey
+	}
+	return ""
+}
+
+func (x *SystemEvent) GetMessageArgs() map[string]string {
+	if x != nil {
+		return x.MessageArgs
+	}
+	return nil
+}
+
+func (x *SystemEvent) GetTitleKey() string {
+	if x != nil {
+		return x.TitleKey
+	}
+	return ""
 }
 
 type GetEventsRequest struct {
@@ -8377,7 +8414,7 @@ const file_daemon_proto_rawDesc = "" +
 	"\x13TracePacketResponse\x12*\n" +
 	"\x06stages\x18\x01 \x03(\v2\x12.daemon.TraceStageR\x06stages\x12+\n" +
 	"\x11final_disposition\x18\x02 \x01(\bR\x10finalDisposition\"\x12\n" +
-	"\x10SubscribeRequest\"\xa1\x04\n" +
+	"\x10SubscribeRequest\"\xe5\x05\n" +
 	"\vSystemEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x128\n" +
 	"\bseverity\x18\x02 \x01(\x0e2\x1c.daemon.SystemEvent.SeverityR\bseverity\x128\n" +
@@ -8385,8 +8422,17 @@ const file_daemon_proto_rawDesc = "" +
 	"\amessage\x18\x04 \x01(\tR\amessage\x12 \n" +
 	"\vuserMessage\x18\x05 \x01(\tR\vuserMessage\x128\n" +
 	"\ttimestamp\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12=\n" +
-	"\bmetadata\x18\a \x03(\v2!.daemon.SystemEvent.MetadataEntryR\bmetadata\x1a;\n" +
+	"\bmetadata\x18\a \x03(\v2!.daemon.SystemEvent.MetadataEntryR\bmetadata\x12\x1e\n" +
+	"\n" +
+	"messageKey\x18\b \x01(\tR\n" +
+	"messageKey\x12F\n" +
+	"\vmessageArgs\x18\t \x03(\v2$.daemon.SystemEvent.MessageArgsEntryR\vmessageArgs\x12\x1a\n" +
+	"\btitleKey\x18\n" +
+	" \x01(\tR\btitleKey\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a>\n" +
+	"\x10MessageArgsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\":\n" +
 	"\bSeverity\x12\b\n" +
@@ -8741,7 +8787,7 @@ func file_daemon_proto_rawDescGZIP() []byte {
 }
 
 var file_daemon_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 119)
+var file_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 120)
 var file_daemon_proto_goTypes = []any{
 	(LogLevel)(0),                              // 0: daemon.LogLevel
 	(ExposeProtocol)(0),                        // 1: daemon.ExposeProtocol
@@ -8866,17 +8912,18 @@ var file_daemon_proto_goTypes = []any{
 	nil,                                        // 120: daemon.Network.ResolvedIPsEntry
 	(*PortInfo_Range)(nil),                     // 121: daemon.PortInfo.Range
 	nil,                                        // 122: daemon.SystemEvent.MetadataEntry
-	(*durationpb.Duration)(nil),                // 123: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil),              // 124: google.protobuf.Timestamp
+	nil,                                        // 123: daemon.SystemEvent.MessageArgsEntry
+	(*durationpb.Duration)(nil),                // 124: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil),              // 125: google.protobuf.Timestamp
 }
 var file_daemon_proto_depIdxs = []int32{
-	123, // 0: daemon.LoginRequest.dnsRouteInterval:type_name -> google.protobuf.Duration
+	124, // 0: daemon.LoginRequest.dnsRouteInterval:type_name -> google.protobuf.Duration
 	28,  // 1: daemon.StatusResponse.fullStatus:type_name -> daemon.FullStatus
-	124, // 2: daemon.StatusResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
+	125, // 2: daemon.StatusResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
 	13,  // 3: daemon.StatusResponse.runningConfig:type_name -> daemon.RunningConfig
-	124, // 4: daemon.PeerState.connStatusUpdate:type_name -> google.protobuf.Timestamp
-	124, // 5: daemon.PeerState.lastWireguardHandshake:type_name -> google.protobuf.Timestamp
-	123, // 6: daemon.PeerState.latency:type_name -> google.protobuf.Duration
+	125, // 4: daemon.PeerState.connStatusUpdate:type_name -> google.protobuf.Timestamp
+	125, // 5: daemon.PeerState.lastWireguardHandshake:type_name -> google.protobuf.Timestamp
+	124, // 6: daemon.PeerState.latency:type_name -> google.protobuf.Duration
 	24,  // 7: daemon.SSHServerState.sessions:type_name -> daemon.SSHSessionInfo
 	26,  // 8: daemon.VNCServerState.sessions:type_name -> daemon.VNCSessionInfo
 	21,  // 9: daemon.FullStatus.managementState:type_name -> daemon.ManagementState
@@ -8903,118 +8950,119 @@ var file_daemon_proto_depIdxs = []int32{
 	59,  // 30: daemon.TracePacketResponse.stages:type_name -> daemon.TraceStage
 	2,   // 31: daemon.SystemEvent.severity:type_name -> daemon.SystemEvent.Severity
 	3,   // 32: daemon.SystemEvent.category:type_name -> daemon.SystemEvent.Category
-	124, // 33: daemon.SystemEvent.timestamp:type_name -> google.protobuf.Timestamp
+	125, // 33: daemon.SystemEvent.timestamp:type_name -> google.protobuf.Timestamp
 	122, // 34: daemon.SystemEvent.metadata:type_name -> daemon.SystemEvent.MetadataEntry
-	62,  // 35: daemon.GetEventsResponse.events:type_name -> daemon.SystemEvent
-	123, // 36: daemon.SetConfigRequest.dnsRouteInterval:type_name -> google.protobuf.Duration
-	79,  // 37: daemon.ListProfilesResponse.profiles:type_name -> daemon.Profile
-	124, // 38: daemon.WaitExtendAuthSessionResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
-	1,   // 39: daemon.ExposeServiceRequest.protocol:type_name -> daemon.ExposeProtocol
-	111, // 40: daemon.ExposeServiceEvent.ready:type_name -> daemon.ExposeServiceReady
-	123, // 41: daemon.StartCaptureRequest.duration:type_name -> google.protobuf.Duration
-	123, // 42: daemon.StartBundleCaptureRequest.timeout:type_name -> google.protobuf.Duration
-	35,  // 43: daemon.Network.ResolvedIPsEntry.value:type_name -> daemon.IPList
-	5,   // 44: daemon.DaemonService.Login:input_type -> daemon.LoginRequest
-	7,   // 45: daemon.DaemonService.WaitSSOLogin:input_type -> daemon.WaitSSOLoginRequest
-	9,   // 46: daemon.DaemonService.Up:input_type -> daemon.UpRequest
-	11,  // 47: daemon.DaemonService.Status:input_type -> daemon.StatusRequest
-	11,  // 48: daemon.DaemonService.SubscribeStatus:input_type -> daemon.StatusRequest
-	14,  // 49: daemon.DaemonService.Down:input_type -> daemon.DownRequest
-	16,  // 50: daemon.DaemonService.GetConfig:input_type -> daemon.GetConfigRequest
-	31,  // 51: daemon.DaemonService.ListNetworks:input_type -> daemon.ListNetworksRequest
-	33,  // 52: daemon.DaemonService.SelectNetworks:input_type -> daemon.SelectNetworksRequest
-	33,  // 53: daemon.DaemonService.DeselectNetworks:input_type -> daemon.SelectNetworksRequest
-	4,   // 54: daemon.DaemonService.ForwardingRules:input_type -> daemon.EmptyRequest
-	40,  // 55: daemon.DaemonService.DebugBundle:input_type -> daemon.DebugBundleRequest
-	42,  // 56: daemon.DaemonService.GetLogLevel:input_type -> daemon.GetLogLevelRequest
-	44,  // 57: daemon.DaemonService.SetLogLevel:input_type -> daemon.SetLogLevelRequest
-	49,  // 58: daemon.DaemonService.ListStates:input_type -> daemon.ListStatesRequest
-	51,  // 59: daemon.DaemonService.CleanState:input_type -> daemon.CleanStateRequest
-	53,  // 60: daemon.DaemonService.DeleteState:input_type -> daemon.DeleteStateRequest
-	55,  // 61: daemon.DaemonService.SetSyncResponsePersistence:input_type -> daemon.SetSyncResponsePersistenceRequest
-	58,  // 62: daemon.DaemonService.TracePacket:input_type -> daemon.TracePacketRequest
-	112, // 63: daemon.DaemonService.StartCapture:input_type -> daemon.StartCaptureRequest
-	114, // 64: daemon.DaemonService.StartBundleCapture:input_type -> daemon.StartBundleCaptureRequest
-	116, // 65: daemon.DaemonService.StopBundleCapture:input_type -> daemon.StopBundleCaptureRequest
-	61,  // 66: daemon.DaemonService.SubscribeEvents:input_type -> daemon.SubscribeRequest
-	63,  // 67: daemon.DaemonService.GetEvents:input_type -> daemon.GetEventsRequest
-	46,  // 68: daemon.DaemonService.RegisterUILog:input_type -> daemon.RegisterUILogRequest
-	65,  // 69: daemon.DaemonService.SwitchProfile:input_type -> daemon.SwitchProfileRequest
-	67,  // 70: daemon.DaemonService.SetConfig:input_type -> daemon.SetConfigRequest
-	69,  // 71: daemon.DaemonService.AddProfile:input_type -> daemon.AddProfileRequest
-	71,  // 72: daemon.DaemonService.RenameProfile:input_type -> daemon.RenameProfileRequest
-	73,  // 73: daemon.DaemonService.RemoveProfile:input_type -> daemon.RemoveProfileRequest
-	75,  // 74: daemon.DaemonService.ClaimProfile:input_type -> daemon.ClaimProfileRequest
-	77,  // 75: daemon.DaemonService.ListProfiles:input_type -> daemon.ListProfilesRequest
-	80,  // 76: daemon.DaemonService.GetActiveProfile:input_type -> daemon.GetActiveProfileRequest
-	82,  // 77: daemon.DaemonService.Logout:input_type -> daemon.LogoutRequest
-	86,  // 78: daemon.DaemonService.GetFeatures:input_type -> daemon.GetFeaturesRequest
-	89,  // 79: daemon.DaemonService.TriggerUpdate:input_type -> daemon.TriggerUpdateRequest
-	91,  // 80: daemon.DaemonService.GetPeerSSHHostKey:input_type -> daemon.GetPeerSSHHostKeyRequest
-	93,  // 81: daemon.DaemonService.RequestJWTAuth:input_type -> daemon.RequestJWTAuthRequest
-	95,  // 82: daemon.DaemonService.WaitJWTToken:input_type -> daemon.WaitJWTTokenRequest
-	97,  // 83: daemon.DaemonService.RequestExtendAuthSession:input_type -> daemon.RequestExtendAuthSessionRequest
-	99,  // 84: daemon.DaemonService.WaitExtendAuthSession:input_type -> daemon.WaitExtendAuthSessionRequest
-	101, // 85: daemon.DaemonService.DismissSessionWarning:input_type -> daemon.DismissSessionWarningRequest
-	103, // 86: daemon.DaemonService.StartCPUProfile:input_type -> daemon.StartCPUProfileRequest
-	105, // 87: daemon.DaemonService.StopCPUProfile:input_type -> daemon.StopCPUProfileRequest
-	107, // 88: daemon.DaemonService.GetInstallerResult:input_type -> daemon.InstallerResultRequest
-	109, // 89: daemon.DaemonService.ExposeService:input_type -> daemon.ExposeServiceRequest
-	118, // 90: daemon.DaemonService.RespondApproval:input_type -> daemon.RespondApprovalRequest
-	84,  // 91: daemon.DaemonService.WailsUIReady:input_type -> daemon.WailsUIReadyRequest
-	6,   // 92: daemon.DaemonService.Login:output_type -> daemon.LoginResponse
-	8,   // 93: daemon.DaemonService.WaitSSOLogin:output_type -> daemon.WaitSSOLoginResponse
-	10,  // 94: daemon.DaemonService.Up:output_type -> daemon.UpResponse
-	12,  // 95: daemon.DaemonService.Status:output_type -> daemon.StatusResponse
-	12,  // 96: daemon.DaemonService.SubscribeStatus:output_type -> daemon.StatusResponse
-	15,  // 97: daemon.DaemonService.Down:output_type -> daemon.DownResponse
-	17,  // 98: daemon.DaemonService.GetConfig:output_type -> daemon.GetConfigResponse
-	32,  // 99: daemon.DaemonService.ListNetworks:output_type -> daemon.ListNetworksResponse
-	34,  // 100: daemon.DaemonService.SelectNetworks:output_type -> daemon.SelectNetworksResponse
-	34,  // 101: daemon.DaemonService.DeselectNetworks:output_type -> daemon.SelectNetworksResponse
-	39,  // 102: daemon.DaemonService.ForwardingRules:output_type -> daemon.ForwardingRulesResponse
-	41,  // 103: daemon.DaemonService.DebugBundle:output_type -> daemon.DebugBundleResponse
-	43,  // 104: daemon.DaemonService.GetLogLevel:output_type -> daemon.GetLogLevelResponse
-	45,  // 105: daemon.DaemonService.SetLogLevel:output_type -> daemon.SetLogLevelResponse
-	50,  // 106: daemon.DaemonService.ListStates:output_type -> daemon.ListStatesResponse
-	52,  // 107: daemon.DaemonService.CleanState:output_type -> daemon.CleanStateResponse
-	54,  // 108: daemon.DaemonService.DeleteState:output_type -> daemon.DeleteStateResponse
-	56,  // 109: daemon.DaemonService.SetSyncResponsePersistence:output_type -> daemon.SetSyncResponsePersistenceResponse
-	60,  // 110: daemon.DaemonService.TracePacket:output_type -> daemon.TracePacketResponse
-	113, // 111: daemon.DaemonService.StartCapture:output_type -> daemon.CapturePacket
-	115, // 112: daemon.DaemonService.StartBundleCapture:output_type -> daemon.StartBundleCaptureResponse
-	117, // 113: daemon.DaemonService.StopBundleCapture:output_type -> daemon.StopBundleCaptureResponse
-	62,  // 114: daemon.DaemonService.SubscribeEvents:output_type -> daemon.SystemEvent
-	64,  // 115: daemon.DaemonService.GetEvents:output_type -> daemon.GetEventsResponse
-	47,  // 116: daemon.DaemonService.RegisterUILog:output_type -> daemon.RegisterUILogResponse
-	66,  // 117: daemon.DaemonService.SwitchProfile:output_type -> daemon.SwitchProfileResponse
-	68,  // 118: daemon.DaemonService.SetConfig:output_type -> daemon.SetConfigResponse
-	70,  // 119: daemon.DaemonService.AddProfile:output_type -> daemon.AddProfileResponse
-	72,  // 120: daemon.DaemonService.RenameProfile:output_type -> daemon.RenameProfileResponse
-	74,  // 121: daemon.DaemonService.RemoveProfile:output_type -> daemon.RemoveProfileResponse
-	76,  // 122: daemon.DaemonService.ClaimProfile:output_type -> daemon.ClaimProfileResponse
-	78,  // 123: daemon.DaemonService.ListProfiles:output_type -> daemon.ListProfilesResponse
-	81,  // 124: daemon.DaemonService.GetActiveProfile:output_type -> daemon.GetActiveProfileResponse
-	83,  // 125: daemon.DaemonService.Logout:output_type -> daemon.LogoutResponse
-	87,  // 126: daemon.DaemonService.GetFeatures:output_type -> daemon.GetFeaturesResponse
-	90,  // 127: daemon.DaemonService.TriggerUpdate:output_type -> daemon.TriggerUpdateResponse
-	92,  // 128: daemon.DaemonService.GetPeerSSHHostKey:output_type -> daemon.GetPeerSSHHostKeyResponse
-	94,  // 129: daemon.DaemonService.RequestJWTAuth:output_type -> daemon.RequestJWTAuthResponse
-	96,  // 130: daemon.DaemonService.WaitJWTToken:output_type -> daemon.WaitJWTTokenResponse
-	98,  // 131: daemon.DaemonService.RequestExtendAuthSession:output_type -> daemon.RequestExtendAuthSessionResponse
-	100, // 132: daemon.DaemonService.WaitExtendAuthSession:output_type -> daemon.WaitExtendAuthSessionResponse
-	102, // 133: daemon.DaemonService.DismissSessionWarning:output_type -> daemon.DismissSessionWarningResponse
-	104, // 134: daemon.DaemonService.StartCPUProfile:output_type -> daemon.StartCPUProfileResponse
-	106, // 135: daemon.DaemonService.StopCPUProfile:output_type -> daemon.StopCPUProfileResponse
-	108, // 136: daemon.DaemonService.GetInstallerResult:output_type -> daemon.InstallerResultResponse
-	110, // 137: daemon.DaemonService.ExposeService:output_type -> daemon.ExposeServiceEvent
-	119, // 138: daemon.DaemonService.RespondApproval:output_type -> daemon.RespondApprovalResponse
-	85,  // 139: daemon.DaemonService.WailsUIReady:output_type -> daemon.WailsUIReadyResponse
-	92,  // [92:140] is the sub-list for method output_type
-	44,  // [44:92] is the sub-list for method input_type
-	44,  // [44:44] is the sub-list for extension type_name
-	44,  // [44:44] is the sub-list for extension extendee
-	0,   // [0:44] is the sub-list for field type_name
+	123, // 35: daemon.SystemEvent.messageArgs:type_name -> daemon.SystemEvent.MessageArgsEntry
+	62,  // 36: daemon.GetEventsResponse.events:type_name -> daemon.SystemEvent
+	124, // 37: daemon.SetConfigRequest.dnsRouteInterval:type_name -> google.protobuf.Duration
+	79,  // 38: daemon.ListProfilesResponse.profiles:type_name -> daemon.Profile
+	125, // 39: daemon.WaitExtendAuthSessionResponse.sessionExpiresAt:type_name -> google.protobuf.Timestamp
+	1,   // 40: daemon.ExposeServiceRequest.protocol:type_name -> daemon.ExposeProtocol
+	111, // 41: daemon.ExposeServiceEvent.ready:type_name -> daemon.ExposeServiceReady
+	124, // 42: daemon.StartCaptureRequest.duration:type_name -> google.protobuf.Duration
+	124, // 43: daemon.StartBundleCaptureRequest.timeout:type_name -> google.protobuf.Duration
+	35,  // 44: daemon.Network.ResolvedIPsEntry.value:type_name -> daemon.IPList
+	5,   // 45: daemon.DaemonService.Login:input_type -> daemon.LoginRequest
+	7,   // 46: daemon.DaemonService.WaitSSOLogin:input_type -> daemon.WaitSSOLoginRequest
+	9,   // 47: daemon.DaemonService.Up:input_type -> daemon.UpRequest
+	11,  // 48: daemon.DaemonService.Status:input_type -> daemon.StatusRequest
+	11,  // 49: daemon.DaemonService.SubscribeStatus:input_type -> daemon.StatusRequest
+	14,  // 50: daemon.DaemonService.Down:input_type -> daemon.DownRequest
+	16,  // 51: daemon.DaemonService.GetConfig:input_type -> daemon.GetConfigRequest
+	31,  // 52: daemon.DaemonService.ListNetworks:input_type -> daemon.ListNetworksRequest
+	33,  // 53: daemon.DaemonService.SelectNetworks:input_type -> daemon.SelectNetworksRequest
+	33,  // 54: daemon.DaemonService.DeselectNetworks:input_type -> daemon.SelectNetworksRequest
+	4,   // 55: daemon.DaemonService.ForwardingRules:input_type -> daemon.EmptyRequest
+	40,  // 56: daemon.DaemonService.DebugBundle:input_type -> daemon.DebugBundleRequest
+	42,  // 57: daemon.DaemonService.GetLogLevel:input_type -> daemon.GetLogLevelRequest
+	44,  // 58: daemon.DaemonService.SetLogLevel:input_type -> daemon.SetLogLevelRequest
+	49,  // 59: daemon.DaemonService.ListStates:input_type -> daemon.ListStatesRequest
+	51,  // 60: daemon.DaemonService.CleanState:input_type -> daemon.CleanStateRequest
+	53,  // 61: daemon.DaemonService.DeleteState:input_type -> daemon.DeleteStateRequest
+	55,  // 62: daemon.DaemonService.SetSyncResponsePersistence:input_type -> daemon.SetSyncResponsePersistenceRequest
+	58,  // 63: daemon.DaemonService.TracePacket:input_type -> daemon.TracePacketRequest
+	112, // 64: daemon.DaemonService.StartCapture:input_type -> daemon.StartCaptureRequest
+	114, // 65: daemon.DaemonService.StartBundleCapture:input_type -> daemon.StartBundleCaptureRequest
+	116, // 66: daemon.DaemonService.StopBundleCapture:input_type -> daemon.StopBundleCaptureRequest
+	61,  // 67: daemon.DaemonService.SubscribeEvents:input_type -> daemon.SubscribeRequest
+	63,  // 68: daemon.DaemonService.GetEvents:input_type -> daemon.GetEventsRequest
+	46,  // 69: daemon.DaemonService.RegisterUILog:input_type -> daemon.RegisterUILogRequest
+	65,  // 70: daemon.DaemonService.SwitchProfile:input_type -> daemon.SwitchProfileRequest
+	67,  // 71: daemon.DaemonService.SetConfig:input_type -> daemon.SetConfigRequest
+	69,  // 72: daemon.DaemonService.AddProfile:input_type -> daemon.AddProfileRequest
+	71,  // 73: daemon.DaemonService.RenameProfile:input_type -> daemon.RenameProfileRequest
+	73,  // 74: daemon.DaemonService.RemoveProfile:input_type -> daemon.RemoveProfileRequest
+	75,  // 75: daemon.DaemonService.ClaimProfile:input_type -> daemon.ClaimProfileRequest
+	77,  // 76: daemon.DaemonService.ListProfiles:input_type -> daemon.ListProfilesRequest
+	80,  // 77: daemon.DaemonService.GetActiveProfile:input_type -> daemon.GetActiveProfileRequest
+	82,  // 78: daemon.DaemonService.Logout:input_type -> daemon.LogoutRequest
+	86,  // 79: daemon.DaemonService.GetFeatures:input_type -> daemon.GetFeaturesRequest
+	89,  // 80: daemon.DaemonService.TriggerUpdate:input_type -> daemon.TriggerUpdateRequest
+	91,  // 81: daemon.DaemonService.GetPeerSSHHostKey:input_type -> daemon.GetPeerSSHHostKeyRequest
+	93,  // 82: daemon.DaemonService.RequestJWTAuth:input_type -> daemon.RequestJWTAuthRequest
+	95,  // 83: daemon.DaemonService.WaitJWTToken:input_type -> daemon.WaitJWTTokenRequest
+	97,  // 84: daemon.DaemonService.RequestExtendAuthSession:input_type -> daemon.RequestExtendAuthSessionRequest
+	99,  // 85: daemon.DaemonService.WaitExtendAuthSession:input_type -> daemon.WaitExtendAuthSessionRequest
+	101, // 86: daemon.DaemonService.DismissSessionWarning:input_type -> daemon.DismissSessionWarningRequest
+	103, // 87: daemon.DaemonService.StartCPUProfile:input_type -> daemon.StartCPUProfileRequest
+	105, // 88: daemon.DaemonService.StopCPUProfile:input_type -> daemon.StopCPUProfileRequest
+	107, // 89: daemon.DaemonService.GetInstallerResult:input_type -> daemon.InstallerResultRequest
+	109, // 90: daemon.DaemonService.ExposeService:input_type -> daemon.ExposeServiceRequest
+	118, // 91: daemon.DaemonService.RespondApproval:input_type -> daemon.RespondApprovalRequest
+	84,  // 92: daemon.DaemonService.WailsUIReady:input_type -> daemon.WailsUIReadyRequest
+	6,   // 93: daemon.DaemonService.Login:output_type -> daemon.LoginResponse
+	8,   // 94: daemon.DaemonService.WaitSSOLogin:output_type -> daemon.WaitSSOLoginResponse
+	10,  // 95: daemon.DaemonService.Up:output_type -> daemon.UpResponse
+	12,  // 96: daemon.DaemonService.Status:output_type -> daemon.StatusResponse
+	12,  // 97: daemon.DaemonService.SubscribeStatus:output_type -> daemon.StatusResponse
+	15,  // 98: daemon.DaemonService.Down:output_type -> daemon.DownResponse
+	17,  // 99: daemon.DaemonService.GetConfig:output_type -> daemon.GetConfigResponse
+	32,  // 100: daemon.DaemonService.ListNetworks:output_type -> daemon.ListNetworksResponse
+	34,  // 101: daemon.DaemonService.SelectNetworks:output_type -> daemon.SelectNetworksResponse
+	34,  // 102: daemon.DaemonService.DeselectNetworks:output_type -> daemon.SelectNetworksResponse
+	39,  // 103: daemon.DaemonService.ForwardingRules:output_type -> daemon.ForwardingRulesResponse
+	41,  // 104: daemon.DaemonService.DebugBundle:output_type -> daemon.DebugBundleResponse
+	43,  // 105: daemon.DaemonService.GetLogLevel:output_type -> daemon.GetLogLevelResponse
+	45,  // 106: daemon.DaemonService.SetLogLevel:output_type -> daemon.SetLogLevelResponse
+	50,  // 107: daemon.DaemonService.ListStates:output_type -> daemon.ListStatesResponse
+	52,  // 108: daemon.DaemonService.CleanState:output_type -> daemon.CleanStateResponse
+	54,  // 109: daemon.DaemonService.DeleteState:output_type -> daemon.DeleteStateResponse
+	56,  // 110: daemon.DaemonService.SetSyncResponsePersistence:output_type -> daemon.SetSyncResponsePersistenceResponse
+	60,  // 111: daemon.DaemonService.TracePacket:output_type -> daemon.TracePacketResponse
+	113, // 112: daemon.DaemonService.StartCapture:output_type -> daemon.CapturePacket
+	115, // 113: daemon.DaemonService.StartBundleCapture:output_type -> daemon.StartBundleCaptureResponse
+	117, // 114: daemon.DaemonService.StopBundleCapture:output_type -> daemon.StopBundleCaptureResponse
+	62,  // 115: daemon.DaemonService.SubscribeEvents:output_type -> daemon.SystemEvent
+	64,  // 116: daemon.DaemonService.GetEvents:output_type -> daemon.GetEventsResponse
+	47,  // 117: daemon.DaemonService.RegisterUILog:output_type -> daemon.RegisterUILogResponse
+	66,  // 118: daemon.DaemonService.SwitchProfile:output_type -> daemon.SwitchProfileResponse
+	68,  // 119: daemon.DaemonService.SetConfig:output_type -> daemon.SetConfigResponse
+	70,  // 120: daemon.DaemonService.AddProfile:output_type -> daemon.AddProfileResponse
+	72,  // 121: daemon.DaemonService.RenameProfile:output_type -> daemon.RenameProfileResponse
+	74,  // 122: daemon.DaemonService.RemoveProfile:output_type -> daemon.RemoveProfileResponse
+	76,  // 123: daemon.DaemonService.ClaimProfile:output_type -> daemon.ClaimProfileResponse
+	78,  // 124: daemon.DaemonService.ListProfiles:output_type -> daemon.ListProfilesResponse
+	81,  // 125: daemon.DaemonService.GetActiveProfile:output_type -> daemon.GetActiveProfileResponse
+	83,  // 126: daemon.DaemonService.Logout:output_type -> daemon.LogoutResponse
+	87,  // 127: daemon.DaemonService.GetFeatures:output_type -> daemon.GetFeaturesResponse
+	90,  // 128: daemon.DaemonService.TriggerUpdate:output_type -> daemon.TriggerUpdateResponse
+	92,  // 129: daemon.DaemonService.GetPeerSSHHostKey:output_type -> daemon.GetPeerSSHHostKeyResponse
+	94,  // 130: daemon.DaemonService.RequestJWTAuth:output_type -> daemon.RequestJWTAuthResponse
+	96,  // 131: daemon.DaemonService.WaitJWTToken:output_type -> daemon.WaitJWTTokenResponse
+	98,  // 132: daemon.DaemonService.RequestExtendAuthSession:output_type -> daemon.RequestExtendAuthSessionResponse
+	100, // 133: daemon.DaemonService.WaitExtendAuthSession:output_type -> daemon.WaitExtendAuthSessionResponse
+	102, // 134: daemon.DaemonService.DismissSessionWarning:output_type -> daemon.DismissSessionWarningResponse
+	104, // 135: daemon.DaemonService.StartCPUProfile:output_type -> daemon.StartCPUProfileResponse
+	106, // 136: daemon.DaemonService.StopCPUProfile:output_type -> daemon.StopCPUProfileResponse
+	108, // 137: daemon.DaemonService.GetInstallerResult:output_type -> daemon.InstallerResultResponse
+	110, // 138: daemon.DaemonService.ExposeService:output_type -> daemon.ExposeServiceEvent
+	119, // 139: daemon.DaemonService.RespondApproval:output_type -> daemon.RespondApprovalResponse
+	85,  // 140: daemon.DaemonService.WailsUIReady:output_type -> daemon.WailsUIReadyResponse
+	93,  // [93:141] is the sub-list for method output_type
+	45,  // [45:93] is the sub-list for method input_type
+	45,  // [45:45] is the sub-list for extension type_name
+	45,  // [45:45] is the sub-list for extension extendee
+	0,   // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_daemon_proto_init() }
@@ -9047,7 +9095,7 @@ func file_daemon_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_daemon_proto_rawDesc), len(file_daemon_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   119,
+			NumMessages:   120,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

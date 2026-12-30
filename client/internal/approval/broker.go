@@ -110,7 +110,7 @@ type EventPublisher interface {
 		severity proto.SystemEvent_Severity,
 		category proto.SystemEvent_Category,
 		msg string,
-		userMsg string,
+		userMsg *proto.UserMessage,
 		metadata map[string]string,
 	) bool
 	HasEventSubscribers() bool
@@ -199,7 +199,7 @@ func (b *Broker) Request(ctx context.Context, p Prompt) (Decision, error) {
 	// timeout for a prompt that never appeared spends the caller's whole
 	// approval window before denying, and tells the user it timed out rather
 	// than that nothing ever asked them.
-	if !b.pub.PublishEvent(proto.SystemEvent_INFO, proto.SystemEvent_APPROVAL, subject, subject, meta) {
+	if !b.pub.PublishEvent(proto.SystemEvent_INFO, proto.SystemEvent_APPROVAL, subject, nil, meta) {
 		log.Warnf("approval request %s (%s) reached no subscriber; denying without waiting", id, p.Kind)
 		return zero, ErrPromptNotShown
 	}

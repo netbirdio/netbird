@@ -145,6 +145,20 @@ func TestBundle_MissingBundleSkipsLanguage(t *testing.T) {
 	assert.False(t, b.HasLanguage("de"))
 }
 
+// A value that itself looks like a placeholder, such as error text or a name
+// containing braces, must reach the message literally.
+func TestBundle_PlaceholderValuesAreNotSubstitutedAgain(t *testing.T) {
+	fs := fstest.MapFS{
+		"_index.json":    {Data: []byte(`{"languages":[{"code":"en","displayName":"English","englishName":"English"}]}`)},
+		"en/common.json": {Data: []byte(`{"k":{"message":"{first} then {second}"}}`)},
+	}
+	b, err := NewBundle(fs)
+	require.NoError(t, err)
+
+	got := b.Translate("en", "k", "first", "{second}", "second", "2")
+	assert.Equal(t, "{second} then 2", got, "a value containing a later placeholder must stay literal")
+}
+
 func TestBundle_OddPlaceholderArgsDoNotPanic(t *testing.T) {
 	b, err := NewBundle(fakeLocales())
 	require.NoError(t, err)
