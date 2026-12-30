@@ -156,16 +156,18 @@ export const Networks = () => {
     const bulkLabel = allSelected ? t("networks.bulk.disableAll") : t("networks.bulk.enableAll");
 
     const clientRoutesNotice = (() => {
-        if (mdm.disableClientRoutes) {
-            return clientRoutesDisabled ? t("networks.clientRoutesDisabled.managed") : null;
+        if (mdm.disableClientRoutes && clientRoutesDisabled) {
+            return t("networks.clientRoutesDisabled.managed");
         }
+        // The lock outlasts any client routes toggle or reconnect, so its notice wins.
+        if (features.lockNetworks) return t("networks.locked.managed");
+        if (mdm.disableClientRoutes) return null;
         if (clientRoutesPendingReconnect) {
             return clientRoutesDisabled
                 ? t("networks.clientRoutesDisabled.enablePending")
                 : t("networks.clientRoutesDisabled.disablePending");
         }
-        if (clientRoutesDisabled) return t("networks.clientRoutesDisabled.message");
-        return features.lockNetworks ? t("networks.locked.managed") : null;
+        return clientRoutesDisabled ? t("networks.clientRoutesDisabled.message") : null;
     })();
 
     const onBulkClick = () => {
