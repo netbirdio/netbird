@@ -42,8 +42,18 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 	defer s.mutex.Unlock()
 
 	if !s.clientRunning {
-		// The client is not running, so there's no engine to restart.
-		return nil
+		// No engine to restart, but a daemon parked on a login can now
+		// enroll with a setup key the new policy brought. A Down or Logout
+		// does not wait for its run to exit, so wait here before starting
+		// another one.
+		if !s.awaitingMDMEnrollment() {
+			return nil
+		}
+		log.Info("MDM setup key available while waiting for a login, enrolling")
+		if err := s.waitPreviousRunLocked(); err != nil {
+			return err
+		}
+		return s.restartEngineForMDMLocked()
 	}
 	if s.actCancel != nil {
 		s.actCancel()
@@ -56,12 +66,8 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 	// happens in the function-scope defer of connectWithRetryRuns, on
 	// every exit path (ctx cancel, backoff exhausted, panic) — see the
 	// defer in server.go.
-	if s.clientGiveUpChan != nil {
-		select {
-		case <-s.clientGiveUpChan:
-		case <-time.After(10 * time.Second):
-			return fmt.Errorf("failed to restart the engine due to timeout")
-		}
+	if err := s.waitPreviousRunLocked(); err != nil {
+		return err
 	}
 
 	if err := s.restartEngineForMDMLocked(); err != nil {
@@ -84,6 +90,20 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 		},
 	)
 	return nil
+}
+
+// waitPreviousRunLocked waits for the last connectWithRetryRuns goroutine to
+// exit, so a new run does not share the status recorder and engine with it.
+func (s *Server) waitPreviousRunLocked() error {
+	if s.clientGiveUpChan == nil {
+		return nil
+	}
+	select {
+	case <-s.clientGiveUpChan:
+		return nil
+	case <-time.After(10 * time.Second):
+		return fmt.Errorf("failed to restart the engine due to timeout")
+	}
 }
 
 // publishConfigChangedEvent broadcasts a SystemEvent informing any active
@@ -134,6 +154,7 @@ func (s *Server) restartEngineForMDMLocked() error {
 	s.config = config
 	s.statusRecorder.UpdateManagementAddress(config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(config.RosenpassEnabled, config.RosenpassPermissive)
+	s.statusRecorder.UpdateMLKEM(config.MLKEMInEffect())
 
 	ctx, cancel := context.WithCancel(s.rootCtx)
 	s.actCancel = cancel
@@ -169,6 +190,8 @@ func mdmManagedFieldConflicts(msg *proto.SetConfigRequest, policy *mdm.Policy) [
 		mdm.ConflictStringPtr(mdm.KeyPreSharedKey, pskGot),
 		mdm.ConflictBool(mdm.KeyRosenpassEnabled, msg.RosenpassEnabled),
 		mdm.ConflictBool(mdm.KeyRosenpassPermissive, msg.RosenpassPermissive),
+		mdm.ConflictBool(mdm.KeyMLKEMEnabled, msg.PqMlkemEnabled),
+		mdm.ConflictBool(mdm.KeyMLKEMStrict, msg.PqMlkemStrict),
 		mdm.ConflictBool(mdm.KeyDisableAutoConnect, msg.DisableAutoConnect),
 		mdm.ConflictBool(mdm.KeyAllowServerSSH, msg.ServerSSHAllowed),
 		mdm.ConflictBool(mdm.KeyRemoteJobsAllowed, msg.RemoteJobsAllowed),
@@ -226,6 +249,8 @@ func loginRequestMDMConflicts(msg *proto.LoginRequest, policy *mdm.Policy) []str
 		mdm.ConflictStringPtr(mdm.KeyPreSharedKey, pskGot),
 		mdm.ConflictBool(mdm.KeyRosenpassEnabled, msg.RosenpassEnabled),
 		mdm.ConflictBool(mdm.KeyRosenpassPermissive, msg.RosenpassPermissive),
+		mdm.ConflictBool(mdm.KeyMLKEMEnabled, msg.PqMlkemEnabled),
+		mdm.ConflictBool(mdm.KeyMLKEMStrict, msg.PqMlkemStrict),
 		mdm.ConflictBool(mdm.KeyDisableAutoConnect, msg.DisableAutoConnect),
 		mdm.ConflictBool(mdm.KeyAllowServerSSH, msg.ServerSSHAllowed),
 		mdm.ConflictBool(mdm.KeyRemoteJobsAllowed, msg.RemoteJobsAllowed),

@@ -675,7 +675,7 @@
         "message": "Verhindert, dass Peers Ihr lokales Netzwerk oder dessen Geräte erreichen, wenn dieses Gerät deren Verkehr routet."
     },
     "settings.security.rosenpass.label": {
-        "message": "Quantenresistenz aktivieren"
+        "message": "Rosenpass aktivieren"
     },
     "settings.security.rosenpass.help": {
         "message": "Einen Post-Quanten-Schlüsselaustausch über Rosenpass zusätzlich zu WireGuard® hinzufügen."

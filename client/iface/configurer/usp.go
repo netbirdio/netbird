@@ -131,7 +131,8 @@ func (c *WGUSPConfigurer) UpdatePeer(peerKey string, allowedIps []netip.Prefix, 
 
 // RemoveEndpointAddress clears the endpoint of a peer while keeping it configured.
 // The session is reset and the keepalive is switched off until the next endpoint arrives.
-func (c *WGUSPConfigurer) RemoveEndpointAddress(peerKey string) error {
+// The peer is kept in place, so it keeps its preshared key and psk is not used.
+func (c *WGUSPConfigurer) RemoveEndpointAddress(peerKey string, _ *wgtypes.Key) error {
 	peerKeyParsed, err := wgtypes.ParseKey(peerKey)
 	if err != nil {
 		return fmt.Errorf("parse peer key: %w", err)

@@ -4,13 +4,16 @@ import "encoding/json"
 
 // Fields carries the per-key MDM enforcement state for a UI: value-typed
 // fields hold the enforced value (nil pointer = not managed), boolean
-// fields report that the key is managed.
+// fields report that the key is managed, except MLKEMForcedOn and
+// RosenpassForcedOn, which carry a value.
 type Fields struct {
 	ManagementURL                 string `json:"managementURL"`
 	PreSharedKey                  bool   `json:"preSharedKey"`
 	WireguardPort                 bool   `json:"wireguardPort"`
 	RosenpassEnabled              bool   `json:"rosenpassEnabled"`
 	RosenpassPermissive           bool   `json:"rosenpassPermissive"`
+	MLKEMEnabled                  bool   `json:"mlkemEnabled"`
+	MLKEMStrict                   bool   `json:"mlkemStrict"`
 	DisableClientRoutes           bool   `json:"disableClientRoutes"`
 	DisableServerRoutes           bool   `json:"disableServerRoutes"`
 	AllowServerSSH                *bool  `json:"allowServerSSH"`
@@ -40,6 +43,12 @@ type Fields struct {
 	SSHJWTCacheTTL                bool   `json:"sshJWTCacheTTL"`
 	KeepConnectedOnQuit           bool   `json:"keepConnectedOnQuit"`
 	ForceRelay                    bool   `json:"forceRelay"`
+	// MLKEMForcedOn and RosenpassForcedOn report that the policy turns the
+	// feature on; false also when the key is not managed, which MLKEMEnabled and
+	// RosenpassEnabled tell. ML-KEM and Rosenpass are mutually exclusive, so a UI
+	// hides the other feature's controls.
+	MLKEMForcedOn     bool `json:"mlkemForcedOn"`
+	RosenpassForcedOn bool `json:"rosenpassForcedOn"`
 }
 
 // Features carries the feature gates a UI must honor.
@@ -54,6 +63,11 @@ type Features struct {
 type Restrictions struct {
 	MDM      Fields   `json:"mdm"`
 	Features Features `json:"features"`
+}
+
+func forcedOn(policy *Policy, key string) bool {
+	v, ok := policy.GetBool(key)
+	return ok && v
 }
 
 // BuildRestrictions derives the UI enforcement snapshot from the active
@@ -71,6 +85,8 @@ func BuildRestrictions(policy *Policy) Restrictions {
 	r.MDM.WireguardPort = policy.HasKey(KeyWireguardPort)
 	r.MDM.RosenpassEnabled = policy.HasKey(KeyRosenpassEnabled)
 	r.MDM.RosenpassPermissive = policy.HasKey(KeyRosenpassPermissive)
+	r.MDM.MLKEMEnabled = policy.HasKey(KeyMLKEMEnabled)
+	r.MDM.MLKEMStrict = policy.HasKey(KeyMLKEMStrict)
 	r.MDM.DisableClientRoutes = policy.HasKey(KeyDisableClientRoutes)
 	r.MDM.DisableServerRoutes = policy.HasKey(KeyDisableServerRoutes)
 	r.MDM.DisableAutoConnect = policy.HasKey(KeyDisableAutoConnect)
@@ -97,6 +113,8 @@ func BuildRestrictions(policy *Policy) Restrictions {
 	r.MDM.SSHJWTCacheTTL = policy.HasKey(KeySSHJWTCacheTTL)
 	r.MDM.KeepConnectedOnQuit = policy.HasKey(KeyKeepConnectedOnQuit)
 	r.MDM.ForceRelay = policy.HasKey(KeyForceRelay)
+	r.MDM.MLKEMForcedOn = forcedOn(policy, KeyMLKEMEnabled)
+	r.MDM.RosenpassForcedOn = forcedOn(policy, KeyRosenpassEnabled)
 	if v, ok := policy.GetBool(KeyAllowServerSSH); ok {
 		r.MDM.AllowServerSSH = &v
 	}

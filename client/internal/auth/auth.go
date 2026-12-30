@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/netbirdio/netbird/client/internal/pqkem"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/ssh"
 	"github.com/netbirdio/netbird/client/system"
@@ -268,6 +269,7 @@ func (a *Auth) getPKCEFlow(client *mgm.GrpcClient, sessionExtend bool) (*PKCEAut
 		ClientCertPair:        a.config.ClientCertKeyPair,
 		DisablePromptLogin:    protoConfig.GetDisablePromptLogin(),
 		LoginFlag:             common.LoginFlag(protoConfig.GetLoginFlag()),
+		SelectAccount:         protoConfig.GetSelectAccount(),
 	}
 
 	if err := validatePKCEConfig(config); err != nil {
@@ -375,6 +377,8 @@ func (a *Auth) setSystemInfoFlags(info *system.Info) {
 		a.config.DisableSSHAuth,
 		a.config.RemoteJobsAllowed,
 	)
+	local := pqkem.ModeOf(a.config.MLKEMInEffect())
+	info.SetPQMLKEM(local.Enabled(), local.Strict())
 }
 
 // reconnect closes the current connection and creates a new one
@@ -519,6 +523,17 @@ func isLoginNeeded(err error) bool {
 
 func isRegistrationNeeded(err error) bool {
 	return isPermissionDenied(err)
+}
+
+// IsPeerLoginExpired reports whether Management refused a peer it knows
+// because the peer's login has expired, including the setup-key login that
+// Login rewrites into errSetupKeyOnSSOExpiredPeer.
+func IsPeerLoginExpired(err error) bool {
+	if isPeerLoginExpired(err) {
+		return true
+	}
+	s, ok := status.FromError(err)
+	return ok && s.Code() == codes.PermissionDenied && s.Message() == status.Convert(errSetupKeyOnSSOExpiredPeer).Message()
 }
 
 // isPeerLoginExpired reports whether err is the management server's

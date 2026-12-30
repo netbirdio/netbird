@@ -7,8 +7,7 @@ import (
 	"github.com/rs/xid"
 	log "github.com/sirupsen/logrus"
 
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
+	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 
@@ -20,32 +19,13 @@ import (
 
 // GetPolicy from the store
 func (am *DefaultAccountManager) GetPolicy(ctx context.Context, accountID, policyID, userID string) (*types.Policy, error) {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Policies, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	return am.Store.GetPolicyByID(ctx, store.LockingStrengthNone, accountID, policyID)
 }
 
 // SavePolicy in the store
 func (am *DefaultAccountManager) SavePolicy(ctx context.Context, accountID, userID string, policy *types.Policy, create bool) (*types.Policy, error) {
-	operation := operations.Create
-	if !create {
-		operation = operations.Update
-	}
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Policies, operation)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	var isUpdate = policy.ID != ""
+	var err error
 	var existingPolicy *types.Policy
 	var action = activity.PolicyAdded
 	var unchanged bool
@@ -62,6 +42,7 @@ func (am *DefaultAccountManager) SavePolicy(ctx context.Context, accountID, user
 			return err
 		}
 
+		// TODO: split into separate create and update functions to avoid the isUpdate check
 		if isUpdate {
 			action = activity.PolicyUpdated
 
@@ -113,15 +94,8 @@ func (am *DefaultAccountManager) SavePolicy(ctx context.Context, accountID, user
 
 // DeletePolicy from the store
 func (am *DefaultAccountManager) DeletePolicy(ctx context.Context, accountID, policyID, userID string) error {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Policies, operations.Delete)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
-	}
-
 	var policy *types.Policy
+	var err error
 	var snap *affectedpeers.Snapshot
 	change := affectedpeers.Change{}
 
@@ -156,20 +130,16 @@ func (am *DefaultAccountManager) DeletePolicy(ctx context.Context, accountID, po
 
 // ListPolicies from the store.
 func (am *DefaultAccountManager) ListPolicies(ctx context.Context, accountID, userID string) ([]*types.Policy, error) {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Policies, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	return am.Store.GetAccountPolicies(ctx, store.LockingStrengthNone, accountID)
 }
 
 // validatePolicy validates the policy and its rules. For updates it returns
 // the existing policy loaded from the store so callers can avoid a second read.
 func validatePolicy(ctx context.Context, transaction store.Store, accountID string, policy *types.Policy) (*types.Policy, error) {
+	if err := validateExitNodeRules(policy); err != nil {
+		return nil, err
+	}
+
 	var existingPolicy *types.Policy
 	if policy.ID != "" {
 		var err error
@@ -221,6 +191,21 @@ func validatePolicy(ctx context.Context, transaction store.Store, accountID stri
 	}
 
 	return existingPolicy, nil
+}
+
+// validateExitNodeRules requires a rule targeting an exit node to be its policy's only
+// rule. Deleting an exit node deletes the policies targeting it, and the network map
+// grants a policy's exit route to all of its sources, so other rules would be caught up.
+func validateExitNodeRules(policy *types.Policy) error {
+	if len(policy.Rules) < 2 {
+		return nil
+	}
+	for _, rule := range policy.Rules {
+		if rule != nil && rule.DestinationResource.Type == exitnodes.PolicyResourceType {
+			return status.Errorf(status.InvalidArgument, "a policy with an exit node destination must have only that rule")
+		}
+	}
+	return nil
 }
 
 // getValidPostureCheckIDs filters and returns only the valid posture check IDs from the provided list.

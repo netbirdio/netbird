@@ -23,7 +23,7 @@ generate_dashboard_env
 generate_docker_compose_traefik
 EOF
 else
-  TRAEFIK_IMAGE=traefik:v3.7.18
+  unset TRAEFIK_IMAGE
   NETBIRD_DOMAIN=netbird.test
   NETBIRD_AGENT_NETWORK=false
   initialize_default_values
@@ -43,6 +43,10 @@ assert_network() {
 }
 
 assert_network deployment_netbird
+if [[ "$(jq -r '.services.traefik.image' config.json)" != "traefik:v3.7.23" ]]; then
+  echo "Expected the default Traefik image to be traefik:v3.7.23" >&2
+  exit 1
+fi
 COMPOSE_PROJECT_NAME=env-project assert_network env-project_netbird
 echo 'COMPOSE_PROJECT_NAME=file-project' >.env
 assert_network file-project_netbird

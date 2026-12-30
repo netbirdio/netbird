@@ -1233,6 +1233,8 @@ func TestAddMDMOnlyValues(t *testing.T) {
 		mdm.KeyDefaultLanguage:  "it",
 		mdm.KeyAllowGroups:      "corp-netbird-admins",
 		mdm.KeyDisableAutostart: false,
+
+		mdm.KeyDisableUpdateNotifications: true,
 	}))
 
 	for _, anonymize := range []bool{false, true} {
@@ -1245,6 +1247,7 @@ func TestAddMDMOnlyValues(t *testing.T) {
 		assert.Contains(t, out, "MDM disableProfiles: true\n", "anonymize=%v", anonymize)
 		assert.Contains(t, out, "MDM defaultLanguage: it\n", "anonymize=%v", anonymize)
 		assert.Contains(t, out, "MDM disableAutostart: false\n", "a pinned false must be reported, anonymize=%v", anonymize)
+		assert.Contains(t, out, "MDM disableUpdateNotifications: true\n", "anonymize=%v", anonymize)
 		assert.Contains(t, out, "MDM allowGroups: ", "anonymize=%v", anonymize)
 		assert.Equal(t, !anonymize, strings.Contains(out, "corp-netbird-admins"), "group names only in the clear without anonymize")
 	}
