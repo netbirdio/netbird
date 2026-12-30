@@ -41,7 +41,7 @@ func startProbeTestSignal(t *testing.T) proto.SignalExchangeClient {
 
 // connectPeer opens a registered stream for id, announcing a registration probe
 // when probe is set.
-func connectPeer(t *testing.T, client proto.SignalExchangeClient, id string, probe bool) proto.SignalExchange_ConnectStreamClient {
+func connectProbePeer(t *testing.T, client proto.SignalExchangeClient, id string, probe bool) proto.SignalExchange_ConnectStreamClient {
 	t.Helper()
 
 	md := metadata.Pairs(proto.HeaderId, id)
@@ -95,7 +95,7 @@ func sendMarker(t *testing.T, client proto.SignalExchangeClient, id string) {
 func TestConnectStreamEchoesTheRegistrationProbe(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, peerA, true)
+	stream := connectProbePeer(t, client, peerA, true)
 
 	require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: peerA, RemoteKey: peerA, Body: []byte("probe")}))
 	assert.Equal(t, []byte("probe"), recvWithin(t, stream).Body, "the probe must come back on the stream it was written to")
@@ -174,7 +174,7 @@ func TestRegistrationProbeEchoDropsOtherMessages(t *testing.T) {
 func TestConnectStreamWithoutProbeIgnoresStreamWrites(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, peerA, false)
+	stream := connectProbePeer(t, client, peerA, false)
 
 	require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: peerA, RemoteKey: peerA, Body: []byte("probe")}))
 	sendMarker(t, client, peerA)
@@ -186,7 +186,7 @@ func TestConnectStreamWithoutProbeIgnoresStreamWrites(t *testing.T) {
 func TestConnectStreamSurvivesClientCloseSend(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, peerA, true)
+	stream := connectProbePeer(t, client, peerA, true)
 
 	require.NoError(t, stream.CloseSend())
 	sendMarker(t, client, peerA)

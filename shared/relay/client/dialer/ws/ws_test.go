@@ -3,6 +3,7 @@ package ws
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,10 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/shared/alignedhb/keepalive"
 	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
@@ -180,6 +182,37 @@ func TestDialByIPSendsServerNameAsHost(t *testing.T) {
 	}
 }
 
+// TestFailedDialClosesConnection covers a relay behind a proxy that answers the
+// handshake with a short error page while the relay is down. The client must
+// close the TCP connection, or it stays open and the proxy keeps it alive.
+func TestFailedDialClosesConnection(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state != http.StateClosed {
+			return
+		}
+		select {
+		case closed <- struct{}{}:
+		default:
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := (Dialer{}).Dial(ctx, "rel://"+srv.Listener.Addr().String(), "")
+	require.Error(t, err, "the handshake must fail against a plain HTTP server")
+
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the client kept the connection open after the failed handshake")
+	}
+}
+
 func TestWriteTimesOutWhenPeerStopsReading(t *testing.T) {
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -231,11 +264,65 @@ func TestWriteTimesOutWhenPeerStopsReading(t *testing.T) {
 	assert.ErrorIs(t, err, net.ErrClosed, "the connection must be closed once a write has timed out")
 }
 
-func TestDialRefusesTLS12WhenTLS13Enforced(t *testing.T) {
+// TestDialedConnExposesTCPKeepalive covers the aligned relay client: it dials
+// WebSocket only and switches the TCP keepalive of that connection once the
+// server confirms the heartbeat, so the TCP socket must be reachable.
+func TestDialedConnExposesTCPKeepalive(t *testing.T) {
+	if _, err := keepalive.Idle(nil); errors.Is(err, errors.ErrUnsupported) {
+		t.Skip(err)
+	}
+	// Dial plain TCP, as mobile clients do, without the desktop routing hooks.
+	t.Setenv("NB_DISABLE_CUSTOM_ROUTING", "true")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_, _, _ = c.Read(r.Context())
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := (Dialer{}).Dial(ctx, "rel://"+srv.Listener.Addr().String(), "")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	wsConn, ok := conn.(*Conn)
+	if !ok {
+		t.Fatalf("dial returned %T, want *Conn", conn)
+	}
+	if err := keepalive.SetAligned(wsConn.NetConn(), time.Minute); err != nil {
+		t.Fatalf("switch the keepalive of the relay connection: %v", err)
+	}
+	tcp, ok := keepalive.TCPConn(wsConn.NetConn())
+	if !ok {
+		t.Fatal("no TCP socket below the relay connection")
+	}
+	idle, err := keepalive.Idle(tcp)
+	if err != nil {
+		t.Fatalf("read idle: %v", err)
+	}
+	if idle != 2*time.Minute {
+		t.Errorf("idle = %s, want 2m0s at a 60 s period", idle)
+	}
+}
+
+// The relay TLS policy variables configure the relay server only. With both set, the
+// dialer must still negotiate TLS 1.2 with classical key exchange; the handshake then
+// fails on the test server's self-signed certificate, not on version or key exchange.
+func TestDialIgnoresRelayServerTLSPolicy(t *testing.T) {
 	t.Setenv(relaytls.EnvForceTLS13, "true")
+	t.Setenv(relaytls.EnvForcePQ, "true")
 
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
-	srv.TLS = &tls.Config{MaxVersion: tls.VersionTLS12}
+	srv.TLS = &tls.Config{
+		MaxVersion:       tls.VersionTLS12,
+		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
+	}
 	srv.StartTLS()
 	defer srv.Close()
 
@@ -243,13 +330,11 @@ func TestDialRefusesTLS12WhenTLS13Enforced(t *testing.T) {
 	defer cancel()
 
 	_, err := (Dialer{}).Dial(ctx, "rels://"+srv.Listener.Addr().String(), "")
-	require.Error(t, err, "dial must fail against a TLS 1.2-only server")
-	assert.Contains(t, err.Error(), "protocol version", "the handshake must fail on the TLS version, not on the certificate")
-}
+	require.Error(t, err, "dial must fail on the untrusted test certificate")
+	assert.Contains(t, err.Error(), "certificate", "the handshake must get past version and key exchange")
 
-func TestHTTPClientTLSMinVersion(t *testing.T) {
-	t.Setenv(relaytls.EnvForceTLS13, "true")
 	transport, ok := httpClientNbDialer("relay.example.com", nil).Transport.(*http.Transport)
 	require.True(t, ok, "the HTTP client must use an *http.Transport")
-	assert.Equal(t, uint16(tls.VersionTLS13), transport.TLSClientConfig.MinVersion, "client WS MinVersion")
+	assert.Zero(t, transport.TLSClientConfig.MinVersion, "client WS MinVersion must keep the default")
+	assert.Nil(t, transport.TLSClientConfig.CurvePreferences, "client WS curves must keep the defaults")
 }

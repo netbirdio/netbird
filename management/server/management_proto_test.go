@@ -32,6 +32,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	"github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/internals/server/config"
@@ -41,7 +42,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/groups"
 	"github.com/netbirdio/netbird/management/server/job"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
 	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
@@ -372,12 +372,12 @@ func startManagementForTest(t *testing.T, testFile string, config *config.Config
 	permissionsManager := permissions.NewManager(store)
 	groupsManager := groups.NewManagerMock()
 	peerLiveness := peerlivenesstest.NewStarted(t, store)
-	peersManager := peers.NewManager(store, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(store, peerLiveness)
 	jobManager := job.NewJobManager(nil, store, peersManager)
 
 	updateManager := update_channel.NewPeersUpdateManager(metrics)
 	requestBuffer := NewAccountRequestBuffer(ctx, store)
-	ephemeralMgr := manager.NewEphemeralManager(store, peers.NewManager(store, permissionsManager, peerLiveness))
+	ephemeralMgr := manager.NewEphemeralManager(store, peers.NewManager(store, peerLiveness))
 
 	cacheStore, err := cache.NewStore(ctx, 100*time.Millisecond, 300*time.Millisecond, 100)
 	if err != nil {
@@ -425,7 +425,7 @@ func startManagementForTest(t *testing.T, testFile string, config *config.Config
 		return nil, nil, "", cleanup, err
 	}
 
-	mgmtServer, err := nbgrpc.NewServer(config, accountManager, settingsMockManager, jobManager, secretsManager, nil, nil, MockIntegratedValidator{}, networkMapController, nil, nil)
+	mgmtServer, err := nbgrpc.NewServer(config, accountManager, settingsMockManager, permissionsManager, jobManager, secretsManager, metrics, nil, MockIntegratedValidator{}, networkMapController, nil, nil)
 	if err != nil {
 		return nil, nil, "", cleanup, err
 	}
@@ -987,4 +987,65 @@ func Test_LoginAndSyncReuseRequestSettings(t *testing.T) {
 		return err == nil && peer.Status.Connected
 	}, 5*time.Second, 50*time.Millisecond)
 	require.Zero(t, counting.reads.Load(), "sync must not read settings through the account manager")
+}
+
+// A Sync stream that asks for the aligned heartbeat gets the clamped period
+// in the peer config of its first response. A stream without the
+// capability gets no aligned config.
+func Test_SyncAlignedHeartbeatAnswer(t *testing.T) {
+	mgmtServer, _, mgmtAddr, cleanup, err := startManagementForTest(t, "testdata/store_with_expired_peers.sql", &config.Config{
+		Datadir: t.TempDir(),
+	})
+	defer cleanup()
+	require.NoError(t, err)
+	defer mgmtServer.GracefulStop()
+
+	client, clientConn, err := createRawClient(mgmtAddr)
+	require.NoError(t, err)
+	defer clientConn.Close()
+	serverKey, err := getServerKey(client)
+	require.NoError(t, err)
+
+	firstResponse := func(t *testing.T, req *mgmtProto.SyncRequest) *mgmtProto.SyncResponse {
+		t.Helper()
+		key, err := wgtypes.GeneratePrivateKey()
+		require.NoError(t, err)
+		_, err = loginPeerWithValidSetupKey(key, client)
+		require.NoError(t, err)
+		message, err := encryption.EncryptMessage(*serverKey, key, req)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		t.Cleanup(cancel)
+		sync, err := client.Sync(ctx, &mgmtProto.EncryptedMessage{WgPubKey: key.PublicKey().String(), Body: message})
+		require.NoError(t, err)
+		encrypted := &mgmtProto.EncryptedMessage{}
+		require.NoError(t, sync.RecvMsg(encrypted))
+		resp := &mgmtProto.SyncResponse{}
+		require.NoError(t, encryption.DecryptMessage(*serverKey, key, encrypted.Body, resp))
+		return resp
+	}
+
+	aligned := firstResponse(t, &mgmtProto.SyncRequest{
+		Meta: &mgmtProto.PeerSystemMeta{
+			Capabilities: []mgmtProto.PeerCapability{mgmtProto.PeerCapability_PeerCapabilityAlignedHeartbeat},
+		},
+		AlignedHeartbeat: &mgmtProto.AlignedHeartbeatRequest{PeriodSeconds: 1},
+	})
+	for name, cfg := range map[string]*mgmtProto.AlignedHeartbeatConfig{
+		"top level":   aligned.GetPeerConfig().GetAlignedHeartbeat(),
+		"network map": aligned.GetNetworkMap().GetPeerConfig().GetAlignedHeartbeat(),
+	} {
+		require.NotNil(t, cfg, "%s peer config must carry the aligned answer", name)
+		require.True(t, cfg.GetEnabled(), "%s: enabled", name)
+		require.Equal(t, uint32(30), cfg.GetPeriodSeconds(), "%s: the 1 s request is clamped to 30 s", name)
+	}
+
+	stock := firstResponse(t, &mgmtProto.SyncRequest{
+		Meta:             &mgmtProto.PeerSystemMeta{},
+		AlignedHeartbeat: &mgmtProto.AlignedHeartbeatRequest{PeriodSeconds: 60},
+	})
+	require.NotNil(t, stock.GetPeerConfig(), "the stock response has a peer config")
+	require.Nil(t, stock.GetPeerConfig().GetAlignedHeartbeat(), "no capability, no aligned answer")
+	require.Nil(t, stock.GetNetworkMap().GetPeerConfig().GetAlignedHeartbeat(), "no capability, no aligned answer in the network map")
 }
