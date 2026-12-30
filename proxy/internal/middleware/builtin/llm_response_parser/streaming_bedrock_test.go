@@ -3,7 +3,9 @@ package llm_response_parser
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"hash/crc32"
 	"testing"
 
 	"github.com/aws/smithy-go/eventstream"
@@ -89,4 +91,35 @@ func TestAccumulateBedrockStream_Truncated(t *testing.T) {
 	full := bedrockFrame(t, "metadata", mustJSON(t, map[string]any{"usage": map[string]any{"inputTokens": 11, "outputTokens": 3}}))
 	usage, _ := accumulateBedrockStream(full[:len(full)-4])
 	require.Zero(t, usage.OutputTokens, "truncated trailing frame is dropped, not panicked on")
+}
+
+// A frame whose prelude checksum is valid but whose lengths contradict each
+// other ends the stream: usage read before it is kept, frames after it are not.
+func TestAccumulateBedrockStream_InconsistentLengths(t *testing.T) {
+	tests := map[string]struct {
+		totalLen   uint32
+		headersLen uint32
+	}{
+		"headers longer than the message":    {totalLen: 32, headersLen: 64},
+		"message shorter than its own frame": {totalLen: 12, headersLen: 0},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			malformed := binary.BigEndian.AppendUint32(nil, tc.totalLen)
+			malformed = binary.BigEndian.AppendUint32(malformed, tc.headersLen)
+			malformed = binary.BigEndian.AppendUint32(malformed, crc32.ChecksumIEEE(malformed))
+
+			var body bytes.Buffer
+			body.Write(bedrockFrame(t, "contentBlockDelta", mustJSON(t, map[string]any{"delta": map[string]any{"text": "pong"}})))
+			body.Write(bedrockFrame(t, "metadata", mustJSON(t, map[string]any{"usage": map[string]any{"inputTokens": 11, "outputTokens": 3, "totalTokens": 14}})))
+			body.Write(malformed)
+			body.Write(bedrockFrame(t, "metadata", mustJSON(t, map[string]any{"usage": map[string]any{"inputTokens": 99, "outputTokens": 99, "totalTokens": 198}})))
+
+			usage, completion := accumulateBedrockStream(body.Bytes())
+			require.Equal(t, int64(11), usage.InputTokens, "input tokens read before the malformed frame")
+			require.Equal(t, int64(3), usage.OutputTokens, "output tokens read before the malformed frame")
+			require.Equal(t, int64(14), usage.TotalTokens, "total read before the malformed frame")
+			require.Equal(t, "pong", completion, "completion read before the malformed frame")
+		})
+	}
 }
