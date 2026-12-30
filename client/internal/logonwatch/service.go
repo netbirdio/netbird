@@ -18,8 +18,9 @@ type detector interface {
 }
 
 // Service watches the OS for a console logon or logoff and forwards the
-// event to a registered callback. Unsupported platforms get a detector that
-// always errors, so New reports the limitation instead of watching nothing.
+// event to a registered callback. NewDetector errors on an unsupported
+// platform, so New reports that limitation to its caller instead of
+// returning a Service that silently never fires.
 type Service struct {
 	detector detector
 }

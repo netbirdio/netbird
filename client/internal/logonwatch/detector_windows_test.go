@@ -24,10 +24,10 @@ func (f *fakeConsole) set(present bool) {
 	f.present = present
 }
 
-func (f *fakeConsole) get() bool {
+func (f *fakeConsole) get() (bool, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.present
+	return f.present, true
 }
 
 func withFakeConsole(t *testing.T, initial bool) *fakeConsole {
@@ -108,6 +108,25 @@ func TestDetector_DeregisterStopsEvents(t *testing.T) {
 	require.NoError(t, d.Deregister())
 
 	f.set(true)
+	assertNoEvent(t, events)
+}
+
+func TestDetector_InconclusiveReadIsNotALogoff(t *testing.T) {
+	withFakeConsole(t, true)
+
+	d, err := NewDetector()
+	require.NoError(t, err)
+
+	events := make(chan EventType, 4)
+	require.NoError(t, d.Register(func(e EventType) { events <- e }))
+	t.Cleanup(func() { _ = d.Deregister() })
+
+	orig := consoleUserPresent
+	consoleUserPresent = func() (bool, bool) { return false, false }
+	t.Cleanup(func() { consoleUserPresent = orig })
+
+	// A signed-in user stays signed in; a query failure here must not be
+	// read as them having signed off.
 	assertNoEvent(t, events)
 }
 
