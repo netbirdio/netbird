@@ -27,6 +27,9 @@ const (
 	KeyDisableUpdateSettings = "disableUpdateSettings"
 	KeyDisableProfiles       = "disableProfiles"
 	KeyDisableNetworks       = "disableNetworks"
+	// KeyLockNetworks keeps the network list visible but stops the user from
+	// changing which networks and exit nodes are selected.
+	KeyLockNetworks = "lockNetworks"
 	// KeyDisableAdvancedView gates the advanced-view section in the
 	// upcoming UI revision. UI-only: NOT stored on Config, not
 	// applied by applyMDMPolicy, not rejectable via SetConfig. The

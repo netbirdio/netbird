@@ -19,6 +19,10 @@ const RestrictionsContext = createContext<Restrictions>(EMPTY);
 
 export const useRestrictions = () => useContext(RestrictionsContext);
 
+// lockNetworks keeps the networks visible even where disableNetworks would hide them.
+export const networksHidden = (features: Restrictions["features"]) =>
+    features.disableNetworks && !features.lockNetworks;
+
 export const RestrictionsProvider = ({ children }: { children: ReactNode }) => {
     const [restrictions, setRestrictions] = useState<Restrictions>(EMPTY);
     const mounted = useRef(true);

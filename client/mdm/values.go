@@ -23,7 +23,7 @@ var utunNameRe = regexp.MustCompile(`^utun\d+$`)
 
 // boolKeys are the keys read as a boolean.
 var boolKeys = []string{
-	KeyDisableUpdateSettings, KeyDisableProfiles, KeyDisableNetworks, KeyDisableAdvancedView,
+	KeyDisableUpdateSettings, KeyDisableProfiles, KeyDisableNetworks, KeyLockNetworks, KeyDisableAdvancedView,
 	KeyDisableClientRoutes, KeyDisableServerRoutes, KeyBlockInbound, KeyDisableMetricsCollection,
 	KeyAllowServerSSH, KeyDisableAutoConnect, KeyDisableAutostart, KeyDisableUpdateNotifications, KeyRosenpassEnabled,
 	KeyRosenpassPermissive, KeyEnableLocalMetrics, KeyLazyConnection, KeyRemoteJobsAllowed,
@@ -39,6 +39,7 @@ var boolKeys = []string{
 // the user could open what the policy was there to close.
 var securityBoolFallbacks = map[string]bool{
 	KeyBlockInbound:                  true,
+	KeyLockNetworks:                  true,
 	KeyBlockLANAccess:                true,
 	KeyDisableFirewall:               false,
 	KeyDisableSSHAuth:                false,

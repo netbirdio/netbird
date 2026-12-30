@@ -1013,6 +1013,9 @@ message GetFeaturesResponse{
   // enable. Sourced exclusively from the MDM policy — no CLI /
   // config flag backs this value.
   optional bool disable_advanced_view = 4;
+  // lock_networks keeps the network list visible but refuses any change to
+  // the selection. Takes precedence over disable_networks for the list.
+  bool lock_networks = 5;
 }
 
 // MDMManagedFieldsViolation is attached as a gRPC error detail on a

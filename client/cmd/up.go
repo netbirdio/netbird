@@ -262,7 +262,10 @@ func runInForegroundMode(ctx context.Context, cmd *cobra.Command, activeProf *pr
 	r := peer.NewRecorder(config.ManagementURL.String())
 	r.GetFullStatus()
 
-	connectClient := internal.NewConnectClient(ctx, config, r, internal.WithNetEventsWhenUsed(netevents.NewManager(r)))
+	connectClient := internal.NewConnectClient(ctx, config, r,
+		internal.WithNetEventsWhenUsed(netevents.NewManager(r)),
+		internal.WithNetworkSelectionLocked(server.NetworkSelectionLockedByPolicy(config)),
+	)
 	SetupDebugHandler(ctx, config, r, connectClient, "")
 
 	return connectClient.Run(nil, util.FindFirstLogPath(logFiles))

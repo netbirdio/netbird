@@ -124,6 +124,7 @@ func TestUnreadableSecurityBooleanFailsClosed(t *testing.T) {
 		KeyEnableSSHRoot:  "often",
 		KeyAllowServerSSH: []string{"true"},
 		KeyAllowServerVNC: "sometimes",
+		KeyLockNetworks:   "yes please",
 	})
 
 	want := map[string]bool{
@@ -131,6 +132,7 @@ func TestUnreadableSecurityBooleanFailsClosed(t *testing.T) {
 		KeyEnableSSHRoot:  false,
 		KeyAllowServerSSH: false,
 		KeyAllowServerVNC: false,
+		KeyLockNetworks:   true,
 	}
 	for key, restrictive := range want {
 		got, ok := policy.GetBool(key)

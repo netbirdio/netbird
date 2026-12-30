@@ -391,6 +391,7 @@ func (s *Settings) GetRestrictions(ctx context.Context) (Restrictions, error) {
 		Features: Features{
 			DisableProfiles:       featResp.GetDisableProfiles(),
 			DisableNetworks:       featResp.GetDisableNetworks(),
+			LockNetworks:          featResp.GetLockNetworks(),
 			DisableUpdateSettings: featResp.GetDisableUpdateSettings(),
 		},
 	}

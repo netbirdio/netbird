@@ -87,6 +87,8 @@ type ConnectClient struct {
 
 	profileOwner        string
 	profileOwnerUnknown bool
+
+	networkSelectionLocked bool
 }
 
 // ConnectClientOption configures optional ConnectClient behavior.
@@ -122,6 +124,12 @@ func WithProfileOwner(owner string) ConnectClientOption {
 // determined, so no user's certificate store answers certificate posture checks.
 func WithUnknownProfileOwner() ConnectClientOption {
 	return func(c *ConnectClient) { c.profileOwnerUnknown = true }
+}
+
+// WithNetworkSelectionLocked records that the administrator locked the network
+// selection, so the user cannot change which networks and exit nodes are active.
+func WithNetworkSelectionLocked(locked bool) ConnectClientOption {
+	return func(c *ConnectClient) { c.networkSelectionLocked = locked }
 }
 
 func NewConnectClient(
@@ -472,6 +480,7 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 		engineConfig.TempDir = mobileDependency.TempDir
 		engineConfig.CertStore.ProfileOwner = c.profileOwner
 		engineConfig.CertStore.OwnerUnknown = c.profileOwnerUnknown
+		engineConfig.NetworkSelectionLocked = c.networkSelectionLocked
 		// Leave StateDir empty when there is no state path so a disk-backed
 		// syncstore falls back to os.TempDir() instead of filepath.Dir("") == ".".
 		if path != "" {

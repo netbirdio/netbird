@@ -82,6 +82,8 @@ type ManagerConfig struct {
 	PeerStore           *peerstore.Store
 	DisableClientRoutes bool
 	DisableServerRoutes bool
+	// SelectionLocked means the user cannot change the route selection.
+	SelectionLocked bool
 }
 
 // DefaultManager is the default instance of a route manager
@@ -112,6 +114,7 @@ type DefaultManager struct {
 	useNewDNSRoute      bool
 	disableClientRoutes bool
 	disableServerRoutes bool
+	selectionLocked     bool
 	activeRoutes        map[route.HAUniqueID]client.RouteHandler
 	fakeIPManager       *fakeip.Manager
 	dnsForwarderPort    atomic.Uint32
@@ -143,6 +146,7 @@ func NewManager(config ManagerConfig) *DefaultManager {
 		dnsServer:           config.DNSServer,
 		peerStore:           config.PeerStore,
 		disableClientRoutes: config.DisableClientRoutes,
+		selectionLocked:     config.SelectionLocked,
 		disableServerRoutes: config.DisableServerRoutes,
 		activeRoutes:        make(map[route.HAUniqueID]client.RouteHandler),
 	}
@@ -268,6 +272,11 @@ func (m *DefaultManager) initSelector() *routeselector.RouteSelector {
 	var state *SelectorState
 	m.stateManager.RegisterState(state)
 
+	if m.selectionLocked {
+		m.dropSavedSelection(state)
+		return routeselector.NewRouteSelector()
+	}
+
 	// restore selector state if it exists
 	if err := m.stateManager.LoadState(state); err != nil {
 		if errors.Is(err, syscall.ENOSYS) {
@@ -287,6 +296,21 @@ func (m *DefaultManager) initSelector() *routeselector.RouteSelector {
 	}
 
 	return routeselector.NewRouteSelector()
+}
+
+// dropSavedSelection deletes the selection saved before the lock: the user can no
+// longer undo it, and it must not come back once the lock is lifted.
+func (m *DefaultManager) dropSavedSelection(state *SelectorState) {
+	if err := m.stateManager.LoadState(state); err != nil {
+		log.Debugf("failed to load the saved route selection: %v", err)
+	}
+	if m.stateManager.GetState(state) != nil {
+		log.Info("Network selection is locked by the administrator, dropping the saved network selection")
+	}
+
+	if err := m.stateManager.DeleteState(state); err != nil {
+		log.Warnf("failed to drop the saved route selection: %v", err)
+	}
 }
 
 // SetFirewall sets the firewall manager for the DefaultManager
@@ -758,15 +782,19 @@ func (m *DefaultManager) updateRouteSelectorFromManagement(clientRoutes route.HA
 
 	preferred := pickPreferredExitNode(info)
 	m.enforceSingleExitNode(preferred, info.allIDs)
+	// enforceSingleExitNode never touches "-v6" entries, so a v4 pick that just
+	// changed would leave its ::/0 pair on the old state until the next map.
+	m.mirrorV6ExitPairSelections(clientRoutes)
 	m.logExitNodeUpdate(info, preferred)
 }
 
 // mirrorV6ExitPairSelections keeps every synthesized "-v6" exit route's selection
 // consistent with its v4 base. The v4/v6 exit pair is a single toggle, so the v6
 // entry always follows the base: deselecting the v4 exit node also drops its ::/0
-// pair, and any stale (orphaned) explicit selection on the v6 entry is reset. This
-// runs before selection is read so both collectExitNodeInfo and FilterSelectedExitNodes
-// see consistent state, including pairs loaded from persisted selector state.
+// pair, and any stale (orphaned) explicit selection on the v6 entry is reset. It runs
+// before selection is read, so collectExitNodeInfo sees consistent state including
+// pairs loaded from persisted selector state, and again after the exit node is picked,
+// so the pair of a changed pick follows it on the same network map.
 func (m *DefaultManager) mirrorV6ExitPairSelections(clientRoutes route.HAMap) {
 	routesByNetID := make(map[route.NetID][]*route.Route, len(clientRoutes))
 	for haID, routes := range clientRoutes {
@@ -804,7 +832,9 @@ func (m *DefaultManager) collectExitNodeInfo(clientRoutes route.HAMap) exitNodeI
 		}
 		info.allIDs = append(info.allIDs, netID)
 
-		if m.routeSelector.HasUserSelectionForRoute(netID) {
+		// Under a lock every entry in the selector is the client's own earlier pick,
+		// so honouring it would freeze the exit node against Auto Apply changes.
+		if !m.selectionLocked && m.routeSelector.HasUserSelectionForRoute(netID) {
 			m.categorizeUserSelection(netID, &info)
 		} else {
 			m.checkManagementSelection(routes, netID, &info)

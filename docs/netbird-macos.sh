@@ -73,6 +73,7 @@ disableUpdateSettings="$NULL"
 disableUpdateNotifications="$NULL"
 disableProfiles="$NULL"
 disableNetworks="$NULL"
+lockNetworks="$NULL"                       # show networks read-only; wins over disableNetworks
 disableAdvancedView="$NULL"                # UI-only: hides the advanced section, rejects nothing
 rosenpassEnabled="$NULL"
 rosenpassPermissive="$NULL"
@@ -254,6 +255,7 @@ main() {
   is_set "$disableUpdateNotifications" && emit_bool   disableUpdateNotifications "$disableUpdateNotifications"
   is_set "$disableProfiles"           && emit_bool    disableProfiles           "$disableProfiles"
   is_set "$disableNetworks"           && emit_bool    disableNetworks           "$disableNetworks"
+  is_set "$lockNetworks"              && emit_bool    lockNetworks              "$lockNetworks"
   is_set "$disableAdvancedView"       && emit_bool    disableAdvancedView       "$disableAdvancedView"
   is_set "$rosenpassEnabled"          && emit_bool    rosenpassEnabled          "$rosenpassEnabled"
   is_set "$rosenpassPermissive"       && emit_bool    rosenpassPermissive       "$rosenpassPermissive"

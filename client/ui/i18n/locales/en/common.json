@@ -1839,6 +1839,10 @@
         "message": "Client routes are disabled by your administrator, so resources cannot be used.",
         "description": "Notice above the resources list when an administrator's device-management policy switched off client routes. The user cannot change it."
     },
+    "networks.locked.managed": {
+        "message": "Your administrator manages which resources are active. You cannot change them.",
+        "description": "Notice above the resources list when an administrator's device-management policy locked the resource selection. The list stays visible but every toggle is locked."
+    },
     "networks.clientRoutesDisabled.enablePending": {
         "message": "Client routes were enabled in Settings. Reconnect to use resources.",
         "description": "Notice above the resources list when the user turned on Enable Client Routes but the running connection still has them off. Resource toggles stay locked until the user disconnects and connects again. Use the same wording for Client Routes as the settings toggle."
@@ -1878,6 +1882,10 @@
     "exitNodes.card.statusClientRoutesDisabled": {
         "message": "Client routes disabled",
         "description": "Exit node card status when client routes are switched off, so no exit node can be used. Keep short."
+    },
+    "exitNodes.card.statusManaged": {
+        "message": "Managed by your administrator",
+        "description": "Exit node card status when an administrator's device-management policy locked the exit node selection. The card shows the active exit node but cannot be opened. Keep short."
     },
     "exitNodes.dropdown.noneTitle": {
         "message": "None",

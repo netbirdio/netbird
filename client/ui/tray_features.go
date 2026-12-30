@@ -36,9 +36,11 @@ func (t *Tray) refreshRestrictions() {
 	}
 	prevEffective := t.effectiveClientRoutesDisabledLocked()
 	changed := t.disableProfiles != r.Features.DisableProfiles ||
-		t.disableNetworks != r.Features.DisableNetworks
+		t.disableNetworks != r.Features.DisableNetworks ||
+		t.lockNetworks != r.Features.LockNetworks
 	t.disableProfiles = r.Features.DisableProfiles
 	t.disableNetworks = r.Features.DisableNetworks
+	t.lockNetworks = r.Features.LockNetworks
 	t.clientRoutesDisabled = clientRoutesDisabled
 	changed = changed || prevEffective != t.effectiveClientRoutesDisabledLocked()
 	t.featureMu.Unlock()
@@ -48,11 +50,19 @@ func (t *Tray) refreshRestrictions() {
 	}
 }
 
-// featuresDisabled returns the cached flags under featureMu.
+// featuresDisabled returns the cached flags under featureMu. networks reports
+// that the networks are hidden, which lockNetworks overrides.
 func (t *Tray) featuresDisabled() (profiles, networks, clientRoutes bool) {
 	t.featureMu.Lock()
 	defer t.featureMu.Unlock()
-	return t.disableProfiles, t.disableNetworks, t.effectiveClientRoutesDisabledLocked()
+	return t.disableProfiles, t.disableNetworks && !t.lockNetworks, t.effectiveClientRoutesDisabledLocked()
+}
+
+// networkSelectionLocked reports whether no exit node row may change the selection.
+func (t *Tray) networkSelectionLocked() bool {
+	t.featureMu.Lock()
+	defer t.featureMu.Unlock()
+	return t.disableNetworks || t.lockNetworks || t.effectiveClientRoutesDisabledLocked()
 }
 
 func (t *Tray) applyRunningClientRoutes(running *bool) bool {

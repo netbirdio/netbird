@@ -346,6 +346,8 @@
                                 <true/>
                                 <key>disableNetworks</key>
                                 <true/>
+                                <key>lockNetworks</key>
+                                <true/>
                                 <key>disableAdvancedView</key>
                                 <true/>
                                 <key>disableMetricsCollection</key>

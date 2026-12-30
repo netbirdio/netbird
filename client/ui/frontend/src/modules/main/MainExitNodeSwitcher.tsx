@@ -17,7 +17,7 @@ export const MainExitNodeSwitcher = () => {
     const dir = useDirection();
     const { t } = useTranslation();
     const { status } = useStatus();
-    const { exitNodes, toggleExitNode, clientRoutesDisabled } = useNetworks();
+    const { exitNodes, toggleExitNode, clientRoutesDisabled, selectionLocked } = useNetworks();
     const active = exitNodes.find((n) => n.selected) ?? null;
     const isConnected = status?.status === "Connected";
     const hasAny = exitNodes.length > 0;
@@ -55,9 +55,11 @@ export const MainExitNodeSwitcher = () => {
     const activeDescription = active
         ? t("exitNodes.card.statusActive")
         : t("exitNodes.card.statusInactive");
-    const availableDescription = clientRoutesDisabled
-        ? t("exitNodes.card.statusClientRoutesDisabled")
-        : activeDescription;
+    const availableDescription = (() => {
+        if (clientRoutesDisabled) return t("exitNodes.card.statusClientRoutesDisabled");
+        if (selectionLocked) return t("exitNodes.card.statusManaged");
+        return activeDescription;
+    })();
     const description = hasAny ? availableDescription : t("exitNodes.empty.title");
 
     return (
@@ -109,7 +111,11 @@ export const MainExitNodeSwitcher = () => {
                                 "outline-hidden focus:outline-hidden focus-visible:outline-hidden"
                             }
                         >
-                            <NoneRow isActive={!active} onSelect={() => handleSelect(NONE_VALUE)} />
+                            <NoneRow
+                                isActive={!active}
+                                locked={selectionLocked}
+                                onSelect={() => handleSelect(NONE_VALUE)}
+                            />
                             {hasAny && <div className={"-mx-1 my-1 h-px bg-nb-gray-910"} />}
                             {hasAny && (
                                 <ScrollArea.Root
@@ -124,6 +130,7 @@ export const MainExitNodeSwitcher = () => {
                                                 id={n.id}
                                                 label={n.id}
                                                 isActive={active?.id === n.id}
+                                                locked={selectionLocked}
                                                 onSelect={() => handleSelect(n.id)}
                                             />
                                         ))}
@@ -215,22 +222,29 @@ const ExitNodeTriggerCard = forwardRef<HTMLButtonElement, TriggerProps>(
     },
 );
 
+// A locked row stays listed so the user can see the exit nodes, but cmdk
+// neither highlights nor selects it.
+const rowClassName = cn(
+    "flex items-center gap-2 px-2 py-2 pe-3",
+    "cursor-default rounded-md text-sm outline-hidden",
+    "data-[selected=true]:bg-nb-gray-900",
+    "data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-60",
+);
+
 type NoneRowProps = {
     isActive: boolean;
+    locked: boolean;
     onSelect: () => void;
 };
 
-const NoneRow = ({ isActive, onSelect }: NoneRowProps) => {
+const NoneRow = ({ isActive, locked, onSelect }: NoneRowProps) => {
     const { t } = useTranslation();
     return (
         <Command.Item
             value={NONE_VALUE}
+            disabled={locked}
             onSelect={onSelect}
-            className={cn(
-                "flex items-center gap-2 px-2 py-2 pe-3",
-                "cursor-default rounded-md text-sm outline-hidden",
-                "data-[selected=true]:bg-nb-gray-900",
-            )}
+            className={rowClassName}
         >
             <span className={"min-w-0 flex-1 truncate"}>{t("exitNodes.dropdown.noneTitle")}</span>
             {isActive && (
@@ -244,19 +258,12 @@ type ExitNodeRowProps = {
     id: string;
     label: string;
     isActive: boolean;
+    locked: boolean;
     onSelect: () => void;
 };
 
-const ExitNodeRow = ({ id, label, isActive, onSelect }: ExitNodeRowProps) => (
-    <Command.Item
-        value={id}
-        onSelect={onSelect}
-        className={cn(
-            "flex items-center gap-2 px-2 py-2 pe-3",
-            "cursor-default rounded-md text-sm outline-hidden",
-            "data-[selected=true]:bg-nb-gray-900",
-        )}
-    >
+const ExitNodeRow = ({ id, label, isActive, locked, onSelect }: ExitNodeRowProps) => (
+    <Command.Item value={id} disabled={locked} onSelect={onSelect} className={rowClassName}>
         <span className={"min-w-0 flex-1 truncate"}>{label}</span>
         {isActive && <Check size={16} aria-hidden={"true"} className={"shrink-0 text-netbird"} />}
     </Command.Item>

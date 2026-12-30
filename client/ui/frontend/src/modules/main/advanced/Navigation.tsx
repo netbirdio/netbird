@@ -4,7 +4,7 @@ import { Layers3Icon, type LucideProps, MonitorSmartphoneIcon } from "lucide-rea
 import { cn } from "@/lib/cn";
 import { useNavSection, type NavSection } from "@/contexts/NavSectionContext";
 import { useStatus } from "@/contexts/StatusContext";
-import { useRestrictions } from "@/contexts/RestrictionsContext";
+import { networksHidden, useRestrictions } from "@/contexts/RestrictionsContext";
 import { useDirection } from "@/hooks/useDirection";
 
 type TabEntry = {
@@ -18,14 +18,15 @@ export const Navigation = () => {
     const { section, setSection } = useNavSection();
     const { status } = useStatus();
     const { features } = useRestrictions();
+    const hideNetworks = networksHidden(features);
     const isConnected = status?.status === "Connected";
 
     // Reset back to peers tab if mdm or feature flag flipped it
     useEffect(() => {
-        if (features.disableNetworks && section === "networks") {
+        if (hideNetworks && section === "networks") {
             setSection("peers");
         }
-    }, [features.disableNetworks, section, setSection]);
+    }, [hideNetworks, section, setSection]);
 
     const tabs: TabEntry[] = [
         {
@@ -34,7 +35,7 @@ export const Navigation = () => {
             icon: MonitorSmartphoneIcon,
         },
     ];
-    if (!features.disableNetworks) {
+    if (!hideNetworks) {
         tabs.push({
             value: "networks",
             label: t("nav.resources.title"),

@@ -256,7 +256,7 @@ The tray also reads a tray-only synthetic `"Error"` for icon purposes; the front
 
 `SetConfigParams` has all `Config` fields as `field?: T | null` (partial update), plus the write-only `disableFirewall?: boolean | null`, plus `profileName` / `username` / `managementUrl` as required strings.
 
-`Features`: `{ disableProfiles, disableUpdateSettings, disableNetworks: boolean }`.
+`Features`: `{ disableProfiles, disableUpdateSettings, disableNetworks, lockNetworks: boolean }`.
 
 `Network`: `{ id, range: string; selected: boolean; domains: string[]; resolvedIps: Record<string, string[]> }`.
 

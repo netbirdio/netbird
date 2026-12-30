@@ -82,8 +82,9 @@ export const Networks = () => {
         setNetworksSelected,
         clientRoutesDisabled,
         clientRoutesPendingReconnect,
+        selectionLocked,
     } = useNetworks();
-    const { mdm } = useRestrictions();
+    const { mdm, features } = useRestrictions();
     const [search, setSearch] = useState("");
     const [filter, setFilter] = useState<NetworkFilter>("all");
     const [scrollParent, setScrollParent] = useState<HTMLDivElement | null>(null);
@@ -155,19 +156,24 @@ export const Networks = () => {
     const bulkLabel = allSelected ? t("networks.bulk.disableAll") : t("networks.bulk.enableAll");
 
     const clientRoutesNotice = (() => {
-        if (mdm.disableClientRoutes) {
-            return clientRoutesDisabled ? t("networks.clientRoutesDisabled.managed") : null;
+        if (mdm.disableClientRoutes && clientRoutesDisabled) {
+            return t("networks.clientRoutesDisabled.managed");
         }
-        if (clientRoutesPendingReconnect) {
+        // A client routes state the user chose tells them what to do, so it
+        // comes before the lock notice, as on the exit node card.
+        if (!mdm.disableClientRoutes && clientRoutesPendingReconnect) {
             return clientRoutesDisabled
                 ? t("networks.clientRoutesDisabled.enablePending")
                 : t("networks.clientRoutesDisabled.disablePending");
         }
-        return clientRoutesDisabled ? t("networks.clientRoutesDisabled.message") : null;
+        if (!mdm.disableClientRoutes && clientRoutesDisabled) {
+            return t("networks.clientRoutesDisabled.message");
+        }
+        return features.lockNetworks ? t("networks.locked.managed") : null;
     })();
 
     const onBulkClick = () => {
-        if (filtered.length === 0 || clientRoutesDisabled) return;
+        if (filtered.length === 0 || selectionLocked) return;
         if (allSelected) {
             setNetworksSelected(
                 filtered.map((r) => r.id),
@@ -217,7 +223,7 @@ export const Networks = () => {
                         {scrollParent && (
                             <NetworksList
                                 data={filtered}
-                                locked={clientRoutesDisabled}
+                                locked={selectionLocked}
                                 onToggle={toggleNetwork}
                                 scrollParent={scrollParent}
                             />
@@ -255,14 +261,14 @@ export const Networks = () => {
                         type={"button"}
                         tabIndex={0}
                         onClick={onBulkClick}
-                        disabled={clientRoutesDisabled}
+                        disabled={selectionLocked}
                         aria-label={t("networks.bulk.label")}
                         className={cn(
                             "inline-flex h-8 items-center rounded-md px-3",
                             "text-xs font-medium text-nb-gray-100",
                             "border border-nb-gray-900 bg-nb-gray-920",
                             "wails-no-draggable outline-hidden transition-colors",
-                            clientRoutesDisabled
+                            selectionLocked
                                 ? "cursor-not-allowed opacity-60"
                                 : "cursor-pointer hover:border-nb-gray-850 hover:bg-nb-gray-910",
                             "focus-visible:ring-2 focus-visible:ring-nb-gray-50/60 focus-visible:ring-offset-2 focus-visible:ring-offset-nb-gray-940",

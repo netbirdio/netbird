@@ -55,6 +55,7 @@ type Fields struct {
 type Features struct {
 	DisableProfiles       bool `json:"disableProfiles"`
 	DisableNetworks       bool `json:"disableNetworks"`
+	LockNetworks          bool `json:"lockNetworks"`
 	DisableUpdateSettings bool `json:"disableUpdateSettings"`
 }
 
@@ -130,6 +131,9 @@ func BuildRestrictions(policy *Policy) Restrictions {
 	}
 	if v, ok := policy.GetBool(KeyDisableNetworks); ok {
 		r.Features.DisableNetworks = v
+	}
+	if v, ok := policy.GetBool(KeyLockNetworks); ok {
+		r.Features.LockNetworks = v
 	}
 	if v, ok := policy.GetBool(KeyDisableUpdateSettings); ok {
 		r.Features.DisableUpdateSettings = v

@@ -172,6 +172,7 @@ type Tray struct {
 	featureMu                   sync.Mutex
 	disableProfiles             bool
 	disableNetworks             bool
+	lockNetworks                bool
 	clientRoutesDisabled        bool
 	runningClientRoutesDisabled *bool
 }

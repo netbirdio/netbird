@@ -319,6 +319,12 @@ func rejectMDMManagedFieldConflicts(conflicts []string) error {
 	}
 	log.Warnf("MDM rejected request: tried to modify %d managed key(s): %v",
 		len(conflicts), conflicts)
+	return mdmManagedFieldsError(conflicts)
+}
+
+// mdmManagedFieldsError builds the FailedPrecondition status that names the
+// MDM-managed fields a request tried to change.
+func mdmManagedFieldsError(conflicts []string) error {
 	st := gstatus.New(
 		codes.FailedPrecondition,
 		fmt.Sprintf("fields managed by MDM cannot be modified: %v", conflicts),
