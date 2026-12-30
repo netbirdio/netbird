@@ -32,6 +32,7 @@ type influxSample struct {
 type influxDBMetrics struct {
 	mu      sync.Mutex
 	samples []influxSample
+	removed uint64
 }
 
 func newInfluxDBMetrics() metricsImplementation {
@@ -196,15 +197,16 @@ func (m *influxDBMetrics) RecordLoginDuration(_ context.Context, agentInfo Agent
 
 // Export writes pending samples in InfluxDB line protocol format.
 // Format: measurement,tag=val,tag=val field=val,field=val timestamp_ns
-func (m *influxDBMetrics) Export(w io.Writer) error {
+func (m *influxDBMetrics) Export(w io.Writer) (exportMark, error) {
 	m.mu.Lock()
 	samples := make([]influxSample, len(m.samples))
 	copy(samples, m.samples)
+	mark := exportMark(m.removed + uint64(len(m.samples)))
 	m.mu.Unlock()
 
 	for _, s := range samples {
 		if _, err := fmt.Fprintf(w, "%s,%s ", s.measurement, s.tags); err != nil {
-			return err
+			return 0, err
 		}
 
 		sortedKeys := slices.Sorted(maps.Keys(s.fields))
@@ -212,27 +214,31 @@ func (m *influxDBMetrics) Export(w io.Writer) error {
 		for _, k := range sortedKeys {
 			if !first {
 				if _, err := fmt.Fprint(w, ","); err != nil {
-					return err
+					return 0, err
 				}
 			}
 			if _, err := fmt.Fprintf(w, "%s=%g", k, s.fields[k]); err != nil {
-				return err
+				return 0, err
 			}
 			first = false
 		}
 
 		if _, err := fmt.Fprintf(w, " %d\n", s.timestamp.UnixNano()); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return mark, nil
 }
 
-// Reset clears pending samples after a successful push
-func (m *influxDBMetrics) Reset() {
+// Discard drops the samples an earlier Export covered and keeps the newer ones
+func (m *influxDBMetrics) Discard(mark exportMark) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.samples = m.samples[:0]
+
+	if uint64(mark) <= m.removed {
+		return
+	}
+	m.dropOldestLocked(int(min(uint64(mark)-m.removed, uint64(len(m.samples)))))
 }
 
 // trimLocked removes samples that exceed age or size limits.
@@ -246,8 +252,7 @@ func (m *influxDBMetrics) trimLocked() {
 		cutoff++
 	}
 	if cutoff > 0 {
-		copy(m.samples, m.samples[cutoff:])
-		m.samples = m.samples[:len(m.samples)-cutoff]
+		m.dropOldestLocked(cutoff)
 		log.Debugf("influxdb metrics: dropped %d samples older than %s", cutoff, maxSampleAge)
 	}
 
@@ -255,8 +260,13 @@ func (m *influxDBMetrics) trimLocked() {
 	maxSamples := maxBufferSize / estimatedSampleSize
 	if len(m.samples) > maxSamples {
 		drop := len(m.samples) - maxSamples
-		copy(m.samples, m.samples[drop:])
-		m.samples = m.samples[:maxSamples]
+		m.dropOldestLocked(drop)
 		log.Debugf("influxdb metrics: dropped %d oldest samples to stay under %d MB size limit", drop, maxBufferSize/(1024*1024))
 	}
+}
+
+func (m *influxDBMetrics) dropOldestLocked(n int) {
+	copy(m.samples, m.samples[n:])
+	m.samples = m.samples[:len(m.samples)-n]
+	m.removed += uint64(n)
 }

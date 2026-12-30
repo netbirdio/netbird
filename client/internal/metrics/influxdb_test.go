@@ -31,7 +31,7 @@ func TestInfluxDBMetrics_RecordAndExport(t *testing.T) {
 	m.RecordConnectionStages(context.Background(), agentInfo, "pair123", ConnectionTypeICEP2P, false, ts)
 
 	var buf bytes.Buffer
-	err := m.Export(&buf)
+	_, err := m.Export(&buf)
 	require.NoError(t, err)
 
 	output := buf.String()
@@ -64,7 +64,7 @@ func TestInfluxDBMetrics_ExportDeterministicFieldOrder(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	err := m.Export(&buf)
+	_, err := m.Export(&buf)
 	require.NoError(t, err)
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
@@ -101,7 +101,7 @@ func TestInfluxDBMetrics_RecordSyncDuration(t *testing.T) {
 	m.RecordSyncDuration(context.Background(), agentInfo, 1500*time.Millisecond)
 
 	var buf bytes.Buffer
-	err := m.Export(&buf)
+	_, err := m.Export(&buf)
 	require.NoError(t, err)
 
 	output := buf.String()
@@ -110,7 +110,7 @@ func TestInfluxDBMetrics_RecordSyncDuration(t *testing.T) {
 	assert.Contains(t, output, "deployment_type=selfhosted")
 }
 
-func TestInfluxDBMetrics_Reset(t *testing.T) {
+func TestInfluxDBMetrics_Discard(t *testing.T) {
 	m := newInfluxDBMetrics().(*influxDBMetrics)
 
 	agentInfo := AgentInfo{
@@ -124,23 +124,95 @@ func TestInfluxDBMetrics_Reset(t *testing.T) {
 	m.RecordSyncDuration(context.Background(), agentInfo, time.Second)
 
 	var buf bytes.Buffer
-	err := m.Export(&buf)
+	mark, err := m.Export(&buf)
 	require.NoError(t, err)
 	assert.NotEmpty(t, buf.String())
 
-	m.Reset()
+	m.Discard(mark)
 
 	buf.Reset()
-	err = m.Export(&buf)
+	_, err = m.Export(&buf)
 	require.NoError(t, err)
-	assert.Empty(t, buf.String(), "should be empty after reset")
+	assert.Empty(t, buf.String(), "should be empty after discard")
+}
+
+func TestInfluxDBMetrics_DiscardKeepsSamplesRecordedAfterExport(t *testing.T) {
+	m := newInfluxDBMetrics().(*influxDBMetrics)
+
+	agentInfo := AgentInfo{
+		DeploymentType: DeploymentTypeCloud,
+		Version:        "1.0.0",
+		OS:             "linux",
+		Arch:           "amd64",
+		peerID:         "abc123",
+	}
+
+	m.RecordSyncDuration(context.Background(), agentInfo, time.Second)
+
+	var buf bytes.Buffer
+	mark, err := m.Export(&buf)
+	require.NoError(t, err)
+
+	// Recorded while the push of the exported batch is still in flight.
+	m.RecordLoginDuration(context.Background(), agentInfo, 2*time.Second, true)
+
+	m.Discard(mark)
+
+	buf.Reset()
+	_, err = m.Export(&buf)
+	require.NoError(t, err)
+	assert.NotContains(t, buf.String(), "netbird_sync,", "the exported sample should be discarded")
+	assert.Contains(t, buf.String(), "netbird_login,", "the sample recorded after the export should be kept")
+
+	m.Discard(mark)
+
+	buf.Reset()
+	_, err = m.Export(&buf)
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), "netbird_login,", "a repeated discard of the same mark should drop nothing")
+}
+
+func TestInfluxDBMetrics_DiscardAfterTrim(t *testing.T) {
+	m := newInfluxDBMetrics().(*influxDBMetrics)
+
+	m.mu.Lock()
+	m.samples = append(m.samples, influxSample{
+		measurement: "old",
+		tags:        "t=1",
+		fields:      map[string]float64{"v": 1},
+		timestamp:   time.Now().Add(-maxSampleAge + time.Hour),
+	})
+	m.mu.Unlock()
+
+	var buf bytes.Buffer
+	mark, err := m.Export(&buf)
+	require.NoError(t, err)
+
+	// The exported sample ages out and is trimmed before the push is acknowledged.
+	m.mu.Lock()
+	m.samples[0].timestamp = time.Now().Add(-maxSampleAge - time.Hour)
+	m.samples = append(m.samples, influxSample{
+		measurement: "fresh",
+		tags:        "t=1",
+		fields:      map[string]float64{"v": 1},
+		timestamp:   time.Now(),
+	})
+	m.trimLocked()
+	m.mu.Unlock()
+
+	m.Discard(mark)
+
+	buf.Reset()
+	_, err = m.Export(&buf)
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), "fresh,", "a sample newer than the mark should survive the discard")
 }
 
 func TestInfluxDBMetrics_ExportEmpty(t *testing.T) {
 	m := newInfluxDBMetrics().(*influxDBMetrics)
 
 	var buf bytes.Buffer
-	err := m.Export(&buf)
+	_, err := m.Export(&buf)
 	require.NoError(t, err)
 	assert.Empty(t, buf.String())
 }
@@ -176,7 +248,7 @@ func TestInfluxDBMetrics_RecordLoginDuration(t *testing.T) {
 	m.RecordLoginDuration(context.Background(), agentInfo, 2500*time.Millisecond, true)
 
 	var buf bytes.Buffer
-	err := m.Export(&buf)
+	_, err := m.Export(&buf)
 	require.NoError(t, err)
 
 	output := buf.String()
@@ -199,7 +271,7 @@ func TestInfluxDBMetrics_RecordLoginDurationFailure(t *testing.T) {
 	m.RecordLoginDuration(context.Background(), agentInfo, 5*time.Second, false)
 
 	var buf bytes.Buffer
-	err := m.Export(&buf)
+	_, err := m.Export(&buf)
 	require.NoError(t, err)
 
 	output := buf.String()

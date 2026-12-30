@@ -13,7 +13,7 @@ import (
 
 // prometheusMetrics mirrors recorded client metrics into a Prometheus
 // registry for the local /metrics endpoint, then delegates to the wrapped
-// implementation. Export and Reset pass through untouched: Prometheus
+// implementation. Export and Discard pass through untouched: Prometheus
 // metrics are cumulative and pull-based.
 type prometheusMetrics struct {
 	next     metricsImplementation
@@ -114,12 +114,12 @@ func (m *prometheusMetrics) RecordVNCSessionTick(ctx context.Context, agentInfo 
 
 // Export implements metricsImplementation by delegating to the wrapped
 // implementation; Prometheus metrics are pulled via the registry instead.
-func (m *prometheusMetrics) Export(w io.Writer) error {
+func (m *prometheusMetrics) Export(w io.Writer) (exportMark, error) {
 	return m.next.Export(w)
 }
 
-// Reset implements metricsImplementation by delegating to the wrapped
+// Discard implements metricsImplementation by delegating to the wrapped
 // implementation; Prometheus metrics must not be cleared on push.
-func (m *prometheusMetrics) Reset() {
-	m.next.Reset()
+func (m *prometheusMetrics) Discard(mark exportMark) {
+	m.next.Discard(mark)
 }
