@@ -14,6 +14,7 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
+	"github.com/google/nftables/xt"
 	"github.com/hashicorp/go-multierror"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
@@ -380,7 +381,7 @@ func (r *family) insertForwardOifEstablishedRule(chain *nftables.Chain, intf []b
 	r.conn.InsertRule(&nftables.Rule{
 		Table:    chain.Table,
 		Chain:    chain,
-		Exprs:    append(exprs, getEstablishedExprs(2)...),
+		Exprs:    append(exprs, establishedAcceptExprs(chain.Table)...),
 		UserData: []byte(userDataAcceptForwardRuleOif),
 	})
 }
@@ -405,6 +406,33 @@ func (r *family) insertInputAcceptRule(chain *nftables.Chain, intf []byte) {
 		},
 		UserData: []byte(userDataAcceptInputRule),
 	})
+}
+
+// establishedAcceptExprs returns the established/related accept expressions for a
+// rule inserted into a foreign table. In the ip and ip6 filter tables, which
+// iptables-nft manages, the conntrack state is expressed as the xt conntrack
+// match iptables itself writes: native ct, bitwise and cmp expressions make
+// iptables-nft report the whole table as incompatible.
+func establishedAcceptExprs(table *nftables.Table) []expr.Any {
+	if table.Name != tableNameFilter ||
+		(table.Family != nftables.TableFamilyIPv4 && table.Family != nftables.TableFamilyIPv6) {
+		return getEstablishedExprs(2)
+	}
+
+	return []expr.Any{
+		&expr.Match{
+			Name: "conntrack",
+			Rev:  1,
+			Info: &xt.ConntrackMtinfo1{
+				ConntrackMtinfoBase: xt.ConntrackMtinfoBase{
+					MatchFlags: uint16(xt.ConntrackState),
+				},
+				StateMask: xtConntrackStateEstablished | xtConntrackStateRelated,
+			},
+		},
+		&expr.Counter{},
+		&expr.Verdict{Kind: expr.VerdictAccept},
+	}
 }
 
 // existingNetbirdRulesInChain returns the set of netbird-owned UserData tags present in a chain; callers must bail on error since InsertRule is additive.
