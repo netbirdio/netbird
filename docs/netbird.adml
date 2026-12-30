@@ -163,7 +163,7 @@
       <string id="DisableNetworks_Help">When enabled, the client UI/CLI cannot list, select or deselect NetBird networks (the corresponding daemon RPCs return Unavailable). The selection the user saved before is dropped, so every network is on and exit nodes follow the Auto Apply setting from the dashboard. Equivalent to --disable-networks.</string>
 
       <string id="LockNetworks_Name">Lock networks</string>
-      <string id="LockNetworks_Help">When enabled, the client UI shows the NetBird networks and exit nodes but the user cannot select or deselect them (the corresponding daemon RPCs are rejected as managed by MDM). Exit nodes follow the Auto Apply setting from the dashboard. Takes precedence over Disable networks, which hides the list.</string>
+      <string id="LockNetworks_Help">When enabled, the client UI shows the NetBird networks and exit nodes but the user cannot select or deselect them (the corresponding daemon RPCs are rejected as managed by MDM). The selection the user saved before is dropped, so every network is on and exit nodes follow the Auto Apply setting from the dashboard. Takes precedence over Disable networks, which hides the list.</string>
 
       <string id="DisableAdvancedView_Name">Disable advanced view</string>
       <string id="DisableAdvancedView_Help">When enabled, the client hides the advanced section of its interface. This policy only changes what the interface offers: it is not part of the daemon configuration and never causes a configuration change to be rejected. Setting it to Disabled explicitly re-enables the section.</string>
