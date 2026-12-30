@@ -233,6 +233,7 @@ func readFromTx(ctx context.Context, tx NetworkMapDBStoreConn, accountId string,
 		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx)
 
 	toret := networkmap.NetworkMapData{
+		AccountId:                      accountId,
 		AccountSettings:                &acctSettings,
 		DNSSettings:                    &dnsSettings,
 		Network:                        &network,

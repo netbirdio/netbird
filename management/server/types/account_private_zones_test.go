@@ -1,7 +1,6 @@
-package types
+package types_test
 
 import (
-	"context"
 	"net"
 	"net/netip"
 	"testing"
@@ -11,17 +10,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	nbdns "github.com/netbirdio/netbird/dns"
+	"github.com/netbirdio/netbird/management/internals/controllers/network_map/nmaptest"
 	proxydomain "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/domain"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
+	"github.com/netbirdio/netbird/management/server/types"
 )
 
-func privateZoneTestAccount(t *testing.T) *Account {
+func privateZoneTestAccount(t *testing.T) *types.Account {
 	t.Helper()
-	return &Account{
+	return &types.Account{
 		Id:       "acct-1",
-		Settings: &Settings{},
-		Network: &Network{
+		Settings: &types.Settings{},
+		Network: &types.Network{
 			Identifier: "net-1",
 			Net:        net.IPNet{IP: net.ParseIP("100.64.0.0"), Mask: net.CIDRMask(10, 32)},
 		},
@@ -45,7 +46,7 @@ func privateZoneTestAccount(t *testing.T) *Account {
 				},
 			},
 		},
-		Groups: map[string]*Group{
+		Groups: map[string]*types.Group{
 			"grp-admins": {
 				ID:    "grp-admins",
 				Name:  "admins",
@@ -71,7 +72,7 @@ func privateZoneTestAccount(t *testing.T) *Account {
 func TestSynthesizePrivateServiceZones_PeerInGroup_GetsRecord(t *testing.T) {
 	account := privateZoneTestAccount(t)
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	require.Len(t, zones, 1, "one cluster should produce one zone")
 	zone := zones[0]
 	assert.Equal(t, "eu.proxy.netbird.io.", zone.Domain, "zone apex must be the cluster FQDN")
@@ -81,7 +82,7 @@ func TestSynthesizePrivateServiceZones_PeerInGroup_GetsRecord(t *testing.T) {
 	assert.Equal(t, "myapp.eu.proxy.netbird.io.", rec.Name, "record name is the service FQDN")
 	assert.Equal(t, int(dns.TypeA), rec.Type, "record type must be A")
 	assert.Equal(t, "100.64.0.99", rec.RData, "record points at the embedded proxy peer's tunnel IP")
-	assert.Equal(t, privateServiceDNSRecordTTL, rec.TTL, "TTL must match the synth-records constant")
+	assert.Equal(t, 5, rec.TTL, "TTL must match the private-service record TTL")
 	assert.Equal(t, nbdns.DefaultClass, rec.Class, "record class must be the package default")
 }
 
@@ -89,7 +90,7 @@ func TestSynthesizePrivateServiceZones_PeerNotInGroup_NoRecord(t *testing.T) {
 	account := privateZoneTestAccount(t)
 	account.Groups["grp-admins"].Peers = nil
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	assert.Empty(t, zones, "peer outside distribution_groups must not see private-service records")
 }
 
@@ -97,7 +98,7 @@ func TestSynthesizePrivateServiceZones_NotPrivate_NoRecord(t *testing.T) {
 	account := privateZoneTestAccount(t)
 	account.Services[0].Private = false
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	assert.Empty(t, zones, "non-private service must not produce DNS records")
 }
 
@@ -105,7 +106,7 @@ func TestSynthesizePrivateServiceZones_NoAccessGroups_NoRecord(t *testing.T) {
 	account := privateZoneTestAccount(t)
 	account.Services[0].AccessGroups = nil
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	assert.Empty(t, zones, "private service without bearer auth must not produce DNS records")
 }
 
@@ -113,7 +114,7 @@ func TestSynthesizePrivateServiceZones_NoProxyPeers_NoRecord(t *testing.T) {
 	account := privateZoneTestAccount(t)
 	delete(account.Peers, "proxy-peer")
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	assert.Empty(t, zones, "no embedded proxy peer in cluster means no record to emit")
 }
 
@@ -121,7 +122,7 @@ func TestSynthesizePrivateServiceZones_DisabledService_NoRecord(t *testing.T) {
 	account := privateZoneTestAccount(t)
 	account.Services[0].Enabled = false
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	assert.Empty(t, zones, "disabled service must not produce DNS records")
 }
 
@@ -129,7 +130,7 @@ func TestSynthesizePrivateServiceZones_DisconnectedProxyPeer_NoRecord(t *testing
 	account := privateZoneTestAccount(t)
 	account.Peers["proxy-peer"].Status = &nbpeer.PeerStatus{Connected: false}
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	assert.Empty(t, zones, "disconnected proxy peer must not produce a DNS record (would be a black hole)")
 }
 
@@ -144,7 +145,7 @@ func TestSynthesizePrivateServiceZones_PartiallyDisconnectedProxyPeers_OnlyConne
 		ProxyMeta: nbpeer.ProxyMeta{Embedded: true, Cluster: "eu.proxy.netbird.io"},
 	}
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	require.Len(t, zones, 1)
 	require.Len(t, zones[0].Records, 1, "only the connected proxy peer must surface")
 	assert.Equal(t, "100.64.0.99", zones[0].Records[0].RData)
@@ -161,11 +162,26 @@ func TestSynthesizePrivateServiceZones_MultipleProxyPeers_RoundRobin(t *testing.
 		ProxyMeta: nbpeer.ProxyMeta{Embedded: true, Cluster: "eu.proxy.netbird.io"},
 	}
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	require.Len(t, zones, 1, "still one cluster yields one zone")
 	require.Len(t, zones[0].Records, 2, "two proxy peers must produce two A records on the same name")
 	rdata := []string{zones[0].Records[0].RData, zones[0].Records[1].RData}
 	assert.ElementsMatch(t, []string{"100.64.0.99", "100.64.0.100"}, rdata, "both proxy peer IPs must surface")
+}
+
+// storePrivateServiceZones returns the custom zones, other than the peers'
+// zone, of the network map the controller computes for peerID from the
+// persisted account.
+func storePrivateServiceZones(t *testing.T, account *types.Account, peerID string) []nbdns.CustomZone {
+	t.Helper()
+	nm := nmaptest.StoreNetworkMap(t, account, peerID)
+	var zones []nbdns.CustomZone
+	for _, z := range nm.DNSConfig.CustomZones {
+		if z.Domain != dns.Fqdn(nmaptest.StoreDNSDomain) {
+			zones = append(zones, z)
+		}
+	}
+	return zones
 }
 
 // findCustomZone returns the CustomZone whose Domain equals the FQDN
@@ -183,18 +199,13 @@ func findCustomZone(zones []nbdns.CustomZone, want string) (nbdns.CustomZone, bo
 
 // TestPrivateZone_GetPeerNetworkMapFromComponents_ShipsSynthZone
 // covers the components-based builder path. The components builder
-// appends SynthesizePrivateServiceZones to AccountZones; the
+// appends the private-service zones to AccountZones; the
 // CalculateNetworkMapFromComponents step then merges AccountZones
 // into dnsUpdate.CustomZones.
 func TestPrivateZone_GetPeerNetworkMapFromComponents_ShipsSynthZone(t *testing.T) {
 	account := privateZoneTestAccount(t)
-	ctx := context.Background()
-	validated := map[string]struct{}{
-		"user-peer":  {},
-		"proxy-peer": {},
-	}
 
-	nm := account.GetPeerNetworkMapFromComponents(ctx, "user-peer", nbdns.CustomZone{}, nil, validated, nil, nil, nil, nil)
+	nm := nmaptest.StoreNetworkMap(t, account, "user-peer")
 	require.NotNil(t, nm, "network map must be produced for an in-account peer")
 
 	zone, ok := findCustomZone(nm.DNSConfig.CustomZones, "eu.proxy.netbird.io")
@@ -221,14 +232,8 @@ func TestPrivateZone_GetPeerNetworkMap_PeerOutsideGroups_OmitsSynthZone(t *testi
 		IP:        netip.MustParseAddr("100.64.0.20"),
 		Status:    &nbpeer.PeerStatus{Connected: true},
 	}
-	ctx := context.Background()
-	validated := map[string]struct{}{
-		"user-peer":  {},
-		"proxy-peer": {},
-		"outsider":   {},
-	}
 
-	nm := account.GetPeerNetworkMapFromComponents(ctx, "outsider", nbdns.CustomZone{}, nil, validated, nil, nil, nil, nil)
+	nm := nmaptest.StoreNetworkMap(t, account, "outsider")
 	require.NotNil(t, nm)
 
 	_, ok := findCustomZone(nm.DNSConfig.CustomZones, "eu.proxy.netbird.io")
@@ -247,7 +252,7 @@ func TestSynthesizePrivateServiceZones_CustomDomain_ZoneApexIsRegisteredDomain(t
 		{Domain: "example.com", AccountID: "acct-1", TargetCluster: "eu.proxy.netbird.io", Validated: true},
 	}
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	require.Len(t, zones, 1, "custom-domain service must still produce one zone")
 	zone := zones[0]
 	assert.Equal(t, "example.com.", zone.Domain, "zone apex must be the registered custom domain, not the cluster or the service FQDN")
@@ -275,7 +280,7 @@ func TestSynthesizePrivateServiceZones_CustomAndFreeDomain_SeparateZones(t *test
 		AccessGroups: []string{"grp-admins"},
 	})
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	require.Len(t, zones, 2, "a free-domain and a custom-domain service must not collapse into one zone")
 
 	free, ok := findCustomZone(zones, "eu.proxy.netbird.io")
@@ -307,7 +312,7 @@ func TestSynthesizePrivateServiceZones_TwoServicesSameCustomDomain_OneZone(t *te
 		AccessGroups: []string{"grp-admins"},
 	})
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	require.Len(t, zones, 1, "two services under the same registered custom domain must share one zone")
 	assert.Equal(t, "example.com.", zones[0].Domain, "shared zone apex is the registered custom domain")
 	require.Len(t, zones[0].Records, 2, "both services surface as records in the shared custom-domain zone")
@@ -322,7 +327,7 @@ func TestSynthesizePrivateServiceZones_CustomDomainNotRegistered_NoZone(t *testi
 	// service must be skipped rather than emit an unmatchable record.
 	account.Services[0].Domain = "app.example.com"
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	assert.Empty(t, zones, "a custom-domain service with no registered domain apex must not produce a zone")
 }
 
@@ -338,7 +343,7 @@ func TestSynthesizePrivateServiceZones_CustomDomainClusterMismatch_NoZone(t *tes
 		{Domain: "example.com", AccountID: "acct-1", TargetCluster: "us.proxy.netbird.io", Validated: true},
 	}
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	assert.Empty(t, zones, "a custom domain targeting a different cluster must not anchor the service zone")
 }
 
@@ -356,7 +361,7 @@ func TestSynthesizePrivateServiceZones_TwoServicesSameCluster_OneZone(t *testing
 		AccessGroups: []string{"grp-admins"},
 	})
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	require.Len(t, zones, 1, "two services on the same cluster must collapse into one zone")
 	require.Len(t, zones[0].Records, 2, "two services yield two A records")
 	names := []string{zones[0].Records[0].Name, zones[0].Records[1].Name}
@@ -403,7 +408,7 @@ func TestSynthesizePrivateServiceZones_MixedClusterCustomAndPublic(t *testing.T)
 		publicService("public-custom", "public.example.com"),
 	}
 
-	zones := account.SynthesizePrivateServiceZones("user-peer")
+	zones := storePrivateServiceZones(t, account, "user-peer")
 	require.Len(t, zones, 2, "one zone per apex: the cluster apex and the custom domain apex")
 
 	cluster, ok := findCustomZone(zones, "eu.proxy.netbird.io")
