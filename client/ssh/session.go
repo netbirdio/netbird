@@ -87,7 +87,8 @@ func setupPTYSession(session *ssh.Session, cols, rows int) (*PTYSession, error) 
 
 // serialWriter runs one write at a time. An ssh channel shares its packet buffer
 // between writes, so overlapping ones send corrupt packets and the peer drops the
-// connection. Close takes no lock, so it still unblocks a write waiting for window space.
+// connection. Close takes no lock, so closing never waits behind a write blocked on
+// window space. Closing the client then ends that write.
 type serialWriter struct {
 	io.WriteCloser
 	mu sync.Mutex
