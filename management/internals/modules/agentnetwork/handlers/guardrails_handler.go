@@ -8,7 +8,9 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -16,20 +18,14 @@ import (
 
 // addGuardrailEndpoints registers all Agent Network guardrail routes.
 func (h *handler) addGuardrailEndpoints(router *mux.Router) {
-	router.HandleFunc("/agent-network/guardrails", h.getAllGuardrails).Methods("GET", "OPTIONS")
-	router.HandleFunc("/agent-network/guardrails", h.createGuardrail).Methods("POST", "OPTIONS")
-	router.HandleFunc("/agent-network/guardrails/{guardrailId}", h.getGuardrail).Methods("GET", "OPTIONS")
-	router.HandleFunc("/agent-network/guardrails/{guardrailId}", h.updateGuardrail).Methods("PUT", "OPTIONS")
-	router.HandleFunc("/agent-network/guardrails/{guardrailId}", h.deleteGuardrail).Methods("DELETE", "OPTIONS")
+	router.HandleFunc("/agent-network/guardrails", h.permissionsManager.WithPermission(modules.AgentNetworkGuardrails, operations.Read, h.getAllGuardrails)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/agent-network/guardrails", h.permissionsManager.WithPermission(modules.AgentNetworkGuardrails, operations.Create, h.createGuardrail)).Methods("POST", "OPTIONS")
+	router.HandleFunc("/agent-network/guardrails/{guardrailId}", h.permissionsManager.WithPermission(modules.AgentNetworkGuardrails, operations.Read, h.getGuardrail)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/agent-network/guardrails/{guardrailId}", h.permissionsManager.WithPermission(modules.AgentNetworkGuardrails, operations.Update, h.updateGuardrail)).Methods("PUT", "OPTIONS")
+	router.HandleFunc("/agent-network/guardrails/{guardrailId}", h.permissionsManager.WithPermission(modules.AgentNetworkGuardrails, operations.Delete, h.deleteGuardrail)).Methods("DELETE", "OPTIONS")
 }
 
-func (h *handler) getAllGuardrails(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getAllGuardrails(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	guardrails, err := h.manager.GetAllGuardrails(r.Context(), userAuth.AccountId, userAuth.UserId)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
@@ -43,13 +39,7 @@ func (h *handler) getAllGuardrails(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, out)
 }
 
-func (h *handler) getGuardrail(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getGuardrail(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	guardrailID := mux.Vars(r)["guardrailId"]
 	if guardrailID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "guardrail ID is required"), w)
@@ -64,13 +54,7 @@ func (h *handler) getGuardrail(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, guardrail.ToAPIResponse())
 }
 
-func (h *handler) createGuardrail(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) createGuardrail(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	var req api.AgentNetworkGuardrailRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
@@ -94,13 +78,7 @@ func (h *handler) createGuardrail(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, created.ToAPIResponse())
 }
 
-func (h *handler) updateGuardrail(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) updateGuardrail(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	guardrailID := mux.Vars(r)["guardrailId"]
 	if guardrailID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "guardrail ID is required"), w)
@@ -133,13 +111,7 @@ func (h *handler) updateGuardrail(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, updated.ToAPIResponse())
 }
 
-func (h *handler) deleteGuardrail(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) deleteGuardrail(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	guardrailID := mux.Vars(r)["guardrailId"]
 	if guardrailID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "guardrail ID is required"), w)

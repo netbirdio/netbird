@@ -10,13 +10,13 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 
 	nbnet "github.com/netbirdio/netbird/client/net"
+	"github.com/netbirdio/netbird/client/net/connectproxy"
 	"github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/client/dialer"
-	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 	"github.com/netbirdio/netbird/util/embeddedroots"
 )
 
@@ -116,17 +116,19 @@ func httpClientNbDialer(serverName string, underlyingOut *net.Conn) *http.Client
 		RootCAs:    certPool,
 		ServerName: serverName,
 	}
-	relaytls.ApplyMinVersion(tlsClientConfig)
 
 	customTransport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := customDialer.DialContext(ctx, network, addr)
+			c, err := connectproxy.DialContext(ctx, customDialer.DialContext, network, addr)
 			if err == nil && underlyingOut != nil {
 				*underlyingOut = c
 			}
 			return c, err
 		},
 		TLSClientConfig: tlsClientConfig,
+		// The transport serves a single handshake. Without this, a failed
+		// handshake leaves its connection in an idle pool nobody closes.
+		DisableKeepAlives: true,
 	}
 
 	return &http.Client{

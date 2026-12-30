@@ -6,7 +6,6 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
-	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/internals/modules/zones"
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	"github.com/netbirdio/netbird/management/server/telemetry"
@@ -15,7 +14,7 @@ import (
 func (a *Account) GetPeerNetworkMapFromComponents(
 	ctx context.Context,
 	peerID string,
-	peersCustomZone nbdns.CustomZone,
+	dnsDomain string,
 	accountZones []*zones.Zone,
 	validatedPeersMap map[string]struct{},
 	resourcePolicies map[string][]*Policy,
@@ -28,7 +27,7 @@ func (a *Account) GetPeerNetworkMapFromComponents(
 	components := a.GetPeerNetworkMapComponents(
 		ctx,
 		peerID,
-		peersCustomZone,
+		dnsDomain,
 		accountZones,
 		validatedPeersMap,
 		resourcePolicies,
@@ -63,7 +62,7 @@ func (a *Account) GetPeerNetworkMapFromComponents(
 func (a *Account) GetPeerNetworkMapComponents(
 	ctx context.Context,
 	peerID string,
-	peersCustomZone nbdns.CustomZone,
+	dnsDomain string,
 	accountZones []*zones.Zone,
 	validatedPeersMap map[string]struct{},
 	resourcePolicies map[string][]*Policy,
@@ -72,7 +71,7 @@ func (a *Account) GetPeerNetworkMapComponents(
 ) *NetworkMapComponents {
 
 	nmd := a.toNetworkMapData(accountZones, validatedPeersMap, resourcePolicies, routers, groupIDToUserIDs)
-	return nmd.GetPeerNetworkMapComponents(peerID, TwinCustomZone(peersCustomZone))
+	return nmd.GetPeerNetworkMapComponents(peerID, nmd.PeersCustomZone(ctx, a.Id, dnsDomain))
 }
 
 // PrecomputePostureValidation evaluates every posture check referenced by an enabled

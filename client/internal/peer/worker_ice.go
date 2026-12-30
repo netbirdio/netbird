@@ -34,6 +34,9 @@ const (
 	// below the switch margin that route selection applies, so noise alone
 	// cannot move a route. Raising it widens that residual movement.
 	latencyEWMAAlpha = 0.15
+
+	// maxRecentCandidates caps the candidates held for replay.
+	maxRecentCandidates = 32
 )
 
 // latencySmoothedNoiseFactor converts the spread of the raw samples into the
@@ -51,6 +54,11 @@ type ICEConnInfo struct {
 	LocalIceCandidateEndpoint  string
 	Relayed                    bool
 	RelayedOnLocal             bool
+}
+
+type remoteCandidate struct {
+	candidate ice.Candidate
+	received  time.Time
 }
 
 type WorkerICE struct {
@@ -76,6 +84,9 @@ type WorkerICE struct {
 	sessionID            ICESessionID
 	remoteSessionChanged bool
 	muxAgent             sync.Mutex
+
+	// recentCandidates holds the latest remote candidates, guarded by muxAgent.
+	recentCandidates []remoteCandidate
 
 	localUfrag string
 	localPwd   string
@@ -172,39 +183,85 @@ func (w *WorkerICE) OnNewOffer(remoteOfferAnswer *OfferAnswer) {
 		w.remoteSessionID = ""
 	}
 
+	w.replayRemoteCandidates(agent, remoteOfferAnswer.received)
+
 	// Capture the cancel func at spawn time: connect reads it from the argument
 	// instead of the field, which a newer OnNewOffer may already have replaced.
 	go w.connect(dialerCtx, dialerCancel, agent, sampleNow, remoteOfferAnswer)
 }
 
-// OnRemoteCandidate Handles ICE connection Candidate provided by the remote peer.
-func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap) {
+// OnRemoteCandidate handles an ICE candidate provided by the remote peer.
+//
+// The remote can signal candidates before the offer or answer that creates or
+// replaces our agent has been processed, so they are also held for replay.
+func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap, received time.Time) {
 	w.muxAgent.Lock()
 	defer w.muxAgent.Unlock()
 	w.log.Debugf("OnRemoteCandidate from peer %s -> %s", w.config.Key, candidate.String())
+
+	if w.ctx.Err() != nil {
+		w.log.Debugf("connection is closed, ignoring the remote candidate")
+		return
+	}
+
+	w.holdRemoteCandidate(candidate, received)
 	if w.agent == nil {
-		w.log.Warnf("ICE Agent is not initialized yet")
+		w.log.Debugf("no ICE agent yet, holding the remote candidate")
+		return
+	}
+	w.addRemoteCandidate(w.agent, candidate)
+}
+
+// holdRemoteCandidate records a candidate for replay. muxAgent must be held.
+func (w *WorkerICE) holdRemoteCandidate(candidate ice.Candidate, received time.Time) {
+	if len(w.recentCandidates) >= maxRecentCandidates {
+		w.recentCandidates = w.recentCandidates[1:]
+	}
+	w.recentCandidates = append(w.recentCandidates, remoteCandidate{candidate: candidate, received: received})
+}
+
+// dropRemoteCandidates releases the held candidates of a connection being closed.
+func (w *WorkerICE) dropRemoteCandidates() {
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+	w.recentCandidates = nil
+}
+
+// replayRemoteCandidates hands a new agent the candidates received since the offer
+// or answer that creates it. muxAgent must be held.
+//
+// Older ones belong to a previous negotiation. The agent gives up on a candidate
+// after a few unanswered checks and ignores it when it is signalled again, so adding
+// one before the remote is ready would lose that path.
+func (w *WorkerICE) replayRemoteCandidates(agent *icemaker.ThreadSafeAgent, since time.Time) {
+	for _, held := range w.recentCandidates {
+		if held.received.Before(since) {
+			continue
+		}
+		w.log.Debugf("replaying remote candidate %s", held.candidate.String())
+		w.addRemoteCandidate(agent, held.candidate)
+	}
+}
+
+func (w *WorkerICE) addRemoteCandidate(agent *icemaker.ThreadSafeAgent, candidate ice.Candidate) {
+	if err := agent.AddRemoteCandidate(candidate); err != nil {
+		w.log.Errorf("error while handling remote candidate: %v", err)
 		return
 	}
 
-	if err := w.agent.AddRemoteCandidate(candidate); err != nil {
-		w.log.Errorf("error while handling remote candidate")
+	if !shouldAddExtraCandidate(candidate) {
+		return
+	}
+	// sends an extra server reflexive candidate to the remote peer with our related port (usually the wireguard port)
+	// this is useful when network has an existing port forwarding rule for the wireguard port and this peer
+	extraSrflx, err := extraSrflxCandidate(candidate)
+	if err != nil {
+		w.log.Errorf("failed creating extra server reflexive candidate %s", err)
 		return
 	}
 
-	if shouldAddExtraCandidate(candidate) {
-		// sends an extra server reflexive candidate to the remote peer with our related port (usually the wireguard port)
-		// this is useful when network has an existing port forwarding rule for the wireguard port and this peer
-		extraSrflx, err := extraSrflxCandidate(candidate)
-		if err != nil {
-			w.log.Errorf("failed creating extra server reflexive candidate %s", err)
-			return
-		}
-
-		if err := w.agent.AddRemoteCandidate(extraSrflx); err != nil {
-			w.log.Errorf("error while handling remote candidate")
-			return
-		}
+	if err := agent.AddRemoteCandidate(extraSrflx); err != nil {
+		w.log.Errorf("error while handling remote candidate: %v", err)
 	}
 }
 

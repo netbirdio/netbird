@@ -24,7 +24,7 @@ func TestCachedJWT_ServesTheOwner(t *testing.T) {
 	owner := unprivilegedIdentity()
 	s.jwtCache.store("token", owner, testTTL, s.jwtCache.currentGeneration())
 
-	got, found := s.cachedJWT(ctxWithIdentity(owner))
+	got, found := s.cachedJWT(ctxWithIdentity(owner), s.jwtCache.currentGeneration())
 
 	require.True(t, found, "the identity that obtained the token must get it back")
 	assert.Equal(t, "token", got)
@@ -34,7 +34,7 @@ func TestCachedJWT_RefusesAnotherCaller(t *testing.T) {
 	s := newTestServer()
 	s.jwtCache.store("token", unprivilegedIdentity(), testTTL, s.jwtCache.currentGeneration())
 
-	got, found := s.cachedJWT(ctxWithIdentity(privilegedIdentity()))
+	got, found := s.cachedJWT(ctxWithIdentity(privilegedIdentity()), s.jwtCache.currentGeneration())
 
 	assert.False(t, found, "a caller that did not obtain the token must get a miss")
 	assert.Empty(t, got)
@@ -47,7 +47,7 @@ func TestCachedJWT_WithoutCallerIdentity(t *testing.T) {
 	s := newTestServer()
 	s.jwtCache.store("token", unprivilegedIdentity(), testTTL, s.jwtCache.currentGeneration())
 
-	got, found := s.cachedJWT(context.Background())
+	got, found := s.cachedJWT(context.Background(), s.jwtCache.currentGeneration())
 
 	assert.False(t, found)
 	assert.Empty(t, got)
@@ -189,4 +189,37 @@ func TestWaitJWTToken_DropsTokenFromASessionThatEndedBeforeTheWait(t *testing.T)
 
 	_, found := s.jwtCache.get(owner)
 	assert.False(t, found, "a token whose flow started under the previous session must not be cached")
+}
+
+// A JWT wait carries no cancel, so it can finish after a newer request replaced
+// its flow. The newer flow must survive for its own waiter.
+func TestWaitJWTToken_KeepsAReplacementFlow(t *testing.T) {
+	s := newTestServer()
+	replacement := &stubOAuthFlow{}
+	first := &stubOAuthFlow{token: auth.TokenInfo{AccessToken: "token"}}
+	first.onWait = func() {
+		s.oauthAuthFlow = oauthAuthFlow{flow: replacement, info: auth.AuthFlowInfo{DeviceCode: "second"}}
+	}
+	s.oauthAuthFlow = oauthAuthFlow{flow: first, info: auth.AuthFlowInfo{DeviceCode: "first"}}
+
+	_, err := s.WaitJWTToken(ctxWithIdentity(unprivilegedIdentity()), &proto.WaitJWTTokenRequest{DeviceCode: "first"})
+	require.NoError(t, err)
+
+	assert.True(t, s.oauthAuthFlow.flow == auth.OAuthFlow(replacement), "an older wait must not erase the newer flow")
+}
+
+// A switch clears the cache, and the next profile may fill it before a request
+// checked against the previous one reads it.
+func TestCachedJWT_MissesATokenCachedAfterAClear(t *testing.T) {
+	s := newTestServer()
+	owner := unprivilegedIdentity()
+	checkedAt := s.jwtCache.currentGeneration()
+
+	s.jwtCache.clear()
+	s.jwtCache.store("next-profile-token", owner, testTTL, s.jwtCache.currentGeneration())
+
+	got, found := s.cachedJWT(ctxWithIdentity(owner), checkedAt)
+
+	assert.False(t, found, "a token of a later session must not be served")
+	assert.Empty(t, got)
 }

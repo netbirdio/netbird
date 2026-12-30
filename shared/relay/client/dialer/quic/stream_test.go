@@ -49,6 +49,22 @@ func TestConn_LegacyServerUsesDatagramsOnly(t *testing.T) {
 	assert.Less(t, time.Since(start), nbRelay.GracefulCloseTimeout, "without a stream there is nothing to wait for")
 }
 
+func TestConn_WriteBatchSkipsDatagramsTooLargeForThePath(t *testing.T) {
+	conn, session := dialTestConn(t, quictls.NBalpn)
+
+	first := testTransportMsg(t)
+	tooLarge, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, messages.HashID("bob"), make([]byte, 4000))
+	require.NoError(t, err)
+	last, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, messages.HashID("carol"), []byte("last"))
+	require.NoError(t, err)
+
+	err = conn.WriteBatch([][]byte{first, tooLarge, last})
+
+	assert.ErrorIs(t, err, netErr.ErrDatagramTooLarge, "the batch must report the datagram it could not send")
+	assert.Equal(t, first, receiveDatagram(t, session), "the datagram before the too large one must arrive")
+	assert.Equal(t, last, receiveDatagram(t, session), "the datagram after the too large one must arrive")
+}
+
 func TestConn_RoutesMessagesBetweenStreamAndDatagrams(t *testing.T) {
 	conn, session := dialTestConn(t, quictls.NBalpnCtrl, quictls.NBalpn)
 	require.NotNil(t, conn.ctrl, "the control stream protocol must be used when the server offers it")
@@ -218,17 +234,33 @@ func TestConn_ServerClosingStreamEndsConnection(t *testing.T) {
 }
 
 // A server that negotiates the control stream but lets the client open no
-// stream leaves a connection that cannot carry the handshake.
+// stream fails the dial, so another transport can be used instead.
 func TestConn_ServerAllowsNoStream(t *testing.T) {
-	conn, session := dialTestConnWithStreams(t, -1, quictls.NBalpnCtrl, quictls.NBalpn)
-	require.Nil(t, conn.ctrl, "there is no control stream to use")
+	ln := listenTestServer(t, -1, quictls.NBalpnCtrl, quictls.NBalpn)
 
-	_, err := conn.Write(testAuthMsg(t))
-	assert.Error(t, err, "the auth message must not be sent another way")
-	_, err = tryReadConn(conn)
-	assert.Error(t, err)
-	assert.NotErrorIs(t, err, errReadTimedOut, "Read must fail on the closed connection")
-	requireSessionClosed(t, session)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
+	defer cancel()
+
+	accepted := make(chan *quic.Conn, 1)
+	go func() {
+		session, err := ln.Accept(ctx)
+		if err != nil {
+			return
+		}
+		accepted <- session
+	}()
+
+	conn, err := (Dialer{}).Dial(ctx, "rel://"+ln.Addr().String(), "")
+	require.Error(t, err, "a connection without the control stream must not be returned")
+	assert.Nil(t, conn, "no connection may be returned with the error")
+
+	select {
+	case session := <-accepted:
+		t.Cleanup(func() { _ = session.CloseWithError(0, "test done") })
+		requireSessionClosed(t, session)
+	case <-ctx.Done():
+		t.Fatal("the test server did not accept the connection")
+	}
 }
 
 // The network drops every packet for a moment while both sides send a control
@@ -344,12 +376,7 @@ func TestConn_CloseIsImmediateAndStopsTheStreamReader(t *testing.T) {
 // dialTestConn returns both ends of a connection to a server that offers the given protocols.
 func dialTestConn(t *testing.T, alpns ...string) (*Conn, *quic.Conn) {
 	t.Helper()
-	return dialTestConnWithStreams(t, 1, alpns...)
-}
-
-func dialTestConnWithStreams(t *testing.T, maxStreams int64, alpns ...string) (*Conn, *quic.Conn) {
-	t.Helper()
-	ln := listenTestServer(t, maxStreams, alpns...)
+	ln := listenTestServer(t, 1, alpns...)
 	return dialTestServer(t, ln, ln.Addr())
 }
 

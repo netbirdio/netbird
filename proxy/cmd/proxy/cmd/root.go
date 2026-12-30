@@ -68,6 +68,10 @@ var (
 	acmeEABKID            string
 	acmeEABHMACKey        string
 	acmeChallengeType     string
+	acmeDNSProvider       string
+	acmeDNSResolvers      []string
+	acmeDNSWildcard       bool
+	acmeDNSFollowCNAME    bool
 	debugEndpoint         bool
 	debugEndpointAddr     string
 	healthAddr            string
@@ -114,7 +118,11 @@ func init() {
 	rootCmd.Flags().StringVar(&acmeDir, "acme-dir", envStringOrDefault("NB_PROXY_ACME_DIRECTORY", acme.LetsEncryptURL), "URL of ACME challenge directory")
 	rootCmd.Flags().StringVar(&acmeEABKID, "acme-eab-kid", envStringOrDefault("NB_PROXY_ACME_EAB_KID", ""), "ACME EAB KID for account registration")
 	rootCmd.Flags().StringVar(&acmeEABHMACKey, "acme-eab-hmac-key", envStringOrDefault("NB_PROXY_ACME_EAB_HMAC_KEY", ""), "ACME EAB HMAC key for account registration")
-	rootCmd.Flags().StringVar(&acmeChallengeType, "acme-challenge-type", envStringOrDefault("NB_PROXY_ACME_CHALLENGE_TYPE", "tls-alpn-01"), "ACME challenge type: tls-alpn-01 (default, port 443 only) or http-01 (requires port 80)")
+	rootCmd.Flags().StringVar(&acmeChallengeType, "acme-challenge-type", envStringOrDefault("NB_PROXY_ACME_CHALLENGE_TYPE", "tls-alpn-01"), "ACME challenge type: tls-alpn-01 (default, port 443 only), http-01 (requires port 80) or dns-01 (requires --acme-dns-provider)")
+	rootCmd.Flags().StringVar(&acmeDNSProvider, "acme-dns-provider", envStringOrDefault("NB_PROXY_ACME_DNS_PROVIDER", ""), "DNS provider for the dns-01 challenge: cloudflare, route53 or gcloud. Credentials are read from the provider's own environment variables")
+	rootCmd.Flags().StringSliceVar(&acmeDNSResolvers, "acme-dns-resolvers", envStringSliceOrDefault("NB_PROXY_ACME_DNS_RESOLVERS", nil), "Comma-separated recursive DNS resolvers (host or host:port) used to check dns-01 record propagation (default: system resolvers)")
+	rootCmd.Flags().BoolVar(&acmeDNSWildcard, "acme-dns-wildcard", envBoolOrDefault("NB_PROXY_ACME_DNS_WILDCARD", true), "With dns-01, cover each service domain with a wildcard certificate for its parent domain, shared by sibling services. Set to false for one certificate per service domain")
+	rootCmd.Flags().BoolVar(&acmeDNSFollowCNAME, "acme-dns-follow-cname", envBoolOrDefault("NB_PROXY_ACME_DNS_FOLLOW_CNAME", false), "With dns-01, follow a CNAME at each _acme-challenge name and publish the challenge record at its target. Each challenge name needs its own explicit CNAME")
 	rootCmd.Flags().BoolVar(&debugEndpoint, "debug-endpoint", envBoolOrDefault("NB_PROXY_DEBUG_ENDPOINT", false), "Enable debug HTTP endpoint")
 	rootCmd.Flags().StringVar(&debugEndpointAddr, "debug-endpoint-addr", envStringOrDefault("NB_PROXY_DEBUG_ENDPOINT_ADDRESS", "localhost:8444"), "Address for the debug HTTP endpoint")
 	rootCmd.Flags().StringVar(&healthAddr, "health-addr", envStringOrDefault("NB_PROXY_HEALTH_ADDRESS", "localhost:8080"), "Address for the health probe endpoint (liveness/readiness/startup)")
@@ -296,6 +304,10 @@ func runServer(cmd *cobra.Command, args []string) error {
 		ACMEEABKID:               acmeEABKID,
 		ACMEEABHMACKey:           acmeEABHMACKey,
 		ACMEChallengeType:        acmeChallengeType,
+		ACMEDNSProvider:          acmeDNSProvider,
+		ACMEDNSResolvers:         acmeDNSResolvers,
+		ACMEDNSWildcard:          acmeDNSWildcard,
+		ACMEDNSFollowCNAME:       acmeDNSFollowCNAME,
 		DebugEndpointEnabled:     debugEndpoint,
 		DebugEndpointAddress:     debugEndpointAddr,
 		HealthAddr:               healthAddr,
@@ -326,7 +338,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 
 func envBoolOrDefault(key string, def bool) bool {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := strconv.ParseBool(v)

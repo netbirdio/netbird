@@ -84,6 +84,10 @@ type Settings struct {
 	// already used by another peer of the account instead of suffixing it
 	PeerHostnameCollisionRejected bool `gorm:"default:false"`
 
+	// PeerLoginSelectAccountEnabled makes peers ask the IdP for its account picker on SSO
+	// login instead of sending a login hint, for IdPs that reject both together.
+	PeerLoginSelectAccountEnabled bool `gorm:"default:false"`
+
 	// AgentNetworkOnly limits the dashboard to the Agent Network surface for this account.
 	// Set for accounts created via netbird.ai signups; users can disable it later.
 	AgentNetworkOnly bool `gorm:"default:false"`
@@ -136,6 +140,7 @@ func (s *Settings) Copy() *Settings {
 		IPv6EnabledGroups:               slices.Clone(s.IPv6EnabledGroups),
 		MetricsPushEnabled:              s.MetricsPushEnabled,
 		PeerHostnameCollisionRejected:   s.PeerHostnameCollisionRejected,
+		PeerLoginSelectAccountEnabled:   s.PeerLoginSelectAccountEnabled,
 		AgentNetworkOnly:                s.AgentNetworkOnly,
 		PQMLKEMMode:                     s.PQMLKEMMode,
 		EmbeddedIdpEnabled:              s.EmbeddedIdpEnabled,

@@ -48,6 +48,19 @@
       </elements>
     </policy>
 
+    <policy name="SetupKey"
+            class="Machine"
+            displayName="$(string.SetupKey_Name)"
+            explainText="$(string.SetupKey_Help)"
+            key="Software\Policies\NetBird"
+            presentation="$(presentation.SetupKey_Pres)">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <elements>
+        <text id="SetupKey_Text" valueName="SetupKey" />
+      </elements>
+    </policy>
+
     <!-- ============================================================ -->
     <!-- SETTINGS: engine / runtime / connection behavior              -->
     <!-- ============================================================ -->

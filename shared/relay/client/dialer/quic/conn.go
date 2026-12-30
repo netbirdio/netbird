@@ -49,7 +49,7 @@ type Conn struct {
 	ctrl *ctrlstream.Stream
 }
 
-func NewConn(session *quic.Conn) *Conn {
+func NewConn(session *quic.Conn) (*Conn, error) {
 	c := &Conn{
 		session:      session,
 		writeTimeout: writeTimeout,
@@ -57,27 +57,18 @@ func NewConn(session *quic.Conn) *Conn {
 	c.writeTimer = time.AfterFunc(writeTimeout, c.closeOnWriteTimeout)
 	c.writeTimer.Stop()
 
-	if session.ConnectionState().TLS.NegotiatedProtocol == quictls.NBalpnCtrl {
-		c.openCtrlStream()
+	if session.ConnectionState().TLS.NegotiatedProtocol != quictls.NBalpnCtrl {
+		return c, nil
 	}
-	return c
-}
 
-// openCtrlStream opens the stream for the control messages. The server sees it
-// once the first message is written. A connection that cannot open the stream
-// is closed, so every Read and Write on it fails.
-func (c *Conn) openCtrlStream() {
-	ctrl, err := ctrlstream.Open(c.session, nbRelay.QUICMaxStreamMsgSize, messages.MsgTypeAuthResponse)
+	ctrl, err := ctrlstream.Open(session, nbRelay.QUICMaxStreamMsgSize, messages.MsgTypeAuthResponse)
 	if err != nil {
-		log.Warnf("failed to open the control stream to the relay: %v", err)
-		if closeErr := c.session.CloseWithError(0, "no control stream"); closeErr != nil {
-			log.Debugf("failed to close relay quic connection without a control stream: %v", closeErr)
-		}
-		return
+		return nil, fmt.Errorf("open control stream: %w", err)
 	}
 
 	c.ctrl = ctrl
 	go c.ctrl.Run()
+	return c, nil
 }
 
 func (c *Conn) Read(ctx context.Context, b []byte) (int, error) {
@@ -104,6 +95,22 @@ func (c *Conn) Write(b []byte) (int, error) {
 		return 0, c.remoteCloseErrHandling(err)
 	}
 	return n, nil
+}
+
+// WriteBatch sends every message on its own and skips the ones too large for the path.
+func (c *Conn) WriteBatch(bufs [][]byte) error {
+	var tooLarge error
+	for _, b := range bufs {
+		_, err := c.Write(b)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, netErr.ErrDatagramTooLarge) {
+			return errors.Join(tooLarge, err)
+		}
+		tooLarge = err
+	}
+	return tooLarge
 }
 
 func (c *Conn) readDatagram(ctx context.Context, b []byte) (n int, err error) {

@@ -22,6 +22,5 @@ func ClientQUICTLSConfig() *tls.Config {
 		NextProtos: clientALPNs(),
 		RootCAs:    certPool,
 	}
-	ApplyMinVersion(cfg)
 	return cfg
 }

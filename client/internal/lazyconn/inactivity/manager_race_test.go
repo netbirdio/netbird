@@ -27,7 +27,7 @@ func TestAddRemoveWhileCheckingStats(t *testing.T) {
 	logger := log.New()
 	logger.SetOutput(io.Discard)
 
-	manager := NewManager(&mockWgInterface{lastActivities: map[string]monotime.Time{}}, nil, alwaysConnected)
+	manager := NewManager(&mockWgInterface{lastActivities: map[string]monotime.Time{}}, nil, alwaysConnected, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
