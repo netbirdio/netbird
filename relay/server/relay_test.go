@@ -26,6 +26,14 @@ func (c *closeRecorderConn) Write(context.Context, []byte) (int, error) {
 	return 0, net.ErrClosed
 }
 
+func (c *closeRecorderConn) WriteBatch(context.Context, [][]byte) (int, error) {
+	return 0, net.ErrClosed
+}
+
+func (c *closeRecorderConn) BatchSize() int {
+	return 1
+}
+
 func (c *closeRecorderConn) RemoteAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
 }
@@ -33,6 +41,10 @@ func (c *closeRecorderConn) RemoteAddr() net.Addr {
 func (c *closeRecorderConn) Close() error {
 	c.closed = true
 	return nil
+}
+
+func (c *closeRecorderConn) CloseGracefully(context.Context) error {
+	return c.Close()
 }
 
 func (c *closeRecorderConn) Protocol() string {

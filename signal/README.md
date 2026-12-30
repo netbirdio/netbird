@@ -106,6 +106,9 @@ The Signal Server exposes the following metrics in Prometheus format:
 - **message_forward_latency_milliseconds**: A Histogram metric that measures the
   latency of message forwarding between
   peers in milliseconds.
+- **tls_certificate_not_after_seconds**: A Gauge metric with the expiry time, in
+  Unix seconds, of the certificate loaded from `--cert-file`. It follows renewals,
+  so alert when it gets close to the current time. Not exported with Let's Encrypt.
 
 ### Endpoint
 

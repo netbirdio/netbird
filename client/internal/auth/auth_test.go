@@ -78,3 +78,21 @@ func TestErrSetupKeyOnSSOExpiredPeer(t *testing.T) {
 		}
 	}
 }
+
+func TestIsPeerLoginExpired_Exported(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"raw management refusal", status.Error(codes.PermissionDenied, "peer login has expired, please log in once more"), true},
+		{"setup key on an SSO peer", errSetupKeyOnSSOExpiredPeer, true},
+		{"unknown peer", status.Error(codes.PermissionDenied, "peer is not registered"), false},
+		{"not a status", errors.New("peer login has expired"), false},
+	}
+	for _, tt := range tests {
+		if got := IsPeerLoginExpired(tt.err); got != tt.want {
+			t.Errorf("%s: IsPeerLoginExpired = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

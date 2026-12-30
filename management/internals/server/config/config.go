@@ -106,7 +106,8 @@ type PeerAuth struct {
 	// SigningKeyFile is the PEM PKCS#8 Ed25519 private key that signs the bound token. Set, every
 	// peer that sends an auth key gets the bound token instead of the legacy relay token; unset,
 	// peers keep the legacy relay token. Set it only once every Relay and Signal lists its public
-	// key in --peer-auth-public-keys. A set but unreadable file fails startup.
+	// key in --peer-auth-public-keys. A set but unreadable file fails startup. The token lifetime
+	// is Relay.CredentialsTTL (12h when unset, at least 1m), still used once the secret goes.
 	SigningKeyFile string
 }
 

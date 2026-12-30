@@ -47,6 +47,31 @@ func TestApplyMDMRestrictions_VNCFields(t *testing.T) {
 	})
 }
 
+// The daemon reports the stored value with the MDM value applied, so a managed
+// enable key carries whether the policy turns the feature on.
+func TestApplyMDMRestrictions_ForcedOn(t *testing.T) {
+	tests := []struct {
+		name          string
+		resp          *proto.GetConfigResponse
+		wantMLKEM     bool
+		wantRosenpass bool
+	}{
+		{name: "unmanaged values are ignored", resp: &proto.GetConfigResponse{PqMlkemEnabled: true, RosenpassEnabled: true}},
+		{name: "ML-KEM forced on", resp: &proto.GetConfigResponse{MDMManagedFields: []string{mdm.KeyMLKEMEnabled}, PqMlkemEnabled: true}, wantMLKEM: true},
+		{name: "ML-KEM forced off", resp: &proto.GetConfigResponse{MDMManagedFields: []string{mdm.KeyMLKEMEnabled}}},
+		{name: "Rosenpass forced on", resp: &proto.GetConfigResponse{MDMManagedFields: []string{mdm.KeyRosenpassEnabled}, RosenpassEnabled: true}, wantRosenpass: true},
+		{name: "Rosenpass forced off", resp: &proto.GetConfigResponse{MDMManagedFields: []string{mdm.KeyRosenpassEnabled}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var fields MDMFields
+			applyMDMRestrictions(&fields, tc.resp)
+			assert.Equal(t, tc.wantMLKEM, fields.MLKEMForcedOn, "ML-KEM forced on")
+			assert.Equal(t, tc.wantRosenpass, fields.RosenpassForcedOn, "Rosenpass forced on")
+		})
+	}
+}
+
 // The settings form sends every field back on save, the hidden MDM-managed ones
 // included. Those carry the enforced value, not a choice of the user, so they
 // must not reach the daemon.
@@ -82,6 +107,9 @@ var mdmKeysWithoutRequestField = map[string]bool{
 	mdm.KeySplitTunnelApps:          true,
 	mdm.KeyDisableAdvancedView:      true,
 	mdm.KeyKeepConnectedOnQuit:      true,
+	// Derived from the rosenpassEnabled and mlkemEnabled values, not keys.
+	"mlkemForcedOn":     true,
+	"rosenpassForcedOn": true,
 }
 
 // A key the UI reports as managed but the save keeps sending would be persisted

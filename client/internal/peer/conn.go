@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -195,7 +196,13 @@ type Conn struct {
 	wgProxyICE     wgproxy.Proxy
 	wgProxyRelay   wgproxy.Proxy
 	relayedConnRef *relayClient.Conn
-	handshaker     *Handshaker
+	// relayReregisteredEarly is the relayed connection whose remote registered on the
+	// relay again before the connection was set up. The restart is applied once the
+	// setup completes.
+	relayReregisteredEarly *relayClient.Conn
+	// relayReregisteredEarlyAt is when that notification arrived. Guarded by mu.
+	relayReregisteredEarlyAt time.Time
+	handshaker               *Handshaker
 
 	guard *guard.Guard
 	wg    sync.WaitGroup
@@ -395,11 +402,14 @@ func (conn *Conn) Close(signalToRemote bool) {
 
 	conn.Log.Infof("close peer connection")
 	conn.ctxCancel()
+	conn.relayReregisteredEarly = nil
+	conn.relayReregisteredEarlyAt = time.Time{}
 
 	conn.dropWgWatcher()
 	conn.workerRelay.CloseConn()
 	if conn.workerICE != nil {
 		conn.workerICE.Close()
+		conn.workerICE.dropRemoteCandidates()
 	}
 
 	if conn.wgProxyRelay != nil {
@@ -441,10 +451,11 @@ func (conn *Conn) OnRemoteAnswer(answer OfferAnswer) {
 }
 
 // OnRemoteCandidate Handles ICE connection Candidate provided by the remote peer.
-func (conn *Conn) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap) {
+// received is when the candidate arrived, which orders it against offers and answers.
+func (conn *Conn) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap, received time.Time) {
 	conn.dumpState.RemoteCandidate()
 	if conn.workerICE != nil {
-		conn.workerICE.OnRemoteCandidate(candidate, haRoutes)
+		conn.workerICE.OnRemoteCandidate(candidate, haRoutes, received)
 	}
 }
 
@@ -656,6 +667,8 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 
+	reregisteredEarlyAt, reregisteredEarly := conn.takeEarlyRelayReregistrationLocked(rci.relayedConn)
+
 	if conn.ctx.Err() != nil || rci.relayedConn.Context().Err() != nil {
 		if err := rci.relayedConn.Close(); err != nil {
 			conn.Log.Warnf("failed to close unnecessary relayed connection: %v", err)
@@ -717,6 +730,9 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 	conn.statusRelay.SetConnected()
 	conn.setRelayedProxy(wgProxy, rci.relayedConn)
 	conn.updateRelayStatus(rci.relayedConn.RemoteAddr().String(), rci.rosenpassPubKey, updateTime)
+	if reregisteredEarly {
+		conn.restartRelayHandshakeLocked(reregisteredEarlyAt, pqPSK)
+	}
 	conn.Log.Infof("start to communicate with peer via relay")
 	conn.doOnConnected(rci.rosenpassPubKey, rci.rosenpassAddr, updateTime)
 }
@@ -727,8 +743,32 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 // A nil relayedConn means the caller does not track generations and the current
 // connection is always torn down.
 func (conn *Conn) onRelayDisconnected(relayedConn *relayClient.Conn) {
+	var cause error
+	if relayedConn != nil {
+		if ctx := relayedConn.Context(); ctx != nil {
+			cause = context.Cause(ctx)
+		}
+	}
+	conn.handleRelayClosed(relayedConn, cause)
+}
+
+// handleRelayClosed handles the teardown of relayedConn, closed because of cause.
+func (conn *Conn) handleRelayClosed(relayedConn *relayClient.Conn, cause error) {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
+
+	if relayedConn != nil && conn.relayReregisteredEarly == relayedConn {
+		conn.relayReregisteredEarly = nil
+		conn.relayReregisteredEarlyAt = time.Time{}
+	}
+
+	// Only the relay reporting the remote offline says something about the peer:
+	// losing our own relay connection must leave ICE to ride the outage out.
+	// Taken before the superseded check on purpose, as a remote that is shutting
+	// down can report a relay connection that is already superseded.
+	if errors.Is(cause, relayClient.ErrPeerDisconnected) {
+		conn.probeICEPathLocked("relay reported the remote peer offline")
+	}
 
 	if relayedConn != nil && conn.relayedConnRef != relayedConn {
 		conn.Log.Debugf("ignoring relay disconnect of a superseded connection")
@@ -736,6 +776,102 @@ func (conn *Conn) onRelayDisconnected(relayedConn *relayClient.Conn) {
 	}
 
 	conn.handleRelayDisconnectedLocked()
+}
+
+// probeICEPathLocked checks in the background that the active ICE path still
+// answers. A remote that the relay reports offline is usually gone, and ICE
+// alone would only notice after its disconnected timeout. The probe leaves a
+// path that answers alone, so a remote that only lost its relay keeps it. The
+// caller holds mu.
+func (conn *Conn) probeICEPathLocked(reason string) {
+	if conn.ctx == nil || conn.ctx.Err() != nil || conn.workerICE == nil {
+		return
+	}
+	if conn.currentConnPriority != conntype.ICEP2P && conn.currentConnPriority != conntype.ICETurn {
+		return
+	}
+
+	go conn.workerICE.ConfirmPathAlive(reason)
+}
+
+// onRelayPeerReregistered restarts the handshake when the remote registered on the
+// relay again and no handshake completed since. Whatever session the interface holds
+// was established with the remote's previous registration, and handshakes sent
+// until now went there and were lost, so the next retry would only come after the
+// rekey timeout.
+func (conn *Conn) onRelayPeerReregistered(relayedConn *relayClient.Conn) {
+	notifiedAt := time.Now()
+	// Read the PQ PSK before conn.mu to keep the lock order conn.mu -> manager.
+	pqPSK, _ := conn.pqPSK()
+
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+
+	if conn.ctx.Err() != nil {
+		return
+	}
+	if conn.relayedConnRef != relayedConn {
+		// A connection that is already torn down was replaced, its signal says
+		// nothing about the connection being set up.
+		if ctx := relayedConn.Context(); ctx == nil || ctx.Err() == nil {
+			conn.Log.Debugf("remote peer registered on the relay again while the relayed connection is being set up, applying it once ready")
+			conn.relayReregisteredEarly = relayedConn
+			conn.relayReregisteredEarlyAt = notifiedAt
+			return
+		}
+		conn.Log.Debugf("ignoring a relay re-registration of a torn down connection")
+		return
+	}
+	conn.restartRelayHandshakeLocked(notifiedAt, pqPSK)
+}
+
+// takeEarlyRelayReregistrationLocked reports whether the remote registered on the relay
+// again while the given connection was still being set up, and when the notification
+// arrived. It clears the record. Caller must hold conn.mu.
+func (conn *Conn) takeEarlyRelayReregistrationLocked(relayedConn *relayClient.Conn) (time.Time, bool) {
+	if conn.relayReregisteredEarly != relayedConn {
+		return time.Time{}, false
+	}
+	notifiedAt := conn.relayReregisteredEarlyAt
+	conn.relayReregisteredEarly = nil
+	conn.relayReregisteredEarlyAt = time.Time{}
+	return notifiedAt, true
+}
+
+// restartRelayHandshakeLocked resets the relayed endpoint unless a handshake completed
+// after the remote's re-registration was reported at notifiedAt. A handshake from before
+// belongs to the remote's previous registration, so it does not count even when it is
+// newer than the endpoint. A healthy session is only re-keyed by the reset.
+// pqPSK is the post-quantum PSK read before taking conn.mu. Caller must hold conn.mu.
+func (conn *Conn) restartRelayHandshakeLocked(notifiedAt time.Time, pqPSK *wgtypes.Key) {
+	if conn.wgProxyRelay == nil || conn.currentConnPriority != conntype.Relay || !isController(conn.config) {
+		conn.Log.Debugf("remote peer registered on the relay again, not restarting the handshake: relayed endpoint in use=%t, controller=%t",
+			conn.wgProxyRelay != nil && conn.currentConnPriority == conntype.Relay, isController(conn.config))
+		return
+	}
+
+	handshake, err := peerHandshake(conn.config.WgConfig.WgInterface, conn.config.Key)
+	if err != nil {
+		conn.Log.Debugf("failed to read the last handshake, keeping the relayed endpoint: %v", err)
+		return
+	}
+	if handshake.After(notifiedAt) {
+		conn.Log.Debugf("remote peer registered on the relay again, handshake already completed at %s", handshake)
+		return
+	}
+
+	conn.Log.Infof("remote peer registered on the relay again and no handshake completed since, restarting the handshake")
+	// The handshake timeout of the watcher keeps running, so a remote that keeps
+	// registering again without ever completing a handshake is still torn down.
+	presharedKey := conn.presharedKey(conn.rosenpassRemoteKey, pqPSK)
+	if err := conn.endpointUpdater.RemoveEndpointAddress(presharedKey); err != nil {
+		conn.Log.Warnf("failed to remove endpoint address before restarting the handshake: %v", err)
+	}
+	if err := conn.endpointUpdater.SwitchWGEndpoint(conn.wgProxyRelay.EndpointAddr(), presharedKey); err != nil {
+		conn.Log.Errorf("failed to restore the relayed endpoint: %v", err)
+		return
+	}
+	conn.reapplyPQPSK(presharedKey)
 }
 
 // handleRelayDisconnectedLocked handles relay disconnection. Caller must hold conn.mu.

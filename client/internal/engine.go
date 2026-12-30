@@ -2314,7 +2314,7 @@ func (e *Engine) receiveSignalEvents() error {
 					return err
 				}
 
-				go conn.OnRemoteCandidate(candidate, e.routeManager.GetClientRoutes())
+				go conn.OnRemoteCandidate(candidate, e.routeManager.GetClientRoutes(), time.Now())
 			case sProto.Body_MODE:
 			case sProto.Body_GO_IDLE:
 				e.connMgr.DeactivatePeer(conn)
@@ -2478,10 +2478,11 @@ func (e *Engine) wgInterfaceCreate() (err error) {
 	case "android":
 		err = e.wgInterface.CreateOnAndroid(e.routeManager.CurrentRouteRange(), e.dnsServer.DnsIP().String(), e.dnsServer.SearchDomains())
 	case "ios":
-		e.mobileDep.NetworkChangeListener.SetInterfaceIP(e.config.WgAddr.String())
+		var ipv6 string
 		if e.config.WgAddr.HasIPv6() {
-			e.mobileDep.NetworkChangeListener.SetInterfaceIPv6(e.config.WgAddr.IPv6String())
+			ipv6 = e.config.WgAddr.IPv6String()
 		}
+		e.mobileDep.NetworkChangeListener.SetInterfaceIP(e.config.WgAddr.String(), ipv6)
 		err = e.wgInterface.Create()
 	default:
 		err = e.wgInterface.Create()

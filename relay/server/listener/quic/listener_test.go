@@ -120,7 +120,7 @@ func TestConn_WritesChunkedPeerStateMessages(t *testing.T) {
 	assert.Equal(t, ids, received, "every peer ID must reach the client")
 }
 
-func testTLSConfig(t *testing.T) *tls.Config {
+func testTLSConfig(t testing.TB) *tls.Config {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -136,16 +136,21 @@ func testTLSConfig(t *testing.T) *tls.Config {
 
 	return &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{certDER}, PrivateKey: key}},
-		NextProtos:   []string{quictls.NBalpn},
+		NextProtos:   []string{quictls.NBalpnCtrl, quictls.NBalpn},
 	}
 }
 
 func dialTestSession(t *testing.T, addr string) *quic.Conn {
 	t.Helper()
+	return dialTestSessionALPN(t, addr, quictls.NBalpn)
+}
+
+func dialTestSessionALPN(t testing.TB, addr string, alpns ...string) *quic.Conn {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	tlsCfg := &tls.Config{InsecureSkipVerify: true, NextProtos: []string{quictls.NBalpn}}
+	tlsCfg := &tls.Config{InsecureSkipVerify: true, NextProtos: alpns}
 	session, err := quic.DialAddr(ctx, addr, tlsCfg, &quic.Config{EnableDatagrams: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = session.CloseWithError(0, "") })
