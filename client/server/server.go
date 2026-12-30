@@ -3281,6 +3281,14 @@ func networksLockedFor(config *profilemanager.Config) bool {
 	return ok && v
 }
 
+// NetworkSelectionLockedByPolicy reports whether the MDM policy on config locks
+// the network selection. It serves the foreground run, which has no daemon and
+// so no --disable-networks flag.
+func NetworkSelectionLockedByPolicy(config *profilemanager.Config) bool {
+	disabled, ok := config.Policy().GetBool(mdm.KeyDisableNetworks)
+	return (ok && disabled) || networksLockedFor(config)
+}
+
 // checkNetworksHidden reports whether the network list is withheld from the
 // user: lockNetworks shows the list even when networks are disabled.
 func (s *Server) checkNetworksHidden() bool {

@@ -138,3 +138,24 @@ func TestNetworkSelectionLockedFor(t *testing.T) {
 		})
 	}
 }
+
+func TestNetworkSelectionLockedByPolicy(t *testing.T) {
+	tests := []struct {
+		name   string
+		values map[string]any
+		want   bool
+	}{
+		{name: "no policy", want: false},
+		{name: "disableNetworks", values: map[string]any{mdm.KeyDisableNetworks: true}, want: true},
+		{name: "disableNetworks false", values: map[string]any{mdm.KeyDisableNetworks: false}, want: false},
+		{name: "lockNetworks", values: map[string]any{mdm.KeyLockNetworks: true}, want: true},
+		{name: "lockNetworks unreadable", values: map[string]any{mdm.KeyLockNetworks: "sometimes"}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &profilemanager.Config{}
+			cfg.ApplyMDMPolicy(mdm.NewPolicy(tt.values))
+			assert.Equal(t, tt.want, NetworkSelectionLockedByPolicy(cfg), "a foreground run must drop and freeze the selection exactly when the policy locks it")
+		})
+	}
+}
