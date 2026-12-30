@@ -30,6 +30,8 @@ type connResult struct {
 	Err     error
 	// transport is the connection that still has to authenticate; nil when Err is set.
 	transport *transportDial
+	// dialCtx bounds the dials of this attempt.
+	dialCtx context.Context
 	// attempt is the index of the dial in the server list.
 	attempt int
 }
@@ -131,6 +133,7 @@ func (sp *ServerPicker) startConnection(ctx context.Context, resultChan chan con
 		Url:       url,
 		Err:       err,
 		transport: td,
+		dialCtx:   ctx,
 		attempt:   attempt,
 	}
 }
@@ -139,13 +142,14 @@ func (sp *ServerPicker) startConnection(ctx context.Context, resultChan chan con
 // arrives and hands its session to pickedChan; the others are dropped without
 // authenticating. A transport that arrives after ctx ended is dropped too, so a
 // pick that gave up never registers the peer. The session lives until sessionCtx
-// ends. release cancels the dial contexts: it runs once the winner is
+// ends. A transport that waited too long for its turn is dialed again without
+// holding back the others. release cancels the dial contexts: it runs once the winner is
 // authenticated, to abort the dials still in flight, and again on return.
 func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resultChan chan connResult, pickedChan chan connResult, release func()) {
 	defer release()
 	var hasSuccess bool
 	var errs []error
-	for numOfResults := 0; numOfResults < cap(resultChan); numOfResults++ {
+	for pending := cap(resultChan); pending > 0; pending-- {
 		cr := <-resultChan
 		if cr.Err != nil {
 			log.Tracef("failed to connect to Relay server: %s: %v", cr.Url, cr.Err)
@@ -159,7 +163,15 @@ func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resu
 			continue
 		}
 
-		s, err := authenticateQueued(ctx, sessionCtx, cr)
+		if age := time.Since(cr.transport.dialedAt); age >= maxQueuedTransportAge {
+			log.Infof("dialing Relay server %s again, its connection waited %s to authenticate", cr.Url, age.Round(time.Second))
+			cr.transport.discard()
+			pending++
+			go redial(cr, resultChan)
+			continue
+		}
+
+		s, err := cr.Client.connectSessionOn(sessionCtx, cr.transport)
 		if err != nil {
 			log.Tracef("failed to authenticate on Relay server: %s: %v", cr.Url, err)
 			errs = append(errs, err)
@@ -184,20 +196,13 @@ func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resu
 	}
 }
 
-// authenticateQueued authenticates on the transport of cr, dialing a new one
-// first if it waited too long for its turn.
-func authenticateQueued(ctx, sessionCtx context.Context, cr connResult) (*session, error) {
-	td := cr.transport
-	if age := time.Since(td.dialedAt); age >= maxQueuedTransportAge {
-		log.Infof("dialing Relay server %s again, its connection waited %s to authenticate", cr.Url, age.Round(time.Second))
-		td.discard()
-
-		var err error
-		if td, err = cr.Client.dialTransport(ctx); err != nil {
-			return nil, fmt.Errorf("dial again: %w", err)
-		}
+// redial opens a new transport for cr and queues the result on resultChan.
+func redial(cr connResult, resultChan chan<- connResult) {
+	var err error
+	if cr.transport, err = cr.Client.dialTransport(cr.dialCtx); err != nil {
+		cr.Err = fmt.Errorf("dial again: %w", err)
 	}
-	return cr.Client.connectSessionOn(sessionCtx, td)
+	resultChan <- cr
 }
 
 func handOver(ctx context.Context, pickedChan chan connResult, cr connResult) bool {

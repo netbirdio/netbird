@@ -299,3 +299,52 @@ func TestServerPicker_RedialsTransportThatWaitedTooLong(t *testing.T) {
 	}
 	assert.Equal(t, int32(1), auths.count.Load(), "the relay must be authenticated once")
 }
+
+// A queued transport that has to be dialed again must not hold back the servers
+// queued behind it.
+func TestServerPicker_RedialDoesNotHoldBackOtherServers(t *testing.T) {
+	// The proxy forwards TCP only, so keep the relay client off QUIC.
+	t.Setenv(EnvRelayTransport, string(TransportModeWS))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	sp := &ServerPicker{
+		TokenStore:        &relayAuth.TokenStore{},
+		PeerID:            "alice",
+		ConnectionTimeout: lifecycleTestTimeout,
+	}
+	stale := startRelayProxy(t, startRelayServer(t).Address)
+	healthyCfg := startRelayServer(t)
+
+	urls := []string{"rel://" + stale.addr, "rel://" + healthyCfg.Address}
+	results := make(chan connResult, len(urls))
+	for i, url := range urls {
+		connected := make(chan connResult, 1)
+		sp.startConnection(ctx, connected, url, i)
+		cr := <-connected
+		require.NoError(t, cr.Err, "dial %s", url)
+		results <- cr
+	}
+
+	// The first candidate waited too long, and its replacement dial hangs.
+	first := <-results
+	first.transport.dialedAt = time.Now().Add(-maxQueuedTransportAge)
+	second := <-results
+	results <- first
+	results <- second
+	stale.pause()
+	t.Cleanup(stale.resume)
+
+	picked := make(chan connResult)
+	go sp.processConnResults(ctx, ctx, results, picked, func() {})
+
+	select {
+	case winner := <-picked:
+		require.NoError(t, winner.Err, "the healthy server must be picked")
+		t.Cleanup(func() { _ = winner.Client.Close() })
+		assert.Equal(t, urls[1], winner.Url, "the server behind the stale one must win")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the replacement dial held back the healthy server")
+	}
+}
