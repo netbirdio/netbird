@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 
 	nbnet "github.com/netbirdio/netbird/client/net"
+	"github.com/netbirdio/netbird/client/net/connectproxy"
 	"github.com/netbirdio/netbird/client/netevents/sweep"
 )
 
@@ -29,29 +30,51 @@ func WithCustomDialer(_ bool, _ string) grpc.DialOption {
 // dials with the sweeper. Append it after WithCustomDialer: gRPC applies
 // dial options in order, so the later context dialer wins.
 func WithSweeper(sweeper Sweeper) grpc.DialOption {
+	return WithDialHooks(sweeper, nil)
+}
+
+// WithDialHooks dials like WithCustomDialer, registers connections and dials
+// with sweeper (a nil sweeper dials plain), and hands every dialed connection
+// to keepAlive (nil for none), which tunes its TCP keepalive when the stream
+// on it is confirmed aligned. Append it after WithCustomDialer: gRPC applies
+// dial options in order, so the later context dialer wins.
+func WithDialHooks(sweeper Sweeper, keepAlive *TCPKeepAlive) grpc.DialOption {
 	return grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
-		dial := sweeper.StartDial(ctx)
+		dial := (*sweep.Sweeper)(nil).StartDial(ctx)
+		if sweeper != nil {
+			dial = sweeper.StartDial(ctx)
+		}
 		defer dial.Release()
 
 		conn, err := dialContext(dial.Ctx(), addr)
 		if err != nil {
 			return nil, err
 		}
-		return dial.WrapConn(conn)
+		wrapped, err := dial.WrapConn(conn)
+		if err != nil {
+			return nil, err
+		}
+		// Track the raw connection, below the sweeper's wrapper.
+		keepAlive.Track(conn)
+		return wrapped, nil
 	})
 }
 
 func dialContext(ctx context.Context, addr string) (net.Conn, error) {
+	return connectproxy.DialContext(ctx, dialDirect, "tcp", addr)
+}
+
+func dialDirect(ctx context.Context, network, addr string) (net.Conn, error) {
 	// The custom dialer requires root permissions which are not required for
 	// use cases run as non-root. The effective UID is read directly: a passwd
 	// lookup fails without cgo for a UID that has no entry, as on OpenShift.
 	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		log.Debug("Not running as root, using standard dialer")
 		dialer := &net.Dialer{}
-		return dialer.DialContext(ctx, "tcp", addr)
+		return dialer.DialContext(ctx, network, addr)
 	}
 
-	conn, err := nbnet.NewDialer().DialContext(ctx, "tcp", addr)
+	conn, err := nbnet.NewDialer().DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, fmt.Errorf("nbnet.NewDialer().DialContext: %w", err)
 	}

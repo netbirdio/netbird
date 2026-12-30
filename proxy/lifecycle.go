@@ -61,9 +61,23 @@ type Config struct {
 	// ACMEEABHMACKey is the External Account Binding HMAC key for CAs
 	// that require EAB.
 	ACMEEABHMACKey string
-	// ACMEChallengeType is the ACME challenge type ("tls-alpn-01" or
-	// "http-01"). Empty defaults to "tls-alpn-01".
+	// ACMEChallengeType is the ACME challenge type ("tls-alpn-01",
+	// "http-01" or "dns-01"). Empty defaults to "tls-alpn-01".
 	ACMEChallengeType string
+	// ACMEDNSProvider is the DNS provider for "dns-01" ("cloudflare",
+	// "route53" or "gcloud"). Credentials come from the provider's own
+	// environment variables.
+	ACMEDNSProvider string
+	// ACMEDNSResolvers are optional recursive resolvers used to check
+	// "dns-01" record propagation.
+	ACMEDNSResolvers []string
+	// ACMEDNSWildcard makes "dns-01" order one wildcard certificate per
+	// parent domain instead of one per service domain. The proxy command
+	// enables it by default; the zero value here leaves it off.
+	ACMEDNSWildcard bool
+	// ACMEDNSFollowCNAME makes "dns-01" follow a CNAME at the
+	// _acme-challenge name and publish the challenge record at its target.
+	ACMEDNSFollowCNAME bool
 	// CertLockMethod controls how ACME certificate locks are coordinated
 	// across replicas.
 	CertLockMethod acme.CertLockMethod
@@ -129,6 +143,12 @@ type Config struct {
 	// CrowdSecAPIKey is the CrowdSec bouncer API key. Empty disables
 	// CrowdSec.
 	CrowdSecAPIKey string
+	// CredentialRateLimits bounds PIN, password and header credential
+	// guessing per service. Zero fields keep the built-in defaults.
+	CredentialRateLimits CredentialRateLimits
+	// SourceRateLimits bounds what one client source may do across every
+	// service on the instance. The zero value is off.
+	SourceRateLimits SourceRateLimits
 }
 
 // New builds a Server from cfg without performing any I/O. No goroutines
@@ -155,6 +175,10 @@ func New(ctx context.Context, cfg Config) *Server {
 		ACMEEABKID:               cfg.ACMEEABKID,
 		ACMEEABHMACKey:           cfg.ACMEEABHMACKey,
 		ACMEChallengeType:        cfg.ACMEChallengeType,
+		ACMEDNSProvider:          cfg.ACMEDNSProvider,
+		ACMEDNSResolvers:         cfg.ACMEDNSResolvers,
+		ACMEDNSWildcard:          cfg.ACMEDNSWildcard,
+		ACMEDNSFollowCNAME:       cfg.ACMEDNSFollowCNAME,
 		CertLockMethod:           cfg.CertLockMethod,
 		WildcardCertDir:          cfg.WildcardCertDir,
 		DebugEndpointEnabled:     cfg.DebugEndpointEnabled,
@@ -176,5 +200,7 @@ func New(ctx context.Context, cfg Config) *Server {
 		GeoDataDir:               cfg.GeoDataDir,
 		CrowdSecAPIURL:           cfg.CrowdSecAPIURL,
 		CrowdSecAPIKey:           cfg.CrowdSecAPIKey,
+		CredentialRateLimits:     cfg.CredentialRateLimits,
+		SourceRateLimits:         cfg.SourceRateLimits,
 	}
 }

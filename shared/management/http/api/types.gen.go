@@ -239,6 +239,9 @@ const (
 	EventActivityCodeDnsZoneRecordDelete                           EventActivityCode = "dns.zone.record.delete"
 	EventActivityCodeDnsZoneRecordUpdate                           EventActivityCode = "dns.zone.record.update"
 	EventActivityCodeDnsZoneUpdate                                 EventActivityCode = "dns.zone.update"
+	EventActivityCodeExitNodeCreate                                EventActivityCode = "exit.node.create"
+	EventActivityCodeExitNodeDelete                                EventActivityCode = "exit.node.delete"
+	EventActivityCodeExitNodeUpdate                                EventActivityCode = "exit.node.update"
 	EventActivityCodeGroupAdd                                      EventActivityCode = "group.add"
 	EventActivityCodeGroupDelete                                   EventActivityCode = "group.delete"
 	EventActivityCodeGroupUpdate                                   EventActivityCode = "group.update"
@@ -383,6 +386,12 @@ func (e EventActivityCode) Valid() bool {
 	case EventActivityCodeDnsZoneRecordUpdate:
 		return true
 	case EventActivityCodeDnsZoneUpdate:
+		return true
+	case EventActivityCodeExitNodeCreate:
+		return true
+	case EventActivityCodeExitNodeDelete:
+		return true
+	case EventActivityCodeExitNodeUpdate:
 		return true
 	case EventActivityCodeGroupAdd:
 		return true
@@ -943,16 +952,19 @@ func (e ProxyClusterType) Valid() bool {
 
 // Defines values for ResourceType.
 const (
-	ResourceTypeDomain ResourceType = "domain"
-	ResourceTypeHost   ResourceType = "host"
-	ResourceTypePeer   ResourceType = "peer"
-	ResourceTypeSubnet ResourceType = "subnet"
+	ResourceTypeDomain   ResourceType = "domain"
+	ResourceTypeExitNode ResourceType = "exit_node"
+	ResourceTypeHost     ResourceType = "host"
+	ResourceTypePeer     ResourceType = "peer"
+	ResourceTypeSubnet   ResourceType = "subnet"
 )
 
 // Valid indicates whether the value is a known member of the ResourceType enum.
 func (e ResourceType) Valid() bool {
 	switch e {
 	case ResourceTypeDomain:
+		return true
+	case ResourceTypeExitNode:
 		return true
 	case ResourceTypeHost:
 		return true
@@ -1755,6 +1767,9 @@ type AccountSettings struct {
 
 	// PeerLoginExpirationEnabled Enables or disables peer login expiration globally. After peer's login has expired the user has to log in (authenticate). Applies only to peers that were added by a user (interactive SSO login).
 	PeerLoginExpirationEnabled bool `json:"peer_login_expiration_enabled"`
+
+	// PeerLoginSelectAccountEnabled When enabled, clients show the identity provider's account picker (prompt=select_account) during SSO login instead of sending a login hint. Use it for identity providers that reject both together, such as Microsoft Entra ID. Applies to clients that support it; older clients keep the default login behavior.
+	PeerLoginSelectAccountEnabled *bool `json:"peer_login_select_account_enabled,omitempty"`
 
 	// PqMlkemMode Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
 	PqMlkemMode *AccountSettingsPqMlkemMode `json:"pq_mlkem_mode,omitempty"`
@@ -3387,6 +3402,57 @@ type Event struct {
 // EventActivityCode The string code of the activity that occurred during the event
 type EventActivityCode string
 
+// ExitNode defines model for ExitNode.
+type ExitNode struct {
+	// AutoApply Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client. Defaults to true when omitted
+	AutoApply bool `json:"auto_apply"`
+
+	// Description Exit node description
+	Description *string `json:"description,omitempty"`
+
+	// Enabled Exit node status. A disabled exit node is not distributed to any peer
+	Enabled bool `json:"enabled"`
+
+	// Id Exit node ID
+	Id string `json:"id"`
+
+	// Name Exit node name, shown to users in the NetBird client
+	Name string `json:"name"`
+
+	// Peers Peers that route internet traffic for this exit node. More than one enabled peer enables high availability
+	Peers []ExitNodePeer `json:"peers"`
+}
+
+// ExitNodePeer defines model for ExitNodePeer.
+type ExitNodePeer struct {
+	// Enabled Whether this peer routes traffic for the exit node
+	Enabled bool `json:"enabled"`
+
+	// Metric Peer priority within the exit node. The enabled peer with the lowest metric is the primary, the others take over when it is unavailable
+	Metric int `json:"metric"`
+
+	// PeerId ID of a peer that routes internet traffic for this exit node
+	PeerId string `json:"peer_id"`
+}
+
+// ExitNodeRequest defines model for ExitNodeRequest.
+type ExitNodeRequest struct {
+	// AutoApply Select this exit node automatically on the peers that its access control policies allow. When false, users select it in the client. Defaults to true when omitted
+	AutoApply *bool `json:"auto_apply,omitempty"`
+
+	// Description Exit node description
+	Description *string `json:"description,omitempty"`
+
+	// Enabled Exit node status. A disabled exit node is not distributed to any peer
+	Enabled bool `json:"enabled"`
+
+	// Name Exit node name, shown to users in the NetBird client
+	Name string `json:"name"`
+
+	// Peers Peers that route internet traffic for this exit node. More than one enabled peer enables high availability
+	Peers []ExitNodePeer `json:"peers"`
+}
+
 // FleetDMMatchAttributes Attribute conditions to match when approving FleetDM hosts. Most attributes work with FleetDM's free/open source version. Premium-only attributes are marked accordingly
 type FleetDMMatchAttributes struct {
 	// DiskEncryptionEnabled Whether disk encryption (FileVault/BitLocker) must be enabled on the host
@@ -4981,11 +5047,13 @@ type ProxyTokenRequest struct {
 // Resource defines model for Resource.
 type Resource struct {
 	// Id ID of the resource
-	Id   string       `json:"id"`
+	Id string `json:"id"`
+
+	// Type Type of a policy rule resource. host, subnet and domain are network resource types
 	Type ResourceType `json:"type"`
 }
 
-// ResourceType defines model for ResourceType.
+// ResourceType Type of a policy rule resource. host, subnet and domain are network resource types
 type ResourceType string
 
 // ReverseProxyDomain defines model for ReverseProxyDomain.
@@ -6393,6 +6461,12 @@ type CreateIntegrationJSONRequestBody = CreateIntegrationRequest
 
 // UpdateIntegrationJSONRequestBody defines body for UpdateIntegration for application/json ContentType.
 type UpdateIntegrationJSONRequestBody = CreateIntegrationRequest
+
+// PostApiExitNodesJSONRequestBody defines body for PostApiExitNodes for application/json ContentType.
+type PostApiExitNodesJSONRequestBody = ExitNodeRequest
+
+// PutApiExitNodesExitNodeIdJSONRequestBody defines body for PutApiExitNodesExitNodeId for application/json ContentType.
+type PutApiExitNodesExitNodeIdJSONRequestBody = ExitNodeRequest
 
 // PostApiGroupsJSONRequestBody defines body for PostApiGroups for application/json ContentType.
 type PostApiGroupsJSONRequestBody = GroupRequest
