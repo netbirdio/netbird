@@ -112,7 +112,7 @@ func TestServerPicker_LosingDialNeverRegistersPeer(t *testing.T) {
 	processed := make(chan struct{})
 	go func() {
 		defer close(processed)
-		sp.processConnResults(ctx, ctx, results, picked, func() {})
+		sp.processConnResults(ctx, ctx, results, picked, make(chan struct{}, maxConcurrentServers), func() {})
 	}()
 
 	var winner connResult
@@ -288,7 +288,7 @@ func TestServerPicker_RedialsTransportThatWaitedTooLong(t *testing.T) {
 	results <- cr
 
 	picked := make(chan connResult)
-	go sp.processConnResults(ctx, ctx, results, picked, func() {})
+	go sp.processConnResults(ctx, ctx, results, picked, make(chan struct{}, maxConcurrentServers), func() {})
 
 	select {
 	case winner := <-picked:
@@ -337,7 +337,7 @@ func TestServerPicker_RedialDoesNotHoldBackOtherServers(t *testing.T) {
 	t.Cleanup(stale.resume)
 
 	picked := make(chan connResult)
-	go sp.processConnResults(ctx, ctx, results, picked, func() {})
+	go sp.processConnResults(ctx, ctx, results, picked, make(chan struct{}, maxConcurrentServers), func() {})
 
 	select {
 	case winner := <-picked:

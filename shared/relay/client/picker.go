@@ -71,7 +71,7 @@ func (sp *ServerPicker) Pick(parentCtx context.Context) (*session, error) {
 	}
 
 	log.Debugf("pick server from list: %v", serverURLs)
-	go sp.processConnResults(ctx, parentCtx, connResultChan, pickedChan, func() { cancelDials(dialCancels) })
+	go sp.processConnResults(ctx, parentCtx, connResultChan, pickedChan, concurrentLimiter, func() { cancelDials(dialCancels) })
 
 	for i, url := range serverURLs {
 		// todo check if we have a successful connection so we do not need to connect to other servers
@@ -143,9 +143,9 @@ func (sp *ServerPicker) startConnection(ctx context.Context, resultChan chan con
 // authenticating. A transport that arrives after ctx ended is dropped too, so a
 // pick that gave up never registers the peer. The session lives until sessionCtx
 // ends. A transport that waited too long for its turn is dialed again without
-// holding back the others. release cancels the dial contexts: it runs once the winner is
+// holding back the others, within the dial slots of limiter. release cancels the dial contexts: it runs once the winner is
 // authenticated, to abort the dials still in flight, and again on return.
-func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resultChan chan connResult, pickedChan chan connResult, release func()) {
+func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resultChan chan connResult, pickedChan chan connResult, limiter chan struct{}, release func()) {
 	defer release()
 	var hasSuccess bool
 	var errs []error
@@ -167,7 +167,7 @@ func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resu
 			log.Infof("dialing Relay server %s again, its connection waited %s to authenticate", cr.Url, age.Round(time.Second))
 			cr.transport.discard()
 			pending++
-			go redial(cr, resultChan)
+			go redial(cr, resultChan, limiter)
 			continue
 		}
 
@@ -196,8 +196,18 @@ func (sp *ServerPicker) processConnResults(ctx, sessionCtx context.Context, resu
 	}
 }
 
-// redial opens a new transport for cr and queues the result on resultChan.
-func redial(cr connResult, resultChan chan<- connResult) {
+// redial opens a new transport for cr once a dial slot of limiter is free and
+// queues the result on resultChan.
+func redial(cr connResult, resultChan chan<- connResult, limiter chan struct{}) {
+	select {
+	case limiter <- struct{}{}:
+		defer func() { <-limiter }()
+	case <-cr.dialCtx.Done():
+		cr.Err = fmt.Errorf("dial again: %w", cr.dialCtx.Err())
+		resultChan <- cr
+		return
+	}
+
 	var err error
 	if cr.transport, err = cr.Client.dialTransport(cr.dialCtx); err != nil {
 		cr.Err = fmt.Errorf("dial again: %w", err)
