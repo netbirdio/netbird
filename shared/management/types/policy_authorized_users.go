@@ -56,6 +56,14 @@ type RuleAuthCallbacks struct {
 	SSHUserDenied func(*nmdata.PolicyRule) bool
 }
 
+// RuleServesPeer reports whether a peer is a destination of a rule, which is what
+// makes it the peer that authorizes users for the connections the rule allows.
+// A peer in the destinations is. A bidirectional rule allows connections in both
+// directions, so its sources are destinations as well.
+func RuleServesPeer(rule *nmdata.PolicyRule, peerInSources, peerInDestinations bool) bool {
+	return peerInDestinations || (rule.Bidirectional && peerInSources)
+}
+
 // ApplyResolvedRuleToState emits firewall rules in the rule's directions and
 // records authorized users into state according to the rule's protocol. The
 // callbacks supply the auth-collection behaviour specific to the calling
@@ -82,9 +90,11 @@ func ApplyResolvedRuleToState[P any](
 		return
 	}
 
+	receivingPeer := RuleServesPeer(rule, peerInSources, peerInDestinations)
+
 	switch {
 	case rule.Protocol == string(PolicyRuleProtocolNetbirdSSH):
-		if !peerInDestinations {
+		if !receivingPeer {
 			return
 		}
 		if cb.SSHUserDenied != nil && cb.SSHUserDenied(rule) {
@@ -95,7 +105,7 @@ func ApplyResolvedRuleToState[P any](
 	case rule.Protocol == string(PolicyRuleProtocolNetbirdVNC):
 		cb.handleVNCRule(rule, peerInSources, peerInDestinations, state)
 	case nmdata.PolicyRuleImpliesLegacySSH(rule) && targetPeerSSHEnabled:
-		if !peerInDestinations {
+		if !receivingPeer {
 			return
 		}
 		state.SSHEnabled = true
@@ -109,8 +119,7 @@ func ApplyResolvedRuleToState[P any](
 // pushed (otherwise the Noise_IK handshake against that peer would fail
 // because its authorizer wouldn't know the client's static key).
 func (cb RuleAuthCallbacks) handleVNCRule(rule *nmdata.PolicyRule, peerInSources, peerInDestinations bool, state *PeerConnResolveState) {
-	receivingPeer := peerInDestinations || (rule.Bidirectional && peerInSources)
-	if !receivingPeer {
+	if !RuleServesPeer(rule, peerInSources, peerInDestinations) {
 		return
 	}
 	cb.CollectVNCUsers(rule, state.VNCAuthorizedUsers)
