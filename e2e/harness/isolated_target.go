@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -152,8 +152,8 @@ func containerNetworkIP(ctx context.Context, ctr testcontainers.Container, netwo
 		return "", fmt.Errorf("container is not attached to network %s", networkName)
 	}
 	ip := info.NetworkSettings.Networks[networkName].IPAddress
-	if ip == "" {
+	if !ip.IsValid() {
 		return "", fmt.Errorf("container has no address on network %s", networkName)
 	}
-	return ip, nil
+	return ip.String(), nil
 }
