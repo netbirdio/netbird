@@ -145,3 +145,20 @@ func TestSharedCredentialBudgetIsNotTheSourcesMiss(t *testing.T) {
 		})
 	}
 }
+
+// An engine outage says nothing about the client, so it must not count towards
+// blocking the source on every service.
+func TestAppSecUnavailableDoesNotCountAsRateLimitMiss(t *testing.T) {
+	mw := NewMiddleware(log.StandardLogger(), nil, nil)
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{AccountID: "acc1", ServiceID: "svc1", AppSecMode: restrict.AppSecEnforce}))
+	require.NoError(t, mw.AddDomain("other.example.com", DomainSettings{AccountID: "acc1", ServiceID: "svc2"}))
+	handler := missLimitedHandler(t, mw, 2)
+
+	for range 5 {
+		rec := serveRecorded(handler, httptest.NewRequest(http.MethodGet, "http://example.com/", nil))
+		assert.Equal(t, http.StatusForbidden, rec.Code, "an uninspected request must still be refused")
+	}
+
+	rec := serveRecorded(handler, httptest.NewRequest(http.MethodGet, "http://other.example.com/", nil))
+	assert.Equal(t, http.StatusOK, rec.Code, "the source must not be blocked")
+}

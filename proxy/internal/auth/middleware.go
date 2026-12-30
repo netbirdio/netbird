@@ -474,8 +474,23 @@ func (mw *Middleware) checkAppSec(w http.ResponseWriter, r *http.Request, config
 
 	mw.markDenied(r, verdict.String())
 	mw.logger.Debugf("AppSec: %s for %s %s", verdict, r.Host, r.RemoteAddr)
+	if verdict == restrict.DenyAppSecUnavailable {
+		mw.denyUninspected(w, r, config)
+		return false, release
+	}
 	mw.denyForbidden(w, r, config)
 	return false, release
+}
+
+// denyUninspected refuses a request that could not be inspected, like
+// denyForbidden but without counting a miss: the failure is not the source's.
+func (mw *Middleware) denyUninspected(w http.ResponseWriter, r *http.Request, config DomainConfig) {
+	attributeAuthRejection(r)
+	if config.Private {
+		writePrivateDenial(w, r, mw.privatePreAuthStatus(r))
+		return
+	}
+	http.Error(w, "Forbidden", http.StatusForbidden)
 }
 
 // inspectAppSec runs the AppSec call and returns its verdict. Failures come
@@ -580,6 +595,11 @@ func (mw *Middleware) denyForbidden(w http.ResponseWriter, r *http.Request, conf
 // that the service exists.
 func denyPrivate(w http.ResponseWriter, r *http.Request, status int) {
 	markAuthRejected(r)
+	writePrivateDenial(w, r, status)
+}
+
+// writePrivateDenial writes the response of denyPrivate.
+func writePrivateDenial(w http.ResponseWriter, r *http.Request, status int) {
 	h := w.Header()
 	h.Set("Connection", "close")
 	h.Set("Cache-Control", "no-store")
@@ -630,14 +650,20 @@ func privateDenyStatus(r *http.Request, resp *proto.ValidateTunnelPeerResponse) 
 	return http.StatusNotFound
 }
 
-// markAuthRejected attributes the response to the proxy's access checks, so
+// markAuthRejected counts a rate-limit miss against the source and attributes
+// the response with attributeAuthRejection.
+func markAuthRejected(r *http.Request) {
+	ratelimit.MarkMiss(r.Context(), ratelimit.MissForbidden)
+	attributeAuthRejection(r)
+}
+
+// attributeAuthRejection attributes the response to the proxy's access checks, so
 // the access log does not report the rejection as the backend's. The caller
 // was refused before it was identified or its request parsed, so it is not
 // agent-network traffic of any user: the entry goes to the service's regular
 // reverse-proxy log instead of an agent-network row with no user or provider,
 // and the account's agent-network log collection setting does not apply.
-func markAuthRejected(r *http.Request) {
-	ratelimit.MarkMiss(r.Context(), ratelimit.MissForbidden)
+func attributeAuthRejection(r *http.Request) {
 	cd := proxy.CapturedDataFromContext(r.Context())
 	if cd == nil {
 		return
