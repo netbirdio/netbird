@@ -243,6 +243,7 @@ func New(ctx context.Context, logFile string, configFile string, profilesDisable
 	agent := &serverAgent{s}
 	s.sleepHandler = sleephandler.New(agent)
 	s.startSleepDetector()
+	s.startDeviceTunnelWatcher()
 
 	s.localMetrics = localmetrics.NewManager(ctx, s.statusRecorder, s.clientMetricsGatherer)
 
@@ -344,6 +345,8 @@ func (s *Server) Start() error {
 	if err := s.profileManager.MigrateLegacyProfiles(); err != nil {
 		log.Errorf("profile migration did not finish, retrying on next start: %v", err)
 	}
+
+	s.preselectDeviceTunnelOnBoot()
 
 	activeProf, err := s.profileManager.GetActiveProfileState()
 	if err != nil {
