@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
@@ -177,7 +176,7 @@ type Client struct {
 	authTokenStore *auth.TokenStore
 	hashedID       messages.PeerID
 	// authKey signs the proof presented with the auth token. Shared via the manager.
-	authKey ed25519.PrivateKey
+	authKey *peerauth.PrivateKey
 
 	bufPool *sync.Pool
 
@@ -358,8 +357,13 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 	defer dial.Release()
 	ctx = dial.Ctx()
 
+	authMsg, advertised, err := c.authMsg()
+	if err != nil {
+		return nil, fmt.Errorf("marshal auth message: %w", err)
+	}
+
 	mode := transportModeFromEnv()
-	dialers := c.getDialers(mode)
+	dialers := c.getDialers(mode, len(authMsg))
 
 	var conn dialer.Conn
 	useServerIP := c.serverIP.IsValid()
@@ -368,7 +372,6 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		useServerIP = false
 	}
 	if useServerIP {
-		var err error
 		conn, err = c.dialRaceDirect(ctx, mode, dialers)
 		if err != nil {
 			c.log.Infof("dial via server IP %s failed, falling back to FQDN: %v", c.serverIP, err)
@@ -381,7 +384,6 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 		if mode.sequential() {
 			rd.WithSequential()
 		}
-		var err error
 		conn, err = rd.Dial(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("dial via FQDN: %w", err)
@@ -394,7 +396,7 @@ func (c *Client) connect(ctx context.Context) (*session, error) {
 	}
 	conn = &registeredConn{Conn: conn, release: release}
 
-	instanceURL, version, alignedPeriod, err := c.handShake(ctx, conn)
+	instanceURL, version, alignedPeriod, err := c.handShake(ctx, conn, authMsg, advertised)
 	if err != nil {
 		cErr := conn.Close()
 		if cErr != nil {
@@ -458,14 +460,8 @@ func substituteHost(serverURL string, ip netip.Addr) (string, string, error) {
 // handShake authenticates the connection and returns the relay instance URL, the selected
 // protocol version and the aligned heartbeat period the relay confirmed, zero for a stock
 // connection.
-func (c *Client) handShake(ctx context.Context, conn dialer.Conn) (*RelayAddr, messages.ProtocolVersion, time.Duration, error) {
-	msg, advertised, err := c.authMsg()
-	if err != nil {
-		c.log.Errorf("failed to marshal auth message: %s", err)
-		return nil, 0, 0, err
-	}
-
-	_, err = conn.Write(msg)
+func (c *Client) handShake(ctx context.Context, conn dialer.Conn, authMsg []byte, advertised messages.ProtocolVersion) (*RelayAddr, messages.ProtocolVersion, time.Duration, error) {
+	_, err := conn.Write(authMsg)
 	if err != nil {
 		c.log.Errorf("failed to send auth message: %s", err)
 		return nil, 0, 0, err
