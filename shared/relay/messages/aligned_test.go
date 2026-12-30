@@ -1,7 +1,6 @@
 package messages
 
 import (
-	"crypto/ed25519"
 	"testing"
 	"time"
 
@@ -75,7 +74,7 @@ func TestAlignedHeartbeatEntryRejectsMalformed(t *testing.T) {
 func TestAlignedHeartbeatEntryWithProofInAuthEnvelope(t *testing.T) {
 	proof := peerauth.Proof{
 		Timestamp: time.Unix(1_700_000_000, 0),
-		Signature: make([]byte, ed25519.SignatureSize),
+		Signature: make([]byte, peerauth.SignatureSize),
 		Hostname:  "relay.example.com",
 	}
 	proofEntry, err := peerauth.MarshalRelayExtension(proof)

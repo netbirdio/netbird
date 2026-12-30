@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -742,6 +743,17 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 // A nil relayedConn means the caller does not track generations and the current
 // connection is always torn down.
 func (conn *Conn) onRelayDisconnected(relayedConn *relayClient.Conn) {
+	var cause error
+	if relayedConn != nil {
+		if ctx := relayedConn.Context(); ctx != nil {
+			cause = context.Cause(ctx)
+		}
+	}
+	conn.handleRelayClosed(relayedConn, cause)
+}
+
+// handleRelayClosed handles the teardown of relayedConn, closed because of cause.
+func (conn *Conn) handleRelayClosed(relayedConn *relayClient.Conn, cause error) {
 	conn.mu.Lock()
 	defer conn.mu.Unlock()
 
@@ -749,12 +761,37 @@ func (conn *Conn) onRelayDisconnected(relayedConn *relayClient.Conn) {
 		conn.relayReregisteredEarly = nil
 		conn.relayReregisteredEarlyAt = time.Time{}
 	}
+
+	// Only the relay reporting the remote offline says something about the peer:
+	// losing our own relay connection must leave ICE to ride the outage out.
+	// Taken before the superseded check on purpose, as a remote that is shutting
+	// down can report a relay connection that is already superseded.
+	if errors.Is(cause, relayClient.ErrPeerDisconnected) {
+		conn.probeICEPathLocked("relay reported the remote peer offline")
+	}
+
 	if relayedConn != nil && conn.relayedConnRef != relayedConn {
 		conn.Log.Debugf("ignoring relay disconnect of a superseded connection")
 		return
 	}
 
 	conn.handleRelayDisconnectedLocked()
+}
+
+// probeICEPathLocked checks in the background that the active ICE path still
+// answers. A remote that the relay reports offline is usually gone, and ICE
+// alone would only notice after its disconnected timeout. The probe leaves a
+// path that answers alone, so a remote that only lost its relay keeps it. The
+// caller holds mu.
+func (conn *Conn) probeICEPathLocked(reason string) {
+	if conn.ctx == nil || conn.ctx.Err() != nil || conn.workerICE == nil {
+		return
+	}
+	if conn.currentConnPriority != conntype.ICEP2P && conn.currentConnPriority != conntype.ICETurn {
+		return
+	}
+
+	go conn.workerICE.ConfirmPathAlive(reason)
 }
 
 // onRelayPeerReregistered restarts the handshake when the remote registered on the
