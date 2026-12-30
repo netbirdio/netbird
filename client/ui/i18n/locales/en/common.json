@@ -903,6 +903,22 @@
         "message": "Prevent peers from reaching your local network or its devices when this device routes their traffic.",
         "description": "Helper text for blocking LAN access."
     },
+    "settings.security.mlkem.label": {
+        "message": "Enable ML-KEM",
+        "description": "Toggle label: enable the ML-KEM post-quantum key exchange between peers. 'ML-KEM' is the name of a standard algorithm, do not translate. A different feature from Rosenpass: never use the word Rosenpass here."
+    },
+    "settings.security.mlkem.help": {
+        "message": "Add a post-quantum key exchange (ML-KEM-1024) to connections with other peers. Cannot run together with Rosenpass.",
+        "description": "Helper text for the ML-KEM toggle: adds a post-quantum key exchange to peer connections; ML-KEM and Rosenpass cannot run together, so only one of the two can be on. 'ML-KEM-1024' and 'Rosenpass' are names, do not translate."
+    },
+    "settings.security.mlkemStrict.label": {
+        "message": "Enable ML-KEM Strict Mode",
+        "description": "Toggle label: ML-KEM strict mode. When on, traffic is blocked until the post-quantum key is in place. The opposite of the Rosenpass 'permissive mode' toggle: on means stricter here."
+    },
+    "settings.security.mlkemStrict.help": {
+        "message": "Block traffic to a peer until the post-quantum key is established. Peers without ML-KEM become unreachable.",
+        "description": "Helper text for ML-KEM strict mode: no traffic with a peer until its post-quantum key exists; peers that do not support ML-KEM cannot be reached. 'ML-KEM' is an algorithm name, do not translate."
+    },
     "settings.security.rosenpass.label": {
         "message": "Enable Rosenpass",
         "description": "Toggle label: enable Rosenpass (post-quantum key exchange). 'Rosenpass' is a product name, do not translate."
@@ -910,6 +926,10 @@
     "settings.security.rosenpass.help": {
         "message": "Add a post-quantum key exchange via Rosenpass on top of WireGuard®.",
         "description": "Helper text: adds a post-quantum key exchange via Rosenpass on top of WireGuard®. 'Rosenpass' and 'WireGuard®' are product names — do not translate; keep the ® symbol."
+    },
+    "settings.security.rosenpass.mlkemExclusive": {
+        "message": "Cannot run together with ML-KEM.",
+        "description": "Notice under the Rosenpass toggle: Rosenpass and ML-KEM cannot run together, so only one of the two can be on. 'Rosenpass' and 'ML-KEM' are names, do not translate."
     },
     "settings.security.rosenpass.deprecated": {
         "message": "Deprecated: Rosenpass support may be removed in a future release.",

@@ -142,6 +142,7 @@ server:
   # With a signing key, peers that send an auth key get a token bound to their keys, signed with
   # it; the local Relay and Signal verify it with the derived public key. Any external Relay must
   # list that public key in --peer-auth-public-keys first, or peers lose relayed connections.
+  # The token lifetime is 12h with the local Relay, or relays.credentialsTTL with external ones.
   # peerAuth:
   #   signingKeyFile: "/var/lib/netbird/peer_auth_signing.pem" # PEM PKCS#8 Ed25519 key; generated if missing
   #   hostnames: []        # if set, the only names accepted in proofs (local Relay and Signal)

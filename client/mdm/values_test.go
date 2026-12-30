@@ -209,3 +209,8 @@ func TestUnreadableMLKEMEnabledLeavesSettingToUser(t *testing.T) {
 	policy := NewPolicy(map[string]any{KeyMLKEMEnabled: "yes please"})
 	assert.False(t, policy.HasKey(KeyMLKEMEnabled), "an unreadable %s must not stay managed", KeyMLKEMEnabled)
 }
+
+func TestSetupKeyIsRedactedInLog(t *testing.T) {
+	assert.Equal(t, "********** (secret)", loggableValue(KeySetupKey, "A1B2-KEY"),
+		"the MDM setup key grants enrollment and must never reach the log")
+}

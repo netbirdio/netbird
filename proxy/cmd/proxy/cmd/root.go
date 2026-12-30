@@ -21,6 +21,8 @@ import (
 	"github.com/netbirdio/netbird/client/embed"
 	"github.com/netbirdio/netbird/proxy"
 	nbacme "github.com/netbirdio/netbird/proxy/internal/acme"
+	"github.com/netbirdio/netbird/proxy/internal/auth"
+	"github.com/netbirdio/netbird/proxy/internal/ratelimit"
 	"github.com/netbirdio/netbird/trustedproxy"
 	"github.com/netbirdio/netbird/util"
 )
@@ -66,6 +68,10 @@ var (
 	acmeEABKID            string
 	acmeEABHMACKey        string
 	acmeChallengeType     string
+	acmeDNSProvider       string
+	acmeDNSResolvers      []string
+	acmeDNSWildcard       bool
+	acmeDNSFollowCNAME    bool
 	debugEndpoint         bool
 	debugEndpointAddr     string
 	healthAddr            string
@@ -90,6 +96,9 @@ var (
 	appsecMaxBodyBytes    int64
 	captureBudgetBytes    int64
 	appsecMaxConcurrent   int
+	credentialLimits      proxy.CredentialRateLimits
+	sourceLimits          = proxy.DefaultSourceRateLimits()
+	sourceLimitMode       string
 )
 
 var rootCmd = &cobra.Command{
@@ -114,7 +123,11 @@ func init() {
 	rootCmd.Flags().StringVar(&acmeDir, "acme-dir", envStringOrDefault("NB_PROXY_ACME_DIRECTORY", acme.LetsEncryptURL), "URL of ACME challenge directory")
 	rootCmd.Flags().StringVar(&acmeEABKID, "acme-eab-kid", envStringOrDefault("NB_PROXY_ACME_EAB_KID", ""), "ACME EAB KID for account registration")
 	rootCmd.Flags().StringVar(&acmeEABHMACKey, "acme-eab-hmac-key", envStringOrDefault("NB_PROXY_ACME_EAB_HMAC_KEY", ""), "ACME EAB HMAC key for account registration")
-	rootCmd.Flags().StringVar(&acmeChallengeType, "acme-challenge-type", envStringOrDefault("NB_PROXY_ACME_CHALLENGE_TYPE", "tls-alpn-01"), "ACME challenge type: tls-alpn-01 (default, port 443 only) or http-01 (requires port 80)")
+	rootCmd.Flags().StringVar(&acmeChallengeType, "acme-challenge-type", envStringOrDefault("NB_PROXY_ACME_CHALLENGE_TYPE", "tls-alpn-01"), "ACME challenge type: tls-alpn-01 (default, port 443 only), http-01 (requires port 80) or dns-01 (requires --acme-dns-provider)")
+	rootCmd.Flags().StringVar(&acmeDNSProvider, "acme-dns-provider", envStringOrDefault("NB_PROXY_ACME_DNS_PROVIDER", ""), "DNS provider for the dns-01 challenge: cloudflare, route53 or gcloud. Credentials are read from the provider's own environment variables")
+	rootCmd.Flags().StringSliceVar(&acmeDNSResolvers, "acme-dns-resolvers", envStringSliceOrDefault("NB_PROXY_ACME_DNS_RESOLVERS", nil), "Comma-separated recursive DNS resolvers (host or host:port) used to check dns-01 record propagation (default: system resolvers)")
+	rootCmd.Flags().BoolVar(&acmeDNSWildcard, "acme-dns-wildcard", envBoolOrDefault("NB_PROXY_ACME_DNS_WILDCARD", true), "With dns-01, cover each service domain with a wildcard certificate for its parent domain, shared by sibling services. Set to false for one certificate per service domain")
+	rootCmd.Flags().BoolVar(&acmeDNSFollowCNAME, "acme-dns-follow-cname", envBoolOrDefault("NB_PROXY_ACME_DNS_FOLLOW_CNAME", false), "With dns-01, follow a CNAME at each _acme-challenge name and publish the challenge record at its target. Each challenge name needs its own explicit CNAME")
 	rootCmd.Flags().BoolVar(&debugEndpoint, "debug-endpoint", envBoolOrDefault("NB_PROXY_DEBUG_ENDPOINT", false), "Enable debug HTTP endpoint")
 	rootCmd.Flags().StringVar(&debugEndpointAddr, "debug-endpoint-addr", envStringOrDefault("NB_PROXY_DEBUG_ENDPOINT_ADDRESS", "localhost:8444"), "Address for the debug HTTP endpoint")
 	rootCmd.Flags().StringVar(&healthAddr, "health-addr", envStringOrDefault("NB_PROXY_HEALTH_ADDRESS", "localhost:8080"), "Address for the health probe endpoint (liveness/readiness/startup)")
@@ -142,6 +155,40 @@ func init() {
 	rootCmd.Flags().IntVar(&appsecMaxConcurrent, "crowdsec-appsec-max-concurrent", envIntOrDefault("NB_PROXY_CROWDSEC_APPSEC_MAX_CONCURRENT", 0), "Cap on AppSec inspections in flight; further requests are denied in enforce mode rather than queued (0 = 256, negative = no cap)")
 	rootCmd.Flags().Int64Var(&captureBudgetBytes, "capture-budget-bytes", envInt64OrDefault("NB_PROXY_CAPTURE_BUDGET_BYTES", 0), "Total in-flight request-body buffering across the proxy, shared by AppSec inspection and agent-network capture (0 or negative = 256MiB)")
 	rootCmd.Flags().Int64Var(&appsecMaxBodyBytes, "crowdsec-appsec-max-body-bytes", envInt64OrDefault("NB_PROXY_CROWDSEC_APPSEC_MAX_BODY_BYTES", 0), "Cap on the request body mirrored to AppSec (0 = 64KiB, negative = headers and URI only)")
+	addCredentialLimitFlags()
+	addSourceLimitFlags()
+}
+
+// addSourceLimitFlags registers the instance-wide per-source limits. Zero
+// disables an individual check.
+func addSourceLimitFlags() {
+	f := rootCmd.Flags()
+	d := proxy.DefaultSourceRateLimits()
+	f.StringVar(&sourceLimitMode, "ratelimit-mode", envStringOrDefault("NB_PROXY_RATELIMIT_MODE", string(d.Mode)), "Instance-wide per-source rate limiting: off, observe (report only) or enforce")
+	f.Float64Var(&sourceLimits.ConnRate, "ratelimit-conn-rate", envFloatOrDefault("NB_PROXY_RATELIMIT_CONN_RATE", d.ConnRate), "New connections per second one source may open (0 = unlimited)")
+	f.IntVar(&sourceLimits.ConnBurst, "ratelimit-conn-burst", envIntOrDefault("NB_PROXY_RATELIMIT_CONN_BURST", d.ConnBurst), "New connections one source may open at once")
+	f.IntVar(&sourceLimits.MaxConnsPerSource, "ratelimit-max-conns", envIntOrDefault("NB_PROXY_RATELIMIT_MAX_CONNS", d.MaxConnsPerSource), "Concurrent connections one source may hold (0 = unlimited)")
+	f.Float64Var(&sourceLimits.RequestRate, "ratelimit-request-rate", envFloatOrDefault("NB_PROXY_RATELIMIT_REQUEST_RATE", d.RequestRate), "HTTP requests per second one source may send across all services (0 = unlimited)")
+	f.IntVar(&sourceLimits.RequestBurst, "ratelimit-request-burst", envIntOrDefault("NB_PROXY_RATELIMIT_REQUEST_BURST", d.RequestBurst), "HTTP requests one source may send at once")
+	f.IntVar(&sourceLimits.MissLimit, "ratelimit-miss-limit", envIntOrDefault("NB_PROXY_RATELIMIT_MISS_LIMIT", d.MissLimit), "Unknown hosts, refused access checks and failed credentials within --ratelimit-miss-window that block a source (0 = never block)")
+	f.DurationVar(&sourceLimits.MissWindow, "ratelimit-miss-window", envDurationOrDefault("NB_PROXY_RATELIMIT_MISS_WINDOW", d.MissWindow), "Rolling window for counting misses and distinct hostnames per source")
+	f.DurationVar(&sourceLimits.BlockDuration, "ratelimit-block-duration", envDurationOrDefault("NB_PROXY_RATELIMIT_BLOCK_DURATION", d.BlockDuration), "How long a source that reached --ratelimit-miss-limit is refused on every service")
+	f.IntVar(&sourceLimits.MaxHostsPerWindow, "ratelimit-max-hosts", envIntOrDefault("NB_PROXY_RATELIMIT_MAX_HOSTS", d.MaxHostsPerWindow), "Distinct hostnames one source may request within --ratelimit-miss-window (0 = unlimited)")
+	f.IntVar(&sourceLimits.MaxSources, "ratelimit-max-sources", envIntOrDefault("NB_PROXY_RATELIMIT_MAX_SOURCES", d.MaxSources), "Maximum client sources tracked at once")
+}
+
+// addCredentialLimitFlags registers the per-service credential guessing limits.
+// Zero keeps the built-in default for that limit.
+func addCredentialLimitFlags() {
+	f := rootCmd.Flags()
+	form, header := auth.DefaultCredentialLimits(), auth.DefaultHeaderLimits()
+	f.IntVar(&credentialLimits.FailureLimit, "auth-failure-limit", envIntOrDefault("NB_PROXY_AUTH_FAILURE_LIMIT", 0), fmt.Sprintf("Rejected PIN, password or header credentials one source may submit to a service within --auth-failure-window before it is blocked (0 = default %d)", form.FailureLimit))
+	f.DurationVar(&credentialLimits.FailureWindow, "auth-failure-window", envDurationOrDefault("NB_PROXY_AUTH_FAILURE_WINDOW", 0), fmt.Sprintf("Rolling window for counting rejected credentials per source (0 = default %s)", form.FailureWindow))
+	f.DurationVar(&credentialLimits.BlockDuration, "auth-block-duration", envDurationOrDefault("NB_PROXY_AUTH_BLOCK_DURATION", 0), fmt.Sprintf("How long a source that reached --auth-failure-limit is blocked from a service (0 = default %s)", form.BlockDuration))
+	f.DurationVar(&credentialLimits.FormCheckInterval, "auth-form-check-interval", envDurationOrDefault("NB_PROXY_AUTH_FORM_CHECK_INTERVAL", 0), fmt.Sprintf("Interval at which a service's PIN and password check budget gains one check (0 = default %s)", form.CheckInterval))
+	f.IntVar(&credentialLimits.FormCheckBurst, "auth-form-check-burst", envIntOrDefault("NB_PROXY_AUTH_FORM_CHECK_BURST", 0), fmt.Sprintf("Size of a service's PIN and password check budget (0 = default %d)", form.CheckBurst))
+	f.DurationVar(&credentialLimits.HeaderCheckInterval, "auth-header-check-interval", envDurationOrDefault("NB_PROXY_AUTH_HEADER_CHECK_INTERVAL", 0), fmt.Sprintf("Interval at which a service's header credential check budget gains one check (0 = default %s)", header.CheckInterval))
+	f.IntVar(&credentialLimits.HeaderCheckBurst, "auth-header-check-burst", envIntOrDefault("NB_PROXY_AUTH_HEADER_CHECK_BURST", 0), fmt.Sprintf("Size of a service's header credential check budget (0 = default %d)", header.CheckBurst))
 }
 
 // Execute runs the root command.
@@ -230,6 +277,12 @@ func runServer(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid domain value %q: %w", proxyDomain, err)
 	}
 
+	mode, err := ratelimit.ParseMode(sourceLimitMode)
+	if err != nil {
+		return fmt.Errorf("invalid --ratelimit-mode: %w", err)
+	}
+	sourceLimits.Mode = mode
+
 	parsedTrustedProxies, err := trustedproxy.Parse(trustedProxies)
 	if err != nil {
 		return fmt.Errorf("invalid --trusted-proxies: %w", err)
@@ -270,6 +323,10 @@ func serverConfig(logger *log.Logger, proxyToken string, trustedProxyList *trust
 		ACMEEABKID:                   acmeEABKID,
 		ACMEEABHMACKey:               acmeEABHMACKey,
 		ACMEChallengeType:            acmeChallengeType,
+		ACMEDNSProvider:              acmeDNSProvider,
+		ACMEDNSResolvers:             acmeDNSResolvers,
+		ACMEDNSWildcard:              acmeDNSWildcard,
+		ACMEDNSFollowCNAME:           acmeDNSFollowCNAME,
 		DebugEndpointEnabled:         debugEndpoint,
 		DebugEndpointAddress:         debugEndpointAddr,
 		HealthAddr:                   healthAddr,
@@ -296,12 +353,14 @@ func serverConfig(logger *log.Logger, proxyToken string, trustedProxyList *trust
 		CrowdSecAppSecMaxBodyBytes:   appsecMaxBodyBytes,
 		CrowdSecAppSecMaxConcurrent:  appsecMaxConcurrent,
 		MiddlewareCaptureBudgetBytes: captureBudgetBytes,
+		CredentialRateLimits:         credentialLimits,
+		SourceRateLimits:             sourceLimits,
 	}
 }
 
 func envBoolOrDefault(key string, def bool) bool {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := strconv.ParseBool(v)
@@ -343,7 +402,7 @@ func envUint16OrDefault(key string, def uint16) uint16 {
 
 func envInt64OrDefault(key string, def int64) int64 {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := strconv.ParseInt(v, 10, 64)
@@ -358,7 +417,7 @@ func envInt64OrDefault(key string, def int64) int64 {
 // falls back to the default instead of wrapping on 32-bit builds.
 func envIntOrDefault(key string, def int) int {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := strconv.Atoi(v)
@@ -369,9 +428,22 @@ func envIntOrDefault(key string, def int) int {
 	return parsed
 }
 
+func envFloatOrDefault(key string, def float64) float64 {
+	v, exists := os.LookupEnv(key)
+	if !exists || v == "" {
+		return def
+	}
+	parsed, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		log.Warnf("parse %s=%q: %v, using default %v", key, v, err, def)
+		return def
+	}
+	return parsed
+}
+
 func envDurationOrDefault(key string, def time.Duration) time.Duration {
 	v, exists := os.LookupEnv(key)
-	if !exists {
+	if !exists || v == "" {
 		return def
 	}
 	parsed, err := time.ParseDuration(v)

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/client/internal/peer"
+	nbdns "github.com/netbirdio/netbird/dns"
 )
 
 // refreshingHostManager stands in for a desktop host manager that snapshots
@@ -133,4 +134,49 @@ func TestRefreshHostFallback_SkipsManagerWithoutSnapshot(t *testing.T) {
 	server.RefreshHostFallback()
 
 	assert.Nil(t, server.fallbackHandler, "a manager without a snapshot must not register a fallback")
+}
+
+func TestDefaultServer_PassesKeepUpstreamOrderToResolvers(t *testing.T) {
+	hostNS := netip.MustParseAddr("10.10.10.10")
+	groupNS := netip.MustParseAddr("10.10.10.20")
+
+	tests := []struct {
+		name string
+		val  string
+		want bool
+	}{
+		{name: "unset", val: "", want: false},
+		{name: "true", val: "true", want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envKeepUpstreamOrder, tc.val)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			server := newDefaultServer(ctx, &mocWGIface{}, &mockService{}, peer.NewRecorder("test"), nil, false)
+			server.hostManager = &refreshingHostManager{snapshot: []netip.Addr{hostNS}}
+
+			server.mux.Lock()
+			server.registerFallback()
+			server.mux.Unlock()
+			require.NotNil(t, server.fallbackHandler, "a fallback handler must be registered")
+			fallback, ok := server.fallbackHandler.(*upstreamResolver)
+			require.True(t, ok, "fallback handler must be an upstream resolver, got %T", server.fallbackHandler)
+			assert.Equal(t, tc.want, fallback.keepOrder, "keepOrder of the fallback resolver")
+
+			wrapper, err := server.buildMergedDomainHandler(nsGroupsByDomain{
+				domain: "example.com",
+				groups: []*nbdns.NameServerGroup{{
+					NameServers: []nbdns.NameServer{{IP: groupNS, NSType: nbdns.UDPNameServerType, Port: DefaultPort}},
+				}},
+			}, PriorityUpstream)
+			require.NoError(t, err)
+			t.Cleanup(wrapper.handler.Stop)
+			merged, ok := wrapper.handler.(*upstreamResolver)
+			require.True(t, ok, "domain handler must be an upstream resolver, got %T", wrapper.handler)
+			assert.Equal(t, tc.want, merged.keepOrder, "keepOrder of the nameserver group resolver")
+		})
+	}
 }

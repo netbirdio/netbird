@@ -2,33 +2,67 @@
 
 set -x
 
-APP=/Applications/NetBird.app
-NETBIRD_BIN=/usr/local/bin/netbird
-LOG_FILE=/var/log/netbird/client_post_install.log
+# NETBIRD_ROOT prefixes the paths the script reads and writes, for tests. It
+# does not isolate the service calls. The installer never sets it.
+ROOT=${NETBIRD_ROOT:-}
+APP=$ROOT/Applications/NetBird.app
+NETBIRD_BIN=$ROOT/usr/local/bin/netbird
+LOG_DIR=$ROOT/var/log/netbird
+LOG_FILE=$LOG_DIR/client_post_install.log
+# The Homebrew cask installs an app with the same bundle ID under this name. The
+# package marks the bundle relocatable, so Installer writes the payload there
+# when it finds that app, deciding before preinstall removes it.
+RELOCATED_APP="$ROOT/Applications/Netbird UI.app"
 
-mkdir -p /var/log/netbird/
-mkdir -p /usr/local/bin/
+mkdir -p "$LOG_DIR"
+mkdir -p "$ROOT/usr/local/bin/"
+
+# start_service makes up to $1 attempts to start the service. A service that
+# preinstall booted out can stay loaded in launchd for a while, and a start in
+# that window fails.
+start_service() {
+    attempt=1
+    while ! "$NETBIRD_BIN" service start; do
+        [ "$attempt" -ge "$1" ] && return 1
+        attempt=$((attempt + 1))
+        sleep 2
+    done
+}
+
+# move_relocated_app moves a payload that Installer wrote into the Homebrew
+# app's path to $APP, replacing an older app there. Preinstall has removed the
+# Homebrew app by then, so a bundle there holding the daemon binary is the
+# payload.
+move_relocated_app() {
+    test -x "$RELOCATED_APP/Contents/MacOS/netbird" || return 0
+
+    echo "Installer placed the app at $RELOCATED_APP; moving it to $APP."
+    rm -rf "$APP"
+    mv "$RELOCATED_APP" "$APP"
+}
 
 {
     echo "Installing NetBird..."
 
-    if test -d $APP; then
+    move_relocated_app
+
+    if test -d "$APP"; then
         echo "NetBird app copied successfully."
     else
         echo "NetBird app could not be copied to the Applications folder."
         exit 1
     fi
 
-    ln -fs $APP/Contents/MacOS/netbird $NETBIRD_BIN
-    if test -f $NETBIRD_BIN; then
+    ln -fs "$APP/Contents/MacOS/netbird" "$NETBIRD_BIN"
+    if test -f "$NETBIRD_BIN"; then
         echo "NetBird binary linked successfully."
     else
         echo "NetBird could not create symlink to /usr/local/bin"
         exit 1
     fi
 
-    $NETBIRD_BIN service install || true
-    $NETBIRD_BIN service start || true
+    "$NETBIRD_BIN" service install || true
+    start_service 5 || echo "NetBird service did not start; start it with: sudo netbird service start"
 
     console_user=$(stat -f%Su /dev/console 2>/dev/null)
     case "$console_user" in
@@ -50,5 +84,5 @@ mkdir -p /usr/local/bin/
 
     echo "Finished Netbird installation successfully"
     exit 0 # all good
-} &> $LOG_FILE
+} &> "$LOG_FILE"
 

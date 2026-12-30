@@ -12,6 +12,7 @@ import (
 // once per account; the per-peer components calculation then runs on this twin
 // with no reference back to the Account.
 type NetworkMapData struct { //nolint:revive // established name across the codebase
+	AccountId        string // internal state, do not send this field over the wire
 	Peers            map[string]*nmdata.Peer
 	Groups           map[string]*nmdata.Group
 	Policies         []*nmdata.Policy
