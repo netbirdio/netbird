@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -426,12 +427,20 @@ func (am *AuthentikManager) authenticationContext(ctx context.Context) (context.
 // The client's models reject responses from servers older than the client, which lack
 // newer required fields, so its error is ignored when the server replied with success.
 func decodeAuthentikResponse(resp *http.Response, callErr error, out any) error {
+	var apiErr *api.GenericOpenAPIError
+	if callErr != nil && !errors.As(callErr, &apiErr) {
+		return callErr
+	}
 	if resp == nil || resp.StatusCode != http.StatusOK {
 		return callErr
 	}
 	defer resp.Body.Close()
 
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read authentik response: %w", err)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("decode authentik response: %w", err)
 	}
 	return nil

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -378,6 +379,14 @@ func newTestAuthentikManager(t *testing.T) *AuthentikManager {
 	mux.HandleFunc("GET /api/v3/core/users/3/", authorized(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, `{"pk":3,"name":`)
 	}))
+	mux.HandleFunc("GET /api/v3/core/users/4/", authorized(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, alice+"broken")
+	}))
+	mux.HandleFunc("GET /api/v3/core/users/5/", authorized(func(w http.ResponseWriter, _ *http.Request) {
+		// Promise more bytes than are sent, so the client fails reading the body.
+		w.Header().Set("Content-Length", strconv.Itoa(len(alice)+10))
+		writeJSON(w, alice)
+	}))
 	mux.HandleFunc("DELETE /api/v3/core/users/1/", authorized(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -417,8 +426,10 @@ func TestAuthentikManagerUsers(t *testing.T) {
 	})
 
 	t.Run("get malformed response", func(t *testing.T) {
-		_, err := manager.GetUserDataByID(ctx, "3", AppMetadata{})
-		assert.Error(t, err)
+		for _, id := range []string{"3", "4", "5"} {
+			_, err := manager.GetUserDataByID(ctx, id, AppMetadata{})
+			assert.Error(t, err, "malformed response for user %s should fail", id)
+		}
 	})
 
 	t.Run("get by email", func(t *testing.T) {
