@@ -80,7 +80,7 @@ require (
 	github.com/netbirdio/signal-dispatcher/dispatcher v0.0.0-20250805121659-6b4ac470ca45
 	github.com/netbirdio/websocket v0.0.0-20261218122227-05633b8af86a
 	github.com/netbirdio/wireguard-go v0.0.0-20261223130133-823eed75d542
-	github.com/oapi-codegen/runtime v1.1.2
+	github.com/oapi-codegen/runtime v1.10.1
 	github.com/okta/okta-sdk-golang/v2 v2.18.0
 	github.com/onsi/ginkgo v1.16.5
 	github.com/onsi/gomega v1.34.1
