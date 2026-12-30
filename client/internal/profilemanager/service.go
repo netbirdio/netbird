@@ -204,8 +204,9 @@ const (
 )
 
 // Normalized returns m, or DeviceTunnelModeAlways when m is empty or not one
-// of the recognized values, so a missing or unrecognized Mode falls back to
-// the least disruptive behavior rather than the most aggressive one.
+// of the recognized values — DeviceTunnelModeAlways is this type's documented
+// default, so a missing or unrecognized Mode gets that behavior rather than
+// silently falling through to a zero value nothing checks for explicitly.
 func (m DeviceTunnelMode) Normalized() DeviceTunnelMode {
 	switch m {
 	case DeviceTunnelModeFallback, DeviceTunnelModeSticky:
@@ -247,35 +248,41 @@ func (s *ServiceManager) GetDeviceTunnelProfile() (DeviceTunnelState, bool, erro
 }
 
 // deviceTunnelPendingRestore is the on-disk shape of
-// DeviceTunnelPendingRestorePath. The JSON tag stays "name" for the same
-// reason as DeviceTunnelState.ID.
+// DeviceTunnelPendingRestorePath: the active-profile state
+// DeviceTunnelModeFallback displaced, not just its ID. The JSON tags match
+// ActiveProfileState's, for the same reason that type keeps a Username
+// alongside ID — a legacy ID is a display name two different users' own
+// profiles can share, and losing the hint here would risk restoring the
+// wrong one of them.
 type deviceTunnelPendingRestore struct {
-	ID ID `json:"name"`
+	ID       ID     `json:"name"`
+	Username string `json:"username"`
 }
 
-// GetDeviceTunnelPendingRestore returns the profile DeviceTunnelModeFallback
-// displaced, and false when there is none recorded.
-func (s *ServiceManager) GetDeviceTunnelPendingRestore() (ID, bool, error) {
+// GetDeviceTunnelPendingRestore returns the active-profile state
+// DeviceTunnelModeFallback displaced, and false when there is none recorded.
+func (s *ServiceManager) GetDeviceTunnelPendingRestore() (*ActiveProfileState, bool, error) {
 	var pending deviceTunnelPendingRestore
 	if _, err := util.ReadJson(DeviceTunnelPendingRestorePath, &pending); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", false, nil
+			return nil, false, nil
 		}
-		return "", false, fmt.Errorf("read device tunnel pending restore: %w", err)
+		return nil, false, fmt.Errorf("read device tunnel pending restore: %w", err)
 	}
 	if pending.ID == "" {
-		return "", false, nil
+		return nil, false, nil
 	}
-	return pending.ID, true, nil
+	return &ActiveProfileState{ID: pending.ID, Username: pending.Username}, true, nil
 }
 
-// SetDeviceTunnelPendingRestore records id as the profile to restore on the
-// next console logon.
-func (s *ServiceManager) SetDeviceTunnelPendingRestore(id ID) error {
-	if id == "" {
+// SetDeviceTunnelPendingRestore records state as the profile to restore on
+// the next console logon.
+func (s *ServiceManager) SetDeviceTunnelPendingRestore(state *ActiveProfileState) error {
+	if state == nil || state.ID == "" {
 		return errors.New("device tunnel pending restore ID is empty")
 	}
-	if err := util.WriteJsonWithRestrictedPermission(context.Background(), DeviceTunnelPendingRestorePath, &deviceTunnelPendingRestore{ID: id}); err != nil {
+	record := deviceTunnelPendingRestore{ID: state.ID, Username: state.Username}
+	if err := util.WriteJsonWithRestrictedPermission(context.Background(), DeviceTunnelPendingRestorePath, &record); err != nil {
 		return fmt.Errorf("write device tunnel pending restore: %w", err)
 	}
 	return nil

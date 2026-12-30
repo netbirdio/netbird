@@ -103,29 +103,31 @@ func withDeviceTunnelPendingRestorePath(t *testing.T) string {
 func TestDeviceTunnelPendingRestore_NoneRecorded(t *testing.T) {
 	withDeviceTunnelPendingRestorePath(t)
 
-	id, ok, err := (&ServiceManager{}).GetDeviceTunnelPendingRestore()
+	state, ok, err := (&ServiceManager{}).GetDeviceTunnelPendingRestore()
 
 	require.NoError(t, err)
 	assert.False(t, ok)
-	assert.Empty(t, id)
+	assert.Nil(t, state)
 }
 
 func TestDeviceTunnelPendingRestore_SetThenGet(t *testing.T) {
 	withDeviceTunnelPendingRestorePath(t)
 	sm := &ServiceManager{}
 
-	require.NoError(t, sm.SetDeviceTunnelPendingRestore("abc123"))
+	require.NoError(t, sm.SetDeviceTunnelPendingRestore(&ActiveProfileState{ID: "abc123", Username: "alice"}))
 
-	id, ok, err := sm.GetDeviceTunnelPendingRestore()
+	state, ok, err := sm.GetDeviceTunnelPendingRestore()
 	require.NoError(t, err)
 	assert.True(t, ok)
-	assert.Equal(t, ID("abc123"), id)
+	assert.Equal(t, ID("abc123"), state.ID)
+	assert.Equal(t, "alice", state.Username,
+		"Username must round-trip: it is the only thing telling two users' same-ID legacy profiles apart")
 }
 
 func TestDeviceTunnelPendingRestore_SetEmptyIDErrors(t *testing.T) {
 	withDeviceTunnelPendingRestorePath(t)
 
-	err := (&ServiceManager{}).SetDeviceTunnelPendingRestore("")
+	err := (&ServiceManager{}).SetDeviceTunnelPendingRestore(&ActiveProfileState{})
 
 	assert.Error(t, err)
 }
@@ -133,7 +135,7 @@ func TestDeviceTunnelPendingRestore_SetEmptyIDErrors(t *testing.T) {
 func TestDeviceTunnelPendingRestore_ClearRemovesIt(t *testing.T) {
 	withDeviceTunnelPendingRestorePath(t)
 	sm := &ServiceManager{}
-	require.NoError(t, sm.SetDeviceTunnelPendingRestore("abc123"))
+	require.NoError(t, sm.SetDeviceTunnelPendingRestore(&ActiveProfileState{ID: "abc123"}))
 
 	require.NoError(t, sm.ClearDeviceTunnelPendingRestore())
 

@@ -82,8 +82,9 @@ func (s *Server) startDeviceTunnelWatcher() {
 
 // revertToDeviceTunnel switches the active profile to state's device tunnel
 // profile and reconnects, gated by state.Mode as DeviceTunnelMode documents.
-// A no-op switch (already the active profile, or DeviceTunnelModeFallback
-// declining because something is connected) leaves the connection untouched.
+// A no-op switch (already the active profile, or DeviceTunnelModeFallback or
+// DeviceTunnelModeSticky declining because something is connected) leaves
+// the connection untouched.
 func (s *Server) revertToDeviceTunnel(ctx context.Context, state profilemanager.DeviceTunnelState) error {
 	switched, err := s.switchToDeviceTunnelOnLogoff(state)
 	if err != nil {
@@ -98,7 +99,11 @@ func (s *Server) revertToDeviceTunnel(ctx context.Context, state profilemanager.
 		log.Warnf("failed to tear down previous connection before reverting to device tunnel: %v", err)
 	}
 
-	if _, err := s.Up(ctx, &proto.UpRequest{}); err != nil {
+	// Async: this call runs on the logon detector's only polling goroutine
+	// (see logonwatch.Detector.poll), so a synchronous Up here would block
+	// every later console event behind the connection attempt — up to the
+	// 50-second wait Up falls back to without it — instead of just this one.
+	if _, err := s.Up(ctx, &proto.UpRequest{Async: true}); err != nil {
 		return fmt.Errorf("reconnect on device tunnel profile: %w", err)
 	}
 	return nil
@@ -107,15 +112,21 @@ func (s *Server) revertToDeviceTunnel(ctx context.Context, state profilemanager.
 // switchToDeviceTunnelOnLogoff applies state.Mode's logoff gate and, if it
 // passes, switches to state's device tunnel profile. DeviceTunnelModeAlways
 // has no gate of its own here beyond switchActiveProfileToLocked's existing
-// already-active no-op — "only touch it if a human hasn't claimed it" is
-// exactly that no-op. DeviceTunnelModeFallback and DeviceTunnelModeSticky
-// share the one real gate, checked and acted on under the same lock so
-// nothing can connect in between.
+// already-active no-op — a manual switch away is simply reasserted at the
+// next logoff. DeviceTunnelModeFallback and DeviceTunnelModeSticky share the
+// one real gate, checked and acted on under the same lock so nothing can
+// connect in between.
+//
+// The gate checks s.connectionGoroutineRunning() alongside s.clientRunning,
+// the same pair Up itself checks: clientRunning alone is the daemon's
+// intent, which a terminal connect failure (expired login, no MDM setup key)
+// can leave true long after the retry goroutine already gave up — exactly
+// the state a logoff takeover exists to fill in for.
 func (s *Server) switchToDeviceTunnelOnLogoff(state profilemanager.DeviceTunnelState) (bool, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	if deviceTunnelModeRespectsConnection(state.Mode) && s.clientRunning {
+	if deviceTunnelModeRespectsConnection(state.Mode) && s.clientRunning && s.connectionGoroutineRunning() {
 		return false, nil
 	}
 	return s.switchToDeviceTunnelLocked(state)
@@ -139,25 +150,35 @@ func deviceTunnelModeRespectsConnection(mode profilemanager.DeviceTunnelMode) bo
 // the device tunnel the steady state, not a temporary stand-in, so logon
 // never acts on anything they did. The caller holds s.mutex and has already
 // applied mode's own gate.
+//
+// The restore record is written before the switch, and the switch is what
+// can still fail or no-op afterward: a takeover this cannot be undone for
+// must not happen, so there is nothing to roll back if recording succeeds
+// but switching does not — only the reverse needs a rollback, clearing the
+// record a failed or no-op switch made moot.
 func (s *Server) switchToDeviceTunnelLocked(state profilemanager.DeviceTunnelState) (bool, error) {
-	var previous profilemanager.ID
+	activeProf, err := s.profileManager.GetActiveProfileState()
+	if err != nil {
+		return false, fmt.Errorf("active profile state: %w", err)
+	}
+	if activeProf.ID == state.ID {
+		return false, nil
+	}
+
 	if state.Mode == profilemanager.DeviceTunnelModeFallback {
-		activeProf, err := s.profileManager.GetActiveProfileState()
-		if err != nil {
-			return false, fmt.Errorf("active profile state: %w", err)
+		if err := s.profileManager.SetDeviceTunnelPendingRestore(activeProf); err != nil {
+			return false, fmt.Errorf("record profile to restore on next logon: %w", err)
 		}
-		previous = activeProf.ID
 	}
 
 	switched, err := s.switchActiveProfileToLocked(state.ID)
 	if err != nil || !switched {
-		return switched, err
-	}
-
-	if state.Mode == profilemanager.DeviceTunnelModeFallback {
-		if err := s.profileManager.SetDeviceTunnelPendingRestore(previous); err != nil {
-			log.Warnf("failed to record profile to restore on next logon: %v", err)
+		if state.Mode == profilemanager.DeviceTunnelModeFallback {
+			if clearErr := s.profileManager.ClearDeviceTunnelPendingRestore(); clearErr != nil {
+				log.Warnf("failed to clear device tunnel pending restore after aborted switch: %v", clearErr)
+			}
 		}
+		return switched, err
 	}
 
 	return true, nil
@@ -207,29 +228,31 @@ func (s *Server) restorePreviousProfileOnLogon() {
 		return
 	}
 
-	switched, wasRunning := s.restoreProfileOnLogonLocked(previous, state.ID)
+	switched, wasRunning, giveUpChan := s.restoreProfileOnLogonLocked(previous, state.ID)
 	if !switched || !wasRunning {
 		return
 	}
-
-	if _, err := s.Down(s.rootCtx, &proto.DownRequest{}); err != nil && !errors.Is(err, ErrServiceNotUp) {
-		log.Warnf("failed to tear down device tunnel connection while restoring profile on logon: %v", err)
-	}
+	s.finishDown(giveUpChan)
 }
 
 // restoreProfileOnLogonLocked does the locked identity swap for
-// restorePreviousProfileOnLogon and reports whether it switched and whether
-// a connection was running at the time, so the caller can tear that
-// connection down outside the lock — the same split revertToDeviceTunnel
-// uses around its own Down/Up calls.
-func (s *Server) restoreProfileOnLogonLocked(previous, deviceTunnelID profilemanager.ID) (switched, wasRunning bool) {
+// restorePreviousProfileOnLogon, and — when a connection was running under
+// the displaced identity — tears it down in the same critical section as
+// the switch, rather than leaving that to the caller afterward: releasing
+// the lock in between would let a concurrent Up start a connection on the
+// now-restored profile, only for this call to then cancel it. It reports
+// whether it switched, whether a connection was running, and, when one was,
+// the retry goroutine's giveUpChan for the caller to wait on with
+// Server.finishDown outside the lock — mirroring the split Down itself uses
+// around the same wait.
+func (s *Server) restoreProfileOnLogonLocked(previous *profilemanager.ActiveProfileState, deviceTunnelID profilemanager.ID) (switched, wasRunning bool, giveUpChan chan struct{}) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
 	activeProf, err := s.profileManager.GetActiveProfileState()
 	if err != nil {
 		log.Warnf("failed to read active profile state on logon: %v", err)
-		return false, false
+		return false, false, nil
 	}
 	if activeProf.ID != deviceTunnelID {
 		// Something else already changed the active profile since the
@@ -237,20 +260,28 @@ func (s *Server) restoreProfileOnLogonLocked(previous, deviceTunnelID profileman
 		if err := s.profileManager.ClearDeviceTunnelPendingRestore(); err != nil {
 			log.Warnf("failed to clear device tunnel pending restore: %v", err)
 		}
-		return false, false
+		return false, false, nil
 	}
 
 	wasRunning = s.clientRunning
+	giveUpChan = s.clientGiveUpChan
 
-	log.Infof("console logon detected, restoring profile %s", previous)
-	if _, err := s.switchActiveProfileToLocked(previous); err != nil {
+	log.Infof("console logon detected, restoring profile %s", previous.ID)
+	if _, err := s.restoreActiveProfileToLocked(previous); err != nil {
 		log.Warnf("failed to restore profile on logon: %v", err)
-		return false, false
+		return false, false, nil
 	}
 	if err := s.profileManager.ClearDeviceTunnelPendingRestore(); err != nil {
 		log.Warnf("failed to clear device tunnel pending restore: %v", err)
 	}
-	return true, wasRunning
+
+	if wasRunning {
+		if err := s.cleanupConnection(); err != nil && !errors.Is(err, ErrServiceNotUp) {
+			log.Warnf("failed to tear down device tunnel connection while restoring profile on logon: %v", err)
+		}
+	}
+
+	return true, wasRunning, giveUpChan
 }
 
 // switchActiveProfileTo installs id as the active profile and reports
@@ -301,6 +332,40 @@ func (s *Server) switchActiveProfileToLocked(id profilemanager.ID) (bool, error)
 	return true, nil
 }
 
+// restoreActiveProfileToLocked installs state as the active profile exactly
+// as it was recorded at the moment DeviceTunnelModeFallback displaced it.
+// Unlike switchActiveProfileToLocked, this never resolves the target through
+// ProfileByID: the displaced profile can be a legacy, pre-migration one
+// whose ID another user's own legacy profile shares, and ProfileByID's own
+// doc comment warns it returns an arbitrary match in exactly that case.
+// state.Username — captured by switchToDeviceTunnelLocked at the moment of
+// displacement — is ActiveProfileState's own tiebreaker for this, and
+// getConfig resolves through it via ActiveProfilePath, the same path
+// GetActiveProfileState's caller already trusts. The caller holds s.mutex.
+func (s *Server) restoreActiveProfileToLocked(state *profilemanager.ActiveProfileState) (bool, error) {
+	activeProf, err := s.profileManager.GetActiveProfileState()
+	if err != nil {
+		return false, fmt.Errorf("active profile state: %w", err)
+	}
+	if activeProf.ID == state.ID && activeProf.Username == state.Username {
+		return false, nil
+	}
+
+	config, _, err := s.getConfig(state)
+	if err != nil {
+		return false, fmt.Errorf("load config of profile %s: %w", state.ID, err)
+	}
+
+	log.Infof("restoring profile %s", state.ID)
+	if err := s.profileManager.SetActiveProfileState(state); err != nil {
+		return false, fmt.Errorf("set active profile state: %w", err)
+	}
+	s.config = config
+	s.dropPendingAuthFlows()
+
+	return true, nil
+}
+
 // preselectDeviceTunnelOnBoot switches the active profile to the configured
 // device tunnel profile before Start loads it, gated by state.Mode as
 // DeviceTunnelMode documents. Start's own auto-connect-at-boot logic always
@@ -329,7 +394,7 @@ func (s *Server) preselectDeviceTunnelOnBoot() {
 	}
 
 	if _, err := s.switchToDeviceTunnelLocked(state); err != nil {
-		log.Warnf("failed to pre-select device tunnel profile at startup: %v", err)
+		log.Warnf("failed to preselect device tunnel profile at startup: %v", err)
 	}
 }
 

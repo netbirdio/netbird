@@ -243,7 +243,14 @@ func New(ctx context.Context, logFile string, configFile string, profilesDisable
 	agent := &serverAgent{s}
 	s.sleepHandler = sleephandler.New(agent)
 	s.startSleepDetector()
-	s.startDeviceTunnelWatcher()
+	// The device tunnel is a Windows-only feature: logonwatch has no
+	// detector on any other platform. Gating here, rather than inside
+	// startDeviceTunnelWatcher, keeps that function's own logic testable on
+	// every platform's CI shard while a non-Windows daemon never calls it at
+	// all — not even to find out a configured profile is unreachable here.
+	if runtime.GOOS == "windows" {
+		s.startDeviceTunnelWatcher()
+	}
 
 	s.localMetrics = localmetrics.NewManager(ctx, s.statusRecorder, s.clientMetricsGatherer)
 
@@ -346,7 +353,14 @@ func (s *Server) Start() error {
 		log.Errorf("profile migration did not finish, retrying on next start: %v", err)
 	}
 
-	s.preselectDeviceTunnelOnBoot()
+	// See the matching comment on startDeviceTunnelWatcher's call site in New:
+	// gated here, not inside preselectDeviceTunnelOnBoot, so a leftover
+	// device_profile.json from another platform (a synced config directory,
+	// say) can never switch the active profile away on a machine with no
+	// watcher left to ever switch it back.
+	if runtime.GOOS == "windows" {
+		s.preselectDeviceTunnelOnBoot()
+	}
 
 	activeProf, err := s.profileManager.GetActiveProfileState()
 	if err != nil {
@@ -1679,7 +1693,20 @@ func (s *Server) Down(ctx context.Context, _ *proto.DownRequest) (*proto.DownRes
 	}
 
 	s.mutex.Unlock()
+	s.finishDown(giveUpChan)
+	return &proto.DownResponse{}, nil
+}
 
+// finishDown waits for the retry goroutine cleanupConnection cancelled to
+// actually exit, then clears status state left over from before the
+// teardown. Call with s.mutex already released: the wait below must not run
+// while holding it, same as every other wait in this file.
+//
+// Down calls this right after cleanupConnection; the device tunnel's logon
+// restore (client/server/devicetunnel.go) calls cleanupConnection itself
+// under the same lock as its profile switch, to close a race a separate
+// Down call would leave open, then calls this the same way afterward.
+func (s *Server) finishDown(giveUpChan chan struct{}) {
 	// Wait for the connectWithRetryRuns goroutine to finish with a short timeout.
 	// This prevents the goroutine from setting ErrResetConnection after Down() returns.
 	// The giveUpChan is closed by the goroutine's deferred cleanup (see
@@ -1708,8 +1735,6 @@ func (s *Server) Down(ctx context.Context, _ *proto.DownRequest) (*proto.DownRes
 	// failed to log in.
 	s.statusRecorder.MarkManagementDisconnected(nil)
 	s.statusRecorder.MarkSignalDisconnected(nil)
-
-	return &proto.DownResponse{}, nil
 }
 
 // clearPendingAuthFlows drops both pending authentication flows and wakes their

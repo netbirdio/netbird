@@ -167,7 +167,7 @@ func TestPreselectDeviceTunnelOnBoot_FallbackModeSwitchesWhenActiveProfileWouldN
 	pending, ok, err := s.profileManager.GetDeviceTunnelPendingRestore()
 	require.NoError(t, err)
 	require.True(t, ok, "fallback mode must record what it displaced at boot too")
-	assert.Equal(t, profilemanager.ID(profName), pending)
+	assert.Equal(t, profilemanager.ID(profName), pending.ID)
 }
 
 func TestPreselectDeviceTunnelOnBoot_FallbackModeLeavesActiveProfileWhenItWouldAutoConnect(t *testing.T) {
@@ -220,6 +220,7 @@ func TestSwitchToDeviceTunnelOnLogoff_FallbackModeDeclinesWhenConnected(t *testi
 	addOtherUsersProfile(t, cfgPath, "https://other.example.com:443")
 	withDeviceTunnelPendingRestorePath(t)
 	s.clientRunning = true
+	s.clientGiveUpChan = make(chan struct{})
 
 	state := profilemanager.DeviceTunnelState{ID: profilemanager.ID(otherUsersProfile), Mode: profilemanager.DeviceTunnelModeFallback}
 	switched, err := s.switchToDeviceTunnelOnLogoff(state)
@@ -251,7 +252,7 @@ func TestSwitchToDeviceTunnelOnLogoff_FallbackModeSwitchesWhenNotConnected(t *te
 	pending, ok, err := s.profileManager.GetDeviceTunnelPendingRestore()
 	require.NoError(t, err)
 	require.True(t, ok, "fallback mode must record what it displaced")
-	assert.Equal(t, profilemanager.ID(profName), pending)
+	assert.Equal(t, profilemanager.ID(profName), pending.ID)
 }
 
 func TestSwitchToDeviceTunnelOnLogoff_StickyModeDeclinesWhenConnected(t *testing.T) {
@@ -259,6 +260,7 @@ func TestSwitchToDeviceTunnelOnLogoff_StickyModeDeclinesWhenConnected(t *testing
 	addOtherUsersProfile(t, cfgPath, "https://other.example.com:443")
 	withDeviceTunnelPendingRestorePath(t)
 	s.clientRunning = true
+	s.clientGiveUpChan = make(chan struct{})
 
 	state := profilemanager.DeviceTunnelState{ID: profilemanager.ID(otherUsersProfile), Mode: profilemanager.DeviceTunnelModeSticky}
 	switched, err := s.switchToDeviceTunnelOnLogoff(state)
@@ -301,7 +303,7 @@ func TestRestorePreviousProfileOnLogon_RestoresRecordedProfile(t *testing.T) {
 	// device tunnel, and it recorded profName as what to restore.
 	_, err := s.switchActiveProfileTo(profilemanager.ID(otherUsersProfile))
 	require.NoError(t, err)
-	require.NoError(t, s.profileManager.SetDeviceTunnelPendingRestore(profilemanager.ID(profName)))
+	require.NoError(t, s.profileManager.SetDeviceTunnelPendingRestore(&profilemanager.ActiveProfileState{ID: profilemanager.ID(profName)}))
 
 	s.restorePreviousProfileOnLogon()
 
@@ -332,7 +334,7 @@ func TestRestorePreviousProfileOnLogon_StaleRecordIsClearedWithoutSwitching(t *t
 	s, _, profName, _, cfgPath := setupServerWithProfile(t)
 	addOtherUsersProfile(t, cfgPath, "https://other.example.com:443")
 	withDeviceTunnelProfile(t, profilemanager.ID(otherUsersProfile), profilemanager.DeviceTunnelModeFallback)
-	require.NoError(t, s.profileManager.SetDeviceTunnelPendingRestore("some-earlier-profile"))
+	require.NoError(t, s.profileManager.SetDeviceTunnelPendingRestore(&profilemanager.ActiveProfileState{ID: "some-earlier-profile"}))
 
 	// The active profile was never actually the device tunnel's (something
 	// else changed it since the record was written), so the record is stale.
@@ -354,7 +356,7 @@ func TestRestoreProfileOnLogonLocked_ReportsWasRunning(t *testing.T) {
 	require.NoError(t, err)
 	s.clientRunning = true
 
-	switched, wasRunning := s.restoreProfileOnLogonLocked(profilemanager.ID(profName), profilemanager.ID(otherUsersProfile))
+	switched, wasRunning, _ := s.restoreProfileOnLogonLocked(&profilemanager.ActiveProfileState{ID: profilemanager.ID(profName)}, profilemanager.ID(otherUsersProfile))
 
 	assert.True(t, switched)
 	assert.True(t, wasRunning, "a connection running at the time of the switch must be reported")
@@ -371,7 +373,7 @@ func TestRestoreProfileOnLogonLocked_ReportsNotRunning(t *testing.T) {
 	require.NoError(t, err)
 	s.clientRunning = false
 
-	switched, wasRunning := s.restoreProfileOnLogonLocked(profilemanager.ID(profName), profilemanager.ID(otherUsersProfile))
+	switched, wasRunning, _ := s.restoreProfileOnLogonLocked(&profilemanager.ActiveProfileState{ID: profilemanager.ID(profName)}, profilemanager.ID(otherUsersProfile))
 
 	assert.True(t, switched)
 	assert.False(t, wasRunning)
@@ -392,7 +394,7 @@ func TestRestorePreviousProfileOnLogon_TearsDownRunningConnection(t *testing.T) 
 	// Simulate fallback having taken over and connected the device tunnel.
 	_, err := s.switchActiveProfileTo(profilemanager.ID(otherUsersProfile))
 	require.NoError(t, err)
-	require.NoError(t, s.profileManager.SetDeviceTunnelPendingRestore(profilemanager.ID(profName)))
+	require.NoError(t, s.profileManager.SetDeviceTunnelPendingRestore(&profilemanager.ActiveProfileState{ID: profilemanager.ID(profName)}))
 	s.rootCtx = internal.CtxInitState(s.rootCtx)
 	s.actCancel = func() {}
 	s.clientRunning = true
@@ -426,7 +428,7 @@ func TestRestorePreviousProfileOnLogon_IgnoresStaleRecordAfterModeSwitchedAway(t
 	withDeviceTunnelProfile(t, profilemanager.ID(otherUsersProfile), profilemanager.DeviceTunnelModeSticky)
 	_, err := s.switchActiveProfileTo(profilemanager.ID(otherUsersProfile))
 	require.NoError(t, err)
-	require.NoError(t, s.profileManager.SetDeviceTunnelPendingRestore(profilemanager.ID(profName)))
+	require.NoError(t, s.profileManager.SetDeviceTunnelPendingRestore(&profilemanager.ActiveProfileState{ID: profilemanager.ID(profName)}))
 
 	s.restorePreviousProfileOnLogon()
 
