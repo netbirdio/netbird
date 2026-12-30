@@ -3,6 +3,7 @@ package idp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -45,6 +46,21 @@ type AuthentikCredentials struct {
 	jwtToken     JWTToken
 	mux          sync.Mutex
 	appMetrics   telemetry.AppMetrics
+}
+
+// authentikUser holds the fields of an authentik user that NetBird needs.
+type authentikUser struct {
+	Pk    int32  `json:"pk"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// authentikUserList is a page of authentik users.
+type authentikUserList struct {
+	Pagination struct {
+		Next float32 `json:"next"`
+	} `json:"pagination"`
+	Results []authentikUser `json:"results"`
 }
 
 // NewAuthentikManager creates a new instance of the AuthentikManager.
@@ -223,11 +239,11 @@ func (am *AuthentikManager) GetUserDataByID(ctx context.Context, userID string, 
 		return nil, err
 	}
 
-	user, resp, err := am.apiClient.CoreApi.CoreUsersRetrieve(ctx, int32(userPk)).Execute()
-	if err != nil {
+	_, resp, err := am.apiClient.CoreAPI.CoreUsersRetrieve(ctx, int32(userPk)).Execute()
+	var user authentikUser
+	if err := decodeAuthentikResponse(resp, err, &user); err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 
 	if am.appMetrics != nil {
 		am.appMetrics.IDPMetrics().CountGetUserDataByID()
@@ -240,7 +256,7 @@ func (am *AuthentikManager) GetUserDataByID(ctx context.Context, userID string, 
 		return nil, fmt.Errorf("unable to get user %s, statusCode %d", userID, resp.StatusCode)
 	}
 
-	userData := parseAuthentikUser(*user)
+	userData := parseAuthentikUser(user)
 	userData.AppMetadata = appMetadata
 
 	return userData, nil
@@ -294,11 +310,11 @@ func (am *AuthentikManager) getAllUsers(ctx context.Context) ([]*UserData, error
 			return nil, err
 		}
 
-		userList, resp, err := am.apiClient.CoreApi.CoreUsersList(ctx).Page(page).Execute()
-		if err != nil {
+		_, resp, err := am.apiClient.CoreAPI.CoreUsersList(ctx).Page(page).Execute()
+		var userList authentikUserList
+		if err := decodeAuthentikResponse(resp, err, &userList); err != nil {
 			return nil, err
 		}
-		_ = resp.Body.Close()
 
 		if resp.StatusCode != http.StatusOK {
 			if am.appMetrics != nil {
@@ -311,8 +327,8 @@ func (am *AuthentikManager) getAllUsers(ctx context.Context) ([]*UserData, error
 			users = append(users, parseAuthentikUser(user))
 		}
 
-		page = int32(userList.GetPagination().Next)
-		if userList.GetPagination().Next == 0 {
+		page = int32(userList.Pagination.Next)
+		if page == 0 {
 			break
 		}
 
@@ -334,11 +350,11 @@ func (am *AuthentikManager) GetUserByEmail(ctx context.Context, email string) ([
 		return nil, err
 	}
 
-	userList, resp, err := am.apiClient.CoreApi.CoreUsersList(ctx).Email(email).Execute()
-	if err != nil {
+	_, resp, err := am.apiClient.CoreAPI.CoreUsersList(ctx).Email(email).Execute()
+	var userList authentikUserList
+	if err := decodeAuthentikResponse(resp, err, &userList); err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 
 	if am.appMetrics != nil {
 		am.appMetrics.IDPMetrics().CountGetUserByEmail()
@@ -377,7 +393,7 @@ func (am *AuthentikManager) DeleteUser(ctx context.Context, userID string) error
 		return err
 	}
 
-	resp, err := am.apiClient.CoreApi.CoreUsersDestroy(ctx, int32(userPk)).Execute()
+	resp, err := am.apiClient.CoreAPI.CoreUsersDestroy(ctx, int32(userPk)).Execute()
 	if err != nil {
 		return err
 	}
@@ -403,18 +419,27 @@ func (am *AuthentikManager) authenticationContext(ctx context.Context) (context.
 		return nil, err
 	}
 
-	value := map[string]api.APIKey{
-		"authentik": {
-			Key:    jwtToken.AccessToken,
-			Prefix: jwtToken.TokenType,
-		},
-	}
-	return context.WithValue(context.Background(), api.ContextAPIKeys, value), nil
+	return context.WithValue(context.Background(), api.ContextAccessToken, jwtToken.AccessToken), nil
 }
 
-func parseAuthentikUser(user api.User) *UserData {
+// decodeAuthentikResponse decodes the response of an API client call into out.
+// The client's models reject responses from servers older than the client, which lack
+// newer required fields, so its error is ignored when the server replied with success.
+func decodeAuthentikResponse(resp *http.Response, callErr error, out any) error {
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		return callErr
+	}
+	defer resp.Body.Close()
+
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("decode authentik response: %w", err)
+	}
+	return nil
+}
+
+func parseAuthentikUser(user authentikUser) *UserData {
 	return &UserData{
-		Email: *user.Email,
+		Email: user.Email,
 		Name:  user.Name,
 		ID:    strconv.FormatInt(int64(user.Pk), 10),
 	}
