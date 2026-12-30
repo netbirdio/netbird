@@ -3,6 +3,7 @@ package ssh
 import (
 	"fmt"
 	"io"
+	"sync"
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/ssh"
@@ -32,9 +33,10 @@ var DefaultTerminalModes = ssh.TerminalModes{
 // PTYSession is an interactive shell session with a PTY and its I/O pipes.
 type PTYSession struct {
 	Session *ssh.Session
-	Stdin   io.WriteCloser
-	Stdout  io.Reader
-	Stderr  io.Reader
+	// Stdin is safe for concurrent writes.
+	Stdin  io.WriteCloser
+	Stdout io.Reader
+	Stderr io.Reader
 }
 
 // StartPTYSession opens a session on the client, requests an xterm-256color PTY
@@ -80,5 +82,19 @@ func setupPTYSession(session *ssh.Session, cols, rows int) (*PTYSession, error) 
 		return nil, fmt.Errorf("start shell: %w", err)
 	}
 
-	return &PTYSession{Session: session, Stdin: stdin, Stdout: stdout, Stderr: stderr}, nil
+	return &PTYSession{Session: session, Stdin: &serialWriter{WriteCloser: stdin}, Stdout: stdout, Stderr: stderr}, nil
+}
+
+// serialWriter runs one write at a time. An ssh channel shares its packet buffer
+// between writes, so overlapping ones send corrupt packets and the peer drops the
+// connection. Close takes no lock, so it still unblocks a write waiting for window space.
+type serialWriter struct {
+	io.WriteCloser
+	mu sync.Mutex
+}
+
+func (w *serialWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.WriteCloser.Write(p)
 }
