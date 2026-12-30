@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +30,7 @@ import (
 	"github.com/netbirdio/netbird/shared/management/domain"
 	nbmgmtgrpc "github.com/netbirdio/netbird/shared/management/grpc"
 	"github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 	"github.com/netbirdio/netbird/util/wsproxy"
 )
@@ -65,7 +65,7 @@ type ConnStateNotifier interface {
 
 type GrpcClient struct {
 	key                   wgtypes.Key
-	authPub               ed25519.PublicKey
+	authPub               []byte
 	realClient            proto.ManagementServiceClient
 	ctx                   context.Context
 	conn                  *grpc.ClientConn
@@ -147,8 +147,13 @@ type Option func(*GrpcClient)
 
 // WithAuthKey sends the peer's auth public key on login, so Management can issue Signal and
 // Relay tokens bound to it.
-func WithAuthKey(pub ed25519.PublicKey) Option {
-	return func(c *GrpcClient) { c.authPub = pub }
+func WithAuthKey(pub *peerauth.PublicKey) Option {
+	return func(c *GrpcClient) {
+		c.authPub = nil
+		if pub != nil {
+			c.authPub = pub.Bytes()
+		}
+	}
 }
 
 // WithNetEvents injects the OS network event handling.
