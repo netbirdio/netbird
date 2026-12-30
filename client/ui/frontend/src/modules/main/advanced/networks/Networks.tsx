@@ -159,15 +159,17 @@ export const Networks = () => {
         if (mdm.disableClientRoutes && clientRoutesDisabled) {
             return t("networks.clientRoutesDisabled.managed");
         }
-        // The lock outlasts any client routes toggle or reconnect, so its notice wins.
-        if (features.lockNetworks) return t("networks.locked.managed");
-        if (mdm.disableClientRoutes) return null;
-        if (clientRoutesPendingReconnect) {
+        // A client routes state the user chose tells them what to do, so it
+        // comes before the lock notice, as on the exit node card.
+        if (!mdm.disableClientRoutes && clientRoutesPendingReconnect) {
             return clientRoutesDisabled
                 ? t("networks.clientRoutesDisabled.enablePending")
                 : t("networks.clientRoutesDisabled.disablePending");
         }
-        return clientRoutesDisabled ? t("networks.clientRoutesDisabled.message") : null;
+        if (!mdm.disableClientRoutes && clientRoutesDisabled) {
+            return t("networks.clientRoutesDisabled.message");
+        }
+        return features.lockNetworks ? t("networks.locked.managed") : null;
     })();
 
     const onBulkClick = () => {
