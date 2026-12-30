@@ -40,9 +40,12 @@ func TestPTYSession_ConcurrentWritesStayIntact(t *testing.T) {
 
 	select {
 	case got := <-received:
+		total := 0
 		for _, input := range inputs {
 			require.Equal(t, writesPerInput, strings.Count(got, input), "writes of %q that arrived intact", input)
+			total += writesPerInput * len(input)
 		}
+		require.Len(t, got, total, "nothing besides the writes arrives")
 	case <-time.After(10 * time.Second):
 		t.Fatal("server did not see the end of the input")
 	}
