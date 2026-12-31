@@ -46,6 +46,10 @@ type Metrics struct {
 	udpPacketsTotal  metric.Int64Counter
 	udpBytesTotal    metric.Int64Counter
 
+	// Instance rate limiter metrics.
+	rateLimitDecisions metric.Int64Counter
+	rateLimitBlocks    metric.Int64Counter
+
 	mappingsMux  sync.Mutex
 	mappingPaths map[string]int
 }
@@ -72,6 +76,9 @@ func New(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 		return nil, err
 	}
 	if err := m.initL4Metrics(meter); err != nil {
+		return nil, err
+	}
+	if err := m.initRateLimitMetrics(meter); err != nil {
 		return nil, err
 	}
 

@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"net"
 	"strconv"
 	"testing"
@@ -87,12 +85,12 @@ func TestConnectStreamEndsWhenItsTokenExpires(t *testing.T) {
 
 	wgKey, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(signalTestMgmtKey("management"), peerauth.Token{
+	token, err := peerauth.IssueToken(signalTestMgmtKey(t, "management"), peerauth.Token{
 		Expiry:  time.Now().Add(5 * time.Second),
 		WGPub:   wgKey.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 	proof, err := peerauth.SignProof(authKey, peerauth.ServiceSignal, token, "signal.example.com", time.Now())

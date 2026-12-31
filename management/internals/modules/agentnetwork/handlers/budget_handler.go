@@ -8,7 +8,9 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -16,20 +18,14 @@ import (
 
 // addBudgetRuleEndpoints registers the account-level budget rule routes.
 func (h *handler) addBudgetRuleEndpoints(router *mux.Router) {
-	router.HandleFunc("/agent-network/budget-rules", h.getAllBudgetRules).Methods("GET", "OPTIONS")
-	router.HandleFunc("/agent-network/budget-rules", h.createBudgetRule).Methods("POST", "OPTIONS")
-	router.HandleFunc("/agent-network/budget-rules/{ruleId}", h.getBudgetRule).Methods("GET", "OPTIONS")
-	router.HandleFunc("/agent-network/budget-rules/{ruleId}", h.updateBudgetRule).Methods("PUT", "OPTIONS")
-	router.HandleFunc("/agent-network/budget-rules/{ruleId}", h.deleteBudgetRule).Methods("DELETE", "OPTIONS")
+	router.HandleFunc("/agent-network/budget-rules", h.permissionsManager.WithPermission(modules.AgentNetworkBudgets, operations.Read, h.getAllBudgetRules)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/agent-network/budget-rules", h.permissionsManager.WithPermission(modules.AgentNetworkBudgets, operations.Create, h.createBudgetRule)).Methods("POST", "OPTIONS")
+	router.HandleFunc("/agent-network/budget-rules/{ruleId}", h.permissionsManager.WithPermission(modules.AgentNetworkBudgets, operations.Read, h.getBudgetRule)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/agent-network/budget-rules/{ruleId}", h.permissionsManager.WithPermission(modules.AgentNetworkBudgets, operations.Update, h.updateBudgetRule)).Methods("PUT", "OPTIONS")
+	router.HandleFunc("/agent-network/budget-rules/{ruleId}", h.permissionsManager.WithPermission(modules.AgentNetworkBudgets, operations.Delete, h.deleteBudgetRule)).Methods("DELETE", "OPTIONS")
 }
 
-func (h *handler) getAllBudgetRules(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getAllBudgetRules(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	rules, err := h.manager.GetAllBudgetRules(r.Context(), userAuth.AccountId, userAuth.UserId)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
@@ -43,13 +39,7 @@ func (h *handler) getAllBudgetRules(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, out)
 }
 
-func (h *handler) getBudgetRule(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getBudgetRule(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	ruleID := mux.Vars(r)["ruleId"]
 	if ruleID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "budget rule ID is required"), w)
@@ -64,13 +54,7 @@ func (h *handler) getBudgetRule(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, rule.ToAPIResponse())
 }
 
-func (h *handler) createBudgetRule(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) createBudgetRule(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	var req api.AgentNetworkBudgetRuleRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
@@ -93,13 +77,7 @@ func (h *handler) createBudgetRule(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, created.ToAPIResponse())
 }
 
-func (h *handler) updateBudgetRule(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) updateBudgetRule(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	ruleID := mux.Vars(r)["ruleId"]
 	if ruleID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "budget rule ID is required"), w)
@@ -128,13 +106,7 @@ func (h *handler) updateBudgetRule(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, updated.ToAPIResponse())
 }
 
-func (h *handler) deleteBudgetRule(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) deleteBudgetRule(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	ruleID := mux.Vars(r)["ruleId"]
 	if ruleID == "" {
 		util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "budget rule ID is required"), w)

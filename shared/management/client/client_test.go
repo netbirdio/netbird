@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"net"
 	"os"
@@ -29,6 +27,8 @@ import (
 	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/server/integrations/integrated_validator/validator"
 
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/update_channel"
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
@@ -44,7 +44,6 @@ import (
 	nbcache "github.com/netbirdio/netbird/management/server/cache"
 	"github.com/netbirdio/netbird/management/server/groups"
 	"github.com/netbirdio/netbird/management/server/mock_server"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
@@ -108,7 +107,7 @@ func startManagement(t *testing.T, configure ...func(*config.Config)) (*grpc.Ser
 		AnyTimes()
 
 	peerLiveness := peerlivenesstest.NewStarted(t, testStore)
-	peersManger := peers.NewManager(testStore, permissionsManagerMock, peerLiveness)
+	peersManger := peers.NewManager(testStore, peerLiveness)
 	settingsManagerMock := settings.NewMockManager(ctrl)
 	jobManager := job.NewJobManager(nil, testStore, peersManger)
 
@@ -173,7 +172,7 @@ func startManagement(t *testing.T, configure ...func(*config.Config)) (*grpc.Ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgmtServer, err := nbgrpc.NewServer(config, accountManager, settingsMockManager, jobManager, secretsManager, nil, nil, mgmt.MockIntegratedValidator{}, networkMapController, nil, nil)
+	mgmtServer, err := nbgrpc.NewServer(config, accountManager, settingsMockManager, permissionsManagerMock, jobManager, secretsManager, nil, nil, mgmt.MockIntegratedValidator{}, networkMapController, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -597,15 +596,16 @@ func Test_SystemMetaDataFromClient(t *testing.T) {
 // Management can only issue Signal and Relay tokens bound to the peer when the peer sends its
 // auth key; a client built without the key must keep sending the request it always sent.
 func TestClient_LoginSendsAuthKey(t *testing.T) {
-	authPub, _, err := ed25519.GenerateKey(rand.Reader)
+	authPriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
+	authPub := authPriv.Public()
 
 	tests := []struct {
 		name string
 		opts []Option
 		want []byte
 	}{
-		{"with auth key", []Option{WithAuthKey(authPub)}, authPub},
+		{"with auth key", []Option{WithAuthKey(authPub)}, authPub.Bytes()},
 		{"without auth key", nil, nil},
 	}
 	for _, tc := range tests {
@@ -651,13 +651,13 @@ func TestClient_LoginSendsAuthKey(t *testing.T) {
 // With a signing key, a peer that sends its auth key gets only the bound token, on Login and on
 // Sync; a peer without one keeps getting only the legacy relay token.
 func TestClient_PeerAuthTokenIssuance(t *testing.T) {
-	mgmtPub, mgmtPriv, err := ed25519.GenerateKey(rand.Reader)
+	mgmtPriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	der, err := x509.MarshalPKCS8PrivateKey(mgmtPriv)
+	keyPEM, err := peerauth.MarshalSigningKeyPEM(mgmtPriv)
 	require.NoError(t, err)
 	keyFile := filepath.Join(t.TempDir(), "peer_auth.pem")
-	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600))
-	verifierKeys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	require.NoError(t, os.WriteFile(keyFile, keyPEM, 0o600))
+	verifierKeys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtPriv.Public()})
 	require.NoError(t, err)
 
 	s, listener := startManagement(t, func(c *config.Config) {
@@ -665,10 +665,23 @@ func TestClient_PeerAuthTokenIssuance(t *testing.T) {
 	})
 	t.Cleanup(func() { closeManagementSilently(s, listener) })
 
-	authPub, _, err := ed25519.GenerateKey(rand.Reader)
+	authPriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
+	authPub := authPriv.Public()
+	// A peer from before the ML-DSA-44 + Ed25519 key sends an Ed25519 key.
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	withEd25519Key := func(c *GrpcClient) { c.authPub = edPub }
 
-	for name, opts := range map[string][]Option{"new peer": {WithAuthKey(authPub)}, "legacy peer": nil} {
+	for name, tc := range map[string]struct {
+		opts  []Option
+		bound bool
+	}{
+		"new peer":     {opts: []Option{WithAuthKey(authPub)}, bound: true},
+		"legacy peer":  {},
+		"Ed25519 peer": {opts: []Option{withEd25519Key}},
+	} {
+		opts := tc.opts
 		t.Run(name, func(t *testing.T) {
 			wgKey, err := wgtypes.GenerateKey()
 			require.NoError(t, err)
@@ -700,7 +713,7 @@ func TestClient_PeerAuthTokenIssuance(t *testing.T) {
 
 			for kind, cfg := range map[string]*mgmtProto.NetbirdConfig{"login": loginResp.GetNetbirdConfig(), "sync": syncResp.GetNetbirdConfig()} {
 				require.NotNil(t, cfg.GetRelay(), "%s must carry the relay config", kind)
-				if opts == nil {
+				if !tc.bound {
 					assert.Nil(t, cfg.GetAuthToken(), "%s must not give a legacy peer the bound token", kind)
 					assert.NotEmpty(t, cfg.GetRelay().GetTokenPayload(), "%s must give a legacy peer the legacy relay token", kind)
 					continue
@@ -708,7 +721,7 @@ func TestClient_PeerAuthTokenIssuance(t *testing.T) {
 				token, err := peerauth.VerifyToken(cfg.GetAuthToken(), verifierKeys, time.Now())
 				require.NoError(t, err, "%s must carry a bound token the verifiers accept", kind)
 				assert.Equal(t, wgKey.PublicKey(), token.WGPub, "%s token must be bound to the peer WireGuard key", kind)
-				assert.Equal(t, authPub, token.AuthPub, "%s token must be bound to the peer auth key", kind)
+				assert.Equal(t, authPub.Bytes(), token.AuthPub.Bytes(), "%s token must be bound to the peer auth key", kind)
 				assert.Empty(t, cfg.GetRelay().GetTokenPayload(), "%s must not carry the legacy relay token too", kind)
 			}
 		})

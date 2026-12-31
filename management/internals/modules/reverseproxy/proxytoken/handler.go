@@ -8,12 +8,12 @@ import (
 
 	"github.com/gorilla/mux"
 
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
-	"github.com/netbirdio/netbird/management/server/permissions"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -31,8 +31,7 @@ type RevocationGuard interface {
 }
 
 type handler struct {
-	store              store.Store
-	permissionsManager permissions.Manager
+	store store.Store
 	// revocationGuard vetoes revocations. Optional — when nil every owned
 	// token may be revoked.
 	revocationGuard RevocationGuard
@@ -41,28 +40,14 @@ type handler struct {
 // RegisterEndpoints registers the proxy token endpoints. revocationGuard is
 // optional; pass nil for no revocation policy.
 func RegisterEndpoints(s store.Store, permissionsManager permissions.Manager, revocationGuard RevocationGuard, router *mux.Router) {
-	h := &handler{store: s, permissionsManager: permissionsManager, revocationGuard: revocationGuard}
-	router.HandleFunc("/reverse-proxies/proxy-tokens", h.listTokens).Methods("GET", "OPTIONS")
-	router.HandleFunc("/reverse-proxies/proxy-tokens", h.createToken).Methods("POST", "OPTIONS")
-	router.HandleFunc("/reverse-proxies/proxy-tokens/{tokenId}", h.revokeToken).Methods("DELETE", "OPTIONS")
+	h := &handler{store: s, revocationGuard: revocationGuard}
+	router.HandleFunc("/reverse-proxies/proxy-tokens", permissionsManager.WithPermission(modules.Services, operations.Read, h.listTokens)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/reverse-proxies/proxy-tokens", permissionsManager.WithPermission(modules.Services, operations.Create, h.createToken)).Methods("POST", "OPTIONS")
+	router.HandleFunc("/reverse-proxies/proxy-tokens/{tokenId}", permissionsManager.WithPermission(modules.Services, operations.Delete, h.revokeToken)).Methods("DELETE", "OPTIONS")
 }
 
-func (h *handler) createToken(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
-	ok, ctx, err := h.permissionsManager.ValidateUserPermissions(r.Context(), userAuth.AccountId, userAuth.UserId, modules.Services, operations.Create)
-	if err != nil {
-		util.WriteErrorResponse("failed to validate permissions", http.StatusInternalServerError, w)
-		return
-	}
-	if !ok {
-		util.WriteErrorResponse("permission denied", http.StatusForbidden, w)
-		return
-	}
+func (h *handler) createToken(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
+	ctx := r.Context()
 
 	var req api.ProxyTokenRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -102,22 +87,8 @@ func (h *handler) createToken(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(ctx, w, resp)
 }
 
-func (h *handler) listTokens(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
-	ok, ctx, err := h.permissionsManager.ValidateUserPermissions(r.Context(), userAuth.AccountId, userAuth.UserId, modules.Services, operations.Read)
-	if err != nil {
-		util.WriteErrorResponse("failed to validate permissions", http.StatusInternalServerError, w)
-		return
-	}
-	if !ok {
-		util.WriteErrorResponse("permission denied", http.StatusForbidden, w)
-		return
-	}
+func (h *handler) listTokens(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
+	ctx := r.Context()
 
 	tokens, err := h.store.GetProxyAccessTokensByAccountID(ctx, store.LockingStrengthNone, userAuth.AccountId)
 	if err != nil {
@@ -133,22 +104,8 @@ func (h *handler) listTokens(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(ctx, w, resp)
 }
 
-func (h *handler) revokeToken(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
-	ok, ctx, err := h.permissionsManager.ValidateUserPermissions(r.Context(), userAuth.AccountId, userAuth.UserId, modules.Services, operations.Delete)
-	if err != nil {
-		util.WriteErrorResponse("failed to validate permissions", http.StatusInternalServerError, w)
-		return
-	}
-	if !ok {
-		util.WriteErrorResponse("permission denied", http.StatusForbidden, w)
-		return
-	}
+func (h *handler) revokeToken(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
+	ctx := r.Context()
 
 	tokenID := mux.Vars(r)["tokenId"]
 	if tokenID == "" {

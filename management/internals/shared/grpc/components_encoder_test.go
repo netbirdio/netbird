@@ -891,7 +891,7 @@ func TestEncodeNetworkMapEnvelope_AccountPathKeepsGroupResources(t *testing.T) {
 	}
 
 	validated := map[string]struct{}{"peer-client": {}, "peer-admin": {}, "peer-router": {}}
-	components := account.GetPeerNetworkMapComponents(ctx, "peer-client", nbdns.CustomZone{}, nil, validated,
+	components := account.GetPeerNetworkMapComponents(ctx, "peer-client", "", nil, validated,
 		account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil)
 	require.NotNil(t, components)
 

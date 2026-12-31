@@ -198,6 +198,7 @@ jobs:
       windows_packages_artifact_url: ${{ steps.upload_windows_packages.outputs.artifact-url }}
       macos_packages_artifact_url: ${{ steps.upload_macos_packages.outputs.artifact-url }}
       ghcr_images: ${{ steps.tag_and_push_images.outputs.images_markdown }}
+      skip_latest: ${{ steps.skip_latest.outputs.skip_latest }}
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -235,10 +236,12 @@ jobs:
       # among all release tags moves them, so a patch on an older release line
       # can't drag them backwards. See release_files/skip-latest.sh.
       - name: Decide whether this release moves latest
+        id: skip_latest
         if: ${{ startsWith(github.ref, 'refs/tags/v') && env.SKIP_PUBLISH == 'false' }}
         run: |
           skip=$(release_files/skip-latest.sh "${GITHUB_REF_NAME}")
           echo "SKIP_LATEST=$skip" >> "$GITHUB_ENV"
+          echo "skip_latest=$skip" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -296,7 +299,7 @@ jobs:
           username: ${{ secrets.DOCKER_USER }}
           password: ${{ secrets.DOCKER_TOKEN }}
       - name: Log in to the GitHub container registry
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
         with:
           registry: ghcr.io
@@ -306,7 +309,7 @@ jobs:
         run: sudo apt update && sudo apt install -y -q gcc-arm-linux-gnueabihf gcc-aarch64-linux-gnu
 
       - name: Decode GPG signing key
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         env:
           GPG_RPM_PRIVATE_KEY: ${{ secrets.GPG_RPM_PRIVATE_KEY }}
         run: |
@@ -330,6 +333,8 @@ jobs:
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           UPLOAD_DEBIAN_SECRET: ${{ secrets.PKG_UPLOAD_SECRET }}
           UPLOAD_YUM_SECRET: ${{ secrets.PKG_UPLOAD_SECRET }}
+          UPLOAD_YUM-SELINUX-AMD64_SECRET: ${{ secrets.PKG_UPLOAD_SECRET }}
+          UPLOAD_YUM-SELINUX-ARM64_SECRET: ${{ secrets.PKG_UPLOAD_SECRET }}
           GPG_RPM_KEY_FILE: ${{ env.GPG_RPM_KEY_FILE }}
           # One per nfpm id: GoReleaser looks the passphrase up as NFPM_<ID>_PASSPHRASE.
           NFPM_NETBIRD_RPM_AMD64_PASSPHRASE: ${{ secrets.GPG_RPM_PASSPHRASE }}
@@ -361,7 +366,7 @@ jobs:
       - name: Tag and push images (amd64 only)
         id: tag_and_push_images
         if: |
-          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') ||
           (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-')))
         run: |
           set -euo pipefail
@@ -393,6 +398,34 @@ jobs:
 
           image_refs=()
 
+          docker_push_with_retry() {
+            local output_file="$(mktemp)"
+            local num_of_attempts=0
+            local c
+
+            while true; do
+              docker push "$dst" 2>&1 | tee "$output_file" && true
+              c="${PIPESTATUS[0]}"
+              if [ "$c" -eq 0 ]; then
+                return 0
+              fi
+
+              if [ $(grep -ic "unknown blob" $output_file) -eq 0 ]; then
+                echo "non-retryable push failure, stopping on attempt ${num_of_attempts}"
+                return "$c"
+              fi
+
+              if [ "$num_of_attempts" -ge 5 ]; then
+                echo "exceeded max number of retries, stopping on attempt ${num_of_attempts}"
+                return "$c"
+              fi
+
+              sleep 5
+              num_of_attempts=$(( num_of_attempts + 1 ))
+              echo "retrying, attempt ${num_of_attempts}"
+            done
+          }
+
           tag_and_push() {
             local src="$1" img_name tag dst variant=""
             img_name="${src%%:*}"
@@ -407,7 +440,7 @@ jobs:
               dst="${img_name}:${tag}${variant}"
               echo "Tagging ${src} -> ${dst}"
               docker tag "$src" "$dst"
-              docker push "$dst"
+              docker_push_with_retry
               image_refs+=("$dst")
             done
           }
@@ -556,7 +589,7 @@ jobs:
         run: sudo apt update && sudo apt install -y -q libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev gcc-mingw-w64-x86-64
 
       - name: Decode GPG signing key
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         env:
           GPG_RPM_PRIVATE_KEY: ${{ secrets.GPG_RPM_PRIVATE_KEY }}
         run: |
@@ -718,7 +751,7 @@ jobs:
         run: sudo apt update && sudo apt install -y -q libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev
 
       - name: Decode GPG signing key
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         env:
           GPG_RPM_PRIVATE_KEY: ${{ secrets.GPG_RPM_PRIVATE_KEY }}
         run: |
@@ -841,7 +874,7 @@ jobs:
         run: sudo apt update && sudo apt install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev
 
       - name: Decode GPG signing key
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
         env:
           GPG_RPM_PRIVATE_KEY: ${{ secrets.GPG_RPM_PRIVATE_KEY }}
         run: |
@@ -1220,3 +1253,64 @@ jobs:
           ref: ${{ env.SIGN_PIPE_VER }}
           token: ${{ secrets.SIGN_GITHUB_TOKEN }}
           inputs: '{ "tag": "${{ github.ref }}", "skipRelease": false }'
+
+  # Installs the published client and UI with the public install script, the way a user
+  # does. Only a stable tag that moves latest is guaranteed to have just published them.
+  test_linux_install:
+    name: "Linux install / ${{ matrix.image }} (${{ matrix.arch }})"
+    needs: [release, release_ui, release_ui_linux_arm64]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.release.outputs.skip_latest == 'false'
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "fedora:45"]
+        arch: [amd64, arm64]
+    steps:
+      - name: Wait for the package proxy cache to expire
+        # pkgs.netbird.io caches the package indexes for 1 minute and answers the first
+        # request after that from the stale copy while it refreshes in the background.
+        run: sleep 120
+
+      - name: Start a systemd container
+        # The packages start a systemd service, and on Fedora they fail to install without it.
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run -d --name install-test --privileged --tmpfs /run --tmpfs /tmp \
+            -e container=docker -e DEBIAN_FRONTEND=noninteractive \
+            -e XDG_CURRENT_DESKTOP=none -e SKIP_UI_APP=false "$IMAGE" sh -c '
+              if command -v apt-get; then
+                apt-get update && apt-get install -y curl ca-certificates gnupg systemd-sysv
+              else
+                dnf install -y systemd
+              fi && exec /sbin/init'
+          timeout 180 sh -c 'until docker exec install-test systemctl is-system-running |
+            grep -E "running|degraded"; do sleep 3; done' || { docker logs install-test; exit 1; }
+
+      - name: Run the install script
+        run: |
+          docker exec install-test sh -c '
+            curl -fsSL --proto "=https" --proto-redir "=https" https://pkgs.netbird.io/install.sh | sh'
+
+      - name: Verify the installed packages
+        # The script installs whatever the repository offers and tolerates a failed UI
+        # install on arm64, so check that every package has the released version.
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          docker exec -i -e VERSION="${TAG#v}" install-test bash -ex <<'EOF'
+          if command -v dpkg-query; then
+            versions=$(dpkg-query -W -f '${Version}\n' netbird netbird-ui)
+          else
+            # The repository index drops the client's recommendation of this package.
+            dnf install -y "netbird-selinux-$VERSION"
+            versions=$(rpm -q --qf '%{VERSION}\n' netbird netbird-ui netbird-selinux)
+          fi
+          [[ "$(sort -u <<<"$versions")" == "$VERSION" ]]
+          timeout 30 bash -c 'until netbird status | grep "Daemon status"; do sleep 2; done'
+          ldd /usr/bin/netbird-ui >/tmp/libs
+          ! grep "not found" /tmp/libs
+          EOF

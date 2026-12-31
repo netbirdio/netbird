@@ -2,6 +2,8 @@ package profilemanager
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/shared/management/domain"
+	"github.com/netbirdio/netbird/shared/peerauth"
 )
 
 func seededConfig(t *testing.T) *Config {
@@ -173,7 +176,7 @@ func TestEnsureIdentity_AuthKeyFollowsWireGuardKey(t *testing.T) {
 	require.NotEmpty(t, cfg.AuthKey, "a new identity must carry an auth key")
 	signer, err := cfg.AuthSigningKey()
 	require.NoError(t, err)
-	require.Len(t, signer, ed25519.PrivateKeySize)
+	require.Len(t, signer.Seed(), peerauth.SeedSize)
 
 	authKey := cfg.AuthKey
 	_, err = cfg.EnsureIdentity()
@@ -218,6 +221,26 @@ func TestEnsureIdentity_RepairsMalformedAuthKey(t *testing.T) {
 	_, err = cfg.AuthSigningKey()
 	assert.NoError(t, err, "the repaired auth key must be usable")
 	assert.Equal(t, wgKey, cfg.PrivateKey, "the WireGuard identity must survive the repair")
+}
+
+// The Ed25519 seed of an older client is replaced by an ML-DSA-44 + Ed25519 key, never reused.
+func TestEnsureIdentity_ReplacesEd25519AuthKey(t *testing.T) {
+	cfg := newConfigSkeleton()
+	_, err := cfg.EnsureIdentity()
+	require.NoError(t, err)
+	wgKey := cfg.PrivateKey
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	edAuthKey := base64.StdEncoding.EncodeToString(edKey.Seed())
+	cfg.AuthKey = edAuthKey
+
+	generated, err := cfg.EnsureIdentity()
+	require.NoError(t, err)
+	assert.True(t, generated, "the caller must persist the new auth key")
+	_, err = cfg.AuthSigningKey()
+	assert.NoError(t, err, "the new auth key must be usable")
+	assert.NotEqual(t, edAuthKey, cfg.AuthKey, "the Ed25519 seed must not be reused")
+	assert.Equal(t, wgKey, cfg.PrivateKey, "the WireGuard identity must survive the replacement")
 }
 
 func TestAuthSigningKey_Malformed(t *testing.T) {

@@ -12,6 +12,8 @@ import (
 	"github.com/netbirdio/netbird/relay/metrics"
 	"github.com/netbirdio/netbird/relay/server/listener"
 	"github.com/netbirdio/netbird/relay/server/store"
+	"github.com/netbirdio/netbird/shared/alignedhb"
+	nbRelay "github.com/netbirdio/netbird/shared/relay"
 	"github.com/netbirdio/netbird/shared/relay/healthcheck"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
@@ -32,11 +34,12 @@ var msgBufPool = sync.Pool{
 
 // Peer represents a peer connection
 type Peer struct {
-	metrics *metrics.Metrics
-	log     *log.Entry
-	id      messages.PeerID
-	version messages.ProtocolVersion
-	enc     messages.Encoder
+	metrics  *metrics.Metrics
+	activity *metrics.PeerActivity
+	log      *log.Entry
+	id       messages.PeerID
+	version  messages.ProtocolVersion
+	enc      messages.Encoder
 	// authenticated is set before the peer is stored and never changes after.
 	authenticated bool
 	conn          listener.Conn
@@ -51,15 +54,20 @@ type Peer struct {
 
 	peersListener *store.Listener
 
+	// alignedPeriod is the aligned heartbeat period accepted at the handshake, zero for a
+	// stock connection. It is set before the peer is stored and never changes after.
+	alignedPeriod time.Duration
+
 	// between the online peer collection step and the notification sending should not be sent offline notifications from another thread
 	notificationMutex sync.Mutex
 }
 
 // NewPeer creates a new Peer instance and prepare custom logging
-func NewPeer(metrics *metrics.Metrics, id messages.PeerID, version messages.ProtocolVersion, conn listener.Conn, store *store.Store, notifier *store.PeerNotifier) *Peer {
+func NewPeer(metrics *metrics.Metrics, activity *metrics.PeerActivity, id messages.PeerID, version messages.ProtocolVersion, conn listener.Conn, store *store.Store, notifier *store.PeerNotifier) *Peer {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Peer{
 		metrics:   metrics,
+		activity:  activity,
 		log:       log.WithField("peer_id", id.String()),
 		id:        id,
 		version:   version,
@@ -91,7 +99,11 @@ func (p *Peer) Work() {
 
 	ctx := p.ctx
 
-	hc := healthcheck.NewSender(p.log)
+	if p.alignedPeriod > 0 {
+		p.metrics.AlignedPeerConnected()
+		defer p.metrics.AlignedPeerDisconnected()
+	}
+	hc := p.newHealthcheckSender()
 	go hc.StartHealthCheck(ctx)
 	go p.handleHealthcheckEvents(ctx, hc)
 	go p.sendLoop(ctx)
@@ -155,7 +167,7 @@ func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *
 		hc.OnHCResponse()
 	case messages.MsgTypeTransport:
 		p.metrics.TransferBytesRecv.Add(ctx, int64(len(msg)))
-		p.metrics.PeerActivity(p.String())
+		p.activity.Mark()
 		return p.handleTransportMsg(msg, bufPtr)
 	case messages.MsgTypeClose:
 		p.log.Infof("peer exited gracefully")
@@ -189,10 +201,15 @@ func (p *Peer) CloseGracefully(ctx context.Context) {
 		p.log.Errorf("failed to send close message to peer: %s", p.String())
 	}
 
-	p.ctxCancel()
-	if err := p.conn.Close(); err != nil {
+	waitCtx, cancel := context.WithTimeout(ctx, nbRelay.GracefulCloseTimeout)
+	defer cancel()
+
+	// The context is cancelled last: cancelling it stops Work, which closes the
+	// connection at once.
+	if err := p.conn.CloseGracefully(waitCtx); err != nil {
 		p.log.Errorf(errCloseConn, err)
 	}
+	p.ctxCancel()
 }
 
 func (p *Peer) Close() {
@@ -334,6 +351,18 @@ func (p *Peer) sendPeersWentOffline(peers []messages.PeerID) {
 	}
 }
 
+// newHealthcheckSender returns the stock sender, or for an aligned connection one that
+// sends on the peer's phase from the start.
+func (p *Peer) newHealthcheckSender() *healthcheck.Sender {
+	if p.alignedPeriod == 0 {
+		return healthcheck.NewSender(p.log)
+	}
+	return healthcheck.NewAlignedSender(p.log, healthcheck.AlignedSchedule{
+		Period: p.alignedPeriod,
+		Phase:  alignedhb.Phase(p.id, p.alignedPeriod),
+	})
+}
+
 func (p *Peer) enqueueTransport(bufPtr *[]byte) {
 	for {
 		select {
@@ -357,11 +386,14 @@ func (p *Peer) dropOldestQueued() {
 func (p *Peer) sendLoop(ctx context.Context) {
 	defer p.drainSendQueue()
 
+	batchSize := max(p.conn.BatchSize(), 1)
+	queued := make([]*[]byte, 0, batchSize)
+	bufs := make([][]byte, 0, batchSize)
 	for {
 		select {
 		case bufPtr := <-p.sendQueue:
-			n, err := p.Write(ctx, *bufPtr)
-			msgBufPool.Put(bufPtr)
+			queued = p.takeQueued(append(queued[:0], bufPtr), batchSize)
+			n, err := p.writeBatch(ctx, queued, bufs)
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
@@ -375,6 +407,36 @@ func (p *Peer) sendLoop(ctx context.Context) {
 			return
 		}
 	}
+}
+
+func (p *Peer) takeQueued(queued []*[]byte, limit int) []*[]byte {
+	for len(queued) < limit {
+		select {
+		case bufPtr := <-p.sendQueue:
+			queued = append(queued, bufPtr)
+		default:
+			return queued
+		}
+	}
+	return queued
+}
+
+func (p *Peer) writeBatch(ctx context.Context, queued []*[]byte, bufs [][]byte) (int, error) {
+	bufs = bufs[:0]
+	for _, bufPtr := range queued {
+		bufs = append(bufs, *bufPtr)
+	}
+
+	p.connMu.RLock()
+	n, err := p.conn.WriteBatch(ctx, bufs)
+	p.connMu.RUnlock()
+
+	for _, bufPtr := range queued {
+		msgBufPool.Put(bufPtr)
+	}
+	clear(queued)
+	clear(bufs)
+	return n, err
 }
 
 func (p *Peer) drainSendQueue() {

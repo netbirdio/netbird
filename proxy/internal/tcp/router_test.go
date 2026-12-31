@@ -452,6 +452,34 @@ func TestRouter_HTTPPrecedenceGuard(t *testing.T) {
 	})
 }
 
+func TestRouter_HasPassthroughRoute(t *testing.T) {
+	router := NewRouter(log.StandardLogger(), nil, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443})
+	router.AddRoute("tcp.example.com", Route{Type: RouteTCP, ServiceID: "svc-tcp"})
+	router.AddRoute("http.example.com", Route{Type: RouteHTTP, ServiceID: "svc-http"})
+	router.AddRoute("both.example.com", Route{Type: RouteTCP, ServiceID: "svc-tcp"})
+	router.AddRoute("both.example.com", Route{Type: RouteHTTP, ServiceID: "svc-http"})
+	// The fallback accepts any host, so it must not make one look routed.
+	router.SetFallback(Route{Type: RouteTCP, ServiceID: "svc-fallback"})
+
+	tests := []struct {
+		name string
+		host SNIHost
+		want bool
+	}{
+		{"tcp route", "tcp.example.com", true},
+		{"tcp route in another case", "TCP.Example.COM", true},
+		{"http route", "http.example.com", false},
+		{"http route wins over tcp route", "both.example.com", false},
+		{"unknown host", "unknown.example.com", false},
+		{"empty host", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, router.HasPassthroughRoute(tt.host), "passthrough route for %q", tt.host)
+		})
+	}
+}
+
 func TestRouter_SetRemoveFallback(t *testing.T) {
 	logger := log.StandardLogger()
 	router := NewPortRouter(logger, nil)
@@ -1964,4 +1992,3 @@ func TestRouter_Serve_BacksOffOnTransientError(t *testing.T) {
 type errSentinel string
 
 func (e errSentinel) Error() string { return string(e) }
-

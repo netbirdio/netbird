@@ -228,6 +228,15 @@ func ReadVersion(msg []byte) (ProtocolVersion, error) {
 	return version, nil
 }
 
+// ReadMsgType returns the message type carried in the frame header. It does not
+// check which side may send that type.
+func ReadMsgType(msg []byte) (MsgType, error) {
+	if len(msg) < sizeOfProtoHeader {
+		return MsgTypeUnknown, ErrInvalidMessageLength
+	}
+	return MsgType(msg[1]), nil
+}
+
 // SelectVersion returns the highest protocol version both sides support.
 func SelectVersion(advertised, supported ProtocolVersion) ProtocolVersion {
 	if advertised < supported {
@@ -317,6 +326,17 @@ func DetermineServerMessageType(msg []byte) (MsgType, error) {
 	default:
 		return MsgTypeUnknown, fmt.Errorf("invalid msg type %d", msgType)
 	}
+}
+
+// IsDatagramMsg reports whether msg is sent as a datagram on a connection that
+// has a control stream. Every other message goes on the stream. The rule is the
+// same for both directions.
+func IsDatagramMsg(msg []byte) bool {
+	msgType, err := ReadMsgType(msg)
+	if err != nil {
+		return false
+	}
+	return msgType == MsgTypeTransport || msgType == MsgTypeHealthCheck
 }
 
 // MarshalAuthMsg initial authentication message
@@ -450,12 +470,15 @@ func MarshalCloseMsg() []byte {
 // destination peer hashed ID.
 func MarshalTransportMsg(version ProtocolVersion, peerID PeerID, payload []byte) ([]byte, error) {
 	// todo validate size
-	msg := make([]byte, headerTotalSizeTransport+len(payload))
-	msg[0] = byte(version)
-	msg[1] = byte(MsgTypeTransport)
-	copy(msg[sizeOfProtoHeader:], peerID[:])
-	copy(msg[sizeOfProtoHeader+peerIDSize:], payload)
-	return msg, nil
+	msg := make([]byte, 0, headerTotalSizeTransport+len(payload))
+	return AppendTransportMsg(msg, version, peerID, payload), nil
+}
+
+// AppendTransportMsg appends a transport message to dst and returns the extended slice.
+func AppendTransportMsg(dst []byte, version ProtocolVersion, peerID PeerID, payload []byte) []byte {
+	dst = append(dst, byte(version), byte(MsgTypeTransport))
+	dst = append(dst, peerID[:]...)
+	return append(dst, payload...)
 }
 
 // UnmarshalTransportMsg extracts the peerID and the payload from the transport message.

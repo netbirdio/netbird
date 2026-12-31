@@ -19,11 +19,11 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/nmaptest"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
@@ -134,9 +134,22 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 			return user.HasAdminPower() || user.IsServiceUser, ctx, nil
 		}).
 		AnyTimes()
+	permissionsManager.EXPECT().
+		ValidateUserPermissions(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Eq(modules.Groups), gomock.Eq(operations.Read)).
+		DoAndReturn(func(ctx context.Context, _, userID string, _ modules.Module, _ operations.Operation) (bool, context.Context, error) {
+			user, ok := account.Users[userID]
+			if !ok {
+				return false, ctx, fmt.Errorf("user not found")
+			}
+			return user.HasAdminPower(), ctx, nil
+		}).
+		AnyTimes()
 
 	return &Handler{
 		accountManager: &mock_server.MockAccountManager{
+			GetAllGroupsFunc: func(_ context.Context, _, _ string) ([]*types.Group, error) {
+				return maps.Values(account.Groups), nil
+			},
 			UpdatePeerFunc: func(_ context.Context, accountID, userID string, update *nbpeer.Peer) (*nbpeer.Peer, error) {
 				var p *nbpeer.Peer
 				for _, peer := range peers {
@@ -181,7 +194,7 @@ func initTestMetaData(t *testing.T, peers ...*nbpeer.Peer) *Handler {
 					return nil, fmt.Errorf("user not found")
 				}
 			},
-			GetPeersFunc: func(_ context.Context, accountID, userID, nameFilter, ipFilter, macFilter string) ([]*nbpeer.Peer, int, error) {
+			GetPeersFunc: func(_ context.Context, accountID, userID, nameFilter, ipFilter, macFilter string, _ bool) ([]*nbpeer.Peer, int, error) {
 				return peers, len(peers), nil
 			},
 			GetPeerGroupsFunc: func(ctx context.Context, accountID, peerID string) ([]*types.Group, error) {
@@ -315,9 +328,9 @@ func TestGetPeers(t *testing.T) {
 			})
 
 			router := mux.NewRouter()
-			router.HandleFunc("/api/peers/", p.GetAllPeers).Methods("GET")
-			router.HandleFunc("/api/peers/{peerId}", p.HandlePeer).Methods("GET")
-			router.HandleFunc("/api/peers/{peerId}", p.HandlePeer).Methods("PUT")
+			router.HandleFunc("/api/peers/", permissions.WrapHandler(p.GetAllPeers)).Methods("GET")
+			router.HandleFunc("/api/peers/{peerId}", permissions.WrapHandler(p.GetPeer)).Methods("GET")
+			router.HandleFunc("/api/peers/{peerId}", permissions.WrapHandler(p.UpdatePeer)).Methods("PUT")
 			router.ServeHTTP(recorder, req)
 
 			res := recorder.Result()
@@ -553,7 +566,7 @@ func TestGetAccessiblePeers(t *testing.T) {
 			})
 
 			router := mux.NewRouter()
-			router.HandleFunc("/api/peers/{peerId}/accessible-peers", p.GetAccessiblePeers).Methods("GET")
+			router.HandleFunc("/api/peers/{peerId}/accessible-peers", permissions.WithPermission(p.permissionsManager, modules.Peers, operations.Read, p.GetAccessiblePeers, p.getOwnAccessiblePeers)).Methods("GET")
 			router.ServeHTTP(recorder, req)
 
 			res := recorder.Result()
@@ -579,6 +592,53 @@ func TestGetAccessiblePeers(t *testing.T) {
 			}
 
 			assert.ElementsMatch(t, peerIDs, tc.expectedPeers)
+		})
+	}
+}
+
+func TestGetPeers_GroupsRequireGroupsRead(t *testing.T) {
+	peer := &nbpeer.Peer{
+		ID:     "peer1",
+		Key:    "key1",
+		IP:     netip.MustParseAddr("100.64.0.1"),
+		UserID: regularUser,
+		Status: &nbpeer.PeerStatus{LastSeen: time.Now()},
+	}
+
+	tt := []struct {
+		name         string
+		callerUserID string
+		expectGroups bool
+	}{
+		{name: "regular user does not see the groups of its own peers", callerUserID: regularUser, expectGroups: false},
+		{name: "admin sees peer groups", callerUserID: adminUser, expectGroups: true},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			p := initTestMetaData(t, peer)
+
+			req := httptest.NewRequest(http.MethodGet, "/api/peers", nil)
+			req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+				UserId:    tc.callerUserID,
+				Domain:    "hotmail.com",
+				AccountId: "test_id",
+			})
+			recorder := httptest.NewRecorder()
+
+			router := mux.NewRouter()
+			router.HandleFunc("/api/peers", permissions.WithPermission(p.permissionsManager, modules.Peers, operations.Read, p.GetAllPeers, p.getOwnPeers)).Methods("GET")
+			router.ServeHTTP(recorder, req)
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+
+			var got []api.PeerBatch
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &got))
+			require.Len(t, got, 1)
+			if tc.expectGroups {
+				assert.NotEmpty(t, got[0].Groups, "a caller with groups read should see peer groups")
+			} else {
+				assert.Empty(t, got[0].Groups, "a caller without groups read must not see the groups of its peers")
+			}
 		})
 	}
 }
@@ -638,7 +698,7 @@ func TestPeersHandlerUpdatePeerIP(t *testing.T) {
 
 			rr := httptest.NewRecorder()
 			router := mux.NewRouter()
-			router.HandleFunc("/peers/{peerId}", p.HandlePeer).Methods("PUT")
+			router.HandleFunc("/peers/{peerId}", permissions.WrapHandler(p.UpdatePeer)).Methods("PUT")
 
 			router.ServeHTTP(rr, req)
 

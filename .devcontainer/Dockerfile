@@ -1,4 +1,4 @@
-FROM golang:1.26.10-bookworm
+FROM golang:1.27.4-bookworm
 
 RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
     && apt-get -y install --no-install-recommends\

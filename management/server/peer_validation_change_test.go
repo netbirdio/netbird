@@ -15,7 +15,7 @@ import (
 // A peer that the background validator approves must get its own map and appear in the
 // maps of the peers a policy connects it to, without waiting for a login or sync.
 func TestOnPeerValidationChanged_UpdatesChangedPeerAndItsPeers(t *testing.T) {
-	_, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	err := s.CreatePolicy(ctx, &types.Policy{

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/messages"
 	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
@@ -29,6 +30,32 @@ type udpBlackhole struct {
 }
 
 func TestWriteTimesOutWhenNetworkGoesDead(t *testing.T) {
+	transport, err := messages.MarshalTransportMsg(messages.CurrentProtocolVersion, messages.HashID("bob"), make([]byte, 1000))
+	require.NoError(t, err)
+	control := make([]byte, 1000)
+	control[0] = byte(messages.CurrentProtocolVersion)
+	control[1] = byte(messages.MsgTypeSubscribePeerState)
+
+	cases := []struct {
+		name     string
+		payload  []byte
+		onStream bool
+	}{
+		{"transport message on datagrams", transport, false},
+		{"control message on the stream", control, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			testWriteTimesOutWhenNetworkGoesDead(t, tc.payload, tc.onStream)
+		})
+	}
+}
+
+func testWriteTimesOutWhenNetworkGoesDead(t *testing.T, payload []byte, onStream bool) {
+	t.Helper()
+	if onStream {
+		t.Setenv(quictls.EnvDisableQUICCtrlStream, "false")
+	}
 	proxy := startUDPBlackhole(t, startHoldingQUICServer(t))
 
 	dialCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -41,9 +68,11 @@ func TestWriteTimesOutWhenNetworkGoesDead(t *testing.T) {
 
 	quicConn, ok := conn.(*Conn)
 	require.True(t, ok, "the dialer must return a quic connection")
+	if onStream {
+		require.NotNil(t, quicConn.ctrl, "the control message must go on the stream")
+	}
 	quicConn.writeTimeout = 200 * time.Millisecond
 
-	payload := make([]byte, 1000)
 	_, err = conn.Write(payload)
 	require.NoError(t, err, "write on a working network")
 
