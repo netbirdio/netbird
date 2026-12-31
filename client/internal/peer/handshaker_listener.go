@@ -30,11 +30,9 @@ func (o *AsyncOfferListener) Notify(remoteOfferAnswer *OfferAnswer) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	// Store the latest offer
-	o.latest = remoteOfferAnswer
-
 	// If already running, the running goroutine will pick up this latest value
 	if o.running {
+		o.latest = remoteOfferAnswer
 		return
 	}
 
