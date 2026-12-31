@@ -1332,6 +1332,11 @@ NB_PROXY_TOKEN=$PROXY_TOKEN
 NB_PROXY_CERTIFICATE_DIRECTORY=/certs
 NB_PROXY_ACME_CERTIFICATES=true
 NB_PROXY_ACME_CHALLENGE_TYPE=tls-alpn-01
+# For wildcard certificates over DNS-01, set the type above to dns-01 and uncomment
+# the lines below. Supported providers (cloudflare, route53, gcloud) and credentials:
+# https://docs.netbird.io/manage/reverse-proxy/dns-01-certificates
+# NB_PROXY_ACME_DNS_PROVIDER=cloudflare
+# CLOUDFLARE_DNS_API_TOKEN=
 NB_PROXY_FORWARDED_PROTO=https
 # Enable PROXY protocol to preserve client IPs through L4 proxies (Traefik TCP passthrough)
 NB_PROXY_PROXY_PROTOCOL=true
