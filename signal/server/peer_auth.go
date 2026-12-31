@@ -98,47 +98,51 @@ func (a *peerAuth) start() (stop func()) {
 	}
 }
 
-// authenticate reports whether the call carries valid credentials for peerKey. A call without
-// credentials is a legacy one, refused only when they are required; invalid ones are refused.
-func (a *peerAuth) authenticate(md metadata.MD, peerKey string) (bool, error) {
+// authenticate reports whether the call carries valid credentials for peerKey, and when an
+// authenticated call's token expires. A call without credentials is a legacy one, refused only
+// when they are required; invalid ones are refused.
+func (a *peerAuth) authenticate(md metadata.MD, peerKey string) (bool, time.Time, error) {
 	if a == nil {
-		return false, nil
+		return false, time.Time{}, nil
 	}
 	token, proof, err := peerauth.FromMetadata(md)
 	switch {
 	case errors.Is(err, peerauth.ErrMissingCredentials) && !a.required:
-		return false, nil
+		return false, time.Time{}, nil
 	case errors.Is(err, peerauth.ErrMissingCredentials):
-		return false, a.refused(peerKey, errPeerAuthRequired)
+		return false, time.Time{}, a.refused(peerKey, errPeerAuthRequired)
 	case err != nil:
-		return false, a.refused(peerKey, err)
+		return false, time.Time{}, a.refused(peerKey, err)
 	}
 
 	now := time.Now()
 	digest := credentialsDigest(token, proof)
-	if a.cache.valid(peerKey, digest, now) {
-		return true, nil
+	if tokenExpiry, ok := a.cache.lookup(peerKey, digest, now); ok {
+		return true, tokenExpiry, nil
 	}
-	if err := a.verify(peerKey, token, proof, digest, now); err != nil {
-		return false, a.refused(peerKey, err)
+	tokenExpiry, err := a.verify(peerKey, token, proof, digest, now)
+	if err != nil {
+		return false, time.Time{}, a.refused(peerKey, err)
 	}
-	return true, nil
+	return true, tokenExpiry, nil
 }
 
-func (a *peerAuth) verify(peerKey string, token []byte, proof peerauth.Proof, digest [sha256.Size]byte, now time.Time) error {
+// verify checks the credentials and returns the token's expiry. The cached verification may
+// end earlier, with the proof's time window.
+func (a *peerAuth) verify(peerKey string, token []byte, proof peerauth.Proof, digest [sha256.Size]byte, now time.Time) (time.Time, error) {
 	t, err := a.verifier.Verify(token, proof, now)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if t.WGPub.String() != peerKey {
-		return errPeerIDMismatch
+		return time.Time{}, errPeerIDMismatch
 	}
 	expiry := t.Expiry
 	if skew := a.verifier.Skew; skew > 0 && proof.Timestamp.Add(skew).Before(expiry) {
 		expiry = proof.Timestamp.Add(skew)
 	}
-	a.cache.store(peerKey, digest, expiry)
-	return nil
+	a.cache.store(peerKey, digest, expiry, t.Expiry)
+	return t.Expiry, nil
 }
 
 // credentialsDigest covers every presented byte a verification depends on, so a cache hit stands
@@ -163,8 +167,9 @@ type proofCache struct {
 }
 
 type proofCacheEntry struct {
-	digest [sha256.Size]byte
-	expiry time.Time
+	digest      [sha256.Size]byte
+	expiry      time.Time
+	tokenExpiry time.Time
 }
 
 func newProofCache() *proofCache {
@@ -172,16 +177,25 @@ func newProofCache() *proofCache {
 }
 
 func (c *proofCache) valid(peerKey string, digest [sha256.Size]byte, now time.Time) bool {
+	_, ok := c.lookup(peerKey, digest, now)
+	return ok
+}
+
+// lookup returns the token expiry of a cached verification still valid at now.
+func (c *proofCache) lookup(peerKey string, digest [sha256.Size]byte, now time.Time) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[peerKey]
-	return ok && e.digest == digest && now.Before(e.expiry)
+	if !ok || e.digest != digest || !now.Before(e.expiry) {
+		return time.Time{}, false
+	}
+	return e.tokenExpiry, true
 }
 
-func (c *proofCache) store(peerKey string, digest [sha256.Size]byte, expiry time.Time) {
+func (c *proofCache) store(peerKey string, digest [sha256.Size]byte, expiry, tokenExpiry time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[peerKey] = proofCacheEntry{digest: digest, expiry: expiry}
+	c.entries[peerKey] = proofCacheEntry{digest: digest, expiry: expiry, tokenExpiry: tokenExpiry}
 }
 
 // sweep drops expired entries, so peers that went away do not stay in memory.

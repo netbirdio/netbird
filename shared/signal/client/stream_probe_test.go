@@ -26,9 +26,11 @@ type probeTestSignal struct {
 	hideStreamEcho bool
 	dropSend       bool
 	streams        atomic.Int32
+	sends          atomic.Int32
 }
 
 func (s *probeTestSignal) Send(ctx context.Context, msg *sigProto.EncryptedMessage) (*sigProto.EncryptedMessage, error) {
+	s.sends.Add(1)
 	if s.dropSend {
 		return &sigProto.EncryptedMessage{}, nil
 	}
@@ -154,7 +156,7 @@ func TestRegisteredStreamSerializesProbeWrites(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range perWriter {
-				assert.NoError(t, stream.sendProbe(&sigProto.EncryptedMessage{}))
+				assert.NoError(t, stream.write(&sigProto.EncryptedMessage{}))
 			}
 		}()
 	}
@@ -202,7 +204,7 @@ func TestStreamReceiveProbeDoesNotWaitForAHeldWrite(t *testing.T) {
 		close(held.release)
 		client.watchdogWg.Wait()
 	})
-	probe := client.streamReceiveProbe(&registeredStream{SignalExchange_ConnectStreamClient: held, echoesProbes: true})
+	probe := client.streamReceiveProbe(&registeredStream{SignalExchange_ConnectStreamClient: held, version: sigProto.StreamVersion})
 
 	done := make(chan error, 1)
 	go func() { done <- probe(context.Background()) }()
@@ -234,7 +236,7 @@ func TestRegistrationProbeWriteIsSerialized(t *testing.T) {
 				case 0:
 					client.sendRegistrationProbe(context.Background(), stream)
 				case 1:
-					assert.NoError(t, stream.sendProbe(&sigProto.EncryptedMessage{}))
+					assert.NoError(t, stream.write(&sigProto.EncryptedMessage{}))
 				default:
 					assert.NoError(t, client.SendToStream(&sigProto.EncryptedMessage{}))
 				}

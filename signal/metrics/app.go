@@ -28,7 +28,8 @@ type AppMetrics struct {
 	SendFailures     metric.Int64Counter
 	SendInflight     metric.Int64UpDownCounter
 
-	AlignedStreams metric.Int64UpDownCounter
+	StreamMessagesDropped metric.Int64Counter
+	AlignedStreams        metric.Int64UpDownCounter
 }
 
 func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
@@ -111,7 +112,7 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 	}
 
 	messagesReceived, err := meter.Int64Counter(p+"messages_received_total",
-		metric.WithDescription("Total number of messages received through Send, counted before routing"),
+		metric.WithDescription("Total number of messages received through Send or a peer stream, counted before routing"),
 	)
 	if err != nil {
 		return nil, err
@@ -121,7 +122,7 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 		p+"message.size.bytes",
 		metric.WithUnit("bytes"),
 		metric.WithExplicitBucketBoundaries(getMessageSizeBucketBoundaries()...),
-		metric.WithDescription("Records the size of each message received through Send"),
+		metric.WithDescription("Records the size of each message received through Send or a peer stream"),
 	)
 	if err != nil {
 		return nil, err
@@ -150,6 +151,13 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 
 	sendInflight, err := meter.Int64UpDownCounter(p+"send_inflight",
 		metric.WithDescription("Number of Send requests currently being processed"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	streamMessagesDropped, err := meter.Int64Counter(p+"stream_messages_dropped_total",
+		metric.WithDescription("Total number of messages written on a peer stream that were dropped before delivery, by reason"),
 	)
 	if err != nil {
 		return nil, err
@@ -185,7 +193,8 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 		SendFailures:     sendFailures,
 		SendInflight:     sendInflight,
 
-		AlignedStreams: alignedStreams,
+		StreamMessagesDropped: streamMessagesDropped,
+		AlignedStreams:        alignedStreams,
 	}, nil
 }
 
