@@ -12,10 +12,16 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/management/server/mock_server"
 	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/management/server/users"
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/apiv1alpha1"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -38,6 +44,7 @@ var usersTestAccount = &types.Account{
 	Users: map[string]*types.User{
 		existingUserID: {
 			Id:            existingUserID,
+			AccountID:     existingAccountID,
 			Role:          "admin",
 			IsServiceUser: false,
 			AutoGroups:    []string{"group_1"},
@@ -45,6 +52,7 @@ var usersTestAccount = &types.Account{
 		},
 		regularUserID: {
 			Id:            regularUserID,
+			AccountID:     existingAccountID,
 			Role:          "user",
 			IsServiceUser: false,
 			AutoGroups:    []string{"group_1"},
@@ -52,6 +60,7 @@ var usersTestAccount = &types.Account{
 		},
 		serviceUserID: {
 			Id:            serviceUserID,
+			AccountID:     existingAccountID,
 			Role:          "user",
 			IsServiceUser: true,
 			AutoGroups:    []string{"group_1"},
@@ -59,6 +68,7 @@ var usersTestAccount = &types.Account{
 		},
 		nonDeletableServiceUserID: {
 			Id:            nonDeletableServiceUserID,
+			AccountID:     existingAccountID,
 			Role:          "admin",
 			IsServiceUser: true,
 			NonDeletable:  true,
@@ -67,9 +77,37 @@ var usersTestAccount = &types.Account{
 	},
 }
 
-func initUsersTestData() *Handler {
+// newPermissionsManager returns a permissions manager that allows admins of the test
+// account every users operation and wraps the endpoints with the real permission check.
+func newPermissionsManager(t *testing.T) permissions.Manager {
+	t.Helper()
+	perms := permissions.NewMockManager(gomock.NewController(t))
+	perms.EXPECT().
+		ValidateUserPermissions(gomock.Any(), existingAccountID, gomock.Any(), modules.Users, gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _, userID string, _ modules.Module, _ operations.Operation) (bool, context.Context, error) {
+			user, ok := usersTestAccount.Users[userID]
+			return ok && user.HasAdminPower(), ctx, nil
+		}).AnyTimes()
+	perms.EXPECT().
+		WithPermission(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(module modules.Module, operation operations.Operation, h func(http.ResponseWriter, *http.Request, *auth.UserAuth), onDenied ...permissions.PermissionDeniedHandler) http.HandlerFunc {
+			return permissions.WithPermission(perms, module, operation, h, onDenied...)
+		}).AnyTimes()
+	return perms
+}
+
+func initUsersTestData(t *testing.T) *Handler {
 	return &Handler{
+		permissionsManager: newPermissionsManager(t),
 		accountManager: &mock_server.MockAccountManager{
+			GetCurrentUserInfoFunc: func(_ context.Context, userAuth auth.UserAuth) (*users.UserInfoWithPermissions, error) {
+				user := usersTestAccount.Users[userAuth.UserId]
+				info, err := user.ToUserInfo(nil)
+				if err != nil {
+					return nil, err
+				}
+				return &users.UserInfoWithPermissions{UserInfo: info}, nil
+			},
 			GetUserByIDFunc: func(ctx context.Context, id string) (*types.User, error) {
 				return usersTestAccount.Users[id], nil
 			},
@@ -135,7 +173,7 @@ func TestGetUsers(t *testing.T) {
 		{name: "GetOnlyRegularUsers", requestType: http.MethodGet, requestPath: "/users?service_user=false", expectedStatus: http.StatusOK, expectedUserIDs: []string{existingUserID, regularUserID}},
 	}
 
-	userHandler := initUsersTestData()
+	userHandler := initUsersTestData(t)
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,7 +289,7 @@ func TestUpdateUser(t *testing.T) {
 		},
 	}
 
-	userHandler := initUsersTestData()
+	userHandler := initUsersTestData(t)
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -354,7 +392,7 @@ func TestCreateUser(t *testing.T) {
 		{name: "CreateRegularUser", requestType: http.MethodPost, requestPath: "/users", expectedStatus: http.StatusOK, requestBody: bytes.NewBuffer(regularUserString)},
 	}
 
-	userHandler := initUsersTestData()
+	userHandler := initUsersTestData(t)
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
@@ -420,7 +458,7 @@ func TestDeleteUser(t *testing.T) {
 		},
 	}
 
-	userHandler := initUsersTestData()
+	userHandler := initUsersTestData(t)
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.requestType, tc.requestPath, nil)
@@ -449,4 +487,72 @@ func TestDeleteUser(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetUsers_RegularUserSeesOnlyItself(t *testing.T) {
+	userHandler := initUsersTestData(t)
+
+	for _, tc := range []struct {
+		name           string
+		requestPath    string
+		expectedStatus int
+	}{
+		{name: "all users", requestPath: "/users", expectedStatus: http.StatusOK},
+		{name: "service users", requestPath: "/users?service_user=true", expectedStatus: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.requestPath, nil)
+			req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+				UserId:    regularUserID,
+				Domain:    testDomain,
+				AccountId: existingAccountID,
+			})
+			rr := httptest.NewRecorder()
+
+			v1validator, err := apiv1alpha1.CreateV1ApiValidatingMiddleware()
+			require.NoError(t, err)
+			router := mux.NewRouter()
+			router.Use(v1validator.Handler)
+			router = userHandler.WithEndpointsForRouter(router)
+			router.ServeHTTP(rr, req)
+
+			require.Equal(t, tc.expectedStatus, rr.Code, rr.Body.String())
+			if tc.expectedStatus != http.StatusOK {
+				return
+			}
+
+			var got []*apiv1alpha1.User
+			require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &got))
+			require.Len(t, got, 1, "a regular user should only see itself")
+			assert.Equal(t, regularUserID, got[0].Id)
+		})
+	}
+}
+
+func TestUpdateUser_OtherAccount(t *testing.T) {
+	userHandler := initUsersTestData(t)
+
+	req := httptest.NewRequest(http.MethodPut, "/users/"+regularUserID, bytes.NewBufferString(`{"role":"user","auto_groups":["group_1"],"is_blocked":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+		UserId:    existingUserID,
+		Domain:    testDomain,
+		AccountId: existingAccountID,
+	})
+	rr := httptest.NewRecorder()
+
+	foreign := *usersTestAccount.Users[regularUserID]
+	foreign.AccountID = notFoundAccountID
+	userHandler.accountManager.(*mock_server.MockAccountManager).GetUserByIDFunc = func(context.Context, string) (*types.User, error) {
+		return &foreign, nil
+	}
+
+	v1validator, err := apiv1alpha1.CreateV1ApiValidatingMiddleware()
+	require.NoError(t, err)
+	router := mux.NewRouter()
+	router.Use(v1validator.Handler)
+	router = userHandler.WithEndpointsForRouter(router)
+	router.ServeHTTP(rr, req)
+
+	assert.Equal(t, http.StatusForbidden, rr.Code, "a user of another account must not be updated")
 }

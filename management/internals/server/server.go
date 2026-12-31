@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,10 +20,12 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/netbirdio/netbird/encryption"
+	"github.com/netbirdio/netbird/encryption/certwatch"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/metrics"
 	"github.com/netbirdio/netbird/management/server/store"
+	alignedka "github.com/netbirdio/netbird/shared/alignedhb/keepalive"
 	"github.com/netbirdio/netbird/shared/lifecycle"
 	"github.com/netbirdio/netbird/shared/profiling"
 	"github.com/netbirdio/netbird/util/wsproxy"
@@ -37,9 +40,22 @@ const (
 	// DefaultSelfHostedDomain is the default domain used for self-hosted fresh installs.
 	DefaultSelfHostedDomain = "netbird.selfhosted"
 
+	// h2cMaxReadFrameSize lowers the advertised HTTP/2 max frame size from Go's
+	// 1 MiB default to 16 KiB. Go-based proxies size their per-stream buffer from it.
+	h2cMaxReadFrameSize = 16 << 10
+
 	ContainerKeyBaseServer = "baseServer"
 
 	applicationName = "management"
+
+	// shutdownTimeout stays below the 10s that systemd (TimeoutStopSec) and Docker grant
+	// before killing the process.
+	shutdownTimeout = 9 * time.Second
+	grpcStopTimeout = 3 * time.Second
+	// shutdownCloseReserve is kept from the release for closing the stores.
+	shutdownCloseReserve = 2 * time.Second
+	// shutdownIdPReserve is kept from the extension shutdown hooks for stopping the embedded IdP.
+	shutdownIdPReserve = 1 * time.Second
 )
 
 type Server interface {
@@ -82,6 +98,10 @@ type BaseServer struct {
 	listener    net.Listener
 	tlsConfig   *tls.Config
 	certManager *autocert.Manager
+	// certFileTLS and certWatcher serve HttpConfig.CertFile/CertKey to both the
+	// gRPC credentials and the HTTPS listener.
+	certFileTLS *tls.Config
+	certWatcher *certwatch.Watcher
 	update      *version.Update
 	// certListener serves Let's Encrypt challenges when mgmtPort is not 443.
 	certListener net.Listener
@@ -149,7 +169,7 @@ func (s *BaseServer) Start(ctx context.Context) error {
 	return nil
 }
 
-func (s *BaseServer) start(ctx context.Context) error {
+func (s *BaseServer) start(ctx context.Context) (err error) {
 	srvCtx, cancel := context.WithCancel(ctx)
 	s.cancel = cancel
 	s.errCh = make(chan error, 4)
@@ -161,10 +181,18 @@ func (s *BaseServer) start(ctx context.Context) error {
 	s.PeersManager()
 	s.GeoLocationManager()
 
-	err := s.Metrics().Expose(srvCtx, s.mgmtMetricsPort, "/metrics")
+	err = s.Metrics().Expose(srvCtx, s.mgmtMetricsPort, "/metrics")
 	if err != nil {
 		return fmt.Errorf("failed to expose metrics: %v", err)
 	}
+	if err := s.PeerLiveness().Start(srvCtx); err != nil {
+		return fmt.Errorf("start peer liveness: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			s.releasePeerLiveness(ctx)
+		}
+	}()
 	s.EphemeralManager().LoadInitialPeers(srvCtx)
 
 	tlsEnabled, err := s.setupTLS(srvCtx)
@@ -188,7 +216,7 @@ func (s *BaseServer) start(ctx context.Context) error {
 			idpManager = metrics.EmbeddedType
 		}
 
-		metricsWorker := metrics.NewWorker(srvCtx, installationID, s.Store(), s.PeersUpdateManager(), idpManager)
+		metricsWorker := metrics.NewWorker(srvCtx, installationID, s.Store(), s.PeersUpdateManager(), idpManager, s.mcpMetrics())
 		go metricsWorker.Run(srvCtx)
 	}
 
@@ -196,6 +224,7 @@ func (s *BaseServer) start(ctx context.Context) error {
 	// before we iterate them. Lazy creation after the loop would miss hooks
 	// registered during GRPCServer() construction (e.g., SetServiceManager).
 	s.GRPCServer()
+	s.startCertWatcher(srvCtx)
 
 	for _, fn := range s.afterInit {
 		if fn != nil {
@@ -205,7 +234,7 @@ func (s *BaseServer) start(ctx context.Context) error {
 
 	var compatListener net.Listener
 	if s.mgmtPort != ManagementLegacyPort && !s.disableLegacyManagementPort {
-		// The Management gRPC server was running on port 33073 previously. Old agents that are already connected to it
+		// The Management gRPC server was running on port 33073 previously. Old clients that are already connected to it
 		// are using port 33073. For compatibility purposes we keep running a 2nd gRPC server on port 33073.
 		compatListener, err = s.serveGRPC(srvCtx, s.GRPCServer(), ManagementLegacyPort)
 		if err != nil {
@@ -285,7 +314,7 @@ func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 		s.certManager = certManager
 		return true, nil
 	case s.Config.HttpConfig.CertFile != "" && s.Config.HttpConfig.CertKey != "":
-		tlsConfig, err := loadTLSConfig(s.Config.HttpConfig.CertFile, s.Config.HttpConfig.CertKey)
+		tlsConfig, err := s.certFileTLSConfig()
 		if err != nil {
 			log.WithContext(ctx).Errorf("cannot load TLS credentials: %v", err)
 			return false, err
@@ -297,9 +326,54 @@ func (s *BaseServer) setupTLS(ctx context.Context) (bool, error) {
 	}
 }
 
-// Stop attempts a graceful shutdown, waiting up to 5 seconds for active connections to finish
+// certFileTLSConfig loads HttpConfig.CertFile and CertKey on first use and returns the same
+// config afterwards, so the gRPC credentials and the HTTPS listener share one watcher.
+func (s *BaseServer) certFileTLSConfig() (*tls.Config, error) {
+	if s.certFileTLS != nil {
+		return s.certFileTLS, nil
+	}
+	tlsConfig, watcher, err := encryption.LoadTLSConfig(s.Config.HttpConfig.CertFile, s.Config.HttpConfig.CertKey)
+	if err != nil {
+		return nil, err
+	}
+	s.certFileTLS, s.certWatcher = tlsConfig, watcher
+	return tlsConfig, nil
+}
+
+// startCertWatcher reloads the certificate files, if they are in use, until the server stops.
+func (s *BaseServer) startCertWatcher(ctx context.Context) {
+	if s.certWatcher == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func(w *certwatch.Watcher) {
+		defer close(done)
+		w.Watch(ctx)
+	}(s.certWatcher)
+	s.OnStop(func() {
+		cancel()
+		<-done
+	})
+}
+
+// releasePeerLiveness retires the liveness instance after a failed start, so its peers do
+// not stay connected until the instance row goes stale.
+func (s *BaseServer) releasePeerLiveness(ctx context.Context) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout-shutdownCloseReserve)
+	defer cancel()
+	if err := s.PeerLiveness().Release(releaseCtx); err != nil {
+		log.WithContext(ctx).Errorf("release peer liveness after failed start: %v", err)
+	}
+}
+
+// Stop attempts a graceful shutdown within shutdownTimeout. Releasing the peer liveness
+// instance may use the budget left after stopping the services and gRPC streams,
+// except for shutdownCloseReserve, which stays for closing the stores; the extension hooks
+// leave shutdownIdPReserve for stopping the embedded IdP. It returns an error when the
+// instance could not be released or the shutdown ran out of time.
 func (s *BaseServer) Stop() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	defer s.RunStopHandlers()
 	if s.domainCleanupStop != nil {
@@ -318,12 +392,20 @@ func (s *BaseServer) Stop() error {
 	if s.certListener != nil {
 		_ = s.certListener.Close()
 	}
-	s.GRPCServer().Stop()
+	s.ManagementGRPCServer().StartDraining()
+	s.stopGRPCServer()
+	deadline, _ := ctx.Deadline()
+	releaseCtx, cancelRelease := context.WithDeadline(ctx, deadline.Add(-shutdownCloseReserve))
+	releaseErr := s.PeerLiveness().Release(releaseCtx)
+	cancelRelease()
+
 	if s.proxyAuthClose != nil {
 		s.proxyAuthClose()
 		s.proxyAuthClose = nil
 	}
-	runExtensionShutdownHooks(ctx, s.grpcExtensions)
+	hooksCtx, cancelHooks := context.WithDeadline(ctx, deadline.Add(-shutdownIdPReserve))
+	runExtensionShutdownHooks(hooksCtx, s.grpcExtensions)
+	cancelHooks()
 	_ = s.Store().Close(ctx)
 	_ = s.EventStore().Close(ctx)
 	if s.update != nil {
@@ -335,11 +417,32 @@ func (s *BaseServer) Stop() error {
 	}
 
 	select {
-	case <-s.Errors():
+	case err := <-s.Errors():
+		if err != nil {
+			log.WithContext(ctx).Infof("stopped Management Service: %v", err)
+			return releaseErr
+		}
 		log.WithContext(ctx).Infof("stopped Management Service")
-		return nil
+		return releaseErr
 	case <-ctx.Done():
-		return ctx.Err()
+		return errors.Join(releaseErr, ctx.Err())
+	}
+}
+
+// stopGRPCServer stops the gRPC server, which waits for the stream handlers to finish
+// their teardown, but gives up waiting after grpcStopTimeout so a stuck handler cannot
+// block the shutdown.
+func (s *BaseServer) stopGRPCServer() {
+	stopped := make(chan struct{})
+	go func() {
+		s.GRPCServer().Stop()
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(grpcStopTimeout):
+		log.Warnf("gRPC server did not stop within %s, continuing shutdown", grpcStopTimeout)
 	}
 }
 
@@ -446,7 +549,12 @@ func (s *BaseServer) serveHTTP(ctx context.Context, httpListener net.Listener, h
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		err := http.Serve(httpListener, handler)
+		srv := &http.Server{
+			Handler: handler,
+			// Aligned heartbeat streams tune the TCP keepalive of their connection.
+			ConnContext: alignedka.ConnContext,
+		}
+		err := srv.Serve(httpListener)
 		if ctx.Err() != nil {
 			return
 		}
@@ -464,13 +572,20 @@ func (s *BaseServer) serveGRPCWithHTTP(ctx context.Context, listener net.Listene
 		defer s.wg.Done()
 		var err error
 		if tlsEnabled {
-			err = http.Serve(listener, handler)
+			srv := &http.Server{
+				Handler: handler,
+				// Aligned heartbeat streams tune the TCP keepalive of their connection.
+				ConnContext: alignedka.ConnContext,
+			}
+			err = srv.Serve(listener)
 		} else {
 			// the following magic is needed to support HTTP2 without TLS
 			// and still share a single port between gRPC and HTTP APIs
 			h1s := &http.Server{
 				//nolint:staticcheck // h2c also handles the HTTP/1 Upgrade mechanism, which http.Server's UnencryptedHTTP2 does not
-				Handler: h2c.NewHandler(handler, &http2.Server{}),
+				Handler: h2c.NewHandler(handler, &http2.Server{MaxReadFrameSize: h2cMaxReadFrameSize}),
+				// Aligned heartbeat streams tune the TCP keepalive of their connection.
+				ConnContext: alignedka.ConnContext,
 			}
 			err = h1s.Serve(listener)
 		}

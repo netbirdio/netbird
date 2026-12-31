@@ -13,7 +13,9 @@ jobs:
     name: Require docs PR URL or explicit "not needed"
     runs-on: ubuntu-latest
     # Crowdin's translation-sync service PRs are auto-generated without the PR template.
-    if: github.event.pull_request.user.login != 'netbirddev'
+    # Dependabot writes its own title and body. Check the author, not github.actor, so a
+    # maintainer pushing to its branch does not bring the check back.
+    if: github.event.pull_request.user.login != 'netbirddev' && github.event.pull_request.user.login != 'dependabot[bot]'
 
     steps:
       - name: Read PR body

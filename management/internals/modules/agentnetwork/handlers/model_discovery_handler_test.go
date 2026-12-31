@@ -14,7 +14,6 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork"
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/modeldiscovery"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
@@ -46,13 +45,9 @@ func postDiscovery(t *testing.T, stub *discoveryManagerStub, body string) *httpt
 	h := &handler{manager: stub}
 
 	req := httptest.NewRequest(http.MethodPost, "/agent-network/catalog/providers/models", strings.NewReader(body))
-	req = req.WithContext(nbcontext.SetUserAuthInContext(req.Context(), auth.UserAuth{
-		AccountId: "acc-1",
-		UserId:    "user-1",
-	}))
 
 	rec := httptest.NewRecorder()
-	h.discoverProviderModels(rec, req)
+	h.discoverProviderModels(rec, req, &auth.UserAuth{AccountId: "acc-1", UserId: "user-1"})
 	return rec
 }
 

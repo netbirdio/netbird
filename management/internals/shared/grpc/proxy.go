@@ -152,6 +152,10 @@ type ProxyServiceServer struct {
 	// initial snapshot delivery. Configurable via NB_PROXY_SNAPSHOT_BATCH_SIZE.
 	snapshotBatchSize int
 
+	// snapshotAckTimeout bounds the wait for each snapshot batch ack.
+	// Defaults to defaultSnapshotAckTimeout when zero.
+	snapshotAckTimeout time.Duration
+
 	cancel context.CancelFunc
 }
 
@@ -168,6 +172,8 @@ const defaultProxyTokenTTL = 5 * time.Minute
 
 const defaultSnapshotBatchSize = 500
 
+const defaultSnapshotAckTimeout = 5 * time.Minute
+
 func snapshotBatchSizeFromEnv() int {
 	if v := os.Getenv("NB_PROXY_SNAPSHOT_BATCH_SIZE"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -183,6 +189,14 @@ func (s *ProxyServiceServer) proxyTokenTTL() time.Duration {
 		return s.tokenTTL
 	}
 	return defaultProxyTokenTTL
+}
+
+// snapshotAckWait returns the configured snapshot ack timeout or the default when unset.
+func (s *ProxyServiceServer) snapshotAckWait() time.Duration {
+	if s.snapshotAckTimeout > 0 {
+		return s.snapshotAckTimeout
+	}
+	return defaultSnapshotAckTimeout
 }
 
 // proxyConnection represents a connected proxy
@@ -484,7 +498,7 @@ func (s *ProxyServiceServer) SyncMappings(stream proto.ProxyService_SyncMappings
 		return err
 	}
 
-	if err := s.sendSnapshotSync(stream.Context(), conn, stream); err != nil {
+	if err := s.sendSnapshotSync(conn.ctx, conn, stream); err != nil {
 		s.cleanupFailedSnapshot(stream.Context(), conn)
 		return fmt.Errorf("send snapshot to proxy %s: %w", params.proxyID, err)
 	}
@@ -564,7 +578,6 @@ func (s *ProxyServiceServer) registerProxyConnection(ctx context.Context, params
 	}
 
 	sessionID := uuid.NewString()
-	s.supersedePriorConnection(params.proxyID, sessionID)
 
 	connCtx, cancel := context.WithCancel(ctx)
 	connSeed.proxyID = params.proxyID
@@ -590,12 +603,17 @@ func (s *ProxyServiceServer) registerProxyConnection(ctx context.Context, params
 	proxyRecord, err := s.proxyManager.Connect(ctx, params.proxyID, sessionID, params.address, peerInfo, params.version, accountID, caps)
 	if err != nil {
 		cancel()
+		if s, ok := nbstatus.FromError(err); ok && s.Type() == nbstatus.PermissionDenied {
+			return nil, nil, status.Errorf(codes.PermissionDenied, "failed to register proxy, permission denied: %v", err)
+		}
 		if accountID != nil {
 			return nil, nil, status.Errorf(codes.Internal, "failed to register BYOP proxy: %v", err)
 		}
 		log.WithContext(ctx).Warnf("failed to register proxy %s in database: %v", params.proxyID, err)
 		return nil, nil, status.Errorf(codes.Internal, "register proxy in database: %v", err)
 	}
+
+	s.supersedePriorConnection(params.proxyID, sessionID)
 
 	s.connectedProxies.Store(params.proxyID, connSeed)
 	if err := s.proxyController.RegisterProxyToCluster(ctx, params.address, params.proxyID); err != nil {
@@ -728,7 +746,7 @@ func (s *ProxyServiceServer) sendSnapshotSync(ctx context.Context, conn *proxyCo
 			return fmt.Errorf("send snapshot batch: %w", err)
 		}
 
-		if err := waitForAck(stream); err != nil {
+		if err := waitForAck(ctx, stream, s.snapshotAckWait()); err != nil {
 			return err
 		}
 	}
@@ -740,7 +758,7 @@ func (s *ProxyServiceServer) sendSnapshotSync(ctx context.Context, conn *proxyCo
 			return fmt.Errorf("send snapshot completion: %w", err)
 		}
 
-		if err := waitForAck(stream); err != nil {
+		if err := waitForAck(ctx, stream, s.snapshotAckWait()); err != nil {
 			return err
 		}
 	}
@@ -748,15 +766,38 @@ func (s *ProxyServiceServer) sendSnapshotSync(ctx context.Context, conn *proxyCo
 	return nil
 }
 
-func waitForAck(stream proto.ProxyService_SyncMappingsServer) error {
-	msg, err := stream.Recv()
-	if err != nil {
-		return fmt.Errorf("receive ack: %w", err)
+// waitForAck waits for the proxy to ack a snapshot batch. It gives up when ctx
+// is canceled or no ack arrives within timeout, since a proxy that abandoned the
+// stream without closing it would otherwise block the handler indefinitely.
+func waitForAck(ctx context.Context, stream proto.ProxyService_SyncMappingsServer, timeout time.Duration) error {
+	type recvResult struct {
+		msg *proto.SyncMappingsRequest
+		err error
 	}
-	if msg.GetAck() == nil {
-		return fmt.Errorf("expected ack, got %T", msg.GetMsg())
+	// Recv returns once the handler exits and gRPC tears the stream down.
+	result := make(chan recvResult, 1)
+	go func() {
+		msg, err := stream.Recv()
+		result <- recvResult{msg: msg, err: err}
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case r := <-result:
+		if r.err != nil {
+			return fmt.Errorf("receive ack: %w", r.err)
+		}
+		if r.msg.GetAck() == nil {
+			return fmt.Errorf("expected ack, got %T", r.msg.GetMsg())
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait for ack: %w", ctx.Err())
+	case <-timer.C:
+		return fmt.Errorf("no ack within %s", timeout)
 	}
-	return nil
 }
 
 // heartbeat updates the proxy's last_seen timestamp every minute and
@@ -1436,7 +1477,14 @@ func (s *ProxyServiceServer) SendStatusUpdate(ctx context.Context, req *proto.Se
 	}
 
 	if certificateIssued {
-		if err := s.serviceManager.SetCertificateIssuedAt(ctx, accountID, serviceID); err != nil {
+		var issuedAt time.Time
+		if req.GetCertificateIssuedAt() != nil {
+			issuedAt = req.GetCertificateIssuedAt().AsTime()
+		}
+		if err := s.serviceManager.SetCertificateIssuedAt(ctx, accountID, serviceID, issuedAt); err != nil {
+			if sErr, ok := nbstatus.FromError(err); ok && sErr.Type() == nbstatus.NotFound {
+				return nil, status.Errorf(codes.NotFound, "service %s not found", serviceID)
+			}
 			log.WithContext(ctx).WithError(err).Error("failed to set certificate issued timestamp")
 			return nil, status.Errorf(codes.Internal, "update certificate timestamp: %v", err)
 		}
@@ -2188,12 +2236,13 @@ func (s *ProxyServiceServer) ValidateTunnelPeer(ctx context.Context, req *proto.
 		log.WithFields(log.Fields{"domain": domain, "peer_id": peer.ID, "error": err.Error()}).Debug("ValidateTunnelPeer: access denied")
 		//nolint:nilerr
 		return &proto.ValidateTunnelPeerResponse{
-			Valid:          false,
-			UserId:         principalID,
-			UserEmail:      displayIdentity,
-			DeniedReason:   "not_in_group",
-			PeerGroupIds:   groupIDs,
-			PeerGroupNames: groupNames,
+			Valid:            false,
+			UserId:           principalID,
+			UserEmail:        displayIdentity,
+			DeniedReason:     "not_in_group",
+			PeerGroupIds:     groupIDs,
+			PeerGroupNames:   groupNames,
+			HasPrivateAccess: s.hasOtherPrivateAccess(ctx, service, groupIDs),
 		}, nil
 	}
 
@@ -2219,6 +2268,26 @@ func (s *ProxyServiceServer) ValidateTunnelPeer(ctx context.Context, req *proto.
 		PeerGroupIds:   groupIDs,
 		PeerGroupNames: groupNames,
 	}, nil
+}
+
+// hasOtherPrivateAccess reports whether the peer's groups reach any other
+// enabled private service in the account. The proxy uses it only to choose the
+// status of a refusal, so a failed lookup reads as no access.
+func (s *ProxyServiceServer) hasOtherPrivateAccess(ctx context.Context, denied *rpservice.Service, peerGroupIDs []string) bool {
+	services, err := s.serviceManager.GetAccountServices(ctx, denied.AccountID)
+	if err != nil {
+		log.WithContext(ctx).Debugf("ValidateTunnelPeer: list services of account %s: %v", denied.AccountID, err)
+		return false
+	}
+	for _, svc := range services {
+		if svc.ID == denied.ID || !svc.Enabled || !svc.Private {
+			continue
+		}
+		if checkPeerGroupAccess(svc, peerGroupIDs) == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // recordPeerSeen hands the mesh request to the activity manager. The RPC must

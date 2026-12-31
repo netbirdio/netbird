@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/netbirdio/netbird/client/internal/pqkem"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
 	"github.com/netbirdio/netbird/client/ssh"
 	"github.com/netbirdio/netbird/client/system"
@@ -66,7 +67,7 @@ func NewAuth(ctx context.Context, privateKey string, mgmURL *url.URL, config *pr
 	mgmTLSEnabled := mgmURL.Scheme == "https"
 
 	log.Debugf("connecting to Management Service %s", mgmURL.String())
-	mgmClient, err := mgm.NewClient(ctx, mgmURL.Host, myPrivateKey, mgmTLSEnabled)
+	mgmClient, err := mgm.NewClient(ctx, mgmURL.Host, myPrivateKey, mgmTLSEnabled, config.ManagementAuthKeyOption())
 	if err != nil {
 		log.Errorf("failed connecting to Management Service %s: %v", mgmURL.String(), err)
 		return nil, err
@@ -268,6 +269,7 @@ func (a *Auth) getPKCEFlow(client *mgm.GrpcClient, sessionExtend bool) (*PKCEAut
 		ClientCertPair:        a.config.ClientCertKeyPair,
 		DisablePromptLogin:    protoConfig.GetDisablePromptLogin(),
 		LoginFlag:             common.LoginFlag(protoConfig.GetLoginFlag()),
+		SelectAccount:         protoConfig.GetSelectAccount(),
 	}
 
 	if err := validatePKCEConfig(config); err != nil {
@@ -359,6 +361,7 @@ func (a *Auth) setSystemInfoFlags(info *system.Info) {
 		a.config.RosenpassEnabled,
 		a.config.RosenpassPermissive,
 		a.config.ServerSSHAllowed,
+		a.config.ServerVNCAllowed,
 		a.config.DisableClientRoutes,
 		a.config.DisableServerRoutes,
 		a.config.DisableDNS,
@@ -374,6 +377,8 @@ func (a *Auth) setSystemInfoFlags(info *system.Info) {
 		a.config.DisableSSHAuth,
 		a.config.RemoteJobsAllowed,
 	)
+	local := pqkem.ModeOf(a.config.MLKEMInEffect())
+	info.SetPQMLKEM(local.Enabled(), local.Strict())
 }
 
 // reconnect closes the current connection and creates a new one
@@ -392,7 +397,7 @@ func (a *Auth) reconnect(ctx context.Context, brokenClient *mgm.GrpcClient) erro
 	// Create new connection FIRST, before closing the old one
 	// This ensures a.client is never nil, preventing panics in other threads
 	log.Debugf("reconnecting to Management Service %s", a.mgmURL.String())
-	mgmClient, err := mgm.NewClient(ctx, a.mgmURL.Host, a.privateKey, a.mgmTLSEnabled)
+	mgmClient, err := mgm.NewClient(ctx, a.mgmURL.Host, a.privateKey, a.mgmTLSEnabled, a.config.ManagementAuthKeyOption())
 	if err != nil {
 		log.Errorf("failed reconnecting to Management Service %s: %v", a.mgmURL.String(), err)
 		// Keep the old client if reconnection fails
@@ -518,6 +523,17 @@ func isLoginNeeded(err error) bool {
 
 func isRegistrationNeeded(err error) bool {
 	return isPermissionDenied(err)
+}
+
+// IsPeerLoginExpired reports whether Management refused a peer it knows
+// because the peer's login has expired, including the setup-key login that
+// Login rewrites into errSetupKeyOnSSOExpiredPeer.
+func IsPeerLoginExpired(err error) bool {
+	if isPeerLoginExpired(err) {
+		return true
+	}
+	s, ok := status.FromError(err)
+	return ok && s.Code() == codes.PermissionDenied && s.Message() == status.Convert(errSetupKeyOnSSOExpiredPeer).Message()
 }
 
 // isPeerLoginExpired reports whether err is the management server's

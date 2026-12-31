@@ -10,11 +10,14 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/client/hbwatch"
 	"github.com/netbirdio/netbird/client/internal/lazyconn"
+	"github.com/netbirdio/netbird/client/internal/lazyconn/inactivity"
 	"github.com/netbirdio/netbird/client/internal/lazyconn/manager"
 	"github.com/netbirdio/netbird/client/internal/peer"
 	"github.com/netbirdio/netbird/client/internal/peerstore"
 	"github.com/netbirdio/netbird/route"
+	"github.com/netbirdio/netbird/shared/alignedhb"
 	mgmProto "github.com/netbirdio/netbird/shared/management/proto"
 )
 
@@ -163,13 +166,7 @@ func (e *ConnMgr) SetExcludeList(ctx context.Context, peerIDs map[string]bool) {
 			continue
 		}
 
-		lazyPeerCfg := lazyconn.PeerConfig{
-			PublicKey:  peerID,
-			AllowedIPs: peerConn.WgConfig().AllowedIps,
-			PeerConnID: peerConn.ConnID(),
-			Log:        peerConn.Log,
-		}
-		excludedPeers = append(excludedPeers, lazyPeerCfg)
+		excludedPeers = append(excludedPeers, newLazyPeerConfig(peerID, peerConn))
 	}
 
 	added := e.lazyConnMgr.ExcludePeer(excludedPeers)
@@ -185,6 +182,17 @@ func (e *ConnMgr) SetExcludeList(ctx context.Context, peerIDs map[string]bool) {
 		if err := peerConn.Open(ctx); err != nil {
 			peerConn.Log.Errorf("failed to open connection: %v", err)
 		}
+	}
+}
+
+// newLazyPeerConfig describes a peer connection to the lazy connection manager.
+func newLazyPeerConfig(peerKey string, conn *peer.Conn) lazyconn.PeerConfig {
+	return lazyconn.PeerConfig{
+		PublicKey:    peerKey,
+		AllowedIPs:   conn.WgConfig().AllowedIps,
+		PeerConnID:   conn.ConnID(),
+		Log:          conn.Log,
+		PresharedKey: conn.IdlePresharedKey,
 	}
 }
 
@@ -212,13 +220,7 @@ func (e *ConnMgr) AddPeerConn(ctx context.Context, peerKey string, conn *peer.Co
 		return
 	}
 
-	lazyPeerCfg := lazyconn.PeerConfig{
-		PublicKey:  peerKey,
-		AllowedIPs: conn.WgConfig().AllowedIps,
-		PeerConnID: conn.ConnID(),
-		Log:        conn.Log,
-	}
-	excluded, err := e.lazyConnMgr.AddPeer(lazyPeerCfg)
+	excluded, err := e.lazyConnMgr.AddPeer(newLazyPeerConfig(peerKey, conn))
 	if err != nil {
 		conn.Log.Errorf("failed to add peer to lazyconn manager: %v", err)
 		if err := conn.Open(ctx); err != nil {
@@ -244,6 +246,11 @@ func (e *ConnMgr) RemovePeerConn(peerKey string) {
 	if !ok {
 		return
 	}
+	// Conn.Close only removes the interface peer of a connection that is open, and
+	// an idle lazy peer is on the interface through its activity listener without
+	// ever having been opened. Removing it here covers every state, and is a no-op
+	// when Close already did it.
+	defer e.removeWgPeer(conn)
 	defer conn.Close(false)
 
 	if !e.isStartedWithLazyMgr() {
@@ -252,6 +259,14 @@ func (e *ConnMgr) RemovePeerConn(peerKey string) {
 
 	e.lazyConnMgr.RemovePeer(peerKey)
 	conn.Log.Infof("removed peer from lazy conn manager")
+}
+
+func (e *ConnMgr) removeWgPeer(conn *peer.Conn) {
+	if err := e.iface.RemovePeer(conn.GetKey()); err != nil {
+		conn.Log.Errorf("failed to remove peer from the interface: %v", err)
+		return
+	}
+	conn.Log.Debugf("removed peer from the interface")
 }
 
 // ActivatePeer wakes an idle lazy connection. Unlike the rest of ConnMgr it is
@@ -303,6 +318,7 @@ func (e *ConnMgr) Close() {
 func (e *ConnMgr) initLazyManager(engineCtx context.Context) {
 	cfg := manager.Config{
 		InactivityThreshold: inactivityThresholdEnv(),
+		InactivityTick:      alignedTick(),
 		ReconcileAllowedIPs: e.reconcileRoutedIPs,
 	}
 
@@ -340,6 +356,19 @@ func resolveLazyForce(mdmState lazyconn.State) lazyForce {
 		return lazyForceOff
 	default:
 		return lazyForceNone
+	}
+}
+
+// alignedTick returns the aligned heartbeat tick for the inactivity check,
+// or nil on builds that do not ask for the aligned heartbeat: the check
+// then runs on the timer only, as stock.
+func alignedTick() inactivity.TickSubscriber {
+	if !alignedhb.Supported() {
+		return nil
+	}
+	return func(f func(period time.Duration)) func() {
+		unsubscribe, _ := hbwatch.OnTick(f)
+		return unsubscribe
 	}
 }
 

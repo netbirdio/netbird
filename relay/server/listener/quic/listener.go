@@ -27,8 +27,10 @@ type Listener struct {
 
 func (l *Listener) Bind() error {
 	quicCfg := &quic.Config{
-		EnableDatagrams:   true,
-		InitialPacketSize: nbRelay.QUICInitialPacketSize,
+		EnableDatagrams:       true,
+		InitialPacketSize:     nbRelay.QUICInitialPacketSize,
+		MaxIncomingStreams:    1,
+		MaxIncomingUniStreams: -1,
 	}
 	listener, err := quic.ListenAddr(l.Address, l.TLSConfig, quicCfg)
 	if err != nil {

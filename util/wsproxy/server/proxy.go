@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/net/http2"
 
@@ -88,6 +88,7 @@ func (ph *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	log.Debugf("WebSocket proxy established: %s -> gRPC handler", r.RemoteAddr)
 
+	//nolint:staticcheck // deprecated API, to be replaced in a follow-up PR
 	(&http2.Server{
 		// TODO (dmitri) we should limit the number of concurrent streams per connection (peer)
 		// and idle timeouts

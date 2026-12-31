@@ -15,6 +15,7 @@ import (
 
 	peer "github.com/netbirdio/netbird/management/server/peer"
 	types "github.com/netbirdio/netbird/management/server/types"
+	networkmap "github.com/netbirdio/netbird/shared/management/networkmap"
 	nmdata "github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -111,21 +112,6 @@ func (mr *MockControllerMockRecorder) GetDNSDomain(settings any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDNSDomain", reflect.TypeOf((*MockController)(nil).GetDNSDomain), settings)
 }
 
-// GetNetworkMap mocks base method.
-func (m *MockController) GetNetworkMap(ctx context.Context, peerID string) (*types.NetworkMap, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetNetworkMap", ctx, peerID)
-	ret0, _ := ret[0].(*types.NetworkMap)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetNetworkMap indicates an expected call of GetNetworkMap.
-func (mr *MockControllerMockRecorder) GetNetworkMap(ctx, peerID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNetworkMap", reflect.TypeOf((*MockController)(nil).GetNetworkMap), ctx, peerID)
-}
-
 // GetValidatedPeerWithComponents mocks base method.
 func (m *MockController) GetValidatedPeerWithComponents(ctx context.Context, isRequiresApproval bool, accountID string, p *peer.Peer) (*peer.Peer, *types.NetworkMapComponents, []*nmdata.PostureChecks, int64, error) {
 	m.ctrl.T.Helper()
@@ -159,6 +145,24 @@ func (m *MockController) GetValidatedPeerWithMap(ctx context.Context, isRequires
 func (mr *MockControllerMockRecorder) GetValidatedPeerWithMap(ctx, isRequiresApproval, accountID, peerID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetValidatedPeerWithMap", reflect.TypeOf((*MockController)(nil).GetValidatedPeerWithMap), ctx, isRequiresApproval, accountID, peerID)
+}
+
+// GetValidatedPeerWithNetworkMapData mocks base method.
+func (m *MockController) GetValidatedPeerWithNetworkMapData(ctx context.Context, isRequiresApproval bool, accountID string, arg3 *peer.Peer) (*peer.Peer, *networkmap.NetworkMapData, []*nmdata.PostureChecks, int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetValidatedPeerWithNetworkMapData", ctx, isRequiresApproval, accountID, arg3)
+	ret0, _ := ret[0].(*peer.Peer)
+	ret1, _ := ret[1].(*networkmap.NetworkMapData)
+	ret2, _ := ret[2].([]*nmdata.PostureChecks)
+	ret3, _ := ret[3].(int64)
+	ret4, _ := ret[4].(error)
+	return ret0, ret1, ret2, ret3, ret4
+}
+
+// GetValidatedPeerWithNetworkMapData indicates an expected call of GetValidatedPeerWithNetworkMapData.
+func (mr *MockControllerMockRecorder) GetValidatedPeerWithNetworkMapData(ctx, isRequiresApproval, accountID, arg3 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetValidatedPeerWithNetworkMapData", reflect.TypeOf((*MockController)(nil).GetValidatedPeerWithNetworkMapData), ctx, isRequiresApproval, accountID, arg3)
 }
 
 // OnPeerConnected mocks base method.
@@ -285,15 +289,15 @@ func (mr *MockControllerMockRecorder) UpdateAccountPeers(ctx, accountID, reason 
 }
 
 // UpdateAffectedPeers mocks base method.
-func (m *MockController) UpdateAffectedPeers(ctx context.Context, accountID string, peerIDs []string) error {
+func (m *MockController) UpdateAffectedPeers(ctx context.Context, accountID string, peerIDs []string, reason types.UpdateReason) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateAffectedPeers", ctx, accountID, peerIDs)
+	ret := m.ctrl.Call(m, "UpdateAffectedPeers", ctx, accountID, peerIDs, reason)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UpdateAffectedPeers indicates an expected call of UpdateAffectedPeers.
-func (mr *MockControllerMockRecorder) UpdateAffectedPeers(ctx, accountID, peerIDs any) *gomock.Call {
+func (mr *MockControllerMockRecorder) UpdateAffectedPeers(ctx, accountID, peerIDs, reason any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateAffectedPeers", reflect.TypeOf((*MockController)(nil).UpdateAffectedPeers), ctx, accountID, peerIDs)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateAffectedPeers", reflect.TypeOf((*MockController)(nil).UpdateAffectedPeers), ctx, accountID, peerIDs, reason)
 }

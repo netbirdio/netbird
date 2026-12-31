@@ -10,7 +10,6 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/accesslogs"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/store"
 	nbtypes "github.com/netbirdio/netbird/management/server/types"
 )
@@ -341,7 +340,7 @@ func TestGetAgentConfigForUser_RealStore(t *testing.T) {
 	require.NoError(t, s.SaveAgentNetworkPolicy(ctx, newSynthTestPolicy(provider.ID, "grp-eng", "")))
 
 	// users.account_id is a foreign key into accounts, enforced on
-	// MySQL/Postgres, so the account row must exist before its users.
+	// Postgres, so the account row must exist before its users.
 	require.NoError(t, s.SaveAccount(ctx, &nbtypes.Account{Id: testAccountID}))
 	require.NoError(t, s.SaveUser(ctx, &nbtypes.User{
 		Id: "user-in", AccountID: testAccountID, Role: nbtypes.UserRoleUser, AutoGroups: []string{"grp-eng"},
@@ -362,14 +361,12 @@ func TestGetAgentConfigForUser_RealStore(t *testing.T) {
 	assert.Empty(t, setupOut.Providers, "user outside the policy's source groups is authorized for nothing")
 }
 
-// TestGetUsageOverview_RealStore_SelfScoped pins the self-scope fallback:
-// a caller without the account-wide usage grant gets the same aggregation
-// the admin overview serves, but only ever their own rows — a user_id
-// filter for someone else must be overridden, not honored, and never
-// denied. A caller holding the grant keeps the account-wide view.
-func TestGetUsageOverview_RealStore_SelfScoped(t *testing.T) {
+// TestGetCallerUsageOverview_RealStore pins the caller-scoped overview: it is
+// the same aggregation the account-wide overview serves, but only ever over
+// the caller's own rows — a user_id filter for someone else must be
+// overridden, not honored. The account-wide overview keeps every row.
+func TestGetCallerUsageOverview_RealStore(t *testing.T) {
 	mgr, s := newAgentConfigTestMgr(t)
-	mgr.permissionsManager = permissions.NewManager(s)
 	ctx := context.Background()
 
 	require.NoError(t, s.SaveAgentNetworkSettings(ctx, newSynthTestSettings()))
@@ -393,7 +390,7 @@ func TestGetUsageOverview_RealStore_SelfScoped(t *testing.T) {
 
 	otherID := "user-b"
 	filter := types.AgentNetworkAccessLogFilter{UserID: &otherID}
-	buckets, err := mgr.GetUsageOverview(ctx, testAccountID, "user-a", filter, types.ParseUsageGranularity(""))
+	buckets, err := mgr.GetCallerUsageOverview(ctx, testAccountID, "user-a", filter, types.ParseUsageGranularity(""))
 	require.NoError(t, err)
 	require.Len(t, buckets, 1, "same-day rows aggregate into one daily bucket")
 	assert.Equal(t, int64(200), buckets[0].InputTokens, "only the caller's two rows count — the foreign user_id filter is overridden")
@@ -402,5 +399,61 @@ func TestGetUsageOverview_RealStore_SelfScoped(t *testing.T) {
 	adminBuckets, err := mgr.GetUsageOverview(ctx, testAccountID, "admin", types.AgentNetworkAccessLogFilter{}, types.ParseUsageGranularity(""))
 	require.NoError(t, err)
 	require.Len(t, adminBuckets, 1)
-	assert.Equal(t, int64(300), adminBuckets[0].InputTokens, "the account-wide grant keeps the unscoped view")
+	assert.Equal(t, int64(300), adminBuckets[0].InputTokens, "the account-wide overview keeps the unscoped view")
+}
+
+// TestListAccessLogs_RealStore_ErrorDetailOnlyForAccountWide pins who may read
+// error_detail. It names upstream hosts and addresses and carries cap totals
+// for whole groups, so the caller-scoped listings return the error source and
+// blocking policy but not the detail. The account-wide listings still return
+// it, in both the flat and session views.
+func TestListAccessLogs_RealStore_ErrorDetailOnlyForAccountWide(t *testing.T) {
+	mgr, s := newAgentConfigTestMgr(t)
+	ctx := context.Background()
+
+	// Rows are only stored while the account collects logs.
+	settings := newSynthTestSettings()
+	settings.EnableLogCollection = true
+	require.NoError(t, s.SaveAgentNetworkSettings(ctx, settings))
+	require.NoError(t, s.SaveAccount(ctx, &nbtypes.Account{Id: testAccountID}))
+	require.NoError(t, s.SaveUser(ctx, &nbtypes.User{
+		Id: "user-a", AccountID: testAccountID, Role: nbtypes.UserRoleUser,
+	}))
+	require.NoError(t, s.SaveUser(ctx, &nbtypes.User{
+		Id: "admin", AccountID: testAccountID, Role: nbtypes.UserRoleAdmin,
+	}))
+
+	const detail = "group token cap exhausted on policy ainpol_x (used 950000 of 1000000)"
+	denied := newIngestTestEntry()
+	denied.ID, denied.UserId, denied.StatusCode = "log-denied", "user-a", 403
+	denied.Metadata[metaKeyPolicyDecision] = "deny"
+	denied.Metadata[metaKeyPolicyReason] = "llm_policy.token_cap_exceeded"
+	denied.Metadata[metaKeyPolicyBlockedBy] = "ainpol_x"
+	denied.Metadata[metaKeyPolicyDetail] = detail
+	denied.Metadata[metaKeyErrorSource] = "policy"
+	require.NoError(t, IngestAccessLog(ctx, s, denied))
+
+	own, _, err := mgr.ListCallerAccessLogs(ctx, testAccountID, "user-a", types.AgentNetworkAccessLogFilter{})
+	require.NoError(t, err)
+	require.Len(t, own, 1, "the caller sees their own row")
+	assert.Empty(t, own[0].ErrorDetail, "a self-scoped caller must not read the admin-only detail")
+	assert.Equal(t, "policy", own[0].ErrorSource, "the error source stays visible to the caller")
+	assert.Equal(t, "ainpol_x", own[0].BlockedBy, "the blocking policy stays visible to the caller")
+
+	ownSessions, _, err := mgr.ListCallerAccessLogSessions(ctx, testAccountID, "user-a", types.AgentNetworkAccessLogFilter{})
+	require.NoError(t, err)
+	require.Len(t, ownSessions, 1)
+	require.Len(t, ownSessions[0].Entries, 1)
+	assert.Empty(t, ownSessions[0].Entries[0].ErrorDetail, "the session view must not leak the detail either")
+
+	adminRows, _, err := mgr.ListAccessLogs(ctx, testAccountID, "admin", types.AgentNetworkAccessLogFilter{})
+	require.NoError(t, err)
+	require.Len(t, adminRows, 1)
+	assert.Equal(t, detail, adminRows[0].ErrorDetail, "the account-wide listing keeps the full detail")
+
+	adminSessions, _, err := mgr.ListAccessLogSessions(ctx, testAccountID, "admin", types.AgentNetworkAccessLogFilter{})
+	require.NoError(t, err)
+	require.Len(t, adminSessions, 1)
+	require.Len(t, adminSessions[0].Entries, 1)
+	assert.Equal(t, detail, adminSessions[0].Entries[0].ErrorDetail, "the account-wide session view keeps the detail")
 }

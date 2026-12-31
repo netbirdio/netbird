@@ -3,10 +3,12 @@
 package configurer
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -16,25 +18,48 @@ import (
 	"github.com/netbirdio/netbird/monotime"
 )
 
-type KernelConfigurer struct {
-	deviceName string
-	statsCache *statsCache
-	allowedIPs *allowedIPStore
+var errConfigurerClosed = errors.New("configurer closed")
+
+type wgClient interface {
+	Device(name string) (*wgtypes.Device, error)
+	ConfigureDevice(name string, cfg wgtypes.Config) error
+	Close() error
 }
 
-// NewKernelConfigurer creates a configurer with an empty allowed IP mirror
-// and a statistics cache for the named kernel device.
+type KernelConfigurer struct {
+	deviceName    string
+	statsCache    *statsCache
+	allowedIPs    *allowedIPStore
+	presharedKeys *presharedKeyStore
+	newWgctrlFn   func() (wgClient, error)
+
+	clientMu sync.Mutex
+	client   wgClient
+	closed   bool
+}
+
+// NewKernelConfigurer creates a configurer with empty allowed IP and preshared key
+// mirrors and a statistics cache for the named kernel device.
 func NewKernelConfigurer(deviceName string) *KernelConfigurer {
+	return newKernelConfigurer(deviceName, func() (wgClient, error) {
+		return wgctrl.New()
+	})
+}
+
+func newKernelConfigurer(deviceName string, newWgctrlFn func() (wgClient, error)) *KernelConfigurer {
 	c := &KernelConfigurer{
-		deviceName: deviceName,
-		allowedIPs: newAllowedIPStore(),
+		deviceName:    deviceName,
+		allowedIPs:    newAllowedIPStore(),
+		presharedKeys: newPresharedKeyStore(),
+		newWgctrlFn:   newWgctrlFn,
 	}
 	c.statsCache = newStatsCache(statsCacheTTL, c.fetchStats)
 	return c
 }
 
 // ConfigureInterface sets the device key, port and firewall mark, replacing all peers.
-// The allowed IP mirror is reset only after the device accepts the configuration.
+// The allowed IP and preshared key mirrors are reset only after the device accepts the
+// configuration.
 func (c *KernelConfigurer) ConfigureInterface(privateKey string, port int) error {
 	log.Debugf("adding Wireguard private key")
 	key, err := wgtypes.ParseKey(privateKey)
@@ -55,6 +80,7 @@ func (c *KernelConfigurer) ConfigureInterface(privateKey string, port int) error
 	}
 
 	c.allowedIPs.reset()
+	c.presharedKeys.reset()
 	return nil
 }
 
@@ -72,10 +98,14 @@ func (c *KernelConfigurer) SetPresharedKey(peerKey string, psk wgtypes.Key, upda
 	}
 
 	// Without updateOnly this creates the peer when it is absent, so the store has to
-	// know about it even though no allowed IP was configured.
+	// know about it even though no allowed IP was configured. With updateOnly the device
+	// ignores an absent peer, so the key is recorded only for a peer the store knows.
 	if !updateOnly {
 		c.allowedIPs.ensure(parsedPeerKey)
+	} else if _, known := c.allowedIPs.get(parsedPeerKey); !known {
+		return nil
 	}
+	c.presharedKeys.set(parsedPeerKey, psk)
 	return nil
 }
 
@@ -105,13 +135,17 @@ func (c *KernelConfigurer) UpdatePeer(peerKey string, allowedIps []netip.Prefix,
 	}
 
 	c.allowedIPs.add(peerKeyParsed, allowedIps)
+	if preSharedKey != nil {
+		c.presharedKeys.set(peerKeyParsed, *preSharedKey)
+	}
 	return nil
 }
 
 // RemoveEndpointAddress clears the endpoint of a peer while keeping it configured.
-// Neither the netlink API nor the userspace one can clear an endpoint in place, so the peer
-// is removed and re-added with the allowed IPs it already had.
-func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string) error {
+// The netlink API cannot clear an endpoint in place, so the peer is removed and re-added
+// with the allowed IPs and preshared key it already had. A non-nil psk replaces that key
+// on the re-added peer, matching a backend that clears the endpoint in place.
+func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string, psk *wgtypes.Key) error {
 	peerKeyParsed, err := wgtypes.ParseKey(peerKey)
 	if err != nil {
 		return err
@@ -120,6 +154,12 @@ func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string) error {
 	allowedIPs, err := c.peerAllowedIPs(peerKeyParsed)
 	if err != nil {
 		return err
+	}
+
+	if psk == nil {
+		if current, ok := c.presharedKeys.get(peerKeyParsed); ok {
+			psk = &current
+		}
 	}
 
 	removePeerCfg := wgtypes.PeerConfig{
@@ -135,20 +175,26 @@ func (c *KernelConfigurer) RemoveEndpointAddress(peerKey string) error {
 		PublicKey:         peerKeyParsed,
 		AllowedIPs:        prefixesToIPNets(allowedIPs),
 		ReplaceAllowedIPs: true,
+		PresharedKey:      psk,
 	}
 
 	if err := c.configure(wgtypes.Config{Peers: []wgtypes.PeerConfig{reAddPeerCfg}}); err != nil {
 		c.allowedIPs.forget(peerKeyParsed)
+		c.presharedKeys.forget(peerKeyParsed)
 		return fmt.Errorf(
 			"re-add peer %s to interface %s with allowed IPs %v: %w",
 			peerKey, c.deviceName, allowedIPs, err,
 		)
 	}
 
+	if psk != nil {
+		c.presharedKeys.set(peerKeyParsed, *psk)
+	}
 	return nil
 }
 
-// RemovePeer removes a peer and forgets its allowed IPs after a successful device write.
+// RemovePeer removes a peer and forgets its allowed IPs and preshared key after a
+// successful device write.
 func (c *KernelConfigurer) RemovePeer(peerKey string) error {
 	peerKeyParsed, err := wgtypes.ParseKey(peerKey)
 	if err != nil {
@@ -169,6 +215,7 @@ func (c *KernelConfigurer) RemovePeer(peerKey string) error {
 	}
 
 	c.allowedIPs.forget(peerKeyParsed)
+	c.presharedKeys.forget(peerKeyParsed)
 	return nil
 }
 
@@ -237,38 +284,29 @@ func (c *KernelConfigurer) RemoveAllowedIP(peerKey string, allowedIP netip.Prefi
 // peerAllowedIPs returns the allowed IPs configured for a peer, reading them from the device
 // only for a peer the store has not seen. Dumping the device costs a netlink round trip
 // proportional to the whole network map, and this runs on every relay and ICE transition.
+// A peer read from the device has its preshared key recorded too.
 func (c *KernelConfigurer) peerAllowedIPs(peerKey wgtypes.Key) ([]netip.Prefix, error) {
 	if prefixes, ok := c.allowedIPs.get(peerKey); ok {
 		return prefixes, nil
 	}
 
-	existingPeer, err := c.getPeer(c.deviceName, peerKey)
+	existingPeer, err := c.getPeer(peerKey)
 	if err != nil {
 		return nil, fmt.Errorf("get peer: %w", err)
 	}
 
 	prefixes := ipNetsToPrefixes(existingPeer.AllowedIPs)
 	c.allowedIPs.set(peerKey, prefixes)
+	c.presharedKeys.set(peerKey, existingPeer.PresharedKey)
 	return prefixes, nil
 }
 
 // getPeer scans the device for one peer. wgtypes.Key is an array, so the comparison is a
 // plain equality: Key.String would base64 encode into a fresh allocation for every peer.
-func (c *KernelConfigurer) getPeer(ifaceName string, peerPubKey wgtypes.Key) (wgtypes.Peer, error) {
-	wg, err := wgctrl.New()
+func (c *KernelConfigurer) getPeer(peerPubKey wgtypes.Key) (wgtypes.Peer, error) {
+	wgDevice, err := c.device()
 	if err != nil {
-		return wgtypes.Peer{}, fmt.Errorf("wgctl: %w", err)
-	}
-	defer func() {
-		err = wg.Close()
-		if err != nil {
-			log.Errorf("Got error while closing wgctl: %v", err)
-		}
-	}()
-
-	wgDevice, err := wg.Device(ifaceName)
-	if err != nil {
-		return wgtypes.Peer{}, fmt.Errorf("get device %s: %w", ifaceName, err)
+		return wgtypes.Peer{}, err
 	}
 	for _, peer := range wgDevice.Peers {
 		if peer.PublicKey == peerPubKey {
@@ -279,37 +317,73 @@ func (c *KernelConfigurer) getPeer(ifaceName string, peerPubKey wgtypes.Key) (wg
 }
 
 func (c *KernelConfigurer) configure(config wgtypes.Config) error {
-	wg, err := wgctrl.New()
+	c.clientMu.Lock()
+	defer c.clientMu.Unlock()
+
+	client, err := c.clientLocked()
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := wg.Close(); err != nil {
-			log.Errorf("Failed to close wgctrl client: %v", err)
-		}
-	}()
-
-	return wg.ConfigureDevice(c.deviceName, config)
+	if err := client.ConfigureDevice(c.deviceName, config); err != nil {
+		c.discardLocked()
+		return err
+	}
+	return nil
 }
 
-func (c *KernelConfigurer) Close() {
+func (c *KernelConfigurer) device() (*wgtypes.Device, error) {
+	c.clientMu.Lock()
+	defer c.clientMu.Unlock()
+
+	client, err := c.clientLocked()
+	if err != nil {
+		return nil, err
+	}
+	wgDevice, err := client.Device(c.deviceName)
+	if err != nil {
+		c.discardLocked()
+		return nil, fmt.Errorf("get device %s: %w", c.deviceName, err)
+	}
+	return wgDevice, nil
 }
 
-func (c *KernelConfigurer) FullStats() (*Stats, error) {
-	wg, err := wgctrl.New()
+func (c *KernelConfigurer) clientLocked() (wgClient, error) {
+	if c.closed {
+		return nil, errConfigurerClosed
+	}
+	if c.client != nil {
+		return c.client, nil
+	}
+	client, err := c.newWgctrlFn()
 	if err != nil {
 		return nil, fmt.Errorf("wgctl: %w", err)
 	}
-	defer func() {
-		err = wg.Close()
-		if err != nil {
-			log.Errorf("Got error while closing wgctl: %v", err)
-		}
-	}()
+	c.client = client
+	return client, nil
+}
 
-	wgDevice, err := wg.Device(c.deviceName)
+func (c *KernelConfigurer) discardLocked() {
+	if c.client == nil {
+		return
+	}
+	if err := c.client.Close(); err != nil {
+		log.Warnf("failed to close wgctrl client: %v", err)
+	}
+	c.client = nil
+}
+
+func (c *KernelConfigurer) Close() {
+	c.clientMu.Lock()
+	defer c.clientMu.Unlock()
+
+	c.closed = true
+	c.discardLocked()
+}
+
+func (c *KernelConfigurer) FullStats() (*Stats, error) {
+	wgDevice, err := c.device()
 	if err != nil {
-		return nil, fmt.Errorf("get device %s: %w", c.deviceName, err)
+		return nil, err
 	}
 	fullStats := &Stats{
 		DeviceName: wgDevice.Name,
@@ -345,23 +419,12 @@ func (c *KernelConfigurer) LastActivities() map[string]monotime.Time {
 }
 
 func (c *KernelConfigurer) fetchStats() (map[string]WGStats, error) {
+	wgDevice, err := c.device()
+	if err != nil {
+		return nil, err
+	}
+
 	stats := make(map[string]WGStats)
-	wg, err := wgctrl.New()
-	if err != nil {
-		return nil, fmt.Errorf("wgctl: %w", err)
-	}
-	defer func() {
-		err = wg.Close()
-		if err != nil {
-			log.Errorf("Got error while closing wgctl: %v", err)
-		}
-	}()
-
-	wgDevice, err := wg.Device(c.deviceName)
-	if err != nil {
-		return nil, fmt.Errorf("get device %s: %w", c.deviceName, err)
-	}
-
 	for _, peer := range wgDevice.Peers {
 		stats[peer.PublicKey.String()] = WGStats{
 			LastHandshake: peer.LastHandshakeTime,
@@ -370,4 +433,14 @@ func (c *KernelConfigurer) fetchStats() (map[string]WGStats, error) {
 		}
 	}
 	return stats, nil
+}
+
+func buildPresharedKeyConfig(peerKey wgtypes.Key, psk wgtypes.Key, updateOnly bool) wgtypes.Config {
+	return wgtypes.Config{
+		Peers: []wgtypes.PeerConfig{{
+			PublicKey:    peerKey,
+			PresharedKey: &psk,
+			UpdateOnly:   updateOnly,
+		}},
+	}
 }

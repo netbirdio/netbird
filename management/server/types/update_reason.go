@@ -25,6 +25,7 @@ const (
 	UpdateResourceService         UpdateResource = "service"
 	UpdateResourceZone            UpdateResource = "zone"
 	UpdateResourceZoneRecord      UpdateResource = "zone_record"
+	UpdateResourceExitNode        UpdateResource = "exit_node"
 )
 
 // UpdateOperation represents the kind of change that triggered the update.
@@ -34,4 +35,7 @@ const (
 	UpdateOperationCreate UpdateOperation = "create"
 	UpdateOperationUpdate UpdateOperation = "update"
 	UpdateOperationDelete UpdateOperation = "delete"
+	// UpdateOperationRefresh is a periodic push that carries no change of its own, so
+	// it stays out of the counters that track what an administrator actually edited.
+	UpdateOperationRefresh UpdateOperation = "refresh"
 )

@@ -17,6 +17,7 @@ type Service struct {
 
 // ServiceTarget is the slim twin of service.Target.
 type ServiceTarget struct {
+	ID         uint
 	Enabled    bool
 	Path       string
 	Port       uint16

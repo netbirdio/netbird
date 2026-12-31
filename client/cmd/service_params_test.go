@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -188,17 +187,11 @@ func TestApplyServiceParams_OnlyUnchangedFlags(t *testing.T) {
 	updateSettingsDisabled = false
 	serviceEnvVars = nil
 
-	// Reset Changed state on all relevant flags.
-	rootCmd.PersistentFlags().VisitAll(func(f *pflag.Flag) {
-		f.Changed = false
-	})
-	serviceCmd.PersistentFlags().VisitAll(func(f *pflag.Flag) {
-		f.Changed = false
-	})
-
 	// Simulate user explicitly setting --log-level via CLI.
-	logLevel = "warn"
-	require.NoError(t, rootCmd.PersistentFlags().Set("log-level", "warn"))
+	cmd := &cobra.Command{}
+	cmd.Flags().StringSlice("service-env", nil, "")
+	cmd.Flags().StringVar(&logLevel, "log-level", "info", "")
+	require.NoError(t, cmd.Flags().Set("log-level", "warn"))
 
 	saved := &serviceParams{
 		LogLevel:              "debug",
@@ -213,8 +206,6 @@ func TestApplyServiceParams_OnlyUnchangedFlags(t *testing.T) {
 		ServiceEnvVars:        map[string]string{"SAVED_KEY": "saved_val"},
 	}
 
-	cmd := &cobra.Command{}
-	cmd.Flags().StringSlice("service-env", nil, "")
 	applyServiceParams(cmd, saved)
 
 	// log-level was Changed, so it should keep "warn", not use saved "debug".
@@ -247,11 +238,6 @@ func TestApplyServiceParams_BooleanRevertToFalse(t *testing.T) {
 	updateSettingsDisabled = true
 	enableJSONSocket = true
 
-	// Reset Changed state so flags appear unset.
-	serviceCmd.PersistentFlags().VisitAll(func(f *pflag.Flag) {
-		f.Changed = false
-	})
-
 	// Saved params have both as false.
 	saved := &serviceParams{
 		DisableProfiles:       false,
@@ -267,6 +253,55 @@ func TestApplyServiceParams_BooleanRevertToFalse(t *testing.T) {
 	assert.False(t, enableJSONSocket, "saved false should override current true")
 }
 
+func TestServiceParams_UpdateNotificationsRoundTrip(t *testing.T) {
+	orig := updateNotificationsDisabled
+	t.Cleanup(func() { updateNotificationsDisabled = orig })
+
+	// Installing with the flag must persist it and pass it to the service.
+	updateNotificationsDisabled = true
+	assert.True(t, currentServiceParams().DisableUpdateNotifications, "install must persist the flag")
+	assert.Contains(t, buildServiceArguments(), "--disable-update-notifications", "the service must be started with the flag")
+
+	// Without it, nothing is persisted or passed.
+	updateNotificationsDisabled = false
+	assert.False(t, currentServiceParams().DisableUpdateNotifications)
+	assert.NotContains(t, buildServiceArguments(), "--disable-update-notifications")
+
+	// A later reconfigure that does not mention the flag restores the saved value.
+	cmd := &cobra.Command{}
+	cmd.Flags().StringSlice("service-env", nil, "")
+	cmd.Flags().BoolVar(&updateNotificationsDisabled, "disable-update-notifications", false, "")
+	applyServiceParams(cmd, &serviceParams{DisableUpdateNotifications: true})
+	assert.True(t, updateNotificationsDisabled, "saved true must be restored when the flag is not passed")
+
+	// An explicit flag on the command line wins over the saved value.
+	require.NoError(t, cmd.Flags().Set("disable-update-notifications", "false"))
+	applyServiceParams(cmd, &serviceParams{DisableUpdateNotifications: true})
+	assert.False(t, updateNotificationsDisabled, "an explicit flag must override the saved value")
+}
+
+// service.json is the serviceParams struct marshalled as JSON, so the tags are
+// the file format. This pins the key, its omission when false, and that a file
+// written by an older release, which has no such key, still loads as false.
+func TestServiceParams_UpdateNotificationsFileFormat(t *testing.T) {
+	data, err := json.Marshal(&serviceParams{DisableUpdateNotifications: true})
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"disable_update_notifications":true`)
+
+	var loaded serviceParams
+	require.NoError(t, json.Unmarshal(data, &loaded))
+	assert.True(t, loaded.DisableUpdateNotifications, "the saved flag must read back as true")
+
+	data, err = json.Marshal(&serviceParams{})
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "disable_update_notifications", "false is omitted from the file")
+
+	var legacy serviceParams
+	require.NoError(t, json.Unmarshal([]byte(`{"log_level":"info","daemon_addr":"unix:///var/run/netbird.sock","disable_update_settings":true}`), &legacy))
+	assert.False(t, legacy.DisableUpdateNotifications, "a file without the key must not enable the flag")
+	assert.True(t, legacy.DisableUpdateSettings, "the older keys in the same file must still load")
+}
+
 func TestApplyServiceParams_ClearManagementURL(t *testing.T) {
 	origManagementURL := managementURL
 	t.Cleanup(func() { managementURL = origManagementURL })
@@ -279,10 +314,6 @@ func TestApplyServiceParams_ClearManagementURL(t *testing.T) {
 		DaemonAddr: "unix:///var/run/netbird.sock",
 		// ManagementURL intentionally empty: was cleared with --management-url "".
 	}
-
-	rootCmd.PersistentFlags().VisitAll(func(f *pflag.Flag) {
-		f.Changed = false
-	})
 
 	cmd := &cobra.Command{}
 	cmd.Flags().StringSlice("service-env", nil, "")
@@ -463,9 +494,19 @@ func TestServiceParams_FieldsCoveredInFunctions(t *testing.T) {
 		applyFields[k] = v
 	}
 
+	// AllowGroupIDs records what AllowGroups resolved to at install time. It is
+	// derived, so restoring it would pin an install to a stale ID instead of
+	// resolving the names again.
+	fieldsNotRestored := map[string]bool{
+		"AllowGroupIDs": true,
+	}
+
 	for _, field := range structFields {
 		assert.Contains(t, currentFields, field,
 			"serviceParams field %q is not captured in currentServiceParams()", field)
+		if fieldsNotRestored[field] {
+			continue
+		}
 		assert.Contains(t, applyFields, field,
 			"serviceParams field %q is not restored in applyServiceParams()/applyServiceEnvParams()", field)
 	}
@@ -485,9 +526,13 @@ func TestServiceParams_BuildArgsCoversAllFlags(t *testing.T) {
 	installerFile, err := parser.ParseFile(fset, "service_installer.go", nil, 0)
 	require.NoError(t, err)
 
-	// Fields that are handled outside of buildServiceArguments (env vars go through newSVCConfig).
+	// Fields that are handled outside of buildServiceArguments:
+	// ServiceEnvVars goes through newSVCConfig() EnvVars. AllowGroups is
+	// carried as AllowGroupIDs instead: the service runs with the resolved
+	// principals, not with the names they were resolved from.
 	fieldsNotInArgs := map[string]bool{
 		"ServiceEnvVars": true,
+		"AllowGroups":    true,
 	}
 
 	buildFields := extractFuncGlobalRefs(t, installerFile, "buildServiceArguments")
@@ -513,7 +558,8 @@ func TestServiceParams_BuildArgsCoversAllFlags(t *testing.T) {
 	// (builtins, boilerplate, loop variables).
 	nonParamGlobals := map[string]bool{
 		"args": true, "append": true, "string": true, "_": true,
-		"logFile": true, // range variable over logFiles
+		"logFile":   true, // range variable over logFiles
+		"principal": true, // range variable over resolvedAllowGroups
 	}
 	for ref := range buildFields {
 		if nonParamGlobals[ref] {
@@ -608,18 +654,21 @@ func findFuncDecl(file *ast.File, name string) *ast.FuncDecl {
 // names used in buildServiceArguments and applyServiceParams.
 func fieldToGlobalVar(field string) string {
 	m := map[string]string{
-		"LogLevel":              "logLevel",
-		"DaemonAddr":            "daemonAddr",
-		"JSONSocket":            "jsonSocket",
-		"ManagementURL":         "managementURL",
-		"ConfigPath":            "configPath",
-		"LogFiles":              "logFiles",
-		"DisableProfiles":       "profilesDisabled",
-		"DisableUpdateSettings": "updateSettingsDisabled",
-		"EnableCapture":         "captureEnabled",
-		"DisableNetworks":       "networksDisabled",
-		"EnableJSONSocket":      "enableJSONSocket",
-		"ServiceEnvVars":        "serviceEnvVars",
+		"LogLevel":                   "logLevel",
+		"DaemonAddr":                 "daemonAddr",
+		"JSONSocket":                 "jsonSocket",
+		"ManagementURL":              "managementURL",
+		"ConfigPath":                 "configPath",
+		"LogFiles":                   "logFiles",
+		"DisableProfiles":            "profilesDisabled",
+		"DisableUpdateSettings":      "updateSettingsDisabled",
+		"DisableUpdateNotifications": "updateNotificationsDisabled",
+		"EnableCapture":              "captureEnabled",
+		"DisableNetworks":            "networksDisabled",
+		"EnableJSONSocket":           "enableJSONSocket",
+		"ServiceEnvVars":             "serviceEnvVars",
+		"AllowGroups":                "allowGroups",
+		"AllowGroupIDs":              "resolvedAllowGroups",
 	}
 	if v, ok := m[field]; ok {
 		return v

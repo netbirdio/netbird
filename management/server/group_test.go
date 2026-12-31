@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,7 @@ import (
 	nbdns "github.com/netbirdio/netbird/dns"
 	agentNetworkTypes "github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
+	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/groups"
 	"github.com/netbirdio/netbird/management/server/networks"
 	"github.com/netbirdio/netbird/management/server/networks/resources"
@@ -28,7 +30,6 @@ import (
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
 	peer2 "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -41,10 +42,7 @@ const (
 )
 
 func TestDefaultAccountManager_CreateGroup(t *testing.T) {
-	am, _, err := createManager(t)
-	if err != nil {
-		t.Error("failed to create account manager")
-	}
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	_, account, err := initTestGroupAccount(am)
 	if err != nil {
@@ -77,12 +75,43 @@ func TestDefaultAccountManager_CreateGroup(t *testing.T) {
 	}
 }
 
-func TestDefaultAccountManager_DeleteGroup(t *testing.T) {
-	am, _, err := createManager(t)
-	if err != nil {
-		t.Fatalf("failed to create account manager: %s", err)
+func TestDefaultAccountManager_BatchGroupChangesStoreEvents(t *testing.T) {
+	t.Setenv("NB_EVENT_ACTIVITY_LOG_ENABLED", "true")
+
+	am, _, _ := createManagerWithNetworkMapStore(t)
+
+	_, account, err := initTestGroupAccount(am)
+	require.NoError(t, err)
+
+	group := &types.Group{ID: "grp-batch", Name: "Batch group", Issued: types.GroupIssuedAPI}
+	err = am.CreateGroups(context.Background(), account.Id, groupAdminUserID, []*types.Group{group})
+	require.NoError(t, err)
+
+	renamed := &types.Group{ID: group.ID, Name: "Batch group renamed", Issued: types.GroupIssuedAPI}
+	err = am.UpdateGroups(context.Background(), account.Id, groupAdminUserID, []*types.Group{renamed})
+	require.NoError(t, err)
+
+	hasEvent := func(code activity.Activity) bool {
+		events, err := am.eventStore.Get(context.Background(), account.Id, 0, 100, true)
+		if err != nil {
+			return false
+		}
+		for _, event := range events {
+			if event.Activity == code && event.TargetID == group.ID {
+				return true
+			}
+		}
+		return false
 	}
 
+	assert.Eventually(t, func() bool { return hasEvent(activity.GroupCreated) }, time.Second, 10*time.Millisecond,
+		"CreateGroups should store a group created event")
+	assert.Eventually(t, func() bool { return hasEvent(activity.GroupUpdated) }, time.Second, 10*time.Millisecond,
+		"UpdateGroups should store a group updated event on rename")
+}
+
+func TestDefaultAccountManager_DeleteGroup(t *testing.T) {
+	am, _, _ := createManagerWithNetworkMapStore(t)
 	_, account, err := initTestGroupAccount(am)
 	if err != nil {
 		t.Fatalf("failed to init testing account: %s", err)
@@ -190,8 +219,7 @@ func TestDefaultAccountManager_DeleteGroup(t *testing.T) {
 }
 
 func TestDefaultAccountManager_DeleteGroups(t *testing.T) {
-	am, _, err := createManager(t)
-	assert.NoError(t, err, "Failed to create account manager")
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	manager, account, err := initTestGroupAccount(am)
 	assert.NoError(t, err, "Failed to init testing account")
@@ -336,9 +364,7 @@ func TestDefaultAccountManager_DeleteGroups(t *testing.T) {
 }
 
 func TestDefaultAccountManager_DeleteGroupUnlinkedFromReverseProxyService(t *testing.T) {
-	am, _, err := createManager(t)
-	require.NoError(t, err, "Failed to create account manager")
-
+	am, _, _ := createManagerWithNetworkMapStore(t)
 	_, account, err := initTestGroupAccount(am)
 	require.NoError(t, err, "Failed to init testing account")
 
@@ -395,8 +421,7 @@ func TestDefaultAccountManager_DeleteGroupUnlinkedFromReverseProxyService(t *tes
 }
 
 func TestDefaultAccountManager_DeleteGroupLinkedToFlowGroup(t *testing.T) {
-	am, _, err := createManager(t)
-	require.NoError(t, err)
+	am, _, _ := createManagerWithNetworkMapStore(t)
 
 	ctrl := gomock.NewController(t)
 	settingsMock := settings.NewMockManager(ctrl)
@@ -831,9 +856,10 @@ func TestGroupAccountPeersUpdate(t *testing.T) {
 				close(done)
 			}()
 
+			// Renamed so the save is a real change; identical saves are skipped.
 			err := manager.UpdateGroup(context.Background(), account.Id, userID, &types.Group{
 				ID:    "groupA",
-				Name:  "GroupA",
+				Name:  "GroupA-renamed",
 				Peers: []string{peer1.ID, peer2.ID},
 			})
 			assert.NoError(t, err)
@@ -843,6 +869,52 @@ func TestGroupAccountPeersUpdate(t *testing.T) {
 			case <-time.After(peerUpdateTimeout):
 				t.Error("timeout waiting for peerShouldReceiveUpdate")
 			}
+		})
+
+		// Saving a linked group unchanged, peers in a different order, must not write
+		// or send peer update
+		step(t, "saving unchanged linked group", func(t *testing.T) {
+			settleAffectedUpdates(updMsg)
+			before, err := manager.Store.GetAccountNetwork(context.Background(), store.LockingStrengthNone, account.Id)
+			require.NoError(t, err)
+
+			err = manager.UpdateGroup(context.Background(), account.Id, userID, &types.Group{
+				ID:    "groupA",
+				Name:  "GroupA-renamed",
+				Peers: []string{peer2.ID, peer1.ID},
+			})
+			assert.NoError(t, err)
+
+			time.Sleep(peerUpdateSettleTime)
+			synctest.Wait()
+			assert.Empty(t, updMsg, "peer must not receive an update")
+
+			after, err := manager.Store.GetAccountNetwork(context.Background(), store.LockingStrengthNone, account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, before.Serial, after.Serial, "network serial must not change")
+		})
+
+		// Saving a linked group unchanged through the batch update must not write
+		// or send peer update
+		step(t, "saving unchanged linked group in batch", func(t *testing.T) {
+			settleAffectedUpdates(updMsg)
+			before, err := manager.Store.GetAccountNetwork(context.Background(), store.LockingStrengthNone, account.Id)
+			require.NoError(t, err)
+
+			err = manager.UpdateGroups(context.Background(), account.Id, userID, []*types.Group{{
+				ID:    "groupA",
+				Name:  "GroupA-renamed",
+				Peers: []string{peer1.ID, peer2.ID},
+			}})
+			assert.NoError(t, err)
+
+			time.Sleep(peerUpdateSettleTime)
+			synctest.Wait()
+			assert.Empty(t, updMsg, "peer must not receive an update")
+
+			after, err := manager.Store.GetAccountNetwork(context.Background(), store.LockingStrengthNone, account.Id)
+			require.NoError(t, err)
+			assert.Equal(t, before.Serial, after.Serial, "network serial must not change")
 		})
 
 		// adding peer to a used group should update account peers and send peer update
@@ -902,9 +974,10 @@ func TestGroupAccountPeersUpdate(t *testing.T) {
 				close(done)
 			}()
 
+			// Renamed so the save is a real change; identical saves are skipped.
 			err := manager.UpdateGroup(context.Background(), account.Id, userID, &types.Group{
 				ID:    "groupC",
-				Name:  "GroupC",
+				Name:  "GroupC-renamed",
 				Peers: []string{peer1.ID, peer3.ID},
 			})
 			assert.NoError(t, err)
@@ -990,11 +1063,10 @@ func TestGroupAccountPeersUpdate(t *testing.T) {
 
 		// Saving a group linked to network router should update account peers and send peer update
 		step(t, "saving group linked to network router", func(t *testing.T) {
-			permissionsManager := permissions.NewManager(manager.Store)
-			groupsManager := groups.NewManager(manager.Store, permissionsManager, manager)
-			resourcesManager := resources.NewManager(manager.Store, permissionsManager, groupsManager, manager, manager.serviceManager)
-			routersManager := routers.NewManager(manager.Store, permissionsManager, manager)
-			networksManager := networks.NewManager(manager.Store, permissionsManager, resourcesManager, routersManager, manager)
+			groupsManager := groups.NewManager(manager.Store, manager)
+			resourcesManager := resources.NewManager(manager.Store, groupsManager, manager, manager.serviceManager)
+			routersManager := routers.NewManager(manager.Store, manager)
+			networksManager := networks.NewManager(manager.Store, resourcesManager, routersManager, manager)
 
 			network, err := networksManager.CreateNetwork(context.Background(), userID, &networkTypes.Network{
 				ID:          "network_test",
@@ -1052,11 +1124,7 @@ func TestGroupAccountPeersUpdate(t *testing.T) {
 }
 
 func Test_AddPeerToGroup(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
@@ -1085,7 +1153,6 @@ func Test_AddPeerToGroup(t *testing.T) {
 				errs <- fmt.Errorf("AddPeer failed for peer %d: %w", i, err)
 				return
 			}
-
 		}(i)
 	}
 	startTime := time.Now()
@@ -1109,16 +1176,12 @@ func Test_AddPeerToGroup(t *testing.T) {
 }
 
 func Test_AddPeerToAll(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
 
-	_, err = createAccount(manager, accountID, userID, "domain.com")
+	_, err := createAccount(manager, accountID, userID, "domain.com")
 	if err != nil {
 		t.Fatal("error creating account")
 		return
@@ -1142,7 +1205,6 @@ func Test_AddPeerToAll(t *testing.T) {
 				errs <- fmt.Errorf("AddPeer failed for peer %d: %w", i, err)
 				return
 			}
-
 		}(i)
 	}
 	startTime := time.Now()
@@ -1166,16 +1228,12 @@ func Test_AddPeerToAll(t *testing.T) {
 }
 
 func Test_AddPeerAndAddToAll(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
 
-	_, err = createAccount(manager, accountID, userID, "domain.com")
+	_, err := createAccount(manager, accountID, userID, "domain.com")
 	if err != nil {
 		t.Fatal("error creating account")
 		return
@@ -1247,16 +1305,12 @@ func uint32ToIP(n uint32) netip.Addr {
 }
 
 func Test_IncrementNetworkSerial(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	accountID := "testaccount"
 	userID := "testuser"
 
-	_, err = createAccount(manager, accountID, userID, "domain.com")
+	_, err := createAccount(manager, accountID, userID, "domain.com")
 	if err != nil {
 		t.Fatal("error creating account")
 		return
@@ -1385,4 +1439,225 @@ func TestDefaultAccountManager_GroupPeersMustBelongToAccount(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{peer1.ID}, stored.Peers, "rejected direct adds must not change membership")
 	})
+}
+
+func TestDefaultAccountManager_GroupResourcesMustBelongToAccount(t *testing.T) {
+	manager, _, account, _, _, _ := setupNetworkMapTest(t)
+	ctx := context.Background()
+
+	otherUserID := "other_user"
+	otherAccount, err := createAccount(manager, "other_account", otherUserID, "")
+	require.NoError(t, err)
+
+	groupsManager := groups.NewManager(manager.Store, manager)
+	resourcesManager := resources.NewManager(manager.Store, groupsManager, manager, manager.serviceManager)
+
+	ownNetwork := &networkTypes.Network{ID: "own-net", AccountID: account.Id, Name: "own-net"}
+	require.NoError(t, manager.Store.SaveNetwork(ctx, ownNetwork))
+	ownResource, err := resourcesManager.CreateResource(ctx, userID, &resourceTypes.NetworkResource{
+		AccountID: account.Id, NetworkID: ownNetwork.ID, Name: "own-res", Address: "10.0.0.0/24", Enabled: true,
+	})
+	require.NoError(t, err)
+
+	foreignNetwork := &networkTypes.Network{ID: "foreign-net", AccountID: otherAccount.Id, Name: "foreign-net"}
+	require.NoError(t, manager.Store.SaveNetwork(ctx, foreignNetwork))
+	foreignResource, err := resourcesManager.CreateResource(ctx, otherUserID, &resourceTypes.NetworkResource{
+		AccountID: otherAccount.Id, NetworkID: foreignNetwork.ID, Name: "foreign-res", Address: "10.1.0.0/24", Enabled: true,
+	})
+	require.NoError(t, err)
+
+	ownRef := types.Resource{ID: ownResource.ID, Type: types.ResourceType(ownResource.Type)}
+	foreignRef := types.Resource{ID: foreignResource.ID, Type: types.ResourceType(foreignResource.Type)}
+
+	assertRejected := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		s, ok := status.FromError(err)
+		require.True(t, ok, "expected status error, got %v", err)
+		assert.Equal(t, status.InvalidArgument, s.Type(), "resource outside the account should be rejected as invalid argument")
+	}
+
+	t.Run("create rejects foreign resource", func(t *testing.T) {
+		err := manager.CreateGroup(ctx, account.Id, userID, &types.Group{
+			Name:      "foreign-res-group",
+			Issued:    types.GroupIssuedAPI,
+			Resources: []types.Resource{foreignRef},
+		})
+		assertRejected(t, err)
+
+		_, err = manager.Store.GetGroupByName(ctx, store.LockingStrengthNone, account.Id, "foreign-res-group")
+		assert.Error(t, err, "rejected create must not persist the group")
+	})
+
+	t.Run("update rejects foreign and unknown resources", func(t *testing.T) {
+		group := &types.Group{ID: "res-own", Name: "res-own", Issued: types.GroupIssuedAPI, Resources: []types.Resource{ownRef}}
+		require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, group))
+
+		group.Resources = []types.Resource{ownRef, foreignRef}
+		assertRejected(t, manager.UpdateGroup(ctx, account.Id, userID, group))
+
+		group.Resources = []types.Resource{ownRef, {ID: "does-not-exist", Type: types.ResourceTypeHost}}
+		assertRejected(t, manager.UpdateGroup(ctx, account.Id, userID, group))
+
+		assertRejected(t, manager.UpdateGroups(ctx, account.Id, userID, []*types.Group{
+			{ID: group.ID, Name: group.Name, Issued: types.GroupIssuedAPI, Resources: []types.Resource{ownRef, foreignRef}},
+		}))
+
+		stored, err := manager.Store.GetGroupByID(ctx, store.LockingStrengthNone, account.Id, group.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []types.Resource{ownRef}, stored.Resources, "rejected updates must not change resources")
+	})
+
+	t.Run("pre-existing foreign reference does not block owner delete", func(t *testing.T) {
+		group := &types.Group{ID: "res-polluted", Name: "res-polluted", Issued: types.GroupIssuedAPI}
+		require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, group))
+		require.NoError(t, manager.Store.AddResourceToGroup(ctx, account.Id, group.ID, &foreignRef))
+
+		group.Resources = []types.Resource{foreignRef}
+		group.Name = "res-polluted-renamed"
+		assert.NoError(t, manager.UpdateGroup(ctx, account.Id, userID, group), "keeping an existing resource must not be rejected")
+
+		err := resourcesManager.DeleteResource(ctx, otherAccount.Id, otherUserID, foreignNetwork.ID, foreignResource.ID)
+		require.NoError(t, err, "owner must be able to delete its resource despite a foreign group referencing it")
+
+		_, err = manager.Store.GetNetworkResourceByID(ctx, store.LockingStrengthNone, otherAccount.Id, foreignResource.ID)
+		assert.Error(t, err, "resource should be deleted")
+	})
+}
+
+func TestGroupsBatchAccountPeersUpdate(t *testing.T) {
+	runPeerUpdateTest(t, func(t *testing.T) {
+		manager, updateManager, account, peer1, peer2, peer3 := setupNetworkMapTest(t)
+
+		for _, group := range []*types.Group{
+			{ID: "groupA", Name: "GroupA", Peers: []string{peer1.ID, peer2.ID}},
+			{ID: "groupB", Name: "GroupB", Peers: []string{peer3.ID}},
+		} {
+			require.NoError(t, manager.CreateGroup(context.Background(), account.Id, userID, group))
+		}
+
+		updMsg := updateManager.CreateChannel(context.Background(), peer1.ID)
+		t.Cleanup(func() {
+			updateManager.CloseChannel(context.Background(), peer1.ID)
+		})
+
+		step(t, "creating unlinked groups", func(t *testing.T) {
+			settleAffectedUpdates(updMsg)
+
+			done := make(chan struct{})
+			go func() {
+				peerShouldNotReceiveUpdate(t, updMsg)
+				close(done)
+			}()
+
+			err := manager.CreateGroups(context.Background(), account.Id, userID, []*types.Group{
+				{ID: "groupC", Name: "GroupC", Peers: []string{peer1.ID}},
+				{ID: "groupD", Name: "GroupD"},
+			})
+			require.NoError(t, err)
+
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Error("timeout waiting for peerShouldNotReceiveUpdate")
+			}
+		})
+
+		_, err := manager.SavePolicy(context.Background(), account.Id, userID, &types.Policy{
+			Enabled: true,
+			Rules: []*types.PolicyRule{
+				{
+					Enabled:       true,
+					Sources:       []string{"groupA"},
+					Destinations:  []string{"groupB"},
+					Bidirectional: true,
+					Action:        types.PolicyTrafficActionAccept,
+				},
+			},
+		}, true)
+		require.NoError(t, err)
+
+		step(t, "updating a batch with a linked group", func(t *testing.T) {
+			settleAffectedUpdates(updMsg)
+
+			done := make(chan struct{})
+			go func() {
+				peerShouldReceiveUpdate(t, updMsg)
+				close(done)
+			}()
+
+			err := manager.UpdateGroups(context.Background(), account.Id, userID, []*types.Group{
+				{ID: "groupD", Name: "GroupD renamed"},
+				{ID: "groupB", Name: "GroupB renamed"},
+			})
+			require.NoError(t, err)
+
+			select {
+			case <-done:
+			case <-time.After(peerUpdateTimeout):
+				t.Error("timeout waiting for peerShouldReceiveUpdate")
+			}
+		})
+
+		step(t, "updating a batch where one item fails", func(t *testing.T) {
+			settleAffectedUpdates(updMsg)
+
+			done := make(chan struct{})
+			go func() {
+				peerShouldReceiveUpdate(t, updMsg)
+				close(done)
+			}()
+
+			err := manager.UpdateGroups(context.Background(), account.Id, userID, []*types.Group{
+				{ID: "missing", Name: "Missing"},
+				{ID: "groupB", Name: "GroupB"},
+			})
+			require.Error(t, err)
+
+			select {
+			case <-done:
+			case <-time.After(peerUpdateTimeout):
+				t.Error("timeout waiting for peerShouldReceiveUpdate")
+			}
+		})
+	})
+}
+
+func TestUpdateGroup_RemovingLastReferencedResource_RefreshesRoutingPeer(t *testing.T) {
+	updates := map[string]func(ctx context.Context, am *DefaultAccountManager, accountID string, group *types.Group) error{
+		"UpdateGroup": func(ctx context.Context, am *DefaultAccountManager, accountID string, group *types.Group) error {
+			return am.UpdateGroup(ctx, accountID, userID, group)
+		},
+		"UpdateGroups": func(ctx context.Context, am *DefaultAccountManager, accountID string, group *types.Group) error {
+			return am.UpdateGroups(ctx, accountID, userID, []*types.Group{group})
+		},
+	}
+	for name, update := range updates {
+		t.Run(name, func(t *testing.T) {
+			runPeerUpdateTest(t, func(t *testing.T) {
+				s := setupRouterScenario(t, true)
+				ctx := context.Background()
+
+				group := &types.Group{
+					ID:        "rs-resource-grp-extra",
+					Name:      "rs-resource-extra",
+					Resources: []types.Resource{{ID: s.resourceID, Type: types.ResourceTypeHost}},
+				}
+				require.NoError(t, s.manager.CreateGroup(ctx, s.accountID, userID, group))
+				_, err := s.manager.SavePolicy(ctx, s.accountID, userID, peerToResourcePolicyByGroup(s.sourceGroupID, group.ID), true)
+				require.NoError(t, err)
+
+				routerCh := s.updateManager.CreateChannel(ctx, s.routerPeerID)
+				t.Cleanup(func() {
+					s.updateManager.CloseChannel(ctx, s.routerPeerID)
+				})
+				settleAffectedUpdates(routerCh)
+
+				group.Resources = nil
+				require.NoError(t, update(ctx, s.manager, s.accountID, group))
+
+				peerShouldReceiveUpdate(t, routerCh)
+			})
+		})
+	}
 }

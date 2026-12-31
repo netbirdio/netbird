@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/netbirdio/netbird/client/hbwatch"
 	"github.com/netbirdio/netbird/client/iface/configurer"
 	"github.com/netbirdio/netbird/client/internal/relay"
 	"github.com/netbirdio/netbird/client/proto"
@@ -27,6 +28,11 @@ import (
 )
 
 const eventQueueSize = 10
+
+// routerLatencyNotifyThreshold is the latency or noise change that notifies the route
+// watchers subscribed to a peer. Latency is resampled continuously, so without
+// a threshold every sample would wake every watcher of every routing peer.
+const routerLatencyNotifyThreshold = 5 * time.Millisecond
 
 type ResolvedDomainInfo struct {
 	Prefixes     []netip.Prefix
@@ -41,11 +47,21 @@ type EventListener interface {
 	OnEvent(event *proto.SystemEvent)
 }
 
+// LatencySample is a peer's smoothed round trip time together with the
+// uncertainty of that estimate, which is what the jitter of the path leaves
+// behind after smoothing. Comparing two peers is only meaningful when their
+// difference is larger than this.
+type LatencySample struct {
+	Latency time.Duration
+	Noise   time.Duration
+}
+
 // RouterState status for router peers. This contains relevant fields for route manager
 type RouterState struct {
-	Status  ConnStatus
-	Relayed bool
-	Latency time.Duration
+	Status       ConnStatus
+	Relayed      bool
+	Latency      time.Duration
+	LatencyNoise time.Duration
 }
 
 // State contains the latest state of a peer
@@ -67,9 +83,11 @@ type State struct {
 	BytesTx                    int64
 	BytesRx                    int64
 	Latency                    time.Duration
-	RosenpassEnabled           bool
-	SSHHostKey                 []byte
-	routes                     map[string]struct{}
+	// LatencyNoise is the uncertainty of Latency on a jittery path
+	LatencyNoise     time.Duration
+	RosenpassEnabled bool
+	SSHHostKey       []byte
+	routes           map[string]struct{}
 }
 
 // AddRoute add a single route to routes map
@@ -101,6 +119,13 @@ func (s *State) GetRoutes() map[string]struct{} {
 	s.Mux.RLock()
 	defer s.Mux.RUnlock()
 	return maps.Clone(s.routes)
+}
+
+// clearLatency drops the latency estimate, which is only measured over a direct
+// connection and says nothing about the path once that connection is gone.
+func (s *State) clearLatency() {
+	s.Latency = 0
+	s.LatencyNoise = 0
 }
 
 // LocalPeerState contains the latest state of the local peer
@@ -140,6 +165,14 @@ type RosenpassState struct {
 	Permissive bool
 }
 
+// MLKEMState contains the latest state of the ML-KEM post-quantum exchange, the
+// Rosenpass alternative. Strict is the ML-KEM counterpart of Rosenpass non-permissive:
+// it fails closed until the KEM PSK is established.
+type MLKEMState struct {
+	Enabled bool
+	Strict  bool
+}
+
 // NSGroupState represents the status of a DNS server group, including associated domains,
 // whether it's enabled, and the last error message encountered during probing.
 type NSGroupState struct {
@@ -157,10 +190,23 @@ type FullStatus struct {
 	SignalState           SignalState
 	LocalPeerState        LocalPeerState
 	RosenpassState        RosenpassState
+	MLKEMState            MLKEMState
 	Relays                []relay.ProbeResult
 	NSGroupStates         []NSGroupState
 	LazyConnectionEnabled bool
 	Events                []*proto.SystemEvent
+	// AlignedHeartbeat is nil on clients that do not watch heartbeats.
+	AlignedHeartbeat *hbwatch.Snapshot
+}
+
+// routerSnapshot is a router-state map stamped with a sequence number taken
+// under the status lock. Snapshots are built under the lock but delivered
+// outside it, so two dispatchers can race on the way to a subscriber; the
+// stamp lets delivery drop the older snapshot instead of letting it overwrite
+// a newer one.
+type routerSnapshot struct {
+	seq    uint64
+	states map[string]RouterState
 }
 
 type StatusChangeSubscription struct {
@@ -168,6 +214,10 @@ type StatusChangeSubscription struct {
 	id         string
 	eventsChan chan map[string]RouterState
 	ctx        context.Context
+
+	// sendMu serializes deliveries and guards lastSeq
+	sendMu  sync.Mutex
+	lastSeq uint64
 }
 
 func newStatusChangeSubscription(ctx context.Context, peerID string) *StatusChangeSubscription {
@@ -184,17 +234,60 @@ func (s *StatusChangeSubscription) Events() chan map[string]RouterState {
 	return s.eventsChan
 }
 
+// deliver forwards a snapshot to the subscriber, dropping it when a newer one
+// has already been delivered. A blocking deliver waits for buffer space, since
+// peer state transitions must not be lost. A non-blocking one gives up when the
+// subscriber is backlogged or another delivery is in flight; it is meant for
+// latency refreshes, which are superseded by the next sample anyway and are
+// also re-read from the recorder on the route watchers' periodic re-evaluation.
+// Only a snapshot that reached the subscriber supersedes older ones.
+func (s *StatusChangeSubscription) deliver(snapshot *routerSnapshot, block bool) {
+	if block {
+		s.sendMu.Lock()
+	} else if !s.sendMu.TryLock() {
+		return
+	}
+	defer s.sendMu.Unlock()
+
+	if snapshot.seq <= s.lastSeq {
+		return
+	}
+
+	if block {
+		select {
+		case s.eventsChan <- snapshot.states:
+			s.lastSeq = snapshot.seq
+		case <-s.ctx.Done():
+		}
+		return
+	}
+
+	select {
+	case s.eventsChan <- snapshot.states:
+		s.lastSeq = snapshot.seq
+	default:
+	}
+}
+
 // Status holds a state of peers, signal, management connections and relays.
 // mux is an RWMutex so hot read paths (notably PeerStateByIP, called for
 // every private-service request) don't contend against each other.
 // Pure read methods take RLock; anything that mutates state takes Lock.
 type Status struct {
-	mux                 sync.RWMutex
-	muxRelays           sync.RWMutex
-	peers               map[string]State
-	ipToKey             map[string]string
-	activeRoutePeers    map[route.HAUniqueID]string
-	changeNotify        map[string]map[string]*StatusChangeSubscription // map[peerID]map[subscriptionID]*StatusChangeSubscription
+	mux       sync.RWMutex
+	muxRelays sync.RWMutex
+	peers     map[string]State
+	// pqMarked holds the peers with a programmed post-quantum PSK. It survives connection
+	// updates (see quantumResistantLocked) and is dropped with the peer.
+	pqMarked map[string]struct{}
+	// pqArmed holds when each peer's first post-quantum PSK was programmed. A WireGuard
+	// handshake seen after that time marks the peer (see markIfHandshakeUnderPQLocked).
+	pqArmed          map[string]time.Time
+	ipToKey          map[string]string
+	activeRoutePeers map[route.HAUniqueID]string
+	changeNotify     map[string]map[string]*StatusChangeSubscription // map[peerID]map[subscriptionID]*StatusChangeSubscription
+	// routerSeq stamps router-state snapshots, see routerSnapshot
+	routerSeq           uint64
 	signalState         bool
 	signalError         error
 	managementState     bool
@@ -207,6 +300,8 @@ type Status struct {
 	notifier            *notifier
 	rosenpassEnabled    bool
 	rosenpassPermissive bool
+	mlkemEnabled        bool
+	mlkemStrict         bool
 	// sessionExpiresAt is the absolute UTC instant at which the peer's SSO
 	// session expires. Zero when the peer is not SSO-tracked or login
 	// expiration is disabled. Populated from management LoginResponse /
@@ -252,6 +347,8 @@ type Status struct {
 func NewRecorder(mgmAddress string) *Status {
 	return &Status{
 		peers:                 make(map[string]State),
+		pqMarked:              make(map[string]struct{}),
+		pqArmed:               make(map[string]time.Time),
 		ipToKey:               make(map[string]string),
 		activeRoutePeers:      make(map[route.HAUniqueID]string),
 		changeNotify:          make(map[string]map[string]*StatusChangeSubscription),
@@ -354,6 +451,8 @@ func (d *Status) RemovePeer(peerPubKey string) error {
 	}
 
 	delete(d.peers, peerPubKey)
+	delete(d.pqMarked, peerPubKey)
+	delete(d.pqArmed, peerPubKey)
 	if mappedKey, exists := d.ipToKey[p.IP]; exists && mappedKey == peerPubKey {
 		delete(d.ipToKey, p.IP)
 	}
@@ -385,7 +484,8 @@ func (d *Status) UpdatePeerState(receivedState State) error {
 		peerState.LocalIceCandidateEndpoint = receivedState.LocalIceCandidateEndpoint
 		peerState.RemoteIceCandidateEndpoint = receivedState.RemoteIceCandidateEndpoint
 		peerState.RelayServerAddress = receivedState.RelayServerAddress
-		peerState.RosenpassEnabled = receivedState.RosenpassEnabled
+		peerState.RosenpassEnabled = d.quantumResistantLocked(receivedState.PubKey, receivedState.RosenpassEnabled)
+		peerState.clearLatency()
 	}
 
 	d.peers[receivedState.PubKey] = peerState
@@ -402,7 +502,7 @@ func (d *Status) UpdatePeerState(receivedState State) error {
 		d.notifier.peerListChanged(numPeers)
 	}
 	if notifyRouter {
-		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot)
+		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot, true)
 	}
 	d.notifyStateChange()
 	return nil
@@ -507,7 +607,7 @@ func (d *Status) UpdatePeerICEState(receivedState State) error {
 	peerState.RemoteIceCandidateType = receivedState.RemoteIceCandidateType
 	peerState.LocalIceCandidateEndpoint = receivedState.LocalIceCandidateEndpoint
 	peerState.RemoteIceCandidateEndpoint = receivedState.RemoteIceCandidateEndpoint
-	peerState.RosenpassEnabled = receivedState.RosenpassEnabled
+	peerState.RosenpassEnabled = d.quantumResistantLocked(receivedState.PubKey, receivedState.RosenpassEnabled)
 
 	d.peers[receivedState.PubKey] = peerState
 
@@ -522,7 +622,7 @@ func (d *Status) UpdatePeerICEState(receivedState State) error {
 		d.notifier.peerListChanged(numPeers)
 	}
 	if notifyRouter {
-		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot)
+		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot, true)
 	}
 	d.notifyStateChange()
 	return nil
@@ -544,7 +644,7 @@ func (d *Status) UpdatePeerRelayedState(receivedState State) error {
 	peerState.ConnStatusUpdate = receivedState.ConnStatusUpdate
 	peerState.Relayed = receivedState.Relayed
 	peerState.RelayServerAddress = receivedState.RelayServerAddress
-	peerState.RosenpassEnabled = receivedState.RosenpassEnabled
+	peerState.RosenpassEnabled = d.quantumResistantLocked(receivedState.PubKey, receivedState.RosenpassEnabled)
 
 	d.peers[receivedState.PubKey] = peerState
 
@@ -559,7 +659,7 @@ func (d *Status) UpdatePeerRelayedState(receivedState State) error {
 		d.notifier.peerListChanged(numPeers)
 	}
 	if notifyRouter {
-		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot)
+		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot, true)
 	}
 	d.notifyStateChange()
 	return nil
@@ -595,7 +695,7 @@ func (d *Status) UpdatePeerRelayedStateToDisconnected(receivedState State) error
 		d.notifier.peerListChanged(numPeers)
 	}
 	if notifyRouter {
-		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot)
+		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot, true)
 	}
 	d.notifyStateChange()
 	return nil
@@ -620,6 +720,7 @@ func (d *Status) UpdatePeerICEStateToDisconnected(receivedState State) error {
 	peerState.RemoteIceCandidateType = receivedState.RemoteIceCandidateType
 	peerState.LocalIceCandidateEndpoint = receivedState.LocalIceCandidateEndpoint
 	peerState.RemoteIceCandidateEndpoint = receivedState.RemoteIceCandidateEndpoint
+	peerState.clearLatency()
 
 	d.peers[receivedState.PubKey] = peerState
 
@@ -634,7 +735,7 @@ func (d *Status) UpdatePeerICEStateToDisconnected(receivedState State) error {
 		d.notifier.peerListChanged(numPeers)
 	}
 	if notifyRouter {
-		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot)
+		d.dispatchRouterPeers(receivedState.PubKey, routerSnapshot, true)
 	}
 	d.notifyStateChange()
 	return nil
@@ -643,19 +744,23 @@ func (d *Status) UpdatePeerICEStateToDisconnected(receivedState State) error {
 // UpdateWireGuardPeerState updates the WireGuard bits of the peer state
 func (d *Status) UpdateWireGuardPeerState(pubKey string, wgStats configurer.WGStats) error {
 	d.mux.Lock()
-	defer d.mux.Unlock()
-
 	peerState, ok := d.peers[pubKey]
 	if !ok {
+		d.mux.Unlock()
 		return errors.New("peer doesn't exist")
 	}
 
 	peerState.LastWireguardHandshake = wgStats.LastHandshake
 	peerState.BytesRx = wgStats.RxBytes
 	peerState.BytesTx = wgStats.TxBytes
+	marked := d.markIfHandshakeUnderPQLocked(pubKey, &peerState)
 
 	d.peers[pubKey] = peerState
+	d.mux.Unlock()
 
+	if marked {
+		d.notifyStateChange()
+	}
 	return nil
 }
 
@@ -681,6 +786,93 @@ func (d *Status) UpdatePeerFQDN(peerPubKey, fqdn string) error {
 	d.peers[peerPubKey] = peerState
 
 	return nil
+}
+
+// MarkPeerQuantumResistant flags the peer's tunnel as post-quantum protected. The flag is
+// otherwise computed only when the connection comes up, so a PSK that lands after that
+// (e.g. the KEM answer arriving after the WireGuard endpoint was configured) needs this
+// to show up in the status. The mark persists until the peer is removed.
+func (d *Status) MarkPeerQuantumResistant(peerPubKey string) error {
+	d.mux.Lock()
+	peerState, ok := d.peers[peerPubKey]
+	if !ok {
+		d.mux.Unlock()
+		return errors.New("peer doesn't exist")
+	}
+
+	d.pqMarked[peerPubKey] = struct{}{}
+	peerState.RosenpassEnabled = true
+	d.peers[peerPubKey] = peerState
+	d.mux.Unlock()
+
+	d.notifyStateChange()
+	return nil
+}
+
+// UnmarkPeerQuantumResistant clears the post-quantum flag of a peer that stopped running
+// the KEM, so the status stops claiming a protection its tunnel no longer has.
+func (d *Status) UnmarkPeerQuantumResistant(peerPubKey string) error {
+	d.mux.Lock()
+	peerState, ok := d.peers[peerPubKey]
+	if !ok {
+		d.mux.Unlock()
+		return errors.New("peer doesn't exist")
+	}
+
+	delete(d.pqMarked, peerPubKey)
+	delete(d.pqArmed, peerPubKey)
+	peerState.RosenpassEnabled = false
+	d.peers[peerPubKey] = peerState
+	d.mux.Unlock()
+
+	d.notifyStateChange()
+	return nil
+}
+
+// ArmPeerQuantumResistant records when the peer's first post-quantum PSK was programmed.
+// The status marks the peer once it sees a WireGuard handshake after that time, so a
+// status query reports the protection as soon as the tunnel runs on the key.
+func (d *Status) ArmPeerQuantumResistant(peerPubKey string, since time.Time) error {
+	d.mux.Lock()
+	peerState, ok := d.peers[peerPubKey]
+	if !ok {
+		d.mux.Unlock()
+		return errors.New("peer doesn't exist")
+	}
+
+	d.pqArmed[peerPubKey] = since
+	marked := d.markIfHandshakeUnderPQLocked(peerPubKey, &peerState)
+	d.peers[peerPubKey] = peerState
+	d.mux.Unlock()
+
+	if marked {
+		d.notifyStateChange()
+	}
+	return nil
+}
+
+// markIfHandshakeUnderPQLocked marks the peer when its last WireGuard handshake ran after
+// its first post-quantum PSK was programmed: WireGuard only completes a handshake when
+// both sides hold the same PSK. It reports whether the mark is new.
+func (d *Status) markIfHandshakeUnderPQLocked(peerPubKey string, peerState *State) bool {
+	since, armed := d.pqArmed[peerPubKey]
+	if !armed || !peerState.LastWireguardHandshake.After(since) {
+		return false
+	}
+	if _, marked := d.pqMarked[peerPubKey]; marked {
+		return false
+	}
+	d.pqMarked[peerPubKey] = struct{}{}
+	peerState.RosenpassEnabled = true
+	return true
+}
+
+// quantumResistantLocked merges a connection update's verdict with the PQ mark. The
+// connection path computes its verdict before configuring WireGuard, so it can write it
+// after the PSK was programmed; the mark keeps that stale false from clearing it.
+func (d *Status) quantumResistantLocked(peerPubKey string, fromConn bool) bool {
+	_, marked := d.pqMarked[peerPubKey]
+	return fromConn || marked
 }
 
 // UpdatePeerSSHHostKey updates peer's SSH host key
@@ -714,7 +906,7 @@ func (d *Status) FinishPeerListModifications() {
 	// snapshot per-peer router state to deliver after the lock is released
 	type routerDispatch struct {
 		peerID   string
-		snapshot map[string]RouterState
+		snapshot *routerSnapshot
 	}
 	dispatches := make([]routerDispatch, 0, len(d.peers))
 	for key := range d.peers {
@@ -728,7 +920,7 @@ func (d *Status) FinishPeerListModifications() {
 
 	d.notifier.peerListChanged(numPeers)
 	for _, rd := range dispatches {
-		d.dispatchRouterPeers(rd.peerID, rd.snapshot)
+		d.dispatchRouterPeers(rd.peerID, rd.snapshot, true)
 	}
 	d.notifyStateChange()
 }
@@ -949,6 +1141,14 @@ func (d *Status) UpdateRosenpass(rosenpassEnabled, rosenpassPermissive bool) {
 	d.rosenpassEnabled = rosenpassEnabled
 }
 
+// UpdateMLKEM updates the ML-KEM post-quantum exchange configuration.
+func (d *Status) UpdateMLKEM(mlkemEnabled, mlkemStrict bool) {
+	d.mux.Lock()
+	defer d.mux.Unlock()
+	d.mlkemEnabled = mlkemEnabled
+	d.mlkemStrict = mlkemStrict
+}
+
 func (d *Status) UpdateLazyConnection(enabled bool) {
 	d.mux.Lock()
 	defer d.mux.Unlock()
@@ -1041,6 +1241,15 @@ func (d *Status) GetRosenpassState() RosenpassState {
 	}
 }
 
+func (d *Status) GetMLKEMState() MLKEMState {
+	d.mux.RLock()
+	defer d.mux.RUnlock()
+	return MLKEMState{
+		d.mlkemEnabled,
+		d.mlkemStrict,
+	}
+}
+
 func (d *Status) GetLazyConnection() bool {
 	d.mux.RLock()
 	defer d.mux.RUnlock()
@@ -1057,20 +1266,40 @@ func (d *Status) GetManagementState() ManagementState {
 	}
 }
 
-func (d *Status) UpdateLatency(pubKey string, latency time.Duration) error {
-	if latency <= 0 {
+func (d *Status) UpdateLatency(pubKey string, sample LatencySample) error {
+	if sample.Latency <= 0 {
 		return nil
 	}
 
 	d.mux.Lock()
-	defer d.mux.Unlock()
 	peerState, ok := d.peers[pubKey]
 	if !ok {
+		d.mux.Unlock()
 		return errors.New("peer doesn't exist")
 	}
-	peerState.Latency = latency
+
+	previous, previousNoise := peerState.Latency, peerState.LatencyNoise
+	peerState.Latency = sample.Latency
+	peerState.LatencyNoise = sample.Noise
 	d.peers[pubKey] = peerState
+
+	// the noise sets the switch margin, so it counts on its own
+	notifyRouter := absDuration(sample.Latency-previous) >= routerLatencyNotifyThreshold ||
+		absDuration(sample.Noise-previousNoise) >= routerLatencyNotifyThreshold
+	routerSnapshot := d.snapshotRouterPeersLocked(pubKey, notifyRouter)
+
+	d.mux.Unlock()
+
+	d.dispatchRouterPeers(pubKey, routerSnapshot, false)
+
 	return nil
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
 }
 
 // IsLoginRequired determines if a peer's login has expired.
@@ -1173,8 +1402,10 @@ func (d *Status) GetFullStatus() FullStatus {
 		SignalState:           d.GetSignalState(),
 		Relays:                d.GetRelayStates(),
 		RosenpassState:        d.GetRosenpassState(),
+		MLKEMState:            d.GetMLKEMState(),
 		NSGroupStates:         d.GetDNSStates(),
 		LazyConnectionEnabled: d.GetLazyConnection(),
+		AlignedHeartbeat:      alignedHeartbeatSnapshot(),
 	}
 
 	d.mux.RLock()
@@ -1229,7 +1460,7 @@ func (d *Status) RemoveConnectionListener() {
 // Caller MUST hold d.mux. Returns nil when there are no subscribers for peerID
 // or when notify is false. The snapshot is consumed later by dispatchRouterPeers
 // outside the lock so the channel send cannot stall any d.mux holder.
-func (d *Status) snapshotRouterPeersLocked(peerID string, notify bool) map[string]RouterState {
+func (d *Status) snapshotRouterPeersLocked(peerID string, notify bool) *routerSnapshot {
 	if !notify {
 		return nil
 	}
@@ -1244,22 +1475,29 @@ func (d *Status) snapshotRouterPeersLocked(peerID string, notify bool) map[strin
 			continue
 		}
 		routerPeers[pid] = RouterState{
-			Status:  s.ConnStatus,
-			Relayed: s.Relayed,
-			Latency: s.Latency,
+			Status:       s.ConnStatus,
+			Relayed:      s.Relayed,
+			Latency:      s.Latency,
+			LatencyNoise: s.LatencyNoise,
 		}
 	}
-	return routerPeers
+
+	d.routerSeq++
+
+	return &routerSnapshot{seq: d.routerSeq, states: routerPeers}
 }
 
 // dispatchRouterPeers delivers a previously snapshotted router-state map to
 // the peer's subscribers. Caller MUST NOT hold d.mux. The method takes a
 // fresh, short read of d.changeNotify under the lock to grab subscriber
 // channels, then sends outside the lock so a slow consumer cannot block other
-// d.mux holders. The send itself stays blocking (only short-circuited by the
-// subscriber's context) so peer state transitions are not silently dropped.
-func (d *Status) dispatchRouterPeers(peerID string, routerPeers map[string]RouterState) {
-	if routerPeers == nil {
+// d.mux holders. With block set, the send waits for buffer space (only
+// short-circuited by the subscriber's context) so peer state transitions are
+// not silently dropped; without it, a backlogged subscriber loses the snapshot
+// instead of stalling the caller. Out-of-order deliveries are dropped either
+// way, see StatusChangeSubscription.deliver.
+func (d *Status) dispatchRouterPeers(peerID string, snapshot *routerSnapshot, block bool) {
+	if snapshot == nil {
 		return
 	}
 
@@ -1274,10 +1512,7 @@ func (d *Status) dispatchRouterPeers(peerID string, routerPeers map[string]Route
 	d.mux.Unlock()
 
 	for _, sub := range subs {
-		select {
-		case sub.eventsChan <- routerPeers:
-		case <-sub.ctx.Done():
-		}
+		sub.deliver(snapshot, block)
 	}
 }
 
@@ -1292,7 +1527,7 @@ func (d *Status) PublishEvent(
 	msg string,
 	userMsg string,
 	metadata map[string]string,
-) {
+) bool {
 	event := &proto.SystemEvent{
 		Id:          uuid.New().String(),
 		Severity:    severity,
@@ -1308,15 +1543,18 @@ func (d *Status) PublishEvent(
 
 	d.eventQueue.Add(event)
 
+	delivered := false
 	for _, stream := range d.eventStreams {
 		select {
 		case stream <- event:
+			delivered = true
 		default:
 			log.Debugf("event stream buffer full, skipping event: %v", event)
 		}
 	}
 
 	log.Debugf("event published: %v", event)
+	return delivered
 }
 
 // SubscribeToEvents returns a new event subscription
@@ -1332,6 +1570,15 @@ func (d *Status) SubscribeToEvents() *EventSubscription {
 		id:     id,
 		events: stream,
 	}
+}
+
+// HasEventSubscribers reports whether any client is currently subscribed
+// to the daemon's SystemEvent stream. Used by the VNC approval broker to
+// fail closed when no UI is connected to prompt the user.
+func (d *Status) HasEventSubscribers() bool {
+	d.eventMux.Lock()
+	defer d.eventMux.Unlock()
+	return len(d.eventStreams) > 0
 }
 
 // UnsubscribeFromEvents removes an event subscription
@@ -1448,19 +1695,29 @@ func (d *Status) PeersStatus() (*configurer.Stats, error) {
 // and updates the cached peer states. This ensures accurate handshake times and
 // transfer statistics in status reports without running full health probes.
 func (d *Status) RefreshWireGuardStats() error {
+	marked, err := d.refreshWireGuardStats()
+	if marked {
+		d.notifyStateChange()
+	}
+	return err
+}
+
+// refreshWireGuardStats updates the cached peer states under the lock and reports whether
+// a fresh handshake marked a peer quantum resistant.
+func (d *Status) refreshWireGuardStats() (bool, error) {
 	d.mux.Lock()
 	defer d.mux.Unlock()
 
 	if d.wgIface == nil {
-		return nil // silently skip if interface not set
+		return false, nil // silently skip if interface not set
 	}
 
 	stats, err := d.wgIface.FullStats()
 	if err != nil {
-		return fmt.Errorf("get wireguard stats: %w", err)
+		return false, fmt.Errorf("get wireguard stats: %w", err)
 	}
 
-	// Update each peer's WireGuard statistics
+	marked := false
 	for _, peerStats := range stats.Peers {
 		peerState, ok := d.peers[peerStats.PublicKey]
 		if !ok {
@@ -1470,10 +1727,13 @@ func (d *Status) RefreshWireGuardStats() error {
 		peerState.LastWireguardHandshake = peerStats.LastHandshake
 		peerState.BytesRx = peerStats.RxBytes
 		peerState.BytesTx = peerStats.TxBytes
+		if d.markIfHandshakeUnderPQLocked(peerStats.PublicKey, &peerState) {
+			marked = true
+		}
 		d.peers[peerStats.PublicKey] = peerState
 	}
 
-	return nil
+	return marked, nil
 }
 
 type EventQueue struct {
@@ -1525,6 +1785,7 @@ func (fs FullStatus) ToProto() *proto.FullStatus {
 		Peers:           []*proto.PeerState{},
 	}
 
+	pbFullStatus.AlignedHeartbeat = AlignedHeartbeatToProto(fs.AlignedHeartbeat)
 	pbFullStatus.ManagementState.URL = fs.ManagementState.URL
 	pbFullStatus.ManagementState.Connected = fs.ManagementState.Connected
 	if err := fs.ManagementState.Error; err != nil {
@@ -1545,6 +1806,8 @@ func (fs FullStatus) ToProto() *proto.FullStatus {
 	pbFullStatus.LocalPeerState.WgPort = int32(fs.LocalPeerState.WgPort)
 	pbFullStatus.LocalPeerState.RosenpassPermissive = fs.RosenpassState.Permissive
 	pbFullStatus.LocalPeerState.RosenpassEnabled = fs.RosenpassState.Enabled
+	pbFullStatus.LocalPeerState.MlkemEnabled = fs.MLKEMState.Enabled
+	pbFullStatus.LocalPeerState.MlkemStrict = fs.MLKEMState.Strict
 	pbFullStatus.LazyConnectionEnabled = fs.LazyConnectionEnabled
 
 	pbFullStatus.LocalPeerState.Networks = maps.Keys(fs.LocalPeerState.Routes)

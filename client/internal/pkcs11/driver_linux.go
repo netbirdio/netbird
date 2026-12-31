@@ -1,4 +1,4 @@
-//go:build pkcs11 && linux && (amd64 || arm64)
+//go:build pkcs11 && linux && !android && (amd64 || arm64)
 
 package pkcs11
 
@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	log "github.com/sirupsen/logrus"
 )
 
 // ulong is CK_ULONG, an unsigned long, which is pointer-sized on the 64-bit Linux ABIs
@@ -25,6 +26,13 @@ const (
 	userTypeUser      = 0x1
 
 	findBatch = 32
+
+	// Upper bounds on sizes a module reports, so a buggy module cannot make the daemon
+	// allocate without limit. Certificates and keys are far smaller; an RSA-16384
+	// signature is 2 KiB.
+	maxAttributeLen = 1 << 20
+	maxSignatureLen = 1 << 16
+	maxFoundObjects = 1 << 16
 )
 
 type version struct {
@@ -96,6 +104,15 @@ const (
 	fnSign              = 43
 )
 
+// checkFunctionListVersion refuses a module whose function list is older than the layout
+// functionList mirrors, which would otherwise be read past its end.
+func checkFunctionListVersion(v version) error {
+	if v.major < 2 {
+		return fmt.Errorf("PKCS#11 function list version %d.%d is older than 2.0", v.major, v.minor)
+	}
+	return nil
+}
+
 // module holds the entry points of one loaded library, bound straight from its
 // CK_FUNCTION_LIST.
 type module struct {
@@ -115,11 +132,25 @@ type module struct {
 	cSign              func(session ulong, data *byte, dataLen ulong, signature *byte, signatureLen *ulong) ulong
 }
 
-func load(path string) (driver, error) {
+// Supported reports whether this build can load PKCS#11 modules.
+func Supported() bool {
+	return true
+}
+
+func load(path string) (_ driver, err error) {
 	lib, err := purego.Dlopen(path, purego.RTLD_NOW|purego.RTLD_LOCAL)
 	if err != nil {
 		return nil, fmt.Errorf("open PKCS#11 module %s: %w", path, err)
 	}
+	// A module that loads but cannot be used is not cached, so each later attempt opens
+	// it again; close it here or every attempt keeps another reference to the library.
+	defer func() {
+		if err != nil {
+			if closeErr := purego.Dlclose(lib); closeErr != nil {
+				log.Debugf("failed closing PKCS#11 module %s: %v", path, closeErr)
+			}
+		}
+	}()
 	symbol, err := purego.Dlsym(lib, "C_GetFunctionList")
 	if err != nil {
 		return nil, fmt.Errorf("%s is not a PKCS#11 module: %w", path, err)
@@ -129,6 +160,10 @@ func load(path string) (driver, error) {
 	var list *functionList
 	if rv := getFunctionList(&list); rv != rvOK || list == nil {
 		return nil, Error{Op: "C_GetFunctionList", Code: uint(rv)}
+	}
+
+	if err := checkFunctionListVersion(list.version); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
 	m := &module{}
@@ -164,21 +199,43 @@ func load(path string) (driver, error) {
 	return m, nil
 }
 
+// slotListAttempts bounds how often the slot list is asked for again after it grew between
+// the size query and the read.
+const slotListAttempts = 3
+
+// slotList returns the slots with a token present. A token plugged in between the size
+// query and the read makes the module answer CKR_BUFFER_TOO_SMALL, in which case the list
+// is asked for again.
+func (m *module) slotList() ([]ulong, error) {
+	for range slotListAttempts {
+		var count ulong
+		if rv := m.cGetSlotList(1, nil, &count); rv != rvOK {
+			return nil, Error{Op: "C_GetSlotList", Code: uint(rv)}
+		}
+		if count == 0 {
+			return nil, nil
+		}
+		slots := make([]ulong, count)
+		rv := m.cGetSlotList(1, &slots[0], &count)
+		if rv == rvBufferTooSmall {
+			continue
+		}
+		if rv != rvOK {
+			return nil, Error{Op: "C_GetSlotList", Code: uint(rv)}
+		}
+		return slots[:count], nil
+	}
+	return nil, Error{Op: "C_GetSlotList", Code: rvBufferTooSmall}
+}
+
 func (m *module) tokens() ([]Token, error) {
-	var count ulong
-	if rv := m.cGetSlotList(1, nil, &count); rv != rvOK {
-		return nil, Error{Op: "C_GetSlotList", Code: uint(rv)}
-	}
-	if count == 0 {
-		return nil, nil
-	}
-	slots := make([]ulong, count)
-	if rv := m.cGetSlotList(1, &slots[0], &count); rv != rvOK {
-		return nil, Error{Op: "C_GetSlotList", Code: uint(rv)}
+	slots, err := m.slotList()
+	if err != nil {
+		return nil, err
 	}
 
-	tokens := make([]Token, 0, count)
-	for _, slot := range slots[:count] {
+	tokens := make([]Token, 0, len(slots))
+	for _, slot := range slots {
 		var info tokenInfo
 		if rv := m.cGetTokenInfo(slot, &info); rv != rvOK {
 			continue
@@ -211,7 +268,7 @@ func (m *module) login(session uint, pin []byte) error {
 	}
 	rv := m.cLogin(ulong(session), userTypeUser, pinPtr, ulong(len(pin)))
 	runtime.KeepAlive(pin)
-	if rv != rvOK && rv != rvUserAlreadyLoggedIn {
+	if rv != rvOK {
 		return Error{Op: "C_Login", Code: uint(rv)}
 	}
 	return nil
@@ -222,9 +279,10 @@ func (m *module) logout(session uint) {
 }
 
 func (m *module) findObjects(session uint, template []Attribute) ([]Object, error) {
-	attrs := toAttributes(template)
+	var pinner runtime.Pinner
+	attrs := toAttributes(template, &pinner)
 	rv := m.cFindObjectsInit(ulong(session), first(attrs), ulong(len(attrs)))
-	runtime.KeepAlive(template)
+	pinner.Unpin()
 	if rv != rvOK {
 		return nil, Error{Op: "C_FindObjectsInit", Code: uint(rv)}
 	}
@@ -237,11 +295,19 @@ func (m *module) findObjects(session uint, template []Attribute) ([]Object, erro
 		if rv := m.cFindObjects(ulong(session), &batch[0], findBatch, &count); rv != rvOK {
 			return nil, Error{Op: "C_FindObjects", Code: uint(rv)}
 		}
+		if count > findBatch {
+			return nil, fmt.Errorf("C_FindObjects reported %d handles for a batch of %d", count, findBatch)
+		}
+		// Only an empty batch ends the search: a module may return fewer handles than
+		// asked for before it has returned them all.
+		if count == 0 {
+			return objects, nil
+		}
 		for _, handle := range batch[:count] {
 			objects = append(objects, Object(handle))
 		}
-		if count < findBatch {
-			return objects, nil
+		if len(objects) > maxFoundObjects {
+			return nil, fmt.Errorf("C_FindObjects returned more than %d objects", maxFoundObjects)
 		}
 	}
 }
@@ -257,12 +323,20 @@ func (m *module) attribute(session uint, obj Object, typ uint) ([]byte, error) {
 	if attr.len == 0 {
 		return nil, nil
 	}
+	if attr.len > maxAttributeLen {
+		return nil, fmt.Errorf("attribute 0x%x reports %d bytes, over the %d byte limit", typ, attr.len, maxAttributeLen)
+	}
 	value := make([]byte, attr.len)
+	var pinner runtime.Pinner
+	pinner.Pin(&value[0])
 	attr.value = unsafe.Pointer(&value[0])
 	rv := m.cGetAttributeValue(ulong(session), ulong(obj), &attr, 1)
-	runtime.KeepAlive(value)
+	pinner.Unpin()
 	if rv != rvOK {
 		return nil, Error{Op: "C_GetAttributeValue", Code: uint(rv)}
+	}
+	if attr.len > ulong(len(value)) {
+		return nil, fmt.Errorf("attribute 0x%x grew from %d to %d bytes between calls", typ, len(value), attr.len)
 	}
 	return value[:attr.len], nil
 }
@@ -272,14 +346,15 @@ func (m *module) sign(session uint, mech Mechanism, key Object, data []byte) ([]
 		return nil, errors.New("nothing to sign")
 	}
 	native := mechanism{typ: ulong(mech.Type)}
-	var params *pssParams
+	var pinner runtime.Pinner
 	if mech.PSS != nil {
-		params = &pssParams{hashAlg: ulong(mech.PSS.Hash), mgf: ulong(mech.PSS.MGF), saltLen: ulong(mech.PSS.SaltLen)}
+		params := &pssParams{hashAlg: ulong(mech.PSS.Hash), mgf: ulong(mech.PSS.MGF), saltLen: ulong(mech.PSS.SaltLen)}
+		pinner.Pin(params)
 		native.parameter = unsafe.Pointer(params)
 		native.len = ulong(unsafe.Sizeof(*params))
 	}
 	rv := m.cSignInit(ulong(session), &native, ulong(key))
-	runtime.KeepAlive(params)
+	pinner.Unpin()
 	if rv != rvOK {
 		return nil, Error{Op: "C_SignInit", Code: uint(rv)}
 	}
@@ -288,31 +363,41 @@ func (m *module) sign(session uint, mech Mechanism, key Object, data []byte) ([]
 	if rv := m.cSign(ulong(session), &data[0], ulong(len(data)), nil, &size); rv != rvOK {
 		return nil, Error{Op: "C_Sign", Code: uint(rv)}
 	}
+	if size == 0 || size > maxSignatureLen {
+		return nil, fmt.Errorf("C_Sign reports a %d byte signature", size)
+	}
 	signature := make([]byte, size)
 	rv = m.cSign(ulong(session), &data[0], ulong(len(data)), &signature[0], &size)
 	runtime.KeepAlive(data)
 	if rv != rvOK {
 		return nil, Error{Op: "C_Sign", Code: uint(rv)}
 	}
+	if size > ulong(len(signature)) {
+		return nil, fmt.Errorf("C_Sign wrote %d bytes into a %d byte buffer", size, len(signature))
+	}
 	return signature[:size], nil
 }
 
 func (m *module) createObject(session uint, template []Attribute) (Object, error) {
-	attrs := toAttributes(template)
+	var pinner runtime.Pinner
+	attrs := toAttributes(template, &pinner)
 	var object ulong
 	rv := m.cCreateObject(ulong(session), first(attrs), ulong(len(attrs)), &object)
-	runtime.KeepAlive(template)
+	pinner.Unpin()
 	if rv != rvOK {
 		return 0, Error{Op: "C_CreateObject", Code: uint(rv)}
 	}
 	return Object(object), nil
 }
 
-func toAttributes(template []Attribute) []attribute {
+// toAttributes builds the C template for template. The values stay Go memory referenced
+// from Go memory passed to C, so each is pinned; the caller unpins after the call.
+func toAttributes(template []Attribute, pinner *runtime.Pinner) []attribute {
 	attrs := make([]attribute, len(template))
 	for i, a := range template {
 		attrs[i].typ = ulong(a.Type)
 		if len(a.Value) > 0 {
+			pinner.Pin(&a.Value[0])
 			attrs[i].value = unsafe.Pointer(&a.Value[0])
 			attrs[i].len = ulong(len(a.Value))
 		}

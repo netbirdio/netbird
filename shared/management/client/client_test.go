@@ -2,9 +2,12 @@ package client
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,10 +23,15 @@ import (
 	"google.golang.org/grpc/status"
 
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
+	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/server/integrations/integrated_validator/validator"
+
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/update_channel"
+	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	nbgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
 	"github.com/netbirdio/netbird/management/server/job"
@@ -36,12 +44,12 @@ import (
 	nbcache "github.com/netbirdio/netbird/management/server/cache"
 	"github.com/netbirdio/netbird/management/server/groups"
 	"github.com/netbirdio/netbird/management/server/mock_server"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/management/server/types"
 	mgmtProto "github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/util"
 )
 
@@ -53,7 +61,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func startManagement(t *testing.T) (*grpc.Server, net.Listener) {
+func startManagement(t *testing.T, configure ...func(*config.Config)) (*grpc.Server, net.Listener) {
 	t.Helper()
 	level, _ := log.ParseLevel("debug")
 	log.SetLevel(level)
@@ -63,13 +71,18 @@ func startManagement(t *testing.T) (*grpc.Server, net.Listener) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, c := range configure {
+		c(config)
+	}
 
 	lis, err := net.Listen("tcp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := grpc.NewServer()
-	store, cleanUp, err := store.NewTestStoreFromSQL(context.Background(), "../../../management/server/testdata/store.sql", t.TempDir())
+
+	dataDir := t.TempDir()
+	testStore, cleanUp, err := store.NewTestStoreFromSQL(context.Background(), "../../../management/server/testdata/store.sql", dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,9 +106,10 @@ func startManagement(t *testing.T) (*grpc.Server, net.Listener) {
 		Return(true, context.Background(), nil).
 		AnyTimes()
 
-	peersManger := peers.NewManager(store, permissionsManagerMock)
+	peerLiveness := peerlivenesstest.NewStarted(t, testStore)
+	peersManger := peers.NewManager(testStore, peerLiveness)
 	settingsManagerMock := settings.NewMockManager(ctrl)
-	jobManager := job.NewJobManager(nil, store, peersManger)
+	jobManager := job.NewJobManager(nil, testStore, peersManger)
 
 	ctx := context.Background()
 
@@ -126,20 +140,39 @@ func startManagement(t *testing.T) (*grpc.Server, net.Listener) {
 		AnyTimes()
 
 	updateManager := update_channel.NewPeersUpdateManager(metrics)
-	requestBuffer := mgmt.NewAccountRequestBuffer(ctx, store)
-	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, mgmt.MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeral_manager.NewEphemeralManager(store, peersManger), config, nil)
-	accountManager, err := mgmt.BuildManager(context.Background(), config, store, networkMapController, jobManager, nil, "", eventStore, nil, false, ia, metrics, settingsMockManager, permissionsManagerMock, false, cacheStore)
+	requestBuffer := mgmt.NewAccountRequestBuffer(ctx, testStore)
+
+	nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+		WithKind(store.GetStoreEngineFromEnv()).
+		WithSqliteDataDir(dataDir).
+		WithPostgresDSNFromSQLStore(testStore).
+		Finish()
+	require.NoError(t, err)
+
+	nmapDbStore, err := networkmapdbfactory.NewNetworkMapDBStore(
+		context.Background(),
+		nmapStoreConfig,
+		ia,
+		settingsMockManager,
+		nil,
+		metrics.GetMeter(),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
+
+	networkMapController := controller.NewController(ctx, testStore, metrics, updateManager, requestBuffer, mgmt.MockIntegratedValidator{}, settingsMockManager, "netbird.selfhosted", ephemeral_manager.NewEphemeralManager(testStore, peersManger), config, nmapDbStore)
+	accountManager, err := mgmt.BuildManager(context.Background(), config, testStore, networkMapController, jobManager, nil, "", eventStore, nil, false, ia, metrics, settingsMockManager, permissionsManagerMock, false, cacheStore, peerLiveness)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	groupsManager := groups.NewManagerMock()
 
-	secretsManager, err := nbgrpc.NewTimeBasedAuthSecretsManager(updateManager, config.TURNConfig, config.Relay, settingsMockManager, groupsManager)
+	secretsManager, err := nbgrpc.NewTimeBasedAuthSecretsManager(updateManager, config.TURNConfig, config.Relay, settingsMockManager, groupsManager, nbgrpc.WithPeerAuth(config.PeerAuth))
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgmtServer, err := nbgrpc.NewServer(config, accountManager, settingsMockManager, jobManager, secretsManager, nil, nil, mgmt.MockIntegratedValidator{}, networkMapController, nil, nil)
+	mgmtServer, err := nbgrpc.NewServer(config, accountManager, settingsMockManager, permissionsManagerMock, jobManager, secretsManager, nil, nil, mgmt.MockIntegratedValidator{}, networkMapController, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,6 +590,141 @@ func Test_SystemMetaDataFromClient(t *testing.T) {
 	assert.Equal(t, ValidKey, actualValidKey)
 	if !isEqual(expectedMeta, actualMeta) {
 		t.Errorf("expected and actual meta are not equal")
+	}
+}
+
+// Management can only issue Signal and Relay tokens bound to the peer when the peer sends its
+// auth key; a client built without the key must keep sending the request it always sent.
+func TestClient_LoginSendsAuthKey(t *testing.T) {
+	authPriv, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	authPub := authPriv.Public()
+
+	tests := []struct {
+		name string
+		opts []Option
+		want []byte
+	}{
+		{"with auth key", []Option{WithAuthKey(authPub)}, authPub.Bytes()},
+		{"without auth key", nil, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, lis, mgmtMockServer, serverKey := startMockManagement(t)
+			t.Cleanup(s.GracefulStop)
+
+			testKey, err := wgtypes.GenerateKey()
+			require.NoError(t, err)
+			client, err := NewClient(context.Background(), lis.Addr().String(), testKey, false, tc.opts...)
+			require.NoError(t, err)
+
+			got := make(chan *mgmtProto.PeerKeys, 2)
+			mgmtMockServer.LoginFunc = func(ctx context.Context, msg *mgmtProto.EncryptedMessage) (*mgmtProto.EncryptedMessage, error) {
+				peerKey, err := wgtypes.ParseKey(msg.GetWgPubKey())
+				if err != nil {
+					return nil, status.Error(codes.InvalidArgument, err.Error())
+				}
+				req := &mgmtProto.LoginRequest{}
+				if err := encryption.DecryptMessage(peerKey, serverKey, msg.Body, req); err != nil {
+					return nil, status.Error(codes.InvalidArgument, err.Error())
+				}
+				got <- req.GetPeerKeys()
+				body, err := encryption.EncryptMessage(peerKey, serverKey, &mgmtProto.LoginResponse{})
+				if err != nil {
+					return nil, err
+				}
+				return &mgmtProto.EncryptedMessage{WgPubKey: serverKey.PublicKey().String(), Body: body}, nil
+			}
+
+			info := system.GetInfo(context.TODO())
+			_, err = client.Login(info, nil, nil)
+			require.NoError(t, err)
+			_, err = client.Register(ValidKey, "", info, nil, nil)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, (<-got).GetAuthPubKey(), "login must carry the auth key it was configured with")
+			assert.Equal(t, tc.want, (<-got).GetAuthPubKey(), "register must carry the auth key it was configured with")
+		})
+	}
+}
+
+// With a signing key, a peer that sends its auth key gets only the bound token, on Login and on
+// Sync; a peer without one keeps getting only the legacy relay token.
+func TestClient_PeerAuthTokenIssuance(t *testing.T) {
+	mgmtPriv, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	keyPEM, err := peerauth.MarshalSigningKeyPEM(mgmtPriv)
+	require.NoError(t, err)
+	keyFile := filepath.Join(t.TempDir(), "peer_auth.pem")
+	require.NoError(t, os.WriteFile(keyFile, keyPEM, 0o600))
+	verifierKeys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtPriv.Public()})
+	require.NoError(t, err)
+
+	s, listener := startManagement(t, func(c *config.Config) {
+		c.PeerAuth = config.PeerAuth{SigningKeyFile: keyFile}
+	})
+	t.Cleanup(func() { closeManagementSilently(s, listener) })
+
+	authPriv, err := peerauth.GenerateKey()
+	require.NoError(t, err)
+	authPub := authPriv.Public()
+	// A peer from before the ML-DSA-44 + Ed25519 key sends an Ed25519 key.
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	withEd25519Key := func(c *GrpcClient) { c.authPub = edPub }
+
+	for name, tc := range map[string]struct {
+		opts  []Option
+		bound bool
+	}{
+		"new peer":     {opts: []Option{WithAuthKey(authPub)}, bound: true},
+		"legacy peer":  {},
+		"Ed25519 peer": {opts: []Option{withEd25519Key}},
+	} {
+		opts := tc.opts
+		t.Run(name, func(t *testing.T) {
+			wgKey, err := wgtypes.GenerateKey()
+			require.NoError(t, err)
+			client, err := NewClient(context.Background(), listener.Addr().String(), wgKey, false, opts...)
+			require.NoError(t, err)
+
+			info := system.GetInfo(context.TODO())
+			loginResp, err := client.Register(ValidKey, "", info, nil, nil)
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			ch := make(chan *mgmtProto.SyncResponse, 1)
+			go func() {
+				_ = client.Sync(ctx, func(context.Context) *system.Info { return info }, func(msg *mgmtProto.SyncResponse) error {
+					select {
+					case ch <- msg:
+					default:
+					}
+					return nil
+				})
+			}()
+			var syncResp *mgmtProto.SyncResponse
+			select {
+			case syncResp = <-ch:
+			case <-time.After(10 * time.Second):
+				t.Fatal("no sync received")
+			}
+
+			for kind, cfg := range map[string]*mgmtProto.NetbirdConfig{"login": loginResp.GetNetbirdConfig(), "sync": syncResp.GetNetbirdConfig()} {
+				require.NotNil(t, cfg.GetRelay(), "%s must carry the relay config", kind)
+				if !tc.bound {
+					assert.Nil(t, cfg.GetAuthToken(), "%s must not give a legacy peer the bound token", kind)
+					assert.NotEmpty(t, cfg.GetRelay().GetTokenPayload(), "%s must give a legacy peer the legacy relay token", kind)
+					continue
+				}
+				token, err := peerauth.VerifyToken(cfg.GetAuthToken(), verifierKeys, time.Now())
+				require.NoError(t, err, "%s must carry a bound token the verifiers accept", kind)
+				assert.Equal(t, wgKey.PublicKey(), token.WGPub, "%s token must be bound to the peer WireGuard key", kind)
+				assert.Equal(t, authPub.Bytes(), token.AuthPub.Bytes(), "%s token must be bound to the peer auth key", kind)
+				assert.Empty(t, cfg.GetRelay().GetTokenPayload(), "%s must not carry the legacy relay token too", kind)
+			}
+		})
 	}
 }
 

@@ -4,12 +4,13 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"go.uber.org/mock/gomock"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"go.uber.org/mock/gomock"
 
 	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
@@ -218,9 +219,17 @@ func TestCleanupSchedulingBehaviorIsBatched(t *testing.T) {
 	t.Cleanup(func() {
 		timeNow = time.Now
 	})
+	var clockMu sync.Mutex
 	startTime := time.Now()
 	timeNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
 		return startTime
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		startTime = startTime.Add(d)
 	}
 
 	mockStore := &MockStore{}
@@ -262,11 +271,11 @@ func TestCleanupSchedulingBehaviorIsBatched(t *testing.T) {
 		p := &nbpeer.Peer{ID: fmt.Sprintf("peer-%d", i), AccountID: account.Id, Ephemeral: true}
 		mockStore.account.Peers[p.ID] = p
 		mgr.OnPeerDisconnected(context.Background(), p)
-		startTime = startTime.Add(testCleanupWindow / (ephemeralPeers * 2))
+		advance(testCleanupWindow / (ephemeralPeers * 2))
 	}
 
 	// Advance time past the lifetime to trigger cleanup
-	startTime = startTime.Add(testLifeTime + testCleanupWindow)
+	advance(testLifeTime + testCleanupWindow)
 
 	// Wait for all deletions to complete
 	wg.Wait()
@@ -274,6 +283,105 @@ func TestCleanupSchedulingBehaviorIsBatched(t *testing.T) {
 	assert.Len(t, mockStore.account.Peers, 0, "all ephemeral peers should be cleaned up after the lifetime")
 	assert.Equal(t, 1, mockAM.GetBufferUpdateCalls(account.Id), "buffer update should be called once")
 	assert.Equal(t, ephemeralPeers, mockAM.GetDeletePeerCalls(), "should have deleted all peers")
+}
+
+func TestCleanupOutlivesTrackingContext(t *testing.T) {
+	mockStore := &MockStore{}
+	account := newAccountWithId(context.Background(), "account", "", "", false)
+	mockStore.account = account
+
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	deleted := make(chan error, 1)
+	peersManager.EXPECT().
+		DeletePeers(gomock.Any(), account.Id, []string{"peer-0"}, gomock.Any(), true).
+		DoAndReturn(func(ctx context.Context, _ string, _ []string, _ string, _ bool) error {
+			deleted <- ctx.Err()
+			return ctx.Err()
+		}).
+		Times(1)
+
+	mgr := NewEphemeralManager(mockStore, peersManager)
+	mgr.lifeTime = 50 * time.Millisecond
+	mgr.cleanupWindow = 10 * time.Millisecond
+	t.Cleanup(mgr.Stop)
+
+	// A peer is tracked from a request, its login, whose context is
+	// cancelled as soon as the request is answered: long before the
+	// cleanup runs.
+	requestCtx, cancel := context.WithCancel(context.Background())
+	p := &nbpeer.Peer{ID: "peer-0", AccountID: account.Id, Ephemeral: true}
+	mgr.OnPeerDisconnected(requestCtx, p)
+	cancel()
+
+	select {
+	case err := <-deleted:
+		assert.NoError(t, err, "the cleanup should not run on the tracking request's context")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cleanup did not run")
+	}
+}
+
+func TestCleanupKeepsItsContextAcrossRuns(t *testing.T) {
+	mockStore := &MockStore{}
+	account := newAccountWithId(context.Background(), "account", "", "", false)
+	mockStore.account = account
+
+	// Which peers a run deletes is decided by this clock, which the test
+	// moves, not by when the timers fire: each run deletes exactly one peer
+	// and schedules the next, however late it is.
+	var clock atomic.Int64
+	start := time.Now()
+	setClock := func(d time.Duration) { clock.Store(start.Add(d).UnixNano()) }
+	setClock(0)
+	t.Cleanup(func() { timeNow = time.Now })
+	timeNow = func() time.Time { return time.Unix(0, clock.Load()) }
+
+	const lifeTime = 100 * time.Millisecond
+
+	ctrl := gomock.NewController(t)
+	peersManager := peers.NewMockManager(ctrl)
+
+	contexts := make(chan context.Context, 3)
+	for i := 0; i < 3; i++ {
+		peersManager.EXPECT().
+			DeletePeers(gomock.Any(), account.Id, []string{fmt.Sprintf("peer-%d", i)}, gomock.Any(), true).
+			DoAndReturn(func(ctx context.Context, _ string, _ []string, _ string, _ bool) error {
+				// Let the next peer expire before the run this one scheduled.
+				setClock(lifeTime + time.Duration(i+1)*50*time.Millisecond)
+				contexts <- ctx
+				return nil
+			})
+	}
+
+	mgr := NewEphemeralManager(mockStore, peersManager)
+	mgr.lifeTime = lifeTime
+	mgr.cleanupWindow = 10 * time.Millisecond
+	t.Cleanup(mgr.Stop)
+
+	// Queue all three peers 50ms apart before any run, then let only the
+	// first expire: every later run is scheduled by the one before it.
+	for i := 0; i < 3; i++ {
+		setClock(time.Duration(i) * 50 * time.Millisecond)
+		p := &nbpeer.Peer{ID: fmt.Sprintf("peer-%d", i), AccountID: account.Id, Ephemeral: true}
+		mgr.OnPeerDisconnected(context.Background(), p)
+	}
+	setClock(lifeTime)
+
+	var first context.Context
+	for i := 0; i < 3; i++ {
+		select {
+		case ctx := <-contexts:
+			if first == nil {
+				first = ctx
+				continue
+			}
+			assert.Equal(t, first, ctx, "run %d should use the first run's context, not wrap it again", i+1)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("cleanup run %d did not happen", i+1)
+		}
+	}
 }
 
 func seedPeers(store *MockStore, numberOfPeers int, numberOfEphemeralPeers int) {

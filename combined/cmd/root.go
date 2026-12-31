@@ -17,15 +17,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/hashicorp/go-multierror"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 
 	"github.com/netbirdio/netbird/encryption"
+	peerauthcmd "github.com/netbirdio/netbird/management/cmd/peerauth"
 	agentnetworkpricing "github.com/netbirdio/netbird/management/internals/modules/agentnetwork/pricing"
+	accesslogsmanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/accesslogs/manager"
 	mgmtServer "github.com/netbirdio/netbird/management/internals/server"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/telemetry"
@@ -35,7 +37,9 @@ import (
 	"github.com/netbirdio/netbird/relay/server/listener/ws"
 	syncgrpc "github.com/netbirdio/netbird/shared/management/grpc"
 	sharedMetrics "github.com/netbirdio/netbird/shared/metrics"
+	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/relay/auth"
+	relaytls "github.com/netbirdio/netbird/shared/relay/tls"
 	"github.com/netbirdio/netbird/shared/signal/proto"
 	signalServer "github.com/netbirdio/netbird/signal/server"
 	"github.com/netbirdio/netbird/stun"
@@ -43,6 +47,9 @@ import (
 	"github.com/netbirdio/netbird/util/wsproxy"
 	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
 )
+
+// errConfigRequired stands in for a required --config flag, which every subcommand would inherit.
+var errConfigRequired = errors.New(`required flag(s) "config" not set`)
 
 var (
 	configPath string
@@ -56,7 +63,8 @@ var (
 All services (Management, Signal, Relay) are multiplexed on a single port.
 Optional STUN server runs on separate UDP ports.
 
-Configuration is loaded from a YAML file specified with --config.`,
+Configuration is loaded from a file specified with --config. Values can be
+overridden with NB_-prefixed environment variables, such as NB_SERVER_LOGLEVEL.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE:          execute,
@@ -64,11 +72,11 @@ Configuration is loaded from a YAML file specified with --config.`,
 )
 
 func init() {
-	rootCmd.PersistentFlags().StringVarP(&configPath, "config", "c", "", "path to YAML configuration file (required)")
-	_ = rootCmd.MarkPersistentFlagRequired("config")
+	rootCmd.PersistentFlags().StringVarP(&configPath, "config", "c", "", "path to configuration file (required)")
 
 	rootCmd.AddCommand(newAdminCommands())
 	rootCmd.AddCommand(newLegacyTokenCommand())
+	rootCmd.AddCommand(peerauthcmd.NewKeygenCommand())
 }
 
 func RootCmd() *cobra.Command {
@@ -95,7 +103,11 @@ func execute(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("management must be enabled when signal or relay are enabled (provides the base HTTP server)")
 	}
 
-	servers, err := createAllServers(cmd.Context(), config)
+	// Cancelled after shutdown, which also stops the certificate file watcher.
+	srvCtx, cancelSrv := context.WithCancel(cmd.Context())
+	defer cancelSrv()
+
+	servers, err := createAllServers(srvCtx, config)
 	if err != nil {
 		return err
 	}
@@ -127,13 +139,8 @@ func execute(cmd *cobra.Command, _ []string) error {
 
 // initializeConfig loads and validates the configuration, then initializes logging.
 func applyServerStoreEnv(storeConfig StoreConfig) {
-	if dsn := storeConfig.DSN; dsn != "" {
-		switch strings.ToLower(storeConfig.Engine) {
-		case "postgres":
-			os.Setenv("NB_STORE_ENGINE_POSTGRES_DSN", dsn)
-		case "mysql":
-			os.Setenv("NB_STORE_ENGINE_MYSQL_DSN", dsn)
-		}
+	if dsn := storeConfig.DSN; dsn != "" && strings.EqualFold(storeConfig.Engine, "postgres") {
+		os.Setenv("NB_STORE_ENGINE_POSTGRES_DSN", dsn)
 	}
 	if file := storeConfig.File; file != "" {
 		os.Setenv("NB_STORE_ENGINE_SQLITE_FILE", file)
@@ -157,7 +164,24 @@ func applyActivityStoreEnv(storeConfig StoreConfig) error {
 	return nil
 }
 
+// applyAccessLogStoreEnv leaves unset fields to follow the main store, so a
+// postgres engine without a DSN reuses the main store DSN.
+func applyAccessLogStoreEnv(storeConfig StoreConfig) {
+	if engine := storeConfig.Engine; engine != "" {
+		os.Setenv(accesslogsmanager.StoreEngineEnv, strings.ToLower(engine))
+	}
+	if dsn := storeConfig.DSN; dsn != "" {
+		os.Setenv(accesslogsmanager.PostgresDSNEnv, dsn)
+	}
+	if file := storeConfig.File; file != "" {
+		os.Setenv(accesslogsmanager.SqliteFileEnv, file)
+	}
+}
+
 func initializeConfig() error {
+	if configPath == "" {
+		return errConfigRequired
+	}
 	var err error
 	config, err = LoadConfig(configPath)
 	if err != nil {
@@ -177,6 +201,7 @@ func initializeConfig() error {
 	if err := applyActivityStoreEnv(config.Server.ActivityStore); err != nil {
 		return err
 	}
+	applyAccessLogStoreEnv(config.Server.AccessLogStore)
 
 	log.Infof("Starting combined NetBird server")
 	logConfig(config)
@@ -205,9 +230,13 @@ func createAllServers(ctx context.Context, cfg *CombinedConfig) (*serverInstance
 		metricsServer: metricsServer,
 	}
 
-	tlsConfig, tlsSupport, err := handleTLSConfig(cfg)
+	tlsConfig, tlsSupport, err := handleTLSConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to setup TLS config: %w", err)
+	}
+
+	if err := EnsurePeerAuthSigningKey(ctx, cfg); err != nil {
+		return nil, err
 	}
 
 	if err := servers.createRelayServer(cfg, tlsSupport); err != nil {
@@ -233,6 +262,7 @@ func (s *serverInstances) createRelayServer(cfg *CombinedConfig, tlsSupport bool
 	if !cfg.Relay.Enabled {
 		return nil
 	}
+	warnRelayTLSPolicyIgnored()
 
 	var err error
 	s.stunListeners, err = createSTUNListeners(cfg)
@@ -240,14 +270,23 @@ func (s *serverInstances) createRelayServer(cfg *CombinedConfig, tlsSupport bool
 		return err
 	}
 
-	hashedSecret := sha256.Sum256([]byte(cfg.Relay.AuthSecret))
-	authenticator := auth.NewTimedHMACValidator(hashedSecret[:])
+	peerAuthKeys, err := localPeerAuthKeys(cfg)
+	if err != nil {
+		cleanupSTUNListeners(s.stunListeners)
+		return err
+	}
 
 	relayCfg := relayServer.Config{
 		Meter:          s.metricsServer.Meter,
 		ExposedAddress: cfg.Relay.ExposedAddress,
-		AuthValidator:  authenticator,
+		AuthValidator:  localLegacyValidator(cfg.Relay.AuthSecret),
 		TLSSupport:     tlsSupport,
+		PeerAuth: relayServer.PeerAuthConfig{
+			Keys:      peerAuthKeys,
+			Hostnames: cfg.Server.PeerAuth.Hostnames,
+			Required:  cfg.Server.PeerAuth.Required,
+			CheckTime: cfg.Server.PeerAuth.CheckTime,
+		},
 	}
 
 	s.relaySrv, err = createRelayServer(relayCfg, s.stunListeners)
@@ -320,8 +359,18 @@ func (s *serverInstances) createSignalServer(ctx context.Context, cfg *CombinedC
 		return nil
 	}
 
-	var err error
-	s.signalSrv, err = signalServer.NewServer(ctx, s.metricsServer.Meter, "signal_")
+	peerAuthKeys, err := localPeerAuthKeys(cfg)
+	if err != nil {
+		cleanupSTUNListeners(s.stunListeners)
+		return err
+	}
+	pa := signalServer.PeerAuthConfig{
+		Keys:      peerAuthKeys,
+		Hostnames: cfg.Server.PeerAuth.Hostnames,
+		Required:  cfg.Server.PeerAuth.Required,
+		CheckTime: cfg.Server.PeerAuth.CheckTime,
+	}
+	s.signalSrv, err = signalServer.NewServerWithPeerAuth(ctx, s.metricsServer.Meter, pa, "signal_")
 	if err != nil {
 		cleanupSTUNListeners(s.stunListeners)
 		return fmt.Errorf("failed to create signal server: %w", err)
@@ -329,6 +378,29 @@ func (s *serverInstances) createSignalServer(ctx context.Context, cfg *CombinedC
 
 	log.Infof("Signal server created")
 	return nil
+}
+
+// localLegacyValidator returns the local Relay's validator of legacy relay tokens, or nil after the
+// flag day, when there is no secret and peers without a bound token are refused.
+func localLegacyValidator(secret string) relayServer.Validator {
+	if secret == "" {
+		return nil
+	}
+	hashedSecret := sha256.Sum256([]byte(secret))
+	return auth.NewTimedHMACValidator(hashedSecret[:])
+}
+
+// localPeerAuthKeys returns the public key of the local Management's signing key, which the local
+// Relay and Signal verify bound tokens with. Without a signing key no bound token is issued.
+func localPeerAuthKeys(cfg *CombinedConfig) (peerauth.TokenKeys, error) {
+	if cfg.Server.PeerAuth.SigningKeyFile == "" {
+		return peerauth.TokenKeys{}, nil
+	}
+	key, err := peerauth.LoadSigningKeyFile(cfg.Server.PeerAuth.SigningKeyFile)
+	if err != nil {
+		return peerauth.TokenKeys{}, err
+	}
+	return peerauth.NewTokenKeys([]*peerauth.PublicKey{key.Public()})
 }
 
 func (s *serverInstances) createHealthcheckServer(cfg *CombinedConfig) error {
@@ -448,6 +520,15 @@ func createHealthCheck(hCfg healthcheck.Config, stunListeners []*net.UDPConn) (*
 	return httpHealthcheck, nil
 }
 
+// warnRelayTLSPolicyIgnored flags relay TLS policy variables that have no effect here:
+// the combined server serves relay WebSocket on the management TLS listener.
+func warnRelayTLSPolicyIgnored() {
+	if relaytls.PQEnforced() || relaytls.TLS13Enforced() {
+		log.Warnf("%s and %s do not apply to the combined server, which serves relay WebSocket on the management TLS listener",
+			relaytls.EnvForceTLS13, relaytls.EnvForcePQ)
+	}
+}
+
 func createRelayServer(cfg relayServer.Config, stunListeners []*net.UDPConn) (*relayServer.Server, error) {
 	srv, err := relayServer.NewServer(cfg)
 	if err != nil {
@@ -479,7 +560,9 @@ func createSTUNListeners(cfg *CombinedConfig) ([]*net.UDPConn, error) {
 	return stunListeners, nil
 }
 
-func handleTLSConfig(cfg *CombinedConfig) (*tls.Config, bool, error) {
+// handleTLSConfig returns the listener TLS config. A certificate loaded from files is
+// reloaded when they change, until ctx is done.
+func handleTLSConfig(ctx context.Context, cfg *CombinedConfig) (*tls.Config, bool, error) {
 	tlsCfg := cfg.Server.TLS
 
 	if tlsCfg.LetsEncrypt.AWSRoute53 {
@@ -507,10 +590,11 @@ func handleTLSConfig(cfg *CombinedConfig) (*tls.Config, bool, error) {
 
 	if cfg.HasTLSCert() {
 		log.Debugf("using file based TLS config")
-		tc, err := encryption.LoadTLSConfig(tlsCfg.CertFile, tlsCfg.KeyFile)
+		tc, certWatcher, err := encryption.LoadTLSConfig(tlsCfg.CertFile, tlsCfg.KeyFile)
 		if err != nil {
 			return nil, false, err
 		}
+		go certWatcher.Watch(ctx)
 		return tc, true, nil
 	}
 
@@ -758,7 +842,7 @@ func logAgentNetworkConfig(cfg *CombinedConfig) {
 
 // logEnvVars logs all NB_ environment variables that are currently set
 func logEnvVars() {
-	log.Info("=== Environment Variables ===")
+	log.Debug("=== Environment Variables ===")
 	found := false
 	for _, env := range os.Environ() {
 		if strings.HasPrefix(env, "NB_") {
@@ -770,14 +854,14 @@ func logEnvVars() {
 			} else if strings.Contains(keyLower, "dsn") {
 				value = maskDSNPassword(value)
 			}
-			log.Infof("  %s=%s", key, value)
+			log.Debugf("  %s=%s", key, value)
 			found = true
 		}
 	}
 	if !found {
-		log.Info("  (none set)")
+		log.Debug("  (none set)")
 	}
-	log.Info("=== End Environment Variables ===")
+	log.Debug("=== End Environment Variables ===")
 }
 
 // maskDSNPassword masks the password in a DSN string.

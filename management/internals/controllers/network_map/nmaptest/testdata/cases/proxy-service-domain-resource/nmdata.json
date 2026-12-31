@@ -33,6 +33,7 @@
       "ProxyCluster": "eu.proxy.netbird.io",
       "Targets": [
         {
+          "ID": 1,
           "Enabled": true,
           "Protocol": "https",
           "TargetID": "res-domain",

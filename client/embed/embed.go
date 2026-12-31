@@ -10,13 +10,13 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sirupsen/logrus"
-	wgdevice "golang.zx2c4.com/wireguard/device"
-	wgnetstack "golang.zx2c4.com/wireguard/tun/netstack"
 
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/client/iface/netstack"
+	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	"github.com/netbirdio/netbird/client/internal"
 	"github.com/netbirdio/netbird/client/internal/auth"
 	"github.com/netbirdio/netbird/client/internal/peer"
@@ -32,6 +32,10 @@ import (
 var (
 	ErrClientAlreadyStarted = errors.New("client already started")
 	ErrClientNotStarted     = errors.New("client not started")
+	// ErrClientRunExited is returned by Start when the client stopped on its own after
+	// starting, for example once Management no longer knows its key. Stop it and create
+	// a new one.
+	ErrClientRunExited      = errors.New("client run loop exited")
 	ErrEngineNotStarted     = errors.New("engine not started")
 	ErrConfigNotInitialized = errors.New("config not initialized")
 )
@@ -53,7 +57,13 @@ type Client struct {
 	setupKey   string
 	jwtToken   string
 	connect    *internal.ConnectClient
-	recorder   *peer.Status
+	// exit belongs to the current connect; read lock-free so callers never wait on a
+	// Start or Stop holding mu.
+	exit     atomic.Pointer[runExit]
+	recorder *peer.Status
+	// inMemoryState is set when no StatePath was given in netstack mode,
+	// where the client changes nothing on the host that needs restoring.
+	inMemoryState bool
 }
 
 // Options configures a new Client.
@@ -78,7 +88,8 @@ type Options struct {
 	NoUserspace bool
 	// ConfigPath is the path to the netbird config file. If empty, the config will be stored in memory and not persisted.
 	ConfigPath string
-	// StatePath is the path to the netbird state file
+	// StatePath is the path to the netbird state file. When empty in netstack
+	// mode, state is kept in memory; with NoUserspace the default path is used.
 	StatePath string
 	// DisableClientRoutes disables the client routes
 	DisableClientRoutes bool
@@ -114,6 +125,9 @@ type Options struct {
 	MTU *uint16
 	// DNSLabels defines additional DNS labels configured in the peer.
 	DNSLabels []string
+	// NATExternalIPs maps external IPs to internal IPs or interfaces for ICE
+	// candidates, same format as the client's --external-ip-map flag.
+	NATExternalIPs []string
 	// Performance configures the tunnel's buffer pool cap and batch size.
 	Performance Performance
 }
@@ -193,7 +207,6 @@ func New(opts Options) (*Client, error) {
 	}
 
 	if opts.StatePath != "" {
-		// TODO: Disable state if path not provided
 		if err := os.Setenv("NB_DNS_STATE_FILE", opts.StatePath); err != nil {
 			return nil, fmt.Errorf("setenv: %w", err)
 		}
@@ -221,6 +234,7 @@ func New(opts Options) (*Client, error) {
 		WireguardPort:       opts.WireguardPort,
 		MTU:                 opts.MTU,
 		DNSLabels:           parsedLabels,
+		NATExternalIPs:      opts.NATExternalIPs,
 	}
 	if opts.ConfigPath != "" {
 		config, err = profilemanager.UpdateOrCreateConfig(input)
@@ -235,8 +249,13 @@ func New(opts Options) (*Client, error) {
 	// managed key takes effect on this embedded engine instance.
 	config.ApplyMDMPolicy(mdm.NewLoader(nil).Load())
 
-	if opts.PrivateKey != "" {
+	if opts.PrivateKey != "" && opts.PrivateKey != config.PrivateKey {
 		config.PrivateKey = opts.PrivateKey
+		// In memory only, like the key from the options: Management takes the new auth public key at login.
+		config.AuthKey = ""
+		if _, err := config.EnsureIdentity(); err != nil {
+			return nil, fmt.Errorf("generate auth key: %w", err)
+		}
 	}
 
 	if opts.LazyConnectionEnabled != nil {
@@ -249,10 +268,10 @@ func New(opts Options) (*Client, error) {
 	}
 
 	if opts.Performance.PreallocatedBuffersPerPool != nil {
-		wgdevice.SetPreallocatedBuffersPerPool(*opts.Performance.PreallocatedBuffersPerPool)
+		wgbackend.SetPreallocatedBuffersPerPool(*opts.Performance.PreallocatedBuffersPerPool)
 	}
 	if opts.Performance.MaxBatchSize != nil {
-		wgdevice.SetMaxBatchSizeOverride(*opts.Performance.MaxBatchSize)
+		wgbackend.SetMaxBatchSizeOverride(*opts.Performance.MaxBatchSize)
 	}
 
 	return &Client{
@@ -261,6 +280,9 @@ func New(opts Options) (*Client, error) {
 		jwtToken:   opts.JWTToken,
 		config:     config,
 		recorder:   peer.NewRecorder(config.ManagementURL.String()),
+		// Without a path the default would be the installed client's state
+		// file, which this client must neither read nor overwrite.
+		inMemoryState: opts.StatePath == "" && !opts.NoUserspace,
 	}, nil
 }
 
@@ -270,6 +292,9 @@ func (c *Client) Start(startCtx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.connect != nil {
+		if err := c.RunErr(); err != nil {
+			return fmt.Errorf("%w: %w", ErrClientRunExited, err)
+		}
 		return ErrClientAlreadyStarted
 	}
 
@@ -280,7 +305,7 @@ func (c *Client) Start(startCtx context.Context) error {
 		}
 	}()
 
-	// nolint:staticcheck
+	//nolint:staticcheck
 	ctx = context.WithValue(ctx, system.DeviceNameCtxKey, c.deviceName)
 
 	authClient, err := auth.NewAuth(ctx, c.config.PrivateKey, c.config.ManagementURL, c.config)
@@ -292,15 +317,20 @@ func (c *Client) Start(startCtx context.Context) error {
 	if err, _ := authClient.Login(ctx, c.setupKey, c.jwtToken); err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
-	client := internal.NewConnectClient(ctx, c.config, c.recorder)
+	var connectOpts []internal.ConnectClientOption
+	if c.inMemoryState {
+		connectOpts = append(connectOpts, internal.WithInMemoryState())
+	}
+	client := internal.NewConnectClient(ctx, c.config, c.recorder, connectOpts...)
 	client.SetSyncResponsePersistence(true)
 
 	// either startup error (permanent backoff err) or nil err (successful engine up)
-	// TODO: make after-startup backoff err available
 	run := make(chan struct{})
 	clientErr := make(chan error, 1)
+	exit := &runExit{}
 	go func() {
 		if err := client.Run(run, ""); err != nil {
+			exit.err.Store(&err)
 			clientErr <- err
 		}
 	}()
@@ -324,7 +354,26 @@ func (c *Client) Start(startCtx context.Context) error {
 
 	c.connect = client
 	c.cancel = cancel
+	c.exit.Store(exit)
 
+	return nil
+}
+
+// runExit records the error that ended a client's run loop.
+type runExit struct {
+	err atomic.Pointer[error]
+}
+
+// RunErr returns the error that stopped the client after a successful Start, or nil
+// while it is running or not started.
+func (c *Client) RunErr() error {
+	exit := c.exit.Load()
+	if exit == nil {
+		return nil
+	}
+	if err := exit.err.Load(); err != nil {
+		return *err
+	}
 	return nil
 }
 
@@ -342,6 +391,7 @@ func (c *Client) Stop(ctx context.Context) error {
 		c.cancel()
 		c.cancel = nil
 	}
+	c.exit.Store(nil)
 
 	done := make(chan error, 1)
 	connect := c.connect
@@ -637,7 +687,7 @@ func (c *Client) getEngine() (*internal.Engine, error) {
 	return engine, nil
 }
 
-func (c *Client) getNet() (*wgnetstack.Net, netip.Addr, error) {
+func (c *Client) getNet() (*wgbackend.NetstackNet, netip.Addr, error) {
 	engine, err := c.getEngine()
 	if err != nil {
 		return nil, netip.Addr{}, err

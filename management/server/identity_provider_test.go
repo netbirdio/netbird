@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,16 +19,19 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/controller"
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map/update_channel"
+	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
+	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	"github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/cache"
 	"github.com/netbirdio/netbird/management/server/idp"
 	"github.com/netbirdio/netbird/management/server/job"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
-	"github.com/netbirdio/netbird/management/server/store"
+	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
@@ -45,14 +50,14 @@ func createManagerWithEmbeddedIdPMode(t testing.TB, singleAccountModeDomain stri
 func createManagerWithEmbeddedIdPModeAndSetup(
 	t testing.TB,
 	singleAccountModeDomain string,
-	setupStore func(context.Context, store.Store) error,
+	setupStore func(context.Context, nbstore.Store) error,
 ) (*DefaultAccountManager, *update_channel.PeersUpdateManager, error) {
 	t.Helper()
 
 	ctx := context.Background()
 
 	dataDir := t.TempDir()
-	testStore, cleanUp, err := store.NewTestStoreFromSQL(ctx, "", dataDir)
+	testStore, cleanUp, err := nbstore.NewTestStoreFromSQL(ctx, "", dataDir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -102,7 +107,8 @@ func createManagerWithEmbeddedIdPModeAndSetup(
 		AnyTimes()
 
 	permissionsManager := permissions.NewManager(testStore)
-	peersManager := peers.NewManager(testStore, permissionsManager)
+	peerLiveness := peerlivenesstest.NewStarted(t, testStore)
+	peersManager := peers.NewManager(testStore, peerLiveness)
 
 	cacheStore, err := cache.NewStore(ctx, 100*time.Millisecond, 300*time.Millisecond, 100)
 	if err != nil {
@@ -111,8 +117,30 @@ func createManagerWithEmbeddedIdPModeAndSetup(
 
 	updateManager := update_channel.NewPeersUpdateManager(metrics)
 	requestBuffer := NewAccountRequestBuffer(ctx, testStore)
-	networkMapController := controller.NewController(ctx, testStore, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(testStore, peersManager), &config.Config{}, nil)
-	manager, err := BuildManager(ctx, &config.Config{}, testStore, networkMapController, job.NewJobManager(nil, testStore, peersManager), idpManager, singleAccountModeDomain, eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore)
+	validatorMock := MockIntegratedValidator{}
+
+	nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+		WithKind(nbstore.GetStoreEngineFromEnv()).
+		WithSqliteDataDir(dataDir).
+		WithPostgresDSNFromSQLStore(testStore).
+		Finish()
+	require.NoError(t, err)
+
+	nmapDbStore, err := networkmapdbfactory.NewNetworkMapDBStore(
+		context.Background(),
+		nmapStoreConfig,
+		validatorMock,
+		settingsMockManager,
+		nil,
+		metrics.GetMeter(),
+	)
+	if err != nil {
+		t.Fatalf("Failed to create networkmap db store: %v", err)
+	}
+	t.Cleanup(func() { _ = nmapDbStore.Store.Close() })
+
+	networkMapController := controller.NewController(ctx, testStore, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(testStore, peersManager), &config.Config{}, nmapDbStore)
+	manager, err := BuildManager(ctx, &config.Config{}, testStore, networkMapController, job.NewJobManager(nil, testStore, peersManager), idpManager, singleAccountModeDomain, eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -188,8 +216,7 @@ func TestDefaultAccountManager_CreateIdentityProvider_Validation(t *testing.T) {
 }
 
 func TestDefaultAccountManager_GetIdentityProviders(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	userID := "testingUser"
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})
@@ -217,7 +244,7 @@ func TestDefaultAccountManager_GetIdentityProvider_NotFound(t *testing.T) {
 
 func TestUpdateUserAuthWithSingleModeKeepsConfiguredDomain(t *testing.T) {
 	ctx := context.Background()
-	manager, _, err := createManagerWithEmbeddedIdPModeAndSetup(t, "netbird.selfhosted", func(ctx context.Context, testStore store.Store) error {
+	manager, _, err := createManagerWithEmbeddedIdPModeAndSetup(t, "netbird.selfhosted", func(ctx context.Context, testStore nbstore.Store) error {
 		// An account with no domain, as left behind by an IdP that emitted no domain claims.
 		return testStore.SaveAccount(ctx, newAccountWithId(ctx, "account-1", "user-1", "", "", "", false))
 	})
@@ -396,4 +423,36 @@ func TestValidateOIDCIssuer_RejectsTrailingContent(t *testing.T) {
 	err := validateOIDCIssuer(context.Background(), srv.URL)
 	require.ErrorIs(t, err, types.ErrIdentityProviderIssuerUnreachable,
 		"Content after the first object is not a valid discovery document")
+}
+
+func TestDefaultAccountManager_IdentityProviderWithoutEmbeddedIdPDoesNotContactIssuer(t *testing.T) {
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	am := &DefaultAccountManager{}
+	newConfig := func() *types.IdentityProvider {
+		return &types.IdentityProvider{
+			Name:     "Test IDP",
+			Type:     types.IdentityProviderTypeOIDC,
+			Issuer:   server.URL,
+			ClientID: "client-id",
+		}
+	}
+
+	_, err := am.CreateIdentityProvider(context.Background(), "account-id", "user-id", newConfig())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires embedded IdP")
+
+	_, err = am.UpdateIdentityProvider(context.Background(), "account-id", "idp-id", "user-id", newConfig())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "requires embedded IdP")
+
+	assert.Zero(t, connections.Load(), "the issuer must not be contacted when the embedded IdP is not in use")
 }

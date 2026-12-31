@@ -3,12 +3,13 @@ package peer
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"strconv"
 	"sync"
 	"time"
 
-	"github.com/pion/ice/v4"
+	"github.com/netbirdio/ice/v4"
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/client/iface"
@@ -20,6 +21,43 @@ import (
 	"github.com/netbirdio/netbird/route"
 )
 
+const (
+	// latencySampleInterval is how often the round trip time of the selected
+	// candidate pair is read. The ICE agent refreshes it on every consent
+	// binding request, so sampling is cheap and needs no extra traffic.
+	latencySampleInterval = 4 * time.Second
+
+	// latencyEWMAAlpha is the weight of a new sample in the exponentially
+	// weighted moving average. At latencySampleInterval this yields a time
+	// constant of roughly 27 seconds: a sustained change is reflected within
+	// tens of seconds, while the residual movement on a jittery path stays
+	// below the switch margin that route selection applies, so noise alone
+	// cannot move a route. Raising it widens that residual movement.
+	latencyEWMAAlpha = 0.15
+
+	// iceProbeInterval is the spacing of the checks ConfirmPathAlive sends on
+	// the selected ICE pair, iceProbeSilence how long beyond its round trip time
+	// the pair may stay silent before the path is given up, and iceSuspectWindow
+	// how long the pair is watched in total. The window outlasts a remote that is
+	// shutting down, which closes its relay connection first and keeps answering
+	// ICE for a moment.
+	iceProbeInterval = 300 * time.Millisecond
+	iceProbeSilence  = 1200 * time.Millisecond
+	iceSuspectWindow = 10 * time.Second
+
+	// iceQuietProbeInterval replaces iceProbeInterval once checks go unanswered,
+	// so that a few lost packets alone do not fill the silence limit.
+	iceQuietProbeInterval = 100 * time.Millisecond
+
+	// maxRecentCandidates caps the candidates held for replay.
+	maxRecentCandidates = 32
+)
+
+// latencySmoothedNoiseFactor converts the spread of the raw samples into the
+// spread of the smoothed value: for an exponentially weighted moving average
+// with weight a, the variance of the output is a/(2-a) of the input variance.
+var latencySmoothedNoiseFactor = math.Sqrt(latencyEWMAAlpha / (2 - latencyEWMAAlpha))
+
 type ICEConnInfo struct {
 	RemoteConn                 net.Conn
 	RosenpassPubKey            []byte
@@ -30,6 +68,11 @@ type ICEConnInfo struct {
 	LocalIceCandidateEndpoint  string
 	Relayed                    bool
 	RelayedOnLocal             bool
+}
+
+type remoteCandidate struct {
+	candidate ice.Candidate
+	received  time.Time
 }
 
 type WorkerICE struct {
@@ -55,6 +98,17 @@ type WorkerICE struct {
 	sessionID            ICESessionID
 	remoteSessionChanged bool
 	muxAgent             sync.Mutex
+
+	// probeAgent is the agent ConfirmPathAlive is watching, nil when it is not
+	// running, and probeDeadline is when that run stops. Both are guarded by
+	// probeMu so a hint arriving as a run ends either extends it or starts the
+	// next one.
+	probeMu       sync.Mutex
+	probeAgent    *icemaker.ThreadSafeAgent
+	probeDeadline time.Time
+
+	// recentCandidates holds the latest remote candidates, guarded by muxAgent.
+	recentCandidates []remoteCandidate
 
 	localUfrag string
 	localPwd   string
@@ -137,7 +191,7 @@ func (w *WorkerICE) OnNewOffer(remoteOfferAnswer *OfferAnswer) {
 		w.log.Debugf("recreate ICE agent: %s / %s", w.sessionID, *remoteOfferAnswer.SessionID)
 	}
 	dialerCtx, dialerCancel := context.WithCancel(w.ctx)
-	agent, err := w.reCreateAgent(dialerCancel, preferredCandidateTypes)
+	agent, sampleNow, err := w.reCreateAgent(dialerCancel, preferredCandidateTypes)
 	if err != nil {
 		w.log.Errorf("failed to recreate ICE Agent: %s", err)
 		return
@@ -151,39 +205,85 @@ func (w *WorkerICE) OnNewOffer(remoteOfferAnswer *OfferAnswer) {
 		w.remoteSessionID = ""
 	}
 
+	w.replayRemoteCandidates(agent, remoteOfferAnswer.received)
+
 	// Capture the cancel func at spawn time: connect reads it from the argument
 	// instead of the field, which a newer OnNewOffer may already have replaced.
-	go w.connect(dialerCtx, dialerCancel, agent, remoteOfferAnswer)
+	go w.connect(dialerCtx, dialerCancel, agent, sampleNow, remoteOfferAnswer)
 }
 
-// OnRemoteCandidate Handles ICE connection Candidate provided by the remote peer.
-func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap) {
+// OnRemoteCandidate handles an ICE candidate provided by the remote peer.
+//
+// The remote can signal candidates before the offer or answer that creates or
+// replaces our agent has been processed, so they are also held for replay.
+func (w *WorkerICE) OnRemoteCandidate(candidate ice.Candidate, haRoutes route.HAMap, received time.Time) {
 	w.muxAgent.Lock()
 	defer w.muxAgent.Unlock()
 	w.log.Debugf("OnRemoteCandidate from peer %s -> %s", w.config.Key, candidate.String())
+
+	if w.ctx.Err() != nil {
+		w.log.Debugf("connection is closed, ignoring the remote candidate")
+		return
+	}
+
+	w.holdRemoteCandidate(candidate, received)
 	if w.agent == nil {
-		w.log.Warnf("ICE Agent is not initialized yet")
+		w.log.Debugf("no ICE agent yet, holding the remote candidate")
+		return
+	}
+	w.addRemoteCandidate(w.agent, candidate)
+}
+
+// holdRemoteCandidate records a candidate for replay. muxAgent must be held.
+func (w *WorkerICE) holdRemoteCandidate(candidate ice.Candidate, received time.Time) {
+	if len(w.recentCandidates) >= maxRecentCandidates {
+		w.recentCandidates = w.recentCandidates[1:]
+	}
+	w.recentCandidates = append(w.recentCandidates, remoteCandidate{candidate: candidate, received: received})
+}
+
+// dropRemoteCandidates releases the held candidates of a connection being closed.
+func (w *WorkerICE) dropRemoteCandidates() {
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+	w.recentCandidates = nil
+}
+
+// replayRemoteCandidates hands a new agent the candidates received since the offer
+// or answer that creates it. muxAgent must be held.
+//
+// Older ones belong to a previous negotiation. The agent gives up on a candidate
+// after a few unanswered checks and ignores it when it is signalled again, so adding
+// one before the remote is ready would lose that path.
+func (w *WorkerICE) replayRemoteCandidates(agent *icemaker.ThreadSafeAgent, since time.Time) {
+	for _, held := range w.recentCandidates {
+		if held.received.Before(since) {
+			continue
+		}
+		w.log.Debugf("replaying remote candidate %s", held.candidate.String())
+		w.addRemoteCandidate(agent, held.candidate)
+	}
+}
+
+func (w *WorkerICE) addRemoteCandidate(agent *icemaker.ThreadSafeAgent, candidate ice.Candidate) {
+	if err := agent.AddRemoteCandidate(candidate); err != nil {
+		w.log.Errorf("error while handling remote candidate: %v", err)
 		return
 	}
 
-	if err := w.agent.AddRemoteCandidate(candidate); err != nil {
-		w.log.Errorf("error while handling remote candidate")
+	if !shouldAddExtraCandidate(candidate) {
+		return
+	}
+	// sends an extra server reflexive candidate to the remote peer with our related port (usually the wireguard port)
+	// this is useful when network has an existing port forwarding rule for the wireguard port and this peer
+	extraSrflx, err := extraSrflxCandidate(candidate)
+	if err != nil {
+		w.log.Errorf("failed creating extra server reflexive candidate %s", err)
 		return
 	}
 
-	if shouldAddExtraCandidate(candidate) {
-		// sends an extra server reflexive candidate to the remote peer with our related port (usually the wireguard port)
-		// this is useful when network has an existing port forwarding rule for the wireguard port and this peer
-		extraSrflx, err := extraSrflxCandidate(candidate)
-		if err != nil {
-			w.log.Errorf("failed creating extra server reflexive candidate %s", err)
-			return
-		}
-
-		if err := w.agent.AddRemoteCandidate(extraSrflx); err != nil {
-			w.log.Errorf("error while handling remote candidate")
-			return
-		}
+	if err := agent.AddRemoteCandidate(extraSrflx); err != nil {
+		w.log.Errorf("error while handling remote candidate: %v", err)
 	}
 }
 
@@ -198,10 +298,151 @@ func (w *WorkerICE) InProgress() bool {
 	return w.agentConnecting
 }
 
+// ConfirmPathAlive watches the selected ICE pair for iceSuspectWindow, probing
+// it and closing the agent once the remote has been silent for iceProbeSilence
+// longer than the pair's round trip time. A closed agent takes the same path as
+// an ICE disconnect, without waiting for the ICE disconnected timeout. A pair
+// that keeps answering is left alone. It blocks until the window ends or the
+// agent is closed. A call while the same agent is watched extends that window
+// and returns at once. reason names what prompted the probe.
+func (w *WorkerICE) ConfirmPathAlive(reason string) {
+	agent, claimed := w.claimProbe()
+	if agent == nil {
+		w.log.Debugf("ICE probe after %s skipped: no ICE agent", reason)
+		return
+	}
+	if !claimed {
+		w.log.Debugf("ICE probe already running, extended its window for %s", reason)
+		return
+	}
+	owned := true
+	defer func() {
+		if owned {
+			w.stopProbe(agent)
+		}
+	}()
+
+	start := time.Now()
+	last := start
+	var pinged time.Time
+
+	ticker := time.NewTicker(iceQuietProbeInterval)
+	defer ticker.Stop()
+
+	for {
+		quiet := time.Since(last) >= 2*iceProbeInterval
+		if quiet || time.Since(pinged) >= iceProbeInterval {
+			if !agent.PingSelectedPair() {
+				w.log.Debugf("ICE probe after %s ended: no selected pair", reason)
+				return
+			}
+			pinged = time.Now()
+		}
+
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		// read before the receive time: a reply that lowers the round trip time
+		// must not meet the silence measured before it arrived
+		limit := silenceLimit(agent)
+
+		received, ok := agent.SelectedPairLastReceived()
+		if !ok {
+			w.log.Debugf("ICE probe after %s ended: no selected pair", reason)
+			return
+		}
+		if received.After(last) {
+			last = received
+		}
+		if silence := time.Since(last); silence >= limit {
+			w.closeSilentAgent(agent, reason, silence)
+			return
+		}
+		if w.finishProbeIfExpired(agent) {
+			owned = false
+			w.log.Debugf("ICE path kept answering for %v after %s: keeping it", iceSuspectWindow, reason)
+			return
+		}
+	}
+}
+
+// claimProbe records a hint for the current agent. It holds muxAgent across the
+// claim so that a caller cannot claim an agent that was already replaced.
+func (w *WorkerICE) claimProbe() (*icemaker.ThreadSafeAgent, bool) {
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+
+	if w.agent == nil {
+		return nil, false
+	}
+	return w.agent, w.startProbe(w.agent)
+}
+
+// startProbe records a hint and reports whether the caller has to run the probe
+// for agent. A hint that finds agent already watched only pushes the deadline out.
+func (w *WorkerICE) startProbe(agent *icemaker.ThreadSafeAgent) bool {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	w.probeDeadline = time.Now().Add(iceSuspectWindow)
+	if w.probeAgent == agent {
+		return false
+	}
+	w.probeAgent = agent
+	return true
+}
+
+// finishProbeIfExpired releases the probe of agent when its window is over, in
+// the same critical section that accepts hints.
+func (w *WorkerICE) finishProbeIfExpired(agent *icemaker.ThreadSafeAgent) bool {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	if time.Now().Before(w.probeDeadline) {
+		return false
+	}
+	if w.probeAgent == agent {
+		w.probeAgent = nil
+	}
+	return true
+}
+
+func (w *WorkerICE) stopProbe(agent *icemaker.ThreadSafeAgent) {
+	w.probeMu.Lock()
+	defer w.probeMu.Unlock()
+
+	if w.probeAgent == agent {
+		w.probeAgent = nil
+	}
+}
+
+// closeSilentAgent closes agent if it is still the current one. A newer
+// negotiation may have replaced it while the probe ran.
+func (w *WorkerICE) closeSilentAgent(agent *icemaker.ThreadSafeAgent, reason string, silence time.Duration) {
+	w.muxAgent.Lock()
+	defer w.muxAgent.Unlock()
+
+	if w.agent != agent {
+		w.log.Debugf("ICE probe after %s dropped: the ICE agent was replaced", reason)
+		return
+	}
+	w.log.Infof("ICE path silent for %v after %s: closing it", silence.Round(time.Millisecond), reason)
+	w.closeLocked()
+}
+
 func (w *WorkerICE) Close() {
 	w.muxAgent.Lock()
 	defer w.muxAgent.Unlock()
 
+	w.closeLocked()
+}
+
+// closeLocked closes the ICE agent and abandons any negotiation. The caller
+// holds muxAgent.
+func (w *WorkerICE) closeLocked() {
 	if w.agent != nil || w.agentConnecting {
 		w.renewSessionID()
 	}
@@ -217,29 +458,33 @@ func (w *WorkerICE) Close() {
 	w.abandonNegotiation()
 }
 
-func (w *WorkerICE) reCreateAgent(dialerCancel context.CancelFunc, candidates []ice.CandidateType) (*icemaker.ThreadSafeAgent, error) {
+// reCreateAgent creates a new ICE agent with its callbacks registered. The
+// returned channel wakes that agent's latency sampler when its selected
+// candidate pair changes.
+func (w *WorkerICE) reCreateAgent(dialerCancel context.CancelFunc, candidates []ice.CandidateType) (*icemaker.ThreadSafeAgent, chan struct{}, error) {
 	w.portForwardAttempted = false
 
 	agent, err := icemaker.NewAgent(w.ctx, w.iFaceDiscover, w.config.ICEConfig, candidates, w.localUfrag, w.localPwd)
 	if err != nil {
-		return nil, fmt.Errorf("create agent: %w", err)
+		return nil, nil, fmt.Errorf("create agent: %w", err)
 	}
 
 	if err := agent.OnCandidate(w.onICECandidate); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err := agent.OnConnectionStateChange(w.onConnectionStateChange(agent, dialerCancel)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if err := agent.OnSelectedCandidatePairChange(func(c1, c2 ice.Candidate) {
-		w.onICESelectedCandidatePair(agent, c1, c2)
-	}); err != nil {
-		return nil, err
+	// one channel per agent, so the sampler of a replaced agent cannot take a
+	// wakeup meant for the new one
+	sampleNow := make(chan struct{}, 1)
+	if err := agent.OnSelectedCandidatePairChange(w.onICESelectedCandidatePair(sampleNow)); err != nil {
+		return nil, nil, err
 	}
 
-	return agent, nil
+	return agent, sampleNow, nil
 }
 
 func (w *WorkerICE) SessionID() ICESessionID {
@@ -252,7 +497,7 @@ func (w *WorkerICE) SessionID() ICESessionID {
 // will block until connection succeeded
 // but it won't release if ICE Agent went into Disconnected or Failed state,
 // so we have to cancel it with the provided context once agent detected a broken connection
-func (w *WorkerICE) connect(ctx context.Context, dialerCancel context.CancelFunc, agent *icemaker.ThreadSafeAgent, remoteOfferAnswer *OfferAnswer) {
+func (w *WorkerICE) connect(ctx context.Context, dialerCancel context.CancelFunc, agent *icemaker.ThreadSafeAgent, sampleNow <-chan struct{}, remoteOfferAnswer *OfferAnswer) {
 	w.log.Debugf("gather candidates")
 	if err := agent.GatherCandidates(); err != nil {
 		w.log.Warnf("failed to gather candidates: %s", err)
@@ -342,6 +587,9 @@ func (w *WorkerICE) connect(ctx context.Context, dialerCancel context.CancelFunc
 	w.agentConnecting = false
 	w.lastSuccess = time.Now()
 	w.muxAgent.Unlock()
+
+	// ctx is the agent's dialer context, so sampling stops when the agent is closed
+	go w.sampleLatency(ctx, agent, sampleNow)
 
 	// todo: the potential problem is a race between the onConnectionStateChange
 	// and the delivery below: after this unlock, a newer offer can replace
@@ -532,20 +780,62 @@ func (w *WorkerICE) createForwardedCandidate(srflxCandidate ice.Candidate, mappi
 	return candidate, nil
 }
 
-func (w *WorkerICE) onICESelectedCandidatePair(agent *icemaker.ThreadSafeAgent, c1, c2 ice.Candidate) {
-	w.log.Debugf("selected candidate pair [local <-> remote] -> [%s <-> %s], peer %s", c1.String(), c2.String(),
-		w.config.Key)
+func (w *WorkerICE) onICESelectedCandidatePair(sampleNow chan<- struct{}) func(c1, c2 ice.Candidate) {
+	return func(c1, c2 ice.Candidate) {
+		w.log.Debugf("selected candidate pair [local <-> remote] -> [%s <-> %s], peer %s", c1.String(), c2.String(),
+			w.config.Key)
 
+		// refresh the recorded latency right away: it still describes the previous
+		// path, and route selection may run before the next sampling tick
+		select {
+		case sampleNow <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// sampleLatency records the smoothed round trip time of the agent's selected
+// candidate pair until the agent is closed. Route selection compares the
+// recorded latencies of high availability peers, so it has to keep following
+// the path instead of freezing at the value observed when the pair was chosen.
+func (w *WorkerICE) sampleLatency(ctx context.Context, agent *icemaker.ThreadSafeAgent, sampleNow <-chan struct{}) {
+	var sampler latencySampler
+
+	ticker := time.NewTicker(latencySampleInterval)
+	defer ticker.Stop()
+
+	for {
+		w.updateLatency(ctx, agent, &sampler)
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-sampleNow:
+		}
+	}
+}
+
+func (w *WorkerICE) updateLatency(ctx context.Context, agent *icemaker.ThreadSafeAgent, sampler *latencySampler) {
 	pairStat, ok := agent.GetSelectedCandidatePairStats()
 	if !ok {
-		w.log.Warnf("failed to get selected candidate pair stats")
+		w.log.Debugf("failed to get selected candidate pair stats")
 		return
 	}
 
-	duration := time.Duration(pairStat.CurrentRoundTripTime * float64(time.Second))
-	if err := w.statusRecorder.UpdateLatency(w.config.Key, duration); err != nil {
-		w.log.Debugf("failed to update latency for peer: %s", err)
+	sample := sampler.observe(pairStat)
+	if sample.Latency <= 0 {
 		return
+	}
+
+	// the agent may have been closed while sampling, and its connection's
+	// latency cleared: a late sample must not bring the stale value back
+	if ctx.Err() != nil {
+		return
+	}
+
+	if err := w.statusRecorder.UpdateLatency(w.config.Key, sample); err != nil {
+		w.log.Debugf("failed to update latency for peer: %s", err)
 	}
 }
 
@@ -610,6 +900,71 @@ func (w *WorkerICE) agentDial(ctx context.Context, agent *icemaker.ThreadSafeAge
 	} else {
 		return agent.Accept(ctx, remoteOfferAnswer.IceCredentials.UFrag, remoteOfferAnswer.IceCredentials.Pwd)
 	}
+}
+
+// latencySampler smooths the round trip time samples of a single ICE agent and
+// tracks how much they scatter, so consumers can tell a real difference between
+// two paths from the noise of a jittery one.
+type latencySampler struct {
+	smoothed  time.Duration
+	deviation time.Duration
+	localID   string
+	remoteID  string
+}
+
+// observe folds a candidate pair stat into the moving average and returns the
+// smoothed latency with the uncertainty of that estimate. A different candidate
+// pair starts over: the path changed, so the previous samples describe a route
+// that no longer carries the traffic.
+func (s *latencySampler) observe(stat ice.CandidatePairStats) LatencySample {
+	rtt := time.Duration(stat.CurrentRoundTripTime * float64(time.Second))
+	if rtt <= 0 {
+		return LatencySample{}
+	}
+
+	if s.smoothed <= 0 || s.localID != stat.LocalCandidateID || s.remoteID != stat.RemoteCandidateID {
+		s.localID = stat.LocalCandidateID
+		s.remoteID = stat.RemoteCandidateID
+		s.smoothed = rtt
+		// A fresh path is described by a single raw sample, which is exactly
+		// when the estimate deserves the least trust: a lucky outlier reported
+		// with no uncertainty could move a route on its own. Seed the deviation
+		// at half the observed value so the reported noise stays conservative
+		// until real samples accumulate, and keep a larger deviation carried
+		// over from the previous path, since the link's jitter usually outlives
+		// a candidate pair change.
+		if seed := rtt / 2; s.deviation < seed {
+			s.deviation = seed
+		}
+		return s.sample()
+	}
+
+	// mean absolute deviation of the samples around the average, the same
+	// estimator TCP keeps next to its smoothed round trip time
+	delta := absDuration(rtt - s.smoothed)
+	s.deviation = time.Duration(latencyEWMAAlpha*float64(delta) + (1-latencyEWMAAlpha)*float64(s.deviation))
+	s.smoothed = time.Duration(latencyEWMAAlpha*float64(rtt) + (1-latencyEWMAAlpha)*float64(s.smoothed))
+
+	return s.sample()
+}
+
+func (s *latencySampler) sample() LatencySample {
+	return LatencySample{
+		Latency: s.smoothed,
+		Noise:   time.Duration(latencySmoothedNoiseFactor * float64(s.deviation)),
+	}
+}
+
+// silenceLimit is how long the selected pair of agent may stay silent while
+// probed before it counts as dead. It never exceeds iceSuspectWindow, past
+// which no probe would be left to act on it.
+func silenceLimit(agent *icemaker.ThreadSafeAgent) time.Duration {
+	stat, ok := agent.GetSelectedCandidatePairStats()
+	if !ok {
+		return iceProbeSilence
+	}
+	rtt := time.Duration(stat.CurrentRoundTripTime * float64(time.Second))
+	return min(iceProbeSilence+rtt, iceSuspectWindow)
 }
 
 func shouldAddExtraCandidate(candidate ice.Candidate) bool {

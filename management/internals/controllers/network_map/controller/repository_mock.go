@@ -14,7 +14,6 @@ import (
 	reflect "reflect"
 
 	service "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
-	zones "github.com/netbirdio/netbird/management/internals/modules/zones"
 	peer "github.com/netbirdio/netbird/management/server/peer"
 	types "github.com/netbirdio/netbird/management/server/types"
 	gomock "go.uber.org/mock/gomock"
@@ -44,19 +43,19 @@ func (m *MockRepository) EXPECT() *MockRepositoryMockRecorder {
 	return m.recorder
 }
 
-// GetAccountByPeerID mocks base method.
-func (m *MockRepository) GetAccountByPeerID(ctx context.Context, peerID string) (*types.Account, error) {
+// GetAccountIDByPeerID mocks base method.
+func (m *MockRepository) GetAccountIDByPeerID(ctx context.Context, peerID string) (string, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetAccountByPeerID", ctx, peerID)
-	ret0, _ := ret[0].(*types.Account)
+	ret := m.ctrl.Call(m, "GetAccountIDByPeerID", ctx, peerID)
+	ret0, _ := ret[0].(string)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// GetAccountByPeerID indicates an expected call of GetAccountByPeerID.
-func (mr *MockRepositoryMockRecorder) GetAccountByPeerID(ctx, peerID any) *gomock.Call {
+// GetAccountIDByPeerID indicates an expected call of GetAccountIDByPeerID.
+func (mr *MockRepositoryMockRecorder) GetAccountIDByPeerID(ctx, peerID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAccountByPeerID", reflect.TypeOf((*MockRepository)(nil).GetAccountByPeerID), ctx, peerID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAccountIDByPeerID", reflect.TypeOf((*MockRepository)(nil).GetAccountIDByPeerID), ctx, peerID)
 }
 
 // GetAccountNetwork mocks base method.
@@ -102,21 +101,6 @@ func (m *MockRepository) GetAccountServices(ctx context.Context, accountID strin
 func (mr *MockRepositoryMockRecorder) GetAccountServices(ctx, accountID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAccountServices", reflect.TypeOf((*MockRepository)(nil).GetAccountServices), ctx, accountID)
-}
-
-// GetAccountZones mocks base method.
-func (m *MockRepository) GetAccountZones(ctx context.Context, accountID string) ([]*zones.Zone, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetAccountZones", ctx, accountID)
-	ret0, _ := ret[0].([]*zones.Zone)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetAccountZones indicates an expected call of GetAccountZones.
-func (mr *MockRepositoryMockRecorder) GetAccountZones(ctx, accountID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAccountZones", reflect.TypeOf((*MockRepository)(nil).GetAccountZones), ctx, accountID)
 }
 
 // GetPeerByID mocks base method.

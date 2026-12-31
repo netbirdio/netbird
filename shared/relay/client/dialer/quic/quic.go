@@ -13,10 +13,13 @@ import (
 
 	nbnet "github.com/netbirdio/netbird/client/net"
 	nbRelay "github.com/netbirdio/netbird/shared/relay"
+	"github.com/netbirdio/netbird/shared/relay/client/dialer"
 	quictls "github.com/netbirdio/netbird/shared/relay/tls"
 )
 
 type Dialer struct {
+	// CtrlStreamOnly offers only NBalpnCtrl.
+	CtrlStreamOnly bool
 }
 
 func (d Dialer) Protocol() string {
@@ -29,7 +32,7 @@ func (d Dialer) DatagramSized() {
 	// Intentional marker method; presence is the capability signal.
 }
 
-func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn, error) {
+func (d Dialer) Dial(ctx context.Context, address, serverName string) (dialer.Conn, error) {
 	quicURL, err := prepareURL(address)
 	if err != nil {
 		return nil, err
@@ -37,6 +40,9 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn,
 
 	// Get the base TLS config
 	tlsClientConfig := quictls.ClientQUICTLSConfig()
+	if d.CtrlStreamOnly {
+		tlsClientConfig.NextProtos = []string{quictls.NBalpnCtrl}
+	}
 
 	switch {
 	case serverName != "" && net.ParseIP(serverName) == nil:
@@ -54,6 +60,9 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn,
 		EnableDatagrams:   true,
 		InitialPacketSize: nbRelay.QUICInitialPacketSize,
 		Tracer:            connectionTracer(quicURL),
+		// Only the client opens a stream.
+		MaxIncomingStreams:    -1,
+		MaxIncomingUniStreams: -1,
 	}
 
 	udpConn, err := nbnet.ListenUDP("udp", &net.UDPAddr{Port: 0})
@@ -75,7 +84,13 @@ func (d Dialer) Dial(ctx context.Context, address, serverName string) (net.Conn,
 		return nil, err
 	}
 
-	conn := NewConn(session)
+	conn, err := NewConn(session)
+	if err != nil {
+		if closeErr := session.CloseWithError(0, "no control stream"); closeErr != nil {
+			log.Debugf("failed to close relay quic connection without a control stream: %v", closeErr)
+		}
+		return nil, err
+	}
 	return conn, nil
 }
 

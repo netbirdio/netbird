@@ -60,6 +60,7 @@ func setupIntegrationTest(t *testing.T) *integrationTestSetup {
 		IsDomainPrimaryAccount: true,
 		CreatedAt:              time.Now(),
 	}
+	//nolint:staticcheck
 	require.NoError(t, testStore.SaveAccount(ctx, testAccount))
 
 	// Generate session keys for reverse proxies
@@ -303,10 +304,6 @@ type storeBackedServiceManager struct {
 	tokenStore *nbgrpc.OneTimeTokenStore
 }
 
-func (m *storeBackedServiceManager) DeleteAllServices(ctx context.Context, accountID, userID string) error {
-	return nil
-}
-
 func (m *storeBackedServiceManager) GetAllServices(ctx context.Context, accountID, userID string) ([]*service.Service, error) {
 	return m.store.GetAccountServices(ctx, store.LockingStrengthNone, accountID)
 }
@@ -331,7 +328,7 @@ func (m *storeBackedServiceManager) DeleteAccountCluster(_ context.Context, _, _
 	return nil
 }
 
-func (m *storeBackedServiceManager) SetCertificateIssuedAt(ctx context.Context, accountID, serviceID string) error {
+func (m *storeBackedServiceManager) SetCertificateIssuedAt(ctx context.Context, accountID, serviceID string, _ time.Time) error {
 	return nil
 }
 

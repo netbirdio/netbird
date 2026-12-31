@@ -31,28 +31,44 @@ const (
 // Client is a running NetBird client container joined to the combined server.
 type Client struct {
 	container testcontainers.Container
-	// name is the container hostname the agent reports to management at
+	// name is the container hostname the client reports to management at
 	// registration — the name the peer appears under in the peers API.
 	name string
 }
 
 // clientOptions is what the ClientOption values assemble.
 type clientOptions struct {
-	name string
+	name          string
+	extraNetworks []string
+	ipForwarding  bool
 }
 
-// ClientOption adjusts how StartClient runs the agent.
+// ClientOption adjusts how StartClient runs the client.
 type ClientOption func(*clientOptions)
 
-// WithClientName names the agent, which sets both its network alias and its
-// container hostname. The hostname matters beyond addressing: the agent reports
+// WithClientName names the client, which sets both its network alias and its
+// container hostname. The hostname matters beyond addressing: the client reports
 // it to management at registration, so it is the name the peer appears under in
 // the API.
 //
-// Required to run more than one agent against the same server — the default name
+// Required to run more than one client against the same server — the default name
 // is shared, and two containers cannot hold the same alias on one network.
 func WithClientName(name string) ClientOption {
 	return func(o *clientOptions) { o.name = name }
+}
+
+// WithExtraNetworks also attaches the client to the named Docker networks, on top
+// of the combined server's. A peer that routes for others reaches what sits on
+// those networks; peers outside them reach it only through that peer.
+func WithExtraNetworks(names ...string) ClientOption {
+	return func(o *clientOptions) { o.extraNetworks = append(o.extraNetworks, names...) }
+}
+
+// WithIPForwarding enables IPv4 forwarding in the client's network namespace, which a
+// routing peer needs to forward traffic. The client cannot enable it itself because
+// Docker mounts /proc/sys read-only.
+func WithIPForwarding() ClientOption {
+	return func(o *clientOptions) { o.ipForwarding = true }
 }
 
 // StartClient builds the client image and runs it on the combined server's
@@ -65,22 +81,18 @@ func StartClient(ctx context.Context, c *Combined, setupKey string, opts ...Clie
 		opt(&o)
 	}
 
-	root, err := repoRoot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	clientImage, err := resolveImage(ctx, root, "NB_E2E_CLIENT_IMAGE", defaultClientImage, clientDockerfile)
+	clientImage, err := ClientImage(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	req := testcontainers.ContainerRequest{
 		Image: clientImage,
-		// The agent reports the container's hostname to management, so this is
+		// The client reports the container's hostname to management, so this is
 		// the name the peer is addressable by in the API as well as on the
 		// network. The entrypoint takes no hostname flag of its own.
 		Hostname:       o.name,
-		Networks:       []string{c.network.Name},
+		Networks:       append([]string{c.network.Name}, o.extraNetworks...),
 		NetworkAliases: map[string][]string{c.network.Name: {o.name}},
 		Env: map[string]string{
 			"NB_MANAGEMENT_URL": combinedExposedURL,
@@ -92,6 +104,9 @@ func StartClient(ctx context.Context, c *Combined, setupKey string, opts ...Clie
 		},
 		HostConfigModifier: func(hc *container.HostConfig) {
 			hc.CapAdd = append(hc.CapAdd, "NET_ADMIN", "SYS_ADMIN", "SYS_RESOURCE")
+			if o.ipForwarding {
+				hc.Sysctls = map[string]string{"net.ipv4.ip_forward": "1"}
+			}
 		},
 	}
 
@@ -105,7 +120,41 @@ func StartClient(ctx context.Context, c *Combined, setupKey string, opts ...Clie
 	return &Client{container: ctr, name: o.name}, nil
 }
 
-// Hostname returns the container hostname the agent reports to management —
+// ClientImage returns the client image StartClient runs, building it from this
+// module's source unless NB_E2E_CLIENT_IMAGE names a published one. A suite that
+// runs the client outside a harness container, such as in a Kubernetes cluster,
+// uses it to get the same build.
+func ClientImage(ctx context.Context) (string, error) {
+	root, err := repoRoot(ctx)
+	if err != nil {
+		return "", err
+	}
+	return resolveImage(ctx, root, "NB_E2E_CLIENT_IMAGE", defaultClientImage, clientDockerfile)
+}
+
+// Exec runs a command inside the client container and returns its exit code and
+// combined output. It reaches whatever the client routes, so a suite can check
+// access the request helpers here do not model, such as plain HTTP to a routed
+// address.
+func (cl *Client) Exec(ctx context.Context, cmd ...string) (int, string, error) {
+	code, reader, err := cl.container.Exec(ctx, cmd, tcexec.Multiplexed())
+	if err != nil {
+		return 0, "", fmt.Errorf("exec %v: %w", cmd, err)
+	}
+	out, err := io.ReadAll(reader)
+	if err != nil {
+		return code, string(out), fmt.Errorf("read output of %v: %w", cmd, err)
+	}
+	return code, string(out), nil
+}
+
+// NetworkIP returns the client's address on the named Docker network, the source
+// address traffic it forwards onto that network carries.
+func (cl *Client) NetworkIP(ctx context.Context, networkName string) (string, error) {
+	return containerNetworkIP(ctx, cl.container, networkName)
+}
+
+// Hostname returns the container hostname the client reports to management —
 // the name the registered peer appears under in the peers API.
 func (cl *Client) Hostname() string {
 	return cl.name
