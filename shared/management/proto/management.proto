@@ -68,6 +68,17 @@ service ManagementService {
 
   // StopExpose terminates an active expose session
   rpc StopExpose(EncryptedMessage) returns (EncryptedMessage) {}
+
+  // GetSecurityKeyChallenge issues a short-lived nonce the peer signs with its security keys.
+  // EncryptedMessage of the request has a body of SecurityKeyChallengeRequest.
+  // EncryptedMessage of the response has a body of SecurityKeyChallengeResponse.
+  rpc GetSecurityKeyChallenge(EncryptedMessage) returns (EncryptedMessage) {}
+
+  // ProveSecurityKeys submits proofs for the security keys currently present on the peer.
+  // An empty set reports that no key is present. It does not redo the network-map sync.
+  // EncryptedMessage of the request has a body of SecurityKeyProofRequest.
+  // EncryptedMessage of the response has a body of SecurityKeyProofResponse.
+  rpc ProveSecurityKeys(EncryptedMessage) returns (EncryptedMessage) {}
 }
 
 message EncryptedMessage {
@@ -835,6 +846,47 @@ message Checks {
   repeated string Files = 1;
   // certificateChallenge asks the peer to prove possession of a certificate chaining to caCertificates.
   CertificateChallenge certificateChallenge = 2;
+  // securityKeyChallenge asks the peer to keep proving the presence of its security keys
+  // through GetSecurityKeyChallenge and ProveSecurityKeys.
+  SecurityKeyChallenge securityKeyChallenge = 3;
+}
+
+// SecurityKeyChallenge marks that a security key posture check applies to the peer. The nonce
+// is fetched separately, right before signing, so it carries none.
+message SecurityKeyChallenge {}
+
+message SecurityKeyChallengeRequest {}
+
+message SecurityKeyChallengeResponse {
+  // nonce is bound to the peer and a short time window; the peer signs it with each key.
+  bytes nonce = 1;
+  // credentials are the approved FIDO2 credentials of the peer's user.
+  repeated SecurityKeyCredential credentials = 2;
+}
+
+// SecurityKeyCredential identifies a FIDO2 credential the peer asks its security keys to sign with.
+message SecurityKeyCredential {
+  bytes id = 1;
+  string rpId = 2;
+}
+
+message SecurityKeyProofRequest {
+  // proofs holds one proof per security key present; empty when none is present.
+  repeated SecurityKeyProof proofs = 1;
+}
+
+// SecurityKeyProof is a FIDO2 assertion of the credential over the nonce, made without user presence.
+message SecurityKeyProof {
+  bytes nonce = 1;
+  bytes credentialId = 2;
+  bytes authenticatorData = 3;
+  // signature covers authenticatorData followed by SHA-256 of the domain, nonce and peer WireGuard key.
+  bytes signature = 4;
+}
+
+message SecurityKeyProofResponse {
+  // ttl is how long an accepted proof stays valid; the peer proves again well before it ends.
+  google.protobuf.Duration ttl = 1;
 }
 
 message CertificateChallenge {

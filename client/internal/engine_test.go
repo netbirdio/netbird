@@ -1309,6 +1309,16 @@ func Test_CheckFilesEqual(t *testing.T) {
 			},
 			expectedBool: true,
 		},
+		{
+			name: "Added security key challenge should return false",
+			inputChecks1: []*mgmtProto.Checks{
+				{Files: []string{"testfile1"}},
+			},
+			inputChecks2: []*mgmtProto.Checks{
+				{Files: []string{"testfile1"}, SecurityKeyChallenge: &mgmtProto.SecurityKeyChallenge{}},
+			},
+			expectedBool: false,
+		},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {

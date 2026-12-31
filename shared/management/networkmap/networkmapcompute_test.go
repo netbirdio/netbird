@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,7 @@ import (
 	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
+	"github.com/netbirdio/netbird/shared/management/securitykey/keyproof"
 	nbtypes "github.com/netbirdio/netbird/shared/management/types"
 )
 
@@ -2137,4 +2139,32 @@ func TestFilterDNSRecordsByPeers(t *testing.T) {
 			assert.ElementsMatch(t, tt.expectedRecords, result)
 		})
 	}
+}
+
+func TestSecurityKeyCheck_ExcludesFailingSourcePeers(t *testing.T) {
+	fresh := time.Now().Add(-time.Minute)
+	expired := time.Now().Add(-keyproof.ProofTTL() - time.Second)
+
+	target := newPeer(targetID, 1)
+	proven := newPeer("peer-proven", 2)
+	proven.UserID, proven.SecurityKeyProvenAt = "user-1", &fresh
+	stale := newPeer("peer-stale", 3)
+	stale.UserID, stale.SecurityKeyProvenAt = "user-2", &expired
+	userless := newPeer("peer-userless", 4)
+	userless.SecurityKeyProvenAt = &fresh
+
+	nmd := newNMD(target, proven, stale, userless)
+	nmd.PostureChecks = map[string]*nmdata.PostureChecks{
+		"pc-key": {ID: "pc-key", Checks: nmdata.ChecksDefinition{SecurityKeyCheck: &nmdata.SecurityKeyCheck{}}},
+	}
+	addGroup(nmd, "g-src", proven.ID, stale.ID, userless.ID)
+	addGroup(nmd, "g-dst", targetID)
+	policy := newPolicy("p-key", newRule([]string{"g-src"}, []string{"g-dst"}))
+	policy.SourcePostureChecks = []string{"pc-key"}
+	nmd.Policies = []*nmdata.Policy{policy}
+
+	assert.ElementsMatch(t, []string{targetID, proven.ID}, peerIDSet(compute(nmd, targetID).Peers))
+	assert.Contains(t, peerIDSet(compute(nmd, proven.ID).Peers), targetID)
+	assert.NotContains(t, peerIDSet(compute(nmd, stale.ID).Peers), targetID, "a peer whose proof ran out loses the policy")
+	assert.NotContains(t, peerIDSet(compute(nmd, userless.ID).Peers), targetID, "a peer without a user never passes")
 }

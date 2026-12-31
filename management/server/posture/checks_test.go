@@ -1,11 +1,17 @@
 package posture
 
 import (
+	"context"
 	"encoding/json"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	nbpeer "github.com/netbirdio/netbird/management/server/peer"
+	"github.com/netbirdio/netbird/shared/management/securitykey/keyproof"
 )
 
 func TestChecks_MarshalJSON(t *testing.T) {
@@ -297,4 +303,48 @@ func TestChecks_Copy(t *testing.T) {
 	// Updating the original check should not take effect on copy
 	check.Name = "name"
 	assert.NotSame(t, check, checkCopy)
+}
+
+func TestSecurityKeyCheck_Check(t *testing.T) {
+	fresh := time.Now().Add(-time.Minute)
+	expired := time.Now().Add(-keyproof.ProofTTL() - time.Second)
+
+	tests := []struct {
+		name string
+		peer nbpeer.Peer
+		want bool
+	}{
+		{name: "fresh proof", peer: nbpeer.Peer{UserID: "user", SecurityKeyProvenAt: &fresh}, want: true},
+		{name: "no proof", peer: nbpeer.Peer{UserID: "user"}},
+		{name: "proof past the TTL", peer: nbpeer.Peer{UserID: "user", SecurityKeyProvenAt: &expired}},
+		{name: "peer without a user", peer: nbpeer.Peer{SecurityKeyProvenAt: &fresh}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			valid, err := (&SecurityKeyCheck{}).Check(context.Background(), tt.peer)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, valid)
+		})
+	}
+}
+
+func TestChecks_SecurityKeyCheckRegistered(t *testing.T) {
+	checks := &Checks{Name: "key", Checks: ChecksDefinition{SecurityKeyCheck: &SecurityKeyCheck{}}}
+
+	require.NoError(t, checks.Validate())
+	require.Len(t, checks.GetChecks(), 1)
+	assert.Equal(t, SecurityKeyCheckName, checks.GetChecks()[0].Name())
+	assert.NotNil(t, checks.Copy().Checks.SecurityKeyCheck)
+
+	response := checks.ToAPIResponse()
+	require.NotNil(t, response.Checks.SecurityKeyCheck)
+	assert.Empty(t, *response.Checks.SecurityKeyCheck)
+
+	roundTrip, err := NewChecksFromAPIPostureCheck(*response)
+	require.NoError(t, err)
+	assert.NotNil(t, roundTrip.Checks.SecurityKeyCheck)
+
+	encoded, err := json.Marshal(checks.Checks)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"SecurityKeyCheck":{}}`, string(encoded))
 }

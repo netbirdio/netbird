@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/netbirdio/netbird/management/internals/modules/securitykeys"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
@@ -112,6 +113,10 @@ func (s *SqlStore) DeleteUser(ctx context.Context, accountID, userID string) err
 		result := tx.Delete(&types.PersonalAccessToken{}, "user_id = ?", userID)
 		if result.Error != nil {
 			return result.Error
+		}
+
+		if err := tx.Delete(&securitykeys.UserSecurityKey{}, "account_id = ? AND user_id = ?", accountID, userID).Error; err != nil {
+			return err
 		}
 
 		return tx.Delete(&types.User{}, accountAndIDQueryCondition, accountID, userID).Error

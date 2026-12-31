@@ -184,6 +184,16 @@ var notExposed = []struct {
 		},
 	},
 	{
+		reason: "Security keys are user credentials for a posture check, and registering one grants access.",
+		operations: []string{
+			"GET /api/users/{userId}/security-keys",
+			"POST /api/users/{userId}/security-keys",
+			"POST /api/users/{userId}/security-keys/registration-options",
+			"POST /api/users/{userId}/security-keys/{keyId}/approve",
+			"DELETE /api/users/{userId}/security-keys/{keyId}",
+		},
+	},
+	{
 		reason: "Invite links and passwords are secrets, and resending an invitation emails the user.",
 		operations: []string{
 			"GET /api/users/invites",

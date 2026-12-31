@@ -22,6 +22,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/domain"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
+	"github.com/netbirdio/netbird/management/internals/modules/securitykeys"
 	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
@@ -189,6 +190,10 @@ func (s *SqlStore) DeleteAccount(ctx context.Context, account *types.Account) er
 			return err
 		}
 
+		if err := deleteAccountSecurityKeys(tx, account.Id); err != nil {
+			return err
+		}
+
 		result = tx.Delete(&nbpeer.Connection{}, "account_id = ?", account.Id)
 		if result.Error != nil {
 			return result.Error
@@ -217,6 +222,14 @@ func deleteAccountExitNodes(tx *gorm.DB, accountID string) error {
 		return err
 	}
 	return tx.Delete(&exitnodes.ExitNode{}, "account_id = ?", accountID).Error
+}
+
+// deleteAccountSecurityKeys removes the account's registered security keys and proofs, which are not account associations.
+func deleteAccountSecurityKeys(tx *gorm.DB, accountID string) error {
+	if err := tx.Delete(&securitykeys.UserSecurityKey{}, "account_id = ?", accountID).Error; err != nil {
+		return err
+	}
+	return tx.Delete(&securitykeys.PeerProof{}, "account_id = ?", accountID).Error
 }
 
 // deleteAgentNetworkAccountConfig removes the account's agent network configuration. These
@@ -368,6 +381,10 @@ func (s *SqlStore) getAccountGorm(ctx context.Context, accountID string) (*types
 		log.WithContext(ctx).Errorf("error when getting peer connections of account %s from the store: %s", accountID, err)
 		return nil, status.NewGetAccountFromStoreError(err)
 	}
+	if err := s.attachSecurityKeyProofs(ctx, accountID, account.PeersG); err != nil {
+		log.WithContext(ctx).Errorf("error when getting security key proofs of account %s from the store: %s", accountID, err)
+		return nil, status.NewGetAccountFromStoreError(err)
+	}
 
 	indexSetupKeys(account)
 	indexPeers(account)
@@ -502,6 +519,10 @@ func (s *SqlStore) getAccountPgx(ctx context.Context, accountID string) (*types.
 
 	if err := s.loadAccountObjects(ctx, account); err != nil {
 		return nil, err
+	}
+	if err := s.attachSecurityKeyProofs(ctx, accountID, account.PeersG); err != nil {
+		log.WithContext(ctx).Errorf("error when getting security key proofs of account %s from the store: %s", accountID, err)
+		return nil, status.NewGetAccountFromStoreError(err)
 	}
 
 	rel, err := s.loadAccountRelations(ctx, account)
@@ -701,6 +722,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 			settings_peer_hostname_collision_rejected, settings_peer_login_select_account_enabled,
 			settings_dashboard_features, settings_auto_update_version, settings_auto_update_always,
 			settings_peer_expose_enabled, settings_peer_expose_groups, settings_pq_mlkem_mode,
+			settings_security_key_self_management_enabled,
 			-- Embedded ExtraSettings
 			settings_extra_peer_approval_enabled, settings_extra_user_approval_required,
 			settings_extra_integrated_validator, settings_extra_integrated_validator_groups
@@ -733,6 +755,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		peerExposeEnabled                sql.NullBool
 		peerExposeGroups                 sql.NullString
 		sPQMLKEMMode                     sql.NullString
+		sSecurityKeySelfManagement       sql.NullBool
 		sExtraPeerApprovalEnabled        sql.NullBool
 		sExtraUserApprovalRequired       sql.NullBool
 		sExtraIntegratedValidator        sql.NullString
@@ -759,6 +782,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		&sPeerHostnameCollisionRejected, &sPeerLoginSelectAccountEnabled,
 		&sDashboardFeatures, &autoUpdateVersion, &autoUpdateAlways,
 		&peerExposeEnabled, &peerExposeGroups, &sPQMLKEMMode,
+		&sSecurityKeySelfManagement,
 		&sExtraPeerApprovalEnabled, &sExtraUserApprovalRequired,
 		&sExtraIntegratedValidator, &sExtraIntegratedValidatorGroups,
 	)
@@ -826,6 +850,9 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 	}
 	if sLocalMFAEnabled.Valid {
 		account.Settings.LocalMfaEnabled = sLocalMFAEnabled.Bool
+	}
+	if sSecurityKeySelfManagement.Valid {
+		account.Settings.SecurityKeySelfManagementEnabled = sSecurityKeySelfManagement.Bool
 	}
 	if sMetricsPushEnabled.Valid {
 		account.Settings.MetricsPushEnabled = sMetricsPushEnabled.Bool

@@ -317,6 +317,17 @@ const (
 	// AccountPeerLoginSelectAccountDisabled indicates that a user disabled the IdP account picker for peer SSO login
 	AccountPeerLoginSelectAccountDisabled Activity = 154
 
+	// UserSecurityKeyRegistered indicates that a security key was registered to a user
+	UserSecurityKeyRegistered Activity = 155
+	// UserSecurityKeyRemoved indicates that a security key was removed from a user
+	UserSecurityKeyRemoved Activity = 156
+	// AccountSecurityKeySelfManagementEnabled indicates that a user allowed users to manage their own security keys
+	AccountSecurityKeySelfManagementEnabled Activity = 157
+	// AccountSecurityKeySelfManagementDisabled indicates that a user disallowed users to manage their own security keys
+	AccountSecurityKeySelfManagementDisabled Activity = 158
+	// SecurityKeyApproved indicates that a pending security key of a user was approved
+	SecurityKeyApproved Activity = 159
+
 	AccountDeleted Activity = 99999
 )
 
@@ -513,6 +524,13 @@ var activityMap = map[Activity]Code{
 
 	AccountPeerLoginSelectAccountEnabled:  {"Account peer login account selection enabled", "account.setting.peer.login.select.account.enable"},
 	AccountPeerLoginSelectAccountDisabled: {"Account peer login account selection disabled", "account.setting.peer.login.select.account.disable"},
+
+	UserSecurityKeyRegistered: {"Security key registered", "user.security.key.register"},
+	UserSecurityKeyRemoved:    {"Security key removed", "user.security.key.remove"},
+	SecurityKeyApproved:       {"Security key approved", "user.security.key.approve"},
+
+	AccountSecurityKeySelfManagementEnabled:  {"Account security key self-management enabled", "account.setting.security.key.self.management.enable"},
+	AccountSecurityKeySelfManagementDisabled: {"Account security key self-management disabled", "account.setting.security.key.self.management.disable"},
 }
 
 // StringCode returns a string code of the activity

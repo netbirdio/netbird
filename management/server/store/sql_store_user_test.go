@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/management/internals/modules/securitykeys"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/management/server/util"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -313,6 +314,22 @@ func TestSqlStore_DeleteUser(t *testing.T) {
 	userPATs, err := store.GetUserPATs(context.Background(), LockingStrengthNone, userID)
 	require.NoError(t, err)
 	require.Len(t, userPATs, 0)
+}
+
+func TestSqlStore_DeleteUserRemovesSecurityKeys(t *testing.T) {
+	runTestForAllEngines(t, "../testdata/extended-store.sql", func(t *testing.T, store Store) {
+		const userID = "f4f6d672-63fb-11ec-90d6-0242ac120003"
+		seedSecurityKeyRows(t, store, []*securitykeys.UserSecurityKey{
+			{ID: "key-deleted-1", AccountID: peerConnectionAccountID, UserID: userID, CredentialID: []byte("cred-1")},
+			{ID: "key-deleted-2", AccountID: peerConnectionAccountID, UserID: userID, CredentialID: []byte("cred-2")},
+			{ID: "key-other-account", AccountID: "other-account", UserID: userID, CredentialID: []byte("cred-1")},
+			{ID: "key-other-user", AccountID: peerConnectionAccountID, UserID: "other-user", CredentialID: []byte("cred-3")},
+		}, nil)
+
+		require.NoError(t, store.DeleteUser(context.Background(), peerConnectionAccountID, userID))
+
+		assert.Equal(t, []string{"key-other-account", "key-other-user"}, securityKeyIDs(t, store))
+	})
 }
 
 func TestSqlStore_SaveUsers_LargeBatch(t *testing.T) {

@@ -2,12 +2,8 @@ package manager
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -251,46 +247,4 @@ func TestSqlRepository_PeerUniquePerAccount(t *testing.T) {
 	stored, err := repo.Get(ctx, db.LockingStrengthNone, "acc-a", "en-3")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"peer-2"}, peerIDs(stored), "a rejected update should keep the old peers")
-}
-
-func TestIsDuplicateKey(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{name: "postgres unique violation", err: fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23505"}), want: true},
-		{name: "postgres other error", err: &pgconn.PgError{Code: "23503"}, want: false},
-		{name: "sqlite unique violation", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintUnique}, want: true},
-		{name: "sqlite primary key violation", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintPrimaryKey}, want: true},
-		{name: "sqlite not null violation", err: sqlite3.Error{Code: sqlite3.ErrConstraint, ExtendedCode: sqlite3.ErrConstraintNotNull}, want: false},
-		{name: "other error", err: errors.New("connection reset"), want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, isDuplicateKey(tt.err), "duplicate key detection should match the driver error")
-		})
-	}
-}
-
-func TestSqlRepository_WithTxRollsBack(t *testing.T) {
-	repo, conn := newTestRepository(t)
-	ctx := context.Background()
-
-	errAbort := errors.New("abort")
-	err := conn.RunInTx(ctx, func(tx *db.Tx) error {
-		node := newStoredExitNode("en-1", "acc-a", "EU Egress", exitnodes.Peer{PeerID: "peer-1", Metric: 100})
-		if err := repo.WithTx(tx).Create(ctx, node); err != nil {
-			return err
-		}
-		return errAbort
-	})
-	require.ErrorIs(t, err, errAbort)
-
-	_, err = repo.Get(ctx, db.LockingStrengthNone, "acc-a", "en-1")
-	assertStatus(t, err, status.NotFound)
-
-	var peerRows int64
-	require.NoError(t, conn.DB(nil).Model(&exitnodes.Peer{}).Count(&peerRows).Error)
-	assert.Zero(t, peerRows, "peers written in a rolled back transaction should be gone")
 }

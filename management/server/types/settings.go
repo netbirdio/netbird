@@ -96,6 +96,10 @@ type Settings struct {
 	// that support it. An empty value means PQMLKEMModeOff.
 	PQMLKEMMode PQMLKEMMode `gorm:"column:pq_mlkem_mode;default:'off'"`
 
+	// SecurityKeySelfManagementEnabled approves the security keys users register for
+	// themselves and lets them remove their own keys without the security keys permission.
+	SecurityKeySelfManagementEnabled bool `gorm:"default:false"`
+
 	// DashboardFeatures holds per-account dashboard section visibility overrides.
 	// It serializes to a single JSON column so new sections can be added without
 	// a schema change.
@@ -128,24 +132,25 @@ func (s *Settings) Copy() *Settings {
 		PeerInactivityExpirationEnabled: s.PeerInactivityExpirationEnabled,
 		PeerInactivityExpiration:        s.PeerInactivityExpiration,
 
-		RoutingPeerDNSResolutionEnabled: s.RoutingPeerDNSResolutionEnabled,
-		PeerExposeEnabled:               s.PeerExposeEnabled,
-		PeerExposeGroups:                slices.Clone(s.PeerExposeGroups),
-		LazyConnectionEnabled:           s.LazyConnectionEnabled,
-		DNSDomain:                       s.DNSDomain,
-		NetworkRange:                    s.NetworkRange,
-		NetworkRangeV6:                  s.NetworkRangeV6,
-		AutoUpdateVersion:               s.AutoUpdateVersion,
-		AutoUpdateAlways:                s.AutoUpdateAlways,
-		IPv6EnabledGroups:               slices.Clone(s.IPv6EnabledGroups),
-		MetricsPushEnabled:              s.MetricsPushEnabled,
-		PeerHostnameCollisionRejected:   s.PeerHostnameCollisionRejected,
-		PeerLoginSelectAccountEnabled:   s.PeerLoginSelectAccountEnabled,
-		AgentNetworkOnly:                s.AgentNetworkOnly,
-		PQMLKEMMode:                     s.PQMLKEMMode,
-		EmbeddedIdpEnabled:              s.EmbeddedIdpEnabled,
-		LocalAuthDisabled:               s.LocalAuthDisabled,
-		LocalMfaEnabled:                 s.LocalMfaEnabled,
+		RoutingPeerDNSResolutionEnabled:  s.RoutingPeerDNSResolutionEnabled,
+		PeerExposeEnabled:                s.PeerExposeEnabled,
+		PeerExposeGroups:                 slices.Clone(s.PeerExposeGroups),
+		LazyConnectionEnabled:            s.LazyConnectionEnabled,
+		DNSDomain:                        s.DNSDomain,
+		NetworkRange:                     s.NetworkRange,
+		NetworkRangeV6:                   s.NetworkRangeV6,
+		AutoUpdateVersion:                s.AutoUpdateVersion,
+		AutoUpdateAlways:                 s.AutoUpdateAlways,
+		IPv6EnabledGroups:                slices.Clone(s.IPv6EnabledGroups),
+		MetricsPushEnabled:               s.MetricsPushEnabled,
+		PeerHostnameCollisionRejected:    s.PeerHostnameCollisionRejected,
+		PeerLoginSelectAccountEnabled:    s.PeerLoginSelectAccountEnabled,
+		AgentNetworkOnly:                 s.AgentNetworkOnly,
+		PQMLKEMMode:                      s.PQMLKEMMode,
+		SecurityKeySelfManagementEnabled: s.SecurityKeySelfManagementEnabled,
+		EmbeddedIdpEnabled:               s.EmbeddedIdpEnabled,
+		LocalAuthDisabled:                s.LocalAuthDisabled,
+		LocalMfaEnabled:                  s.LocalMfaEnabled,
 	}
 	if s.Extra != nil {
 		settings.Extra = s.Extra.Copy()

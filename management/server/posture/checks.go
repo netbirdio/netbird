@@ -20,6 +20,7 @@ const (
 	PeerNetworkRangeCheckName = "PeerNetworkRangeCheck"
 	ProcessCheckName          = "ProcessCheck"
 	CertificateCheckName      = "CertificateCheck"
+	SecurityKeyCheckName      = "SecurityKeyCheck"
 
 	CheckActionAllow string = "allow"
 	CheckActionDeny  string = "deny"
@@ -63,6 +64,7 @@ type ChecksDefinition struct {
 	PeerNetworkRangeCheck *PeerNetworkRangeCheck `json:",omitempty"`
 	ProcessCheck          *ProcessCheck          `json:",omitempty"`
 	CertificateCheck      *CertificateCheck      `json:",omitempty"`
+	SecurityKeyCheck      *SecurityKeyCheck      `json:",omitempty"`
 }
 
 // Copy returns a copy of a checks definition.
@@ -121,6 +123,9 @@ func (cd ChecksDefinition) Copy() ChecksDefinition {
 		}
 		copy(cdCopy.CertificateCheck.CACertificates, cd.CertificateCheck.CACertificates)
 	}
+	if cd.SecurityKeyCheck != nil {
+		cdCopy.SecurityKeyCheck = &SecurityKeyCheck{}
+	}
 	return cdCopy
 }
 
@@ -167,6 +172,9 @@ func (pc *Checks) GetChecks() []Check {
 	}
 	if pc.Checks.CertificateCheck != nil {
 		checks = append(checks, pc.Checks.CertificateCheck)
+	}
+	if pc.Checks.SecurityKeyCheck != nil {
+		checks = append(checks, pc.Checks.SecurityKeyCheck)
 	}
 	return checks
 }
@@ -227,6 +235,10 @@ func buildPostureCheck(postureChecksID string, name string, description string, 
 		postureChecks.Checks.CertificateCheck = &CertificateCheck{CACertificates: certificateCheck.CaCertificates}
 	}
 
+	if checks.SecurityKeyCheck != nil {
+		postureChecks.Checks.SecurityKeyCheck = &SecurityKeyCheck{}
+	}
+
 	return &postureChecks, nil
 }
 
@@ -263,6 +275,10 @@ func (pc *Checks) ToAPIResponse() *api.PostureCheck {
 
 	if pc.Checks.CertificateCheck != nil {
 		checks.CertificateCheck = &api.CertificateCheck{CaCertificates: pc.Checks.CertificateCheck.CACertificates}
+	}
+
+	if pc.Checks.SecurityKeyCheck != nil {
+		checks.SecurityKeyCheck = &api.SecurityKeyCheck{}
 	}
 
 	return &api.PostureCheck{

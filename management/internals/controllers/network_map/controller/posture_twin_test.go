@@ -66,3 +66,14 @@ func TestPeerPostureChecksFromData_SelectsPolicySourcePeers(t *testing.T) {
 		assert.Empty(t, peerPostureChecksFromData(nmData, "peer-group"))
 	})
 }
+
+func TestPeerPostureChecksFromData_SecurityKeyCheckOnlyForSourcePeers(t *testing.T) {
+	groupRule := &nmdata.PolicyRule{ID: "r-group", Enabled: true, Sources: []string{"g-src"}, Destinations: []string{"g-dst"}}
+	nmData := postureSelectionData(gatedPolicy("p1", groupRule, "pc-key"))
+	nmData.PostureChecks["pc-key"] = &nmdata.PostureChecks{ID: "pc-key", Checks: nmdata.ChecksDefinition{SecurityKeyCheck: &nmdata.SecurityKeyCheck{}}}
+
+	checks := peerPostureChecksFromData(nmData, "peer-group")
+	assert.Equal(t, []string{"pc-key"}, checkIDs(checks))
+	assert.NotNil(t, checks[0].Checks.SecurityKeyCheck)
+	assert.Empty(t, peerPostureChecksFromData(nmData, "peer-elsewhere"), "a peer outside the policy sources is not asked for a security key")
+}

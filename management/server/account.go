@@ -498,6 +498,7 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 	am.handlePQMLKEMModeSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handlePeerHostnameCollisionSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handlePeerLoginSelectAccountSettings(ctx, oldSettings, newSettings, userID, accountID)
+	am.handleSecurityKeySelfManagementSettings(ctx, oldSettings, newSettings, userID, accountID)
 	if err = am.handleInactivityExpirationSettings(ctx, oldSettings, newSettings, userID, accountID); err != nil {
 		return nil, err
 	}
@@ -711,6 +712,17 @@ func (am *DefaultAccountManager) handlePeerLoginSelectAccountSettings(ctx contex
 	event := activity.AccountPeerLoginSelectAccountDisabled
 	if newSettings.PeerLoginSelectAccountEnabled {
 		event = activity.AccountPeerLoginSelectAccountEnabled
+	}
+	am.StoreEvent(ctx, userID, accountID, accountID, event, nil)
+}
+
+func (am *DefaultAccountManager) handleSecurityKeySelfManagementSettings(ctx context.Context, oldSettings, newSettings *types.Settings, userID, accountID string) {
+	if oldSettings.SecurityKeySelfManagementEnabled == newSettings.SecurityKeySelfManagementEnabled {
+		return
+	}
+	event := activity.AccountSecurityKeySelfManagementDisabled
+	if newSettings.SecurityKeySelfManagementEnabled {
+		event = activity.AccountSecurityKeySelfManagementEnabled
 	}
 	am.StoreEvent(ctx, userID, accountID, accountID, event, nil)
 }

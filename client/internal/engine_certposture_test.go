@@ -5,6 +5,7 @@ package internal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/internal/certproof"
 	"github.com/netbirdio/netbird/client/internal/peer"
+	"github.com/netbirdio/netbird/client/internal/securitykey"
 	cProto "github.com/netbirdio/netbird/client/proto"
 	"github.com/netbirdio/netbird/client/system"
 	"github.com/netbirdio/netbird/shared/management/certposture"
@@ -221,4 +223,103 @@ func TestEngine_RefreshSendsOnlyChangedProofs(t *testing.T) {
 	// again now; after a failed delivery the state is unknown, and it is sent regardless.
 	require.NoError(t, e.refreshCertificateProofs())
 	assert.Len(t, sent, 3, "after a failed delivery the next collection is sent")
+}
+
+func TestHasSecurityKeyChallenge(t *testing.T) {
+	assert.False(t, hasSecurityKeyChallenge(nil))
+	assert.False(t, hasSecurityKeyChallenge([]*mgmProto.Checks{{Files: []string{"a"}}}))
+	assert.True(t, hasSecurityKeyChallenge([]*mgmProto.Checks{{Files: []string{"a"}}, {SecurityKeyChallenge: &mgmProto.SecurityKeyChallenge{}}}))
+}
+
+func TestNextProofDelay(t *testing.T) {
+	assert.Equal(t, securityKeyDefaultInterval, nextProofDelay(0), "before management states a TTL")
+	for range 100 {
+		delay := nextProofDelay(30 * time.Minute)
+		assert.GreaterOrEqual(t, delay, 13*time.Minute+30*time.Second)
+		assert.LessOrEqual(t, delay, 16*time.Minute+30*time.Second)
+	}
+}
+
+func TestClockJumped(t *testing.T) {
+	before := time.Now()
+	assert.False(t, clockJumped(before, before.Add(securityKeyPollInterval)), "no sleep between polls")
+	assert.True(t, wallAheadOfMonotonic(time.Hour, securityKeyPollInterval), "slept for an hour")
+	assert.False(t, wallAheadOfMonotonic(securityKeyPollInterval-time.Second, securityKeyPollInterval), "wall clock set back")
+}
+
+func TestPlanSecurityKeyProofs(t *testing.T) {
+	busy := fmt.Errorf("/dev/hidraw2: %w", securitykey.ErrBusy)
+	needsPIN := fmt.Errorf("/dev/hidraw1: %w", securitykey.ErrUserVerificationRequired)
+	transient := errors.Join(errors.New("/dev/hidraw1: read report"))
+
+	tests := []struct {
+		name   string
+		noKey  bool
+		proofs int
+		keyErr error
+		want   securityKeyPlan
+	}{
+		{name: "no key", noKey: true, want: securityKeyPlan{send: true}},
+		{name: "no key holds a credential", want: securityKeyPlan{send: true}},
+		{name: "success", proofs: 1, want: securityKeyPlan{send: true}},
+		{name: "transient error", keyErr: transient, want: securityKeyPlan{retrySoon: true}},
+		{name: "collect timed out", keyErr: context.DeadlineExceeded, want: securityKeyPlan{retrySoon: true}},
+		{name: "one good and one busy key", proofs: 1, keyErr: errors.Join(busy), want: securityKeyPlan{send: true, retrySoon: true}},
+		{name: "all busy", keyErr: errors.Join(busy, busy), want: securityKeyPlan{retrySoon: true}},
+		{name: "all misconfigured", keyErr: errors.Join(needsPIN, needsPIN), want: securityKeyPlan{send: true}},
+		{name: "misconfigured and busy", keyErr: errors.Join(needsPIN, busy), want: securityKeyPlan{retrySoon: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, planSecurityKeyProofs(tc.noKey, tc.proofs, tc.keyErr))
+		})
+	}
+}
+
+func TestSecurityKeyPlan_NextDelay(t *testing.T) {
+	assert.Equal(t, securityKeyRetryInterval, securityKeyPlan{send: true, retrySoon: true}.nextDelay(30*time.Minute))
+	delay := securityKeyPlan{send: true}.nextDelay(30 * time.Minute)
+	assert.InDelta(t, 15*time.Minute, delay, float64(90*time.Second), "half the TTL with 10% jitter")
+}
+
+func TestSecurityKeyState_Delivered(t *testing.T) {
+	tests := []struct {
+		name   string
+		proven []bool
+		want   []bool
+	}{
+		{name: "no key is told once per transition", proven: []bool{false, false, true, true, false}, want: []bool{true, false, true, false, true}},
+		{name: "a first proof is not news", proven: []bool{true, true}, want: []bool{false, false}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var s securityKeyState
+			for i, proven := range tc.proven {
+				assert.Equal(t, tc.want[i], s.delivered(proven, nil), "proof set %d", i)
+			}
+		})
+	}
+
+	var s securityKeyState
+	assert.False(t, s.delivered(false, securitykey.ErrUserVerificationRequired), "a misconfigured key has its own notice")
+}
+
+func TestSecurityKeyState_RefreshDue(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name  string
+		state securityKeyState
+		want  bool
+	}{
+		{name: "plugged in key proved nothing", state: securityKeyState{attempted: true, presence: []string{"key"}}, want: true},
+		{name: "nothing sent yet", state: securityKeyState{presence: []string{"key"}}},
+		{name: "key proves", state: securityKeyState{attempted: true, proven: true, presence: []string{"key"}}},
+		{name: "no key plugged in", state: securityKeyState{attempted: true}},
+		{name: "refreshed recently", state: securityKeyState{attempted: true, presence: []string{"key"}, refreshAfter: now.Add(time.Second)}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.state.refreshDue(now))
+		})
+	}
 }

@@ -29,6 +29,7 @@ import (
 	proxyactivity "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/activity"
 	proxyactivitymanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/activity/manager"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
+	securitykeysmanager "github.com/netbirdio/netbird/management/internals/modules/securitykeys/manager"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
 	networkmapdbfactory "github.com/netbirdio/netbird/management/internals/network_map_db/factory"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
@@ -218,6 +219,13 @@ func (s *BaseServer) APIHandler() http.Handler {
 	})
 
 	// A block of its own: a server embedding BaseServer may build the v0 API above itself.
+	_ = CreateNamed(s, "http_security_keys", func() http.Handler {
+		apiRouter := s.ApiRouter()
+		securitykeysmanager.RegisterEndpoints(apiRouter, s.SecurityKeysManager(), s.PermissionsManager())
+		return apiRouter
+	})
+
+	// A block of its own: a server embedding BaseServer may build the v0 API above itself.
 	_ = CreateNamed(s, "http_mcp", func() http.Handler {
 		apiRouter := s.ApiRouter()
 		if err := s.registerMCPEndpoints(apiRouter); err != nil {
@@ -342,6 +350,7 @@ func (s *BaseServer) ManagementGRPCServer() *nbgrpc.Server {
 		}
 		serviceMgr := s.ServiceManager()
 		srv.SetReverseProxyManager(serviceMgr)
+		srv.SetSecurityKeysManager(s.SecurityKeysManager())
 		if serviceMgr != nil {
 			serviceMgr.StartExposeReaper(context.Background())
 		}

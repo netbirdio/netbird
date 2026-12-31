@@ -11,6 +11,8 @@ tags:
     description: Interact with and view information about users.
   - name: Tokens
     description: Interact with and view information about tokens.
+  - name: Security Keys
+    description: Interact with and view information about the hardware security keys registered to users.
   - name: Peers
     description: Interact with and view information about peers.
   - name: Setup Keys
@@ -318,6 +320,10 @@ components:
           description: Allows blocking regular users from viewing parts of the system.
           type: boolean
           example: true
+        security_key_self_management_enabled:
+          description: Approves the security keys users register for themselves right away and lets users remove their own keys. When disabled, a key a user registers for themselves stays pending until a user with the security keys permission approves it.
+          type: boolean
+          example: false
         groups_propagation_enabled:
           description: Allows propagate the new user auto groups to peers that belongs to the user
           type: boolean
@@ -564,6 +570,9 @@ components:
         is_restricted:
           type: boolean
           description: Indicates whether this User's Peers view is restricted
+        security_keys_self_managed:
+          type: boolean
+          description: Indicates whether security keys this User registers for themselves are approved right away and whether the User may remove them
         modules:
           type: object
           additionalProperties:
@@ -1379,6 +1388,143 @@ components:
         - expiration_date
         - created_by
         - created_at
+    SecurityKey:
+      description: A FIDO2 security key registered to a user through WebAuthn
+      type: object
+      properties:
+        id:
+          description: ID of the security key
+          type: string
+          example: ch8i54g6lnn4g9hqv7n0
+        name:
+          description: Name of the security key
+          type: string
+          example: Work YubiKey
+        approved:
+          description: Whether the key counts for the security key posture check. A key a user registers for themselves while self-management is disabled stays unapproved until approved
+          type: boolean
+          example: true
+        approved_by:
+          description: User ID of the user who approved the key; empty when it was approved at registration
+          type: string
+          example: google-oauth2|277474792786460067937
+        created_by:
+          description: User ID of the user who registered the key
+          type: string
+          example: google-oauth2|277474792786460067937
+        created_at:
+          description: Date the key was registered
+          type: string
+          format: date-time
+          example: "2026-12-30T14:48:20.465209Z"
+        last_proven_at:
+          description: Date the key was last proven present on one of the user's peers
+          type: string
+          format: date-time
+          example: "2026-12-30T15:02:11Z"
+      required:
+        - id
+        - name
+        - approved
+        - created_by
+        - created_at
+    SecurityKeyRegistrationOptionsRequest:
+      type: object
+      properties:
+        rp_id:
+          description: WebAuthn relying party ID, the host name of the dashboard the key is registered from
+          type: string
+          example: app.netbird.io
+      required:
+        - rp_id
+    SecurityKeyRegistrationOptions:
+      description: Parameters for navigator.credentials.create; binary values are base64url encoded without padding
+      type: object
+      properties:
+        challenge:
+          description: Challenge the key signs, valid for a few minutes for this user and relying party
+          type: string
+          example: q83vEjRWeJCrze8SNFZ4kA
+        rp_id:
+          description: WebAuthn relying party ID
+          type: string
+          example: app.netbird.io
+        rp_name:
+          description: WebAuthn relying party name shown by the browser
+          type: string
+          example: NetBird
+        user_id:
+          description: WebAuthn user handle of the user the key is registered to
+          type: string
+          example: Z29vZ2xlLW9hdXRoMnwyNzc0
+        user_name:
+          description: Name of the user the key is registered to
+          type: string
+          example: alice@netbird.io
+        user_display_name:
+          description: Display name of the user the key is registered to
+          type: string
+          example: Alice
+        algorithms:
+          description: COSE algorithm identifiers the key may use, in order of preference
+          type: array
+          items:
+            type: integer
+          example: [ -7, -8 ]
+        exclude_credentials:
+          description: Credential IDs already registered to the user
+          type: array
+          items:
+            type: string
+        timeout:
+          description: Time in milliseconds the browser waits for the key
+          type: integer
+          example: 120000
+      required:
+        - challenge
+        - rp_id
+        - rp_name
+        - user_id
+        - user_name
+        - user_display_name
+        - algorithms
+        - exclude_credentials
+        - timeout
+    SecurityKeyCredential:
+      description: The PublicKeyCredential navigator.credentials.create returned; binary values are base64url encoded without padding
+      type: object
+      properties:
+        id:
+          description: Credential ID
+          type: string
+          example: Kmr3f2YRy0Bm9i0Jw9AKYQ
+        client_data_json:
+          description: response.clientDataJSON
+          type: string
+        attestation_object:
+          description: response.attestationObject
+          type: string
+      required:
+        - id
+        - client_data_json
+        - attestation_object
+    SecurityKeyRequest:
+      type: object
+      properties:
+        name:
+          description: Name of the security key
+          type: string
+          example: Work YubiKey
+        rp_id:
+          description: WebAuthn relying party ID the registration options were requested for
+          type: string
+          example: app.netbird.io
+        credential:
+          $ref: '#/components/schemas/SecurityKeyCredential'
+      required:
+        - name
+        - rp_id
+        - credential
     PersonalAccessTokenGenerated:
       type: object
       properties:
@@ -1734,6 +1880,8 @@ components:
           $ref: '#/components/schemas/ProcessCheck'
         certificate_check:
           $ref: '#/components/schemas/CertificateCheck'
+        security_key_check:
+          $ref: '#/components/schemas/SecurityKeyCheck'
     NBVersionCheck:
       description: Posture check for the version of NetBird
       type: object
@@ -1864,6 +2012,9 @@ components:
           example: ["-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----"]
       required:
         - ca_certificates
+    SecurityKeyCheck:
+      description: Posture check that passes while an approved FIDO2 security key registered to the peer's user is plugged into the peer. Peers without a user (added with a setup key) and mobile devices (iOS and Android) always fail this check and are denied access
+      type: object
     Location:
       description: Describe geographical location information
       type: object
@@ -7095,6 +7246,187 @@ paths:
           "$ref": "#/components/responses/requires_authentication"
         '403':
           "$ref": "#/components/responses/forbidden"
+        '500':
+          "$ref": "#/components/responses/internal_error"
+  /api/users/{userId}/security-keys:
+    get:
+      summary: List all Security Keys
+      description: Returns the security keys registered to a user
+      tags: [ Security Keys ]
+      security:
+        - BearerAuth: [ ]
+        - TokenAuth: [ ]
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+          description: The unique identifier of a user
+      responses:
+        '200':
+          description: A JSON Array of SecurityKeys
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SecurityKey'
+        '400':
+          "$ref": "#/components/responses/bad_request"
+        '401':
+          "$ref": "#/components/responses/requires_authentication"
+        '403':
+          "$ref": "#/components/responses/forbidden"
+        '404':
+          "$ref": "#/components/responses/not_found"
+        '500':
+          "$ref": "#/components/responses/internal_error"
+    post:
+      summary: Register a Security Key
+      description: Registers a FIDO2 security key to a user from a WebAuthn registration. Only keys whose attestation chains to a trusted vendor root are accepted
+      tags: [ Security Keys ]
+      security:
+        - BearerAuth: [ ]
+        - TokenAuth: [ ]
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+          description: The unique identifier of a user
+      requestBody:
+        description: Security key registration parameters
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecurityKeyRequest'
+      responses:
+        '200':
+          description: The registered security key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityKey'
+        '400':
+          "$ref": "#/components/responses/bad_request"
+        '401':
+          "$ref": "#/components/responses/requires_authentication"
+        '403':
+          "$ref": "#/components/responses/forbidden"
+        '404':
+          "$ref": "#/components/responses/not_found"
+        '500':
+          "$ref": "#/components/responses/internal_error"
+  /api/users/{userId}/security-keys/registration-options:
+    post:
+      summary: Start a Security Key registration
+      description: Returns the WebAuthn options for registering a security key to a user
+      tags: [ Security Keys ]
+      security:
+        - BearerAuth: [ ]
+        - TokenAuth: [ ]
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+          description: The unique identifier of a user
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecurityKeyRegistrationOptionsRequest'
+      responses:
+        '200':
+          description: WebAuthn registration options
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityKeyRegistrationOptions'
+        '400':
+          "$ref": "#/components/responses/bad_request"
+        '401':
+          "$ref": "#/components/responses/requires_authentication"
+        '403':
+          "$ref": "#/components/responses/forbidden"
+        '404':
+          "$ref": "#/components/responses/not_found"
+        '500':
+          "$ref": "#/components/responses/internal_error"
+  /api/users/{userId}/security-keys/{keyId}:
+    delete:
+      summary: Delete a Security Key
+      description: Removes a security key from a user
+      tags: [ Security Keys ]
+      security:
+        - BearerAuth: [ ]
+        - TokenAuth: [ ]
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+          description: The unique identifier of a user
+        - in: path
+          name: keyId
+          required: true
+          schema:
+            type: string
+          description: The unique identifier of a security key
+      responses:
+        '200':
+          description: Delete status code
+          content: { }
+        '400':
+          "$ref": "#/components/responses/bad_request"
+        '401':
+          "$ref": "#/components/responses/requires_authentication"
+        '403':
+          "$ref": "#/components/responses/forbidden"
+        '404':
+          "$ref": "#/components/responses/not_found"
+        '500':
+          "$ref": "#/components/responses/internal_error"
+  /api/users/{userId}/security-keys/{keyId}/approve:
+    post:
+      summary: Approve a Security Key
+      description: Approves a security key a user registered for themselves so it counts for the security key posture check
+      tags: [ Security Keys ]
+      security:
+        - BearerAuth: [ ]
+        - TokenAuth: [ ]
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema:
+            type: string
+          description: The unique identifier of a user
+        - in: path
+          name: keyId
+          required: true
+          schema:
+            type: string
+          description: The unique identifier of a security key
+      responses:
+        '200':
+          description: The approved security key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityKey'
+        '400':
+          "$ref": "#/components/responses/bad_request"
+        '401':
+          "$ref": "#/components/responses/requires_authentication"
+        '403':
+          "$ref": "#/components/responses/forbidden"
+        '404':
+          "$ref": "#/components/responses/not_found"
         '500':
           "$ref": "#/components/responses/internal_error"
   /api/users/{userId}/tokens:

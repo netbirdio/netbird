@@ -11,4 +11,7 @@ type UserInfoWithPermissions struct {
 
 	Permissions roles.Permissions
 	Restricted  bool
+	// SecurityKeysSelfManaged reports whether the security keys the user registers for
+	// themselves are approved right away and the user may remove their own keys.
+	SecurityKeysSelfManaged bool
 }

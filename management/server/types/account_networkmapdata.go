@@ -193,6 +193,7 @@ func twinPeer(p *nbpeer.Peer) *nmdata.Peer {
 		Connected:              p.Status != nil && p.Status.Connected,
 		StatusLoginExpired:     p.Status != nil && p.Status.LoginExpired,
 		ExtraDNSLabels:         p.ExtraDNSLabels,
+		SecurityKeyProvenAt:    p.SecurityKeyProvenAt,
 		ProxyMeta:              nmdata.ProxyMeta{Embedded: p.ProxyMeta.Embedded, Cluster: p.ProxyMeta.Cluster},
 		Meta: nmdata.PeerSystemMeta{
 			WtVersion:          p.Meta.WtVersion,
@@ -474,6 +475,9 @@ func TwinPostureChecks(pc *posture.Checks) *nmdata.PostureChecks {
 	}
 	if def.CertificateCheck != nil {
 		out.Checks.CertificateCheck = &nmdata.CertificateCheck{CACertificates: def.CertificateCheck.CACertificates}
+	}
+	if def.SecurityKeyCheck != nil {
+		out.Checks.SecurityKeyCheck = &nmdata.SecurityKeyCheck{}
 	}
 	return out
 }

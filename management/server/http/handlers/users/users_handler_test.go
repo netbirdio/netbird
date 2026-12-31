@@ -584,6 +584,7 @@ func TestDeleteUser(t *testing.T) {
 }
 
 func TestCurrentUser(t *testing.T) {
+	securityKeysSelfManaged := false
 	tt := []struct {
 		name           string
 		expectedStatus int
@@ -629,7 +630,8 @@ func TestCurrentUser(t *testing.T) {
 				Issued:        ptr("api"),
 				LastLogin:     ptr(time.Time{}),
 				Permissions: &api.UserPermissions{
-					Modules: stringifyPermissionsKeys(mergeRolePermissions(roles2.Owner)),
+					SecurityKeysSelfManaged: &securityKeysSelfManaged,
+					Modules:                 stringifyPermissionsKeys(mergeRolePermissions(roles2.Owner)),
 				},
 			},
 		},
@@ -648,7 +650,8 @@ func TestCurrentUser(t *testing.T) {
 				Issued:        ptr("api"),
 				LastLogin:     ptr(time.Time{}),
 				Permissions: &api.UserPermissions{
-					Modules: stringifyPermissionsKeys(mergeRolePermissions(roles2.User)),
+					SecurityKeysSelfManaged: &securityKeysSelfManaged,
+					Modules:                 stringifyPermissionsKeys(mergeRolePermissions(roles2.User)),
 				},
 			},
 		},
@@ -667,7 +670,8 @@ func TestCurrentUser(t *testing.T) {
 				Issued:        ptr("api"),
 				LastLogin:     ptr(time.Time{}),
 				Permissions: &api.UserPermissions{
-					Modules: stringifyPermissionsKeys(mergeRolePermissions(roles2.Admin)),
+					SecurityKeysSelfManaged: &securityKeysSelfManaged,
+					Modules:                 stringifyPermissionsKeys(mergeRolePermissions(roles2.Admin)),
 				},
 			},
 		},
@@ -686,8 +690,9 @@ func TestCurrentUser(t *testing.T) {
 				Issued:        ptr("api"),
 				LastLogin:     ptr(time.Time{}),
 				Permissions: &api.UserPermissions{
-					IsRestricted: true,
-					Modules:      stringifyPermissionsKeys(mergeRolePermissions(roles2.User)),
+					SecurityKeysSelfManaged: &securityKeysSelfManaged,
+					IsRestricted:            true,
+					Modules:                 stringifyPermissionsKeys(mergeRolePermissions(roles2.User)),
 				},
 			},
 		},

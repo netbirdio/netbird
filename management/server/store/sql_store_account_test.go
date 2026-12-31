@@ -20,6 +20,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	proxydomain "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/domain"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
+	"github.com/netbirdio/netbird/management/internals/modules/securitykeys"
 	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
@@ -289,7 +290,7 @@ func Test_AccountSettings_SaveAndRetrieve(t *testing.T) {
 		settings := types.Settings{}
 		numOfExportedFields, err := populateFields.PopulateAll(reflect.ValueOf(&settings).Elem())
 		assert.NoError(t, err)
-		assert.Equal(t, 30, numOfExportedFields)
+		assert.Equal(t, 31, numOfExportedFields)
 		account.Settings = &settings
 
 		err = store.SaveAccount(context.Background(), account)
@@ -1038,5 +1039,28 @@ func TestSqlStore_DeleteAccountRemovesExitNodes(t *testing.T) {
 		var peerAccounts []string
 		require.NoError(t, gormDB.Model(&exitnodes.Peer{}).Pluck("account_id", &peerAccounts).Error)
 		assert.Equal(t, []string{otherAccountID}, peerAccounts, "only the deleted account's exit node peers should be removed")
+	})
+}
+
+func TestSqlStore_DeleteAccountRemovesSecurityKeys(t *testing.T) {
+	runTestForAllEngines(t, "../testdata/extended-store.sql", func(t *testing.T, store Store) {
+		ctx := context.Background()
+		require.NoError(t, store.(*SqlStore).db.Exec("INSERT INTO accounts (id) VALUES ('other-account')").Error)
+		seedSecurityKeyRows(t, store,
+			[]*securitykeys.UserSecurityKey{
+				{ID: "key-deleted", AccountID: peerConnectionAccountID, UserID: "user-1", CredentialID: []byte("cred-1")},
+				{ID: "key-kept", AccountID: "other-account", UserID: "user-1", CredentialID: []byte("cred-1")},
+			},
+			[]*securitykeys.PeerProof{
+				{PeerID: "peer-deleted", KeyID: "1", AccountID: peerConnectionAccountID, ProvenAt: time.Now().UTC()},
+				{PeerID: "peer-kept", KeyID: "1", AccountID: "other-account", ProvenAt: time.Now().UTC()},
+			})
+
+		account, err := store.GetAccount(ctx, peerConnectionAccountID)
+		require.NoError(t, err)
+		require.NoError(t, store.DeleteAccount(ctx, account))
+
+		assert.Equal(t, []string{"key-kept"}, securityKeyIDs(t, store))
+		assert.Equal(t, []string{"peer-kept/1"}, securityKeyProofIDs(t, store))
 	})
 }

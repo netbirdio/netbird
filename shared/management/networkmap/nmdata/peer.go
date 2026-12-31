@@ -35,6 +35,7 @@ type Peer struct {
 	ProxyMeta              ProxyMeta
 	Location               PeerLocation
 	PQMLKEMMode            int32
+	SecurityKeyProvenAt    *time.Time
 }
 
 // ProxyMeta is the slim twin of peer.ProxyMeta.

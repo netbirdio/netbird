@@ -4,8 +4,11 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/netbirdio/netbird/shared/management/securitykey/keyproof"
 )
 
 func bundle(def ChecksDefinition) []*PostureChecks {
@@ -221,4 +224,16 @@ func TestMetaDiffAffectsPosture_NoChecks(t *testing.T) {
 		PeerLocation{}, PeerLocation{},
 	)
 	assert.False(t, PostureVerdictChanged(nil, oldP, newP))
+}
+
+func TestSecurityKeyCheck_Check(t *testing.T) {
+	fresh := time.Now().Add(-time.Minute)
+	expired := time.Now().Add(-keyproof.ProofTTL() - time.Second)
+	c := bundle(ChecksDefinition{SecurityKeyCheck: &SecurityKeyCheck{}})
+
+	proven := &Peer{UserID: "user", SecurityKeyProvenAt: &fresh}
+	assert.True(t, c[0].Passes(proven))
+	assert.False(t, c[0].Passes(&Peer{UserID: "user"}), "no proof")
+	assert.False(t, c[0].Passes(&Peer{UserID: "user", SecurityKeyProvenAt: &expired}), "proof past the TTL")
+	assert.False(t, c[0].Passes(&Peer{SecurityKeyProvenAt: &fresh}), "peer without a user")
 }

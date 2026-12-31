@@ -1574,8 +1574,9 @@ func (am *DefaultAccountManager) GetCurrentUserInfo(ctx context.Context, userAut
 	}
 
 	userWithPermissions := &users.UserInfoWithPermissions{
-		UserInfo:   userInfo,
-		Restricted: !userAuth.IsChild && user.IsRestrictable() && settings.RegularUsersViewBlocked,
+		UserInfo:                userInfo,
+		Restricted:              !userAuth.IsChild && user.IsRestrictable() && settings.RegularUsersViewBlocked,
+		SecurityKeysSelfManaged: settings.SecurityKeySelfManagementEnabled,
 	}
 
 	permissions, err := am.permissionsManager.GetPermissionsByRole(ctx, user.Role)

@@ -306,6 +306,9 @@ func (h *handler) updateAccountRequestSettings(req api.PutApiAccountsAccountIdJS
 	if req.Settings.AgentNetworkOnly != nil {
 		returnSettings.AgentNetworkOnly = *req.Settings.AgentNetworkOnly
 	}
+	if req.Settings.SecurityKeySelfManagementEnabled != nil {
+		returnSettings.SecurityKeySelfManagementEnabled = *req.Settings.SecurityKeySelfManagementEnabled
+	}
 	if req.Settings.DashboardFeatures != nil {
 		returnSettings.DashboardFeatures = &types.DashboardFeatures{
 			AgentNetwork: req.Settings.DashboardFeatures.AgentNetwork,
@@ -420,31 +423,32 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 	}
 
 	apiSettings := api.AccountSettings{
-		PeerLoginExpiration:             int(settings.PeerLoginExpiration.Seconds()),
-		PeerLoginExpirationEnabled:      settings.PeerLoginExpirationEnabled,
-		PeerInactivityExpiration:        int(settings.PeerInactivityExpiration.Seconds()),
-		PeerInactivityExpirationEnabled: settings.PeerInactivityExpirationEnabled,
-		GroupsPropagationEnabled:        &settings.GroupsPropagationEnabled,
-		JwtGroupsEnabled:                &settings.JWTGroupsEnabled,
-		JwtGroupsClaimName:              &settings.JWTGroupsClaimName,
-		JwtAllowGroups:                  &jwtAllowGroups,
-		RegularUsersViewBlocked:         settings.RegularUsersViewBlocked,
-		RoutingPeerDnsResolutionEnabled: &settings.RoutingPeerDNSResolutionEnabled,
-		PeerExposeEnabled:               settings.PeerExposeEnabled,
-		PeerExposeGroups:                settings.PeerExposeGroups,
-		LazyConnectionEnabled:           &settings.LazyConnectionEnabled,
-		DnsDomain:                       &settings.DNSDomain,
-		AutoUpdateVersion:               &settings.AutoUpdateVersion,
-		AutoUpdateAlways:                &settings.AutoUpdateAlways,
-		Ipv6EnabledGroups:               &settings.IPv6EnabledGroups,
-		MetricsPushEnabled:              &settings.MetricsPushEnabled,
-		PeerHostnameCollisionRejected:   &settings.PeerHostnameCollisionRejected,
-		PeerLoginSelectAccountEnabled:   &settings.PeerLoginSelectAccountEnabled,
-		AgentNetworkOnly:                &settings.AgentNetworkOnly,
-		EmbeddedIdpEnabled:              &settings.EmbeddedIdpEnabled,
-		LocalAuthDisabled:               &settings.LocalAuthDisabled,
-		LocalMfaEnabled:                 &settings.LocalMfaEnabled,
-		PqMlkemMode:                     toAPIPQMLKEMMode(settings.PQMLKEMMode),
+		PeerLoginExpiration:              int(settings.PeerLoginExpiration.Seconds()),
+		PeerLoginExpirationEnabled:       settings.PeerLoginExpirationEnabled,
+		PeerInactivityExpiration:         int(settings.PeerInactivityExpiration.Seconds()),
+		PeerInactivityExpirationEnabled:  settings.PeerInactivityExpirationEnabled,
+		GroupsPropagationEnabled:         &settings.GroupsPropagationEnabled,
+		JwtGroupsEnabled:                 &settings.JWTGroupsEnabled,
+		JwtGroupsClaimName:               &settings.JWTGroupsClaimName,
+		JwtAllowGroups:                   &jwtAllowGroups,
+		RegularUsersViewBlocked:          settings.RegularUsersViewBlocked,
+		RoutingPeerDnsResolutionEnabled:  &settings.RoutingPeerDNSResolutionEnabled,
+		PeerExposeEnabled:                settings.PeerExposeEnabled,
+		PeerExposeGroups:                 settings.PeerExposeGroups,
+		LazyConnectionEnabled:            &settings.LazyConnectionEnabled,
+		DnsDomain:                        &settings.DNSDomain,
+		AutoUpdateVersion:                &settings.AutoUpdateVersion,
+		AutoUpdateAlways:                 &settings.AutoUpdateAlways,
+		Ipv6EnabledGroups:                &settings.IPv6EnabledGroups,
+		MetricsPushEnabled:               &settings.MetricsPushEnabled,
+		PeerHostnameCollisionRejected:    &settings.PeerHostnameCollisionRejected,
+		PeerLoginSelectAccountEnabled:    &settings.PeerLoginSelectAccountEnabled,
+		AgentNetworkOnly:                 &settings.AgentNetworkOnly,
+		EmbeddedIdpEnabled:               &settings.EmbeddedIdpEnabled,
+		LocalAuthDisabled:                &settings.LocalAuthDisabled,
+		LocalMfaEnabled:                  &settings.LocalMfaEnabled,
+		PqMlkemMode:                      toAPIPQMLKEMMode(settings.PQMLKEMMode),
+		SecurityKeySelfManagementEnabled: &settings.SecurityKeySelfManagementEnabled,
 	}
 
 	if settings.NetworkRange.IsValid() {

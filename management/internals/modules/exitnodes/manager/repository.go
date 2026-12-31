@@ -4,20 +4,14 @@ import (
 	"context"
 	"errors"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/mattn/go-sqlite3"
 	log "github.com/sirupsen/logrus"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
 	"github.com/netbirdio/netbird/management/internals/shared/db"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/management/status"
 )
-
-// pgUniqueViolation is the Postgres SQLSTATE for a unique index violation.
-const pgUniqueViolation = "23505"
 
 type sqlRepository struct {
 	conn *db.Conn
@@ -38,7 +32,7 @@ func (r *sqlRepository) IncrementNetworkSerial(ctx context.Context, accountID st
 }
 
 func (r *sqlRepository) ListByAccount(ctx context.Context, lockStrength db.LockingStrength, accountID string) ([]*exitnodes.ExitNode, error) {
-	query := withLock(r.db, lockStrength).Preload("Peers", orderPeers)
+	query := db.WithLock(r.db, lockStrength).Preload("Peers", orderPeers)
 
 	var nodes []*exitnodes.ExitNode
 	if err := query.Where("account_id = ?", accountID).Order("name").Find(&nodes).Error; err != nil {
@@ -49,7 +43,7 @@ func (r *sqlRepository) ListByAccount(ctx context.Context, lockStrength db.Locki
 }
 
 func (r *sqlRepository) Get(ctx context.Context, lockStrength db.LockingStrength, accountID string, exitNodeID exitnodes.ID) (*exitnodes.ExitNode, error) {
-	query := withLock(r.db, lockStrength).Preload("Peers", orderPeers)
+	query := db.WithLock(r.db, lockStrength).Preload("Peers", orderPeers)
 
 	var node exitnodes.ExitNode
 	err := query.Where("account_id = ? AND id = ?", accountID, exitNodeID).Take(&node).Error
@@ -65,7 +59,7 @@ func (r *sqlRepository) Get(ctx context.Context, lockStrength db.LockingStrength
 
 func (r *sqlRepository) Create(ctx context.Context, exitNode *exitnodes.ExitNode) error {
 	if err := r.db.Omit("Peers").Create(exitNode).Error; err != nil {
-		if isDuplicateKey(err) {
+		if db.IsDuplicateKey(err) {
 			return nameTakenError(exitNode)
 		}
 		log.WithContext(ctx).WithFields(log.Fields{"account_id": exitNode.AccountID, "exit_node_id": exitNode.ID}).Errorf("failed to create exit node: %v", err)
@@ -82,7 +76,7 @@ func (r *sqlRepository) Update(ctx context.Context, exitNode *exitnodes.ExitNode
 		Where("account_id = ? AND id = ?", exitNode.AccountID, exitNode.ID).
 		Select("name", "description", "enabled", "auto_apply").
 		Updates(exitNode).Error
-	if isDuplicateKey(err) {
+	if db.IsDuplicateKey(err) {
 		return nameTakenError(exitNode)
 	}
 	if err != nil {
@@ -123,7 +117,7 @@ func (r *sqlRepository) createPeers(ctx context.Context, exitNode *exitnodes.Exi
 
 	exitNode.BindPeers()
 	if err := r.db.Create(&exitNode.Peers).Error; err != nil {
-		if isDuplicateKey(err) {
+		if db.IsDuplicateKey(err) {
 			return status.Errorf(status.AlreadyExists, "a peer of exit node %s already belongs to another exit node", exitNode.Name)
 		}
 		log.WithContext(ctx).WithFields(log.Fields{"account_id": exitNode.AccountID, "exit_node_id": exitNode.ID}).Errorf("failed to create exit node peers: %v", err)
@@ -134,28 +128,6 @@ func (r *sqlRepository) createPeers(ctx context.Context, exitNode *exitnodes.Exi
 
 func nameTakenError(exitNode *exitnodes.ExitNode) error {
 	return status.Errorf(status.AlreadyExists, "exit node with name %s already exists", exitNode.Name)
-}
-
-// isDuplicateKey reports whether err is a unique index or primary key violation. The
-// indexes on exit node names and peers are what keep two concurrent writes from both
-// taking the same name or peer.
-func isDuplicateKey(err error) bool {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.Code == pgUniqueViolation
-	}
-	var sqliteErr sqlite3.Error
-	if errors.As(err, &sqliteErr) {
-		return sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique || sqliteErr.ExtendedCode == sqlite3.ErrConstraintPrimaryKey
-	}
-	return false
-}
-
-func withLock(query *gorm.DB, lockStrength db.LockingStrength) *gorm.DB {
-	if lockStrength != db.LockingStrengthNone {
-		return query.Clauses(clause.Locking{Strength: string(lockStrength)})
-	}
-	return query
 }
 
 func orderPeers(query *gorm.DB) *gorm.DB {

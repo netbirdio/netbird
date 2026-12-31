@@ -23,16 +23,22 @@ const certChallengeKeyDomain = "netbird-cert-challenge-key"
 // peer that could guess the secret would mint future windows' nonces, sign them while
 // its key is present, and keep passing after it is gone.
 func newCertChallenger(encryptionKey string, serverKey wgtypes.Key) *certposture.Challenger {
+	return certposture.NewChallenger(deriveChallengeSecret(certChallengeKeyDomain, encryptionKey, serverKey))
+}
+
+// deriveChallengeSecret derives a nonce secret for domain from the data store encryption
+// key, falling back to the server's WireGuard key as newCertChallenger describes.
+func deriveChallengeSecret(domain, encryptionKey string, serverKey wgtypes.Key) []byte {
 	secret := []byte(encryptionKey)
 	if len(secret) == 0 {
-		log.Warnf("no data store encryption key, deriving certificate challenges from the ephemeral server key: peers will be rejected once per restart and across instances")
+		log.Warnf("no data store encryption key, deriving %s from the ephemeral server key: peers will be rejected once per restart and across instances", domain)
 		secret = serverKey[:]
 	}
 
 	h := sha256.New()
-	h.Write([]byte(certChallengeKeyDomain))
+	h.Write([]byte(domain))
 	h.Write(secret)
-	return certposture.NewChallenger(h.Sum(nil))
+	return h.Sum(nil)
 }
 
 // stampCertificateChallenges fills the per-peer nonce into every certificate challenge

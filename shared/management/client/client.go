@@ -3,10 +3,12 @@ package client
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/netbirdio/netbird/client/system"
 	"github.com/netbirdio/netbird/shared/management/domain"
 	"github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/management/securitykey/keyproof"
 )
 
 // Client is the interface for the management service client.
@@ -38,4 +40,12 @@ type Client interface {
 	CreateExpose(ctx context.Context, req ExposeRequest) (*ExposeResponse, error)
 	RenewExpose(ctx context.Context, domain string) error
 	StopExpose(ctx context.Context, domain string) error
+	// GetSecurityKeyChallenge returns the nonce the peer signs with its security keys and
+	// the credentials it may sign with. It returns ErrSecurityKeysUnsupported when the
+	// server predates security keys.
+	GetSecurityKeyChallenge(ctx context.Context) (*proto.SecurityKeyChallengeResponse, error)
+	// ProveSecurityKeys sends one proof per security key present, none when no key is
+	// present, and returns how long the server accepts them. It returns
+	// ErrSecurityKeysUnsupported when the server predates security keys.
+	ProveSecurityKeys(ctx context.Context, proofs []keyproof.Proof) (time.Duration, error)
 }

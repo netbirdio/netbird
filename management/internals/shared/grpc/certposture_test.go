@@ -83,6 +83,18 @@ func TestStampCertificateChallenges_SkipsFileOnlyChecks(t *testing.T) {
 	assert.Nil(t, checks[0].GetCertificateChallenge())
 }
 
+func TestToProtocolChecks_SecurityKeyMarker(t *testing.T) {
+	checks := toProtocolChecks(context.Background(), []*nmdata.PostureChecks{
+		{ID: "key", Checks: nmdata.ChecksDefinition{SecurityKeyCheck: &nmdata.SecurityKeyCheck{}}},
+		{ID: "version", Checks: nmdata.ChecksDefinition{NBVersionCheck: &nmdata.NBVersionCheck{MinVersion: "0.30.0"}}},
+	})
+
+	require.Len(t, checks, 1, "only checks the client has to act on are sent")
+	require.NotNil(t, checks[0].GetSecurityKeyChallenge())
+	assert.Nil(t, checks[0].GetCertificateChallenge())
+	assert.Empty(t, checks[0].GetFiles())
+}
+
 func generateKey(t *testing.T) wgtypes.Key {
 	t.Helper()
 	key, err := wgtypes.GeneratePrivateKey()

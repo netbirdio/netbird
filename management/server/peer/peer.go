@@ -77,6 +77,10 @@ type Peer struct {
 	ExtraDNSLabels []string `gorm:"serializer:json"`
 	// AllowExtraDNSLabels indicates whether the peer allows extra DNS labels to be used for resolving the peer
 	AllowExtraDNSLabels bool
+
+	// SecurityKeyProvenAt is the latest unexpired proof of an approved security key of the
+	// peer's user, nil when there is none. It is derived when the account is loaded.
+	SecurityKeyProvenAt *time.Time `gorm:"-"`
 }
 
 type ProxyMeta struct {
@@ -301,6 +305,7 @@ func (p *Peer) Copy() *Peer {
 		InactivityExpirationEnabled: p.InactivityExpirationEnabled,
 		ExtraDNSLabels:              slices.Clone(p.ExtraDNSLabels),
 		AllowExtraDNSLabels:         p.AllowExtraDNSLabels,
+		SecurityKeyProvenAt:         p.SecurityKeyProvenAt,
 	}
 }
 

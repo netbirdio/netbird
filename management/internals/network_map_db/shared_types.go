@@ -410,7 +410,7 @@ func AppliedZoneCandidateFromZone(z nmdata.CustomZone, distributionGroups []stri
 	}
 }
 
-func ConvertToNmdataPeers(peers []Peer) ([]nmdata.Peer, map[string][]*nmdata.Peer, error) {
+func ConvertToNmdataPeers(peers []Peer, securityKeyProvenAt map[string]time.Time) ([]nmdata.Peer, map[string][]*nmdata.Peer, error) {
 	toret := make([]nmdata.Peer, 0, len(peers))
 	clusterToPeerIdx := make(map[string][]*nmdata.Peer)
 	for _, p := range peers {
@@ -430,6 +430,9 @@ func ConvertToNmdataPeers(peers []Peer) ([]nmdata.Peer, map[string][]*nmdata.Pee
 		status.ApplyConnection(p.PeerSessionStartedAt, p.PeerLastSeen, p.InstanceLastSeen)
 		dp.Connected = status.Connected
 		dp.StatusLoginExpired = p.PeerStatusLoginExpired.Bool
+		if provenAt, ok := securityKeyProvenAt[p.ID]; ok {
+			dp.SecurityKeyProvenAt = &provenAt
+		}
 		if dp.ProxyMeta.Embedded && dp.Connected {
 			clusterToPeerIdx[p.ProxyMetaCluster.String] = append(clusterToPeerIdx[p.ProxyMetaCluster.String], &dp)
 		}

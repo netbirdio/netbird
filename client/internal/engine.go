@@ -328,6 +328,10 @@ type Engine struct {
 	// the meta syncs that carry proofs.
 	certWake   chan struct{}
 	certSendMu sync.Mutex
+	// securityKeyWake wakes the security key watcher when the checks change.
+	securityKeyWake chan struct{}
+	// securityKeyRefresh tells the security key watcher that a network map arrived.
+	securityKeyRefresh chan struct{}
 
 	infoSource system.InfoSource
 
@@ -434,6 +438,8 @@ func NewEngine(
 		portForwardManager: portforward.NewManager(),
 		checks:             services.Checks,
 		certWake:           make(chan struct{}, 1),
+		securityKeyWake:    make(chan struct{}, 1),
+		securityKeyRefresh: make(chan struct{}, 1),
 		probeStunTurn:      relay.NewStunTurnProbe(relay.DefaultCacheTTL),
 		jobExecutor:        jobexec.NewExecutor(),
 		clientMetrics:      services.ClientMetrics,
@@ -828,6 +834,12 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 	go func(ctx context.Context) {
 		defer e.shutdownWg.Done()
 		e.watchCertificatePosture(ctx)
+	}(e.ctx)
+
+	e.shutdownWg.Add(1)
+	go func(ctx context.Context) {
+		defer e.shutdownWg.Done()
+		e.watchSecurityKeys(ctx)
 	}(e.ctx)
 
 	// Set the WireGuard interface for rosenpass after interface is up
@@ -1430,6 +1442,7 @@ func toFlowLoggerConfig(config *mgmProto.FlowConfig) (*nftypes.FlowConfig, error
 
 // updateChecksIfNew updates checks if there are changes and sync new meta with management
 func (e *Engine) updateChecksIfNew(checks []*mgmProto.Checks) error {
+	e.refreshSecurityKeys()
 	// if checks are equal, we skip the update
 	if isChecksEqual(e.checks, checks) {
 		e.clearPendingChecks()
@@ -1464,6 +1477,7 @@ func (e *Engine) setAppliedChecks(checks []*mgmProto.Checks) {
 	e.checks = checks
 	e.checksMu.Unlock()
 	e.wakeCertificatePosture()
+	e.wakeSecurityKeys()
 }
 
 // clearPendingChecks drops checks whose meta sync was still owed. The caller holds
@@ -3050,6 +3064,9 @@ func isChecksEqual(checks1, checks2 []*mgmProto.Checks) bool {
 				sortedCAs := slices.Clone(challenge.GetCaCertificates())
 				sort.Strings(sortedCAs)
 				normalized[i] += fmt.Sprintf("#%x|%s", challenge.GetNonce(), strings.Join(sortedCAs, "|"))
+			}
+			if check.GetSecurityKeyChallenge() != nil {
+				normalized[i] += "#securitykey"
 			}
 		}
 

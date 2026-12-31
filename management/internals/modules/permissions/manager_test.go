@@ -137,3 +137,32 @@ func TestGetPermissionsByRoleIncludesSubmodules(t *testing.T) {
 	require.True(t, ok, "permissions map should contain the providers submodule")
 	assert.True(t, providers[operations.Delete], "admin should delete on the providers submodule")
 }
+
+func TestSecurityKeysRoleDefaults(t *testing.T) {
+	manager := NewManager(nil)
+	ctx := context.Background()
+	allOps := []operations.Operation{operations.Read, operations.Create, operations.Update, operations.Delete}
+
+	tests := []struct {
+		role    types.UserRole
+		allowed map[operations.Operation]bool
+	}{
+		{types.UserRoleOwner, map[operations.Operation]bool{operations.Read: true, operations.Create: true, operations.Update: true, operations.Delete: true}},
+		{types.UserRoleAdmin, map[operations.Operation]bool{operations.Read: true, operations.Create: true, operations.Update: true, operations.Delete: true}},
+		{types.UserRoleAuditor, map[operations.Operation]bool{operations.Read: true}},
+		{types.UserRoleNetworkAdmin, map[operations.Operation]bool{operations.Read: true}},
+		{types.UserRoleUser, map[operations.Operation]bool{}},
+		{types.UserRoleAgentNetworkAdmin, map[operations.Operation]bool{}},
+		{types.UserRoleUsageViewer, map[operations.Operation]bool{}},
+		{types.UserRoleBillingAdmin, map[operations.Operation]bool{}},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.role), func(t *testing.T) {
+			role, ok := roles.RolesMap[tt.role]
+			require.True(t, ok)
+			for _, op := range allOps {
+				assert.Equal(t, tt.allowed[op], manager.ValidateRoleModuleAccess(ctx, "account", role, modules.SecurityKeys, op), "operation %s", op)
+			}
+		})
+	}
+}

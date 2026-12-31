@@ -33,6 +33,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
 	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
+	"github.com/netbirdio/netbird/management/internals/modules/securitykeys"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/idp"
@@ -53,6 +54,7 @@ import (
 	"github.com/netbirdio/netbird/shared/management/certposture"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/management/securitykey"
 	internalStatus "github.com/netbirdio/netbird/shared/management/status"
 )
 
@@ -81,6 +83,9 @@ type Server struct {
 	authManager    auth.Manager
 	sessionStore   *auth.SessionStore
 	challenger     *certposture.Challenger
+
+	securityKeyVerifier *securitykey.Verifier
+	securityKeysManager securitykeys.Manager
 
 	logBlockedPeers          bool
 	blockPeersWithSameConfig bool
@@ -156,6 +161,7 @@ func NewServer(
 
 	return &Server{
 		challenger:               newCertChallenger(config.DataStoreEncryptionKey, serverKey),
+		securityKeyVerifier:      NewSecurityKeyVerifier(config.DataStoreEncryptionKey, serverKey),
 		jobManager:               jobManager,
 		accountManager:           accountManager,
 		settingsManager:          settingsManager,
@@ -1469,7 +1475,11 @@ func toProtocolCheck(postureCheck *nmdata.PostureChecks) *proto.Checks {
 		protoCheck.CertificateChallenge = &proto.CertificateChallenge{CaCertificates: check.CACertificates}
 	}
 
-	if len(protoCheck.Files) == 0 && protoCheck.CertificateChallenge == nil {
+	if postureCheck.Checks.SecurityKeyCheck != nil {
+		protoCheck.SecurityKeyChallenge = &proto.SecurityKeyChallenge{}
+	}
+
+	if len(protoCheck.Files) == 0 && protoCheck.CertificateChallenge == nil && protoCheck.SecurityKeyChallenge == nil {
 		return nil
 	}
 

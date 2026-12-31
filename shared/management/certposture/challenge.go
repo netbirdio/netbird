@@ -85,11 +85,30 @@ type Challenger struct {
 }
 
 func NewChallenger(secret []byte) *Challenger {
-	return &Challenger{secret: secret, window: EffectiveWindow()}
+	return NewChallengerWithWindow(secret, EffectiveWindow())
+}
+
+// NewChallengerWithWindow returns a Challenger whose nonces live in windows of the given
+// length, for challenges that need fresher proofs than the certificate check.
+func NewChallengerWithWindow(secret []byte, window time.Duration) *Challenger {
+	return &Challenger{secret: secret, window: window}
 }
 
 func (c *Challenger) Nonce(peerKey []byte, now time.Time) []byte {
 	return c.nonceForWindow(peerKey, c.windowOf(now))
+}
+
+// VerifyNonce checks that nonce was issued by this challenger to peerKey in a window still
+// accepted at now.
+func (c *Challenger) VerifyNonce(nonce, peerKey []byte, now time.Time) error {
+	return c.verifyNonce(nonce, peerKey, now)
+}
+
+// IssuedAt returns the start of the window a well-formed nonce was issued in. No proof
+// answering it can have been made earlier, because the nonce is unpredictable before then.
+func (c *Challenger) IssuedAt(nonce []byte) time.Time {
+	window := binary.BigEndian.Uint64(nonce[:windowLen])
+	return time.Unix(int64(window)*int64(c.window.Seconds()), 0)
 }
 
 func (c *Challenger) verifyNonce(nonce, peerKey []byte, now time.Time) error {

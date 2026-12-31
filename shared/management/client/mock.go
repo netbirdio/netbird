@@ -2,10 +2,12 @@ package client
 
 import (
 	"context"
+	"time"
 
 	"github.com/netbirdio/netbird/client/system"
 	"github.com/netbirdio/netbird/shared/management/domain"
 	"github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/management/securitykey/keyproof"
 )
 
 // MockClient is a mock implementation of the Client interface for testing.
@@ -25,6 +27,8 @@ type MockClient struct {
 	CreateExposeFunc               func(ctx context.Context, req ExposeRequest) (*ExposeResponse, error)
 	RenewExposeFunc                func(ctx context.Context, domain string) error
 	StopExposeFunc                 func(ctx context.Context, domain string) error
+	GetSecurityKeyChallengeFunc    func(ctx context.Context) (*proto.SecurityKeyChallengeResponse, error)
+	ProveSecurityKeysFunc          func(ctx context.Context, proofs []keyproof.Proof) (time.Duration, error)
 }
 
 func (m *MockClient) IsHealthy() bool {
@@ -136,4 +140,20 @@ func (m *MockClient) StopExpose(ctx context.Context, domain string) error {
 		return nil
 	}
 	return m.StopExposeFunc(ctx, domain)
+}
+
+// GetSecurityKeyChallenge calls GetSecurityKeyChallengeFunc when set.
+func (m *MockClient) GetSecurityKeyChallenge(ctx context.Context) (*proto.SecurityKeyChallengeResponse, error) {
+	if m.GetSecurityKeyChallengeFunc == nil {
+		return nil, nil
+	}
+	return m.GetSecurityKeyChallengeFunc(ctx)
+}
+
+// ProveSecurityKeys calls ProveSecurityKeysFunc when set.
+func (m *MockClient) ProveSecurityKeys(ctx context.Context, proofs []keyproof.Proof) (time.Duration, error) {
+	if m.ProveSecurityKeysFunc == nil {
+		return 0, nil
+	}
+	return m.ProveSecurityKeysFunc(ctx, proofs)
 }

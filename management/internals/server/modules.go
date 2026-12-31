@@ -18,10 +18,13 @@ import (
 	proxymanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy/manager"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	nbreverseproxy "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service/manager"
+	"github.com/netbirdio/netbird/management/internals/modules/securitykeys"
+	securitykeysmanager "github.com/netbirdio/netbird/management/internals/modules/securitykeys/manager"
 	"github.com/netbirdio/netbird/management/internals/modules/zones"
 	zonesManager "github.com/netbirdio/netbird/management/internals/modules/zones/manager"
 	"github.com/netbirdio/netbird/management/internals/modules/zones/records"
 	recordsManager "github.com/netbirdio/netbird/management/internals/modules/zones/records/manager"
+	nbgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
 	"github.com/netbirdio/netbird/management/server"
 	"github.com/netbirdio/netbird/management/server/account"
 	"github.com/netbirdio/netbird/management/server/geolocation"
@@ -172,6 +175,21 @@ func (s *BaseServer) OAuthConfigProvider() idp.OAuthConfigProvider {
 		return provider
 	}
 	return nil
+}
+
+// SecurityKeysManager returns the security key manager and starts its proof expiry sweep.
+func (s *BaseServer) SecurityKeysManager() securitykeys.Manager {
+	return Create(s, func() securitykeys.Manager {
+		serverKey, err := s.SecretsManager().GetWGKey()
+		if err != nil {
+			log.Fatalf("failed to get server WireGuard key: %v", err)
+		}
+		verifier := nbgrpc.NewSecurityKeyVerifier(s.Config.DataStoreEncryptionKey, serverKey)
+		manager := securitykeysmanager.NewManager(s.DBConn(), securitykeysmanager.NewRepository(s.DBConn()), s.Store(), s.AccountManager(), s.NetworkMapController(), verifier)
+		manager.StartExpirySweep(context.Background())
+		s.OnStop(manager.StopExpirySweep)
+		return manager
+	})
 }
 
 func (s *BaseServer) GroupsManager() groups.Manager {

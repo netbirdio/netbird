@@ -4,6 +4,7 @@ import (
 	"context"
 
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
+	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
@@ -31,5 +32,14 @@ func (sc *SqliteStoreConn) GetPeers(ctx context.Context, accountId string) ([]nm
 		return nil, nil, err
 	}
 
-	return networkmapdb.ConvertToNmdataPeers(peers)
+	proofRows, err := sc.Conn.QueryContext(ctx, store.SecurityKeyProofsQuery, accountId)
+	if err != nil {
+		return nil, nil, err
+	}
+	proofs, err := CollectRowsForSqlite[store.SecurityKeyProofRow](proofRows)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return networkmapdb.ConvertToNmdataPeers(peers, store.LatestSecurityKeyProofs(proofs))
 }

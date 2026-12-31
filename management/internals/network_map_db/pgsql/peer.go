@@ -2,9 +2,11 @@ package networkmap_pgsql
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	networkmapdb "github.com/netbirdio/netbird/management/internals/network_map_db"
+	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
@@ -21,6 +23,8 @@ const (
 	`
 )
 
+var securityKeyProofsQuery = strings.Replace(store.SecurityKeyProofsQuery, "?", "$1", 1)
+
 func (pgc *PgStoreConn) GetPeers(ctx context.Context, accountId string) ([]nmdata.Peer, map[string][]*nmdata.Peer, error) {
 	rows, err := pgc.Conn.Query(ctx, GetPeersQuery, accountId)
 	if err != nil {
@@ -32,5 +36,14 @@ func (pgc *PgStoreConn) GetPeers(ctx context.Context, accountId string) ([]nmdat
 		return nil, nil, err
 	}
 
-	return networkmapdb.ConvertToNmdataPeers(peers)
+	proofRows, err := pgc.Conn.Query(ctx, securityKeyProofsQuery, accountId)
+	if err != nil {
+		return nil, nil, err
+	}
+	proofs, err := pgx.CollectRows(proofRows, pgx.RowToStructByName[store.SecurityKeyProofRow])
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return networkmapdb.ConvertToNmdataPeers(peers, store.LatestSecurityKeyProofs(proofs))
 }

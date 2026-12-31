@@ -264,8 +264,9 @@ func toUserWithPermissionsResponse(user *users.UserInfoWithPermissions, userID s
 	}
 
 	response.Permissions = &api.UserPermissions{
-		IsRestricted: user.Restricted,
-		Modules:      modules,
+		IsRestricted:            user.Restricted,
+		Modules:                 modules,
+		SecurityKeysSelfManaged: &user.SecurityKeysSelfManaged,
 	}
 
 	return response

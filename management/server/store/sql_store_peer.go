@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/netbirdio/netbird/management/internals/modules/securitykeys"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -778,7 +779,10 @@ func (s *SqlStore) DeletePeer(ctx context.Context, accountID string, peerID stri
 		if deleted == 0 {
 			return nil
 		}
-		return tx.Delete(&nbpeer.Connection{}, accountAndPeerIDQueryCondition, accountID, peerID).Error
+		if err := tx.Delete(&nbpeer.Connection{}, accountAndPeerIDQueryCondition, accountID, peerID).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&securitykeys.PeerProof{}, accountAndPeerIDQueryCondition, accountID, peerID).Error
 	})
 	if err != nil {
 		log.WithContext(ctx).Errorf("failed to delete peer from the store: %s", err)

@@ -189,6 +189,7 @@ func init() {
 	rootCmd.AddCommand(postureCmd)
 
 	postureCmd.AddCommand(postureCertProofCmd)
+	postureCmd.AddCommand(postureSecurityKeyCmd)
 
 	networksCMD.AddCommand(routesListCmd)
 	networksCMD.AddCommand(routesSelectCmd, routesDeselectCmd)

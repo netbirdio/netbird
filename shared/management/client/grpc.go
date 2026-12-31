@@ -20,6 +20,7 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
+	"google.golang.org/protobuf/protoadapt"
 
 	nbgrpc "github.com/netbirdio/netbird/client/grpc"
 	"github.com/netbirdio/netbird/client/hbwatch"
@@ -30,6 +31,7 @@ import (
 	"github.com/netbirdio/netbird/shared/management/domain"
 	nbmgmtgrpc "github.com/netbirdio/netbird/shared/management/grpc"
 	"github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/management/securitykey/keyproof"
 	"github.com/netbirdio/netbird/shared/peerauth"
 	"github.com/netbirdio/netbird/shared/relay/messages"
 	"github.com/netbirdio/netbird/util/wsproxy"
@@ -56,6 +58,10 @@ const (
 	errMsgMgmtPublicKey    = "failed getting Management Service public key: %s"
 	errMsgNoMgmtConnection = "no connection to management"
 )
+
+// ErrSecurityKeysUnsupported reports that the management server does not implement the
+// security key RPCs.
+var ErrSecurityKeysUnsupported = errors.New("management server does not support security keys")
 
 // ConnStateNotifier is a wrapper interface of the status recorders
 type ConnStateNotifier interface {
@@ -1138,6 +1144,72 @@ func (c *GrpcClient) StopExpose(ctx context.Context, domain string) error {
 		Body:     encReq,
 	})
 	return err
+}
+
+// GetSecurityKeyChallenge returns the nonce the peer signs with its security keys and the
+// credentials it may sign with.
+func (c *GrpcClient) GetSecurityKeyChallenge(ctx context.Context) (*proto.SecurityKeyChallengeResponse, error) {
+	resp := &proto.SecurityKeyChallengeResponse{}
+	if err := c.securityKeyCall(ctx, c.realClient.GetSecurityKeyChallenge, &proto.SecurityKeyChallengeRequest{}, resp); err != nil {
+		return nil, fmt.Errorf("get security key challenge: %w", err)
+	}
+	return resp, nil
+}
+
+// ProveSecurityKeys sends the proofs of the security keys present and returns how long
+// management accepts them.
+func (c *GrpcClient) ProveSecurityKeys(ctx context.Context, proofs []keyproof.Proof) (time.Duration, error) {
+	req := &proto.SecurityKeyProofRequest{Proofs: make([]*proto.SecurityKeyProof, 0, len(proofs))}
+	for _, p := range proofs {
+		req.Proofs = append(req.Proofs, &proto.SecurityKeyProof{
+			Nonce:             p.Nonce,
+			CredentialId:      p.CredentialID,
+			AuthenticatorData: p.AuthenticatorData,
+			Signature:         p.Signature,
+		})
+	}
+	resp := &proto.SecurityKeyProofResponse{}
+	if err := c.securityKeyCall(ctx, c.realClient.ProveSecurityKeys, req, resp); err != nil {
+		return 0, fmt.Errorf("prove security keys: %w", err)
+	}
+	return resp.GetTtl().AsDuration(), nil
+}
+
+// securityKeyCall encrypts req, invokes call and decrypts its answer into resp. A server
+// without the RPC yields ErrSecurityKeysUnsupported.
+func (c *GrpcClient) securityKeyCall(
+	ctx context.Context,
+	call func(context.Context, *proto.EncryptedMessage, ...grpc.CallOption) (*proto.EncryptedMessage, error),
+	req, resp protoadapt.MessageV1,
+) error {
+	if !c.ready() {
+		return errors.New(errMsgNoMgmtConnection)
+	}
+	serverKey, err := c.getServerPublicKey()
+	if err != nil {
+		return err
+	}
+	body, err := encryption.EncryptMessage(*serverKey, c.key, req)
+	if err != nil {
+		return fmt.Errorf("encrypt request: %w", err)
+	}
+
+	mgmCtx, cancel := context.WithTimeout(ctx, ConnectTimeout)
+	defer cancel()
+	encResp, err := call(mgmCtx, &proto.EncryptedMessage{
+		WgPubKey: c.key.PublicKey().String(),
+		Body:     body,
+	})
+	if err != nil {
+		if gstatus.Code(err) == codes.Unimplemented {
+			return ErrSecurityKeysUnsupported
+		}
+		return err
+	}
+	if err := encryption.DecryptMessage(*serverKey, c.key, encResp.Body, resp); err != nil {
+		return fmt.Errorf("decrypt response: %w", err)
+	}
+	return nil
 }
 
 func fromProtoExposeResponse(resp *proto.ExposeServiceResponse) *ExposeResponse {

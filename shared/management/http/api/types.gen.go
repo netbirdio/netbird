@@ -1779,6 +1779,9 @@ type AccountSettings struct {
 
 	// RoutingPeerDnsResolutionEnabled Enables or disables DNS resolution on the routing peers
 	RoutingPeerDnsResolutionEnabled *bool `json:"routing_peer_dns_resolution_enabled,omitempty"`
+
+	// SecurityKeySelfManagementEnabled Approves the security keys users register for themselves right away and lets users remove their own keys. When disabled, a key a user registers for themselves stays pending until a user with the security keys permission approves it.
+	SecurityKeySelfManagementEnabled *bool `json:"security_key_self_management_enabled,omitempty"`
 }
 
 // AccountSettingsPqMlkemMode Minimum ML-KEM post-quantum mode for peers that support it. A peer runs the stricter of this mode and its local setting, so "off" leaves the local setting in charge and never turns ML-KEM off on a peer. "strict" blocks traffic to a peer until the ML-KEM key is established; embedded proxy peers run at most "permissive". Omitted on update, the current mode is kept.
@@ -2773,6 +2776,9 @@ type Checks struct {
 
 	// ProcessCheck Posture Check for binaries exist and are running in the peer’s system
 	ProcessCheck *ProcessCheck `json:"process_check,omitempty"`
+
+	// SecurityKeyCheck Posture check that passes while an approved FIDO2 security key registered to the peer's user is plugged into the peer. Peers without a user (added with a setup key) and mobile devices (iOS and Android) always fail this check and are denied access
+	SecurityKeyCheck *SecurityKeyCheck `json:"security_key_check,omitempty"`
 }
 
 // City Describe city geographical location information
@@ -5233,6 +5239,93 @@ type ScimTokenResponse struct {
 	AuthToken string `json:"auth_token"`
 }
 
+// SecurityKey A FIDO2 security key registered to a user through WebAuthn
+type SecurityKey struct {
+	// Approved Whether the key counts for the security key posture check. A key a user registers for themselves while self-management is disabled stays unapproved until approved
+	Approved bool `json:"approved"`
+
+	// ApprovedBy User ID of the user who approved the key; empty when it was approved at registration
+	ApprovedBy *string `json:"approved_by,omitempty"`
+
+	// CreatedAt Date the key was registered
+	CreatedAt time.Time `json:"created_at"`
+
+	// CreatedBy User ID of the user who registered the key
+	CreatedBy string `json:"created_by"`
+
+	// Id ID of the security key
+	Id string `json:"id"`
+
+	// LastProvenAt Date the key was last proven present on one of the user's peers
+	LastProvenAt *time.Time `json:"last_proven_at,omitempty"`
+
+	// Name Name of the security key
+	Name string `json:"name"`
+}
+
+// SecurityKeyCheck Posture check that passes while an approved FIDO2 security key registered to the peer's user is plugged into the peer. Peers without a user (added with a setup key) and mobile devices (iOS and Android) always fail this check and are denied access
+type SecurityKeyCheck = map[string]interface{}
+
+// SecurityKeyCredential The PublicKeyCredential navigator.credentials.create returned; binary values are base64url encoded without padding
+type SecurityKeyCredential struct {
+	// AttestationObject response.attestationObject
+	AttestationObject string `json:"attestation_object"`
+
+	// ClientDataJson response.clientDataJSON
+	ClientDataJson string `json:"client_data_json"`
+
+	// Id Credential ID
+	Id string `json:"id"`
+}
+
+// SecurityKeyRegistrationOptions Parameters for navigator.credentials.create; binary values are base64url encoded without padding
+type SecurityKeyRegistrationOptions struct {
+	// Algorithms COSE algorithm identifiers the key may use, in order of preference
+	Algorithms []int `json:"algorithms"`
+
+	// Challenge Challenge the key signs, valid for a few minutes for this user and relying party
+	Challenge string `json:"challenge"`
+
+	// ExcludeCredentials Credential IDs already registered to the user
+	ExcludeCredentials []string `json:"exclude_credentials"`
+
+	// RpId WebAuthn relying party ID
+	RpId string `json:"rp_id"`
+
+	// RpName WebAuthn relying party name shown by the browser
+	RpName string `json:"rp_name"`
+
+	// Timeout Time in milliseconds the browser waits for the key
+	Timeout int `json:"timeout"`
+
+	// UserDisplayName Display name of the user the key is registered to
+	UserDisplayName string `json:"user_display_name"`
+
+	// UserId WebAuthn user handle of the user the key is registered to
+	UserId string `json:"user_id"`
+
+	// UserName Name of the user the key is registered to
+	UserName string `json:"user_name"`
+}
+
+// SecurityKeyRegistrationOptionsRequest defines model for SecurityKeyRegistrationOptionsRequest.
+type SecurityKeyRegistrationOptionsRequest struct {
+	// RpId WebAuthn relying party ID, the host name of the dashboard the key is registered from
+	RpId string `json:"rp_id"`
+}
+
+// SecurityKeyRequest defines model for SecurityKeyRequest.
+type SecurityKeyRequest struct {
+	// Credential The PublicKeyCredential navigator.credentials.create returned; binary values are base64url encoded without padding
+	Credential SecurityKeyCredential `json:"credential"`
+
+	// Name Name of the security key
+	Name string `json:"name"`
+
+	// RpId WebAuthn relying party ID the registration options were requested for
+	RpId string `json:"rp_id"`
+}
+
 // SentinelOneMatchAttributes Attribute conditions to match when approving agents
 type SentinelOneMatchAttributes struct {
 	// ActiveThreats The maximum allowed number of active threats on the agent
@@ -5980,6 +6073,9 @@ type UserPermissions struct {
 	// IsRestricted Indicates whether this User's Peers view is restricted
 	IsRestricted bool                       `json:"is_restricted"`
 	Modules      map[string]map[string]bool `json:"modules"`
+
+	// SecurityKeysSelfManaged Indicates whether security keys this User registers for themselves are approved right away and whether the User may remove them
+	SecurityKeysSelfManaged *bool `json:"security_keys_self_managed,omitempty"`
 }
 
 // UserRequest defines model for UserRequest.
@@ -6650,6 +6746,12 @@ type PutApiUsersUserIdJSONRequestBody = UserRequest
 
 // PutApiUsersUserIdPasswordJSONRequestBody defines body for PutApiUsersUserIdPassword for application/json ContentType.
 type PutApiUsersUserIdPasswordJSONRequestBody = PasswordChangeRequest
+
+// PostApiUsersUserIdSecurityKeysJSONRequestBody defines body for PostApiUsersUserIdSecurityKeys for application/json ContentType.
+type PostApiUsersUserIdSecurityKeysJSONRequestBody = SecurityKeyRequest
+
+// PostApiUsersUserIdSecurityKeysRegistrationOptionsJSONRequestBody defines body for PostApiUsersUserIdSecurityKeysRegistrationOptions for application/json ContentType.
+type PostApiUsersUserIdSecurityKeysRegistrationOptionsJSONRequestBody = SecurityKeyRegistrationOptionsRequest
 
 // PostApiUsersUserIdTokensJSONRequestBody defines body for PostApiUsersUserIdTokens for application/json ContentType.
 type PostApiUsersUserIdTokensJSONRequestBody = PersonalAccessTokenRequest

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	"github.com/netbirdio/netbird/management/internals/modules/securitykeys"
 	"github.com/netbirdio/netbird/management/internals/shared/db"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -2096,4 +2097,144 @@ func TestSqlStore_LegacyPeerLastSeenBackfilled(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, peer.Status.Connected)
 	assert.True(t, time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).Equal(peer.Status.LastSeen.UTC()), "LastSeen = %v", peer.Status.LastSeen)
+}
+
+// seedSecurityKeyProofs adds peers with security key proofs to peerConnectionAccountID and
+// returns the SecurityKeyProvenAt each peer must load with, nil where it must stay unset.
+func seedSecurityKeyProofs(t *testing.T, store Store) map[string]*time.Time {
+	t.Helper()
+	ctx := context.Background()
+	sqlStore := store.(*SqlStore)
+	older := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	newer := older.Add(5 * time.Minute)
+
+	for i, peer := range []struct{ id, userID string }{
+		{"sk-registered", "user-1"}, {"sk-unregistered", "user-1"}, {"sk-other-user", "user-2"},
+		{"sk-expired", "user-1"}, {"sk-userless", ""}, {"sk-pending", "user-1"},
+	} {
+		require.NoError(t, store.AddPeerToAccount(ctx, &nbpeer.Peer{
+			ID:        peer.id,
+			AccountID: peerConnectionAccountID,
+			UserID:    peer.userID,
+			Key:       "key-" + peer.id,
+			DNSLabel:  peer.id,
+			IP:        netip.AddrFrom4([4]byte{10, 9, 3, byte(i + 1)}),
+			IPv6:      netip.MustParseAddr(fmt.Sprintf("fd00::9:3:%d", i+1)),
+			Status:    &nbpeer.PeerStatus{},
+		}))
+	}
+
+	for i, key := range []struct {
+		accountID, userID string
+		approved          bool
+	}{
+		{peerConnectionAccountID, "user-1", true}, {peerConnectionAccountID, "user-1", true}, {"other-account", "user-1", true}, {peerConnectionAccountID, "user-1", false},
+	} {
+		require.NoError(t, sqlStore.db.Exec(`INSERT INTO user_security_keys (id, account_id, user_id, credential_id, approved, name, created_by, created_at)
+			VALUES (?, ?, ?, ?, ?, '', '', ?)`, fmt.Sprintf("key-%d", i), key.accountID, key.userID, fmt.Appendf(nil, "cred-%d", i), key.approved, older).Error)
+	}
+
+	for _, proof := range []struct {
+		peerID   string
+		keyID    string
+		provenAt time.Time
+		expired  bool
+	}{
+		{"sk-registered", "key-0", older, false}, {"sk-registered", "key-1", newer, false},
+		{"sk-unregistered", "key-unknown", newer, false}, {"sk-unregistered", "key-2", newer, false},
+		{"sk-other-user", "key-0", newer, false},
+		{"sk-expired", "key-0", newer, true},
+		{"sk-userless", "key-0", newer, false},
+		{"sk-pending", "key-3", newer, false},
+	} {
+		require.NoError(t, sqlStore.db.Exec(`INSERT INTO peer_security_key_proofs (peer_id, key_id, account_id, proven_at, expired)
+			VALUES (?, ?, ?, ?, ?)`, proof.peerID, proof.keyID, peerConnectionAccountID, proof.provenAt, proof.expired).Error)
+	}
+
+	return map[string]*time.Time{
+		"sk-registered": &newer, "sk-unregistered": nil, "sk-other-user": nil, "sk-expired": nil, "sk-userless": nil, "sk-pending": nil,
+	}
+}
+
+func assertSecurityKeyProvenAt(t *testing.T, name string, peers map[string]*nbpeer.Peer, want map[string]*time.Time) {
+	t.Helper()
+	for id, provenAt := range want {
+		peer := peers[id]
+		require.NotNil(t, peer, "%s %s", name, id)
+		if provenAt == nil {
+			assert.Nil(t, peer.SecurityKeyProvenAt, "%s %s", name, id)
+			continue
+		}
+		require.NotNil(t, peer.SecurityKeyProvenAt, "%s %s", name, id)
+		assert.WithinDuration(t, *provenAt, *peer.SecurityKeyProvenAt, time.Second, "%s %s", name, id)
+	}
+}
+
+func TestSqlStore_AccountPeersSecurityKeyProvenAt(t *testing.T) {
+	runTestForAllEngines(t, "../testdata/extended-store.sql", func(t *testing.T, store Store) {
+		ctx := context.Background()
+		want := seedSecurityKeyProofs(t, store)
+		sqlStore := store.(*SqlStore)
+
+		account, err := sqlStore.getAccountGorm(ctx, peerConnectionAccountID)
+		require.NoError(t, err)
+		assertSecurityKeyProvenAt(t, "getAccountGorm", account.Peers, want)
+
+		if sqlStore.pgxPool() != nil {
+			account, err = sqlStore.getAccountPgx(ctx, peerConnectionAccountID)
+			require.NoError(t, err)
+			assertSecurityKeyProvenAt(t, "getAccountPgx", account.Peers, want)
+		}
+	})
+}
+
+// seedSecurityKeyRows inserts the registered security keys and proofs.
+func seedSecurityKeyRows(t *testing.T, store Store, keys []*securitykeys.UserSecurityKey, proofs []*securitykeys.PeerProof) {
+	t.Helper()
+	gormDB := store.(*SqlStore).db
+	for _, key := range keys {
+		require.NoError(t, gormDB.Create(key).Error)
+	}
+	for _, proof := range proofs {
+		require.NoError(t, gormDB.Create(proof).Error)
+	}
+}
+
+func securityKeyIDs(t *testing.T, store Store) []string {
+	t.Helper()
+	var ids []string
+	require.NoError(t, store.(*SqlStore).db.Model(&securitykeys.UserSecurityKey{}).Order("id").Pluck("id", &ids).Error)
+	return ids
+}
+
+func securityKeyProofIDs(t *testing.T, store Store) []string {
+	t.Helper()
+	var proofs []*securitykeys.PeerProof
+	require.NoError(t, store.(*SqlStore).db.Order("peer_id, key_id").Find(&proofs).Error)
+	ids := make([]string, 0, len(proofs))
+	for _, proof := range proofs {
+		ids = append(ids, fmt.Sprintf("%s/%s", proof.PeerID, proof.KeyID))
+	}
+	return ids
+}
+
+func TestSqlStore_DeletePeerRemovesSecurityKeyProofs(t *testing.T) {
+	runTestForAllEngines(t, "../testdata/extended-store.sql", func(t *testing.T, store Store) {
+		ctx := context.Background()
+		addPeerConnectionTestPeers(t, store, "peer-a", "peer-b")
+		seedSecurityKeyRows(t, store,
+			[]*securitykeys.UserSecurityKey{{ID: "key-1", AccountID: peerConnectionAccountID, UserID: "user-1", CredentialID: []byte("cred-1")}},
+			[]*securitykeys.PeerProof{
+				{PeerID: "peer-a", KeyID: "1", AccountID: peerConnectionAccountID, ProvenAt: time.Now().UTC()},
+				{PeerID: "peer-a", KeyID: "2", AccountID: peerConnectionAccountID, ProvenAt: time.Now().UTC(), Expired: true},
+				{PeerID: "peer-b", KeyID: "1", AccountID: peerConnectionAccountID, ProvenAt: time.Now().UTC()},
+			})
+
+		require.Error(t, store.DeletePeer(ctx, "other-account", "peer-a"))
+		assert.Equal(t, []string{"peer-a/1", "peer-a/2", "peer-b/1"}, securityKeyProofIDs(t, store), "a delete scoped to another account keeps the proofs")
+
+		require.NoError(t, store.DeletePeer(ctx, peerConnectionAccountID, "peer-a"))
+		assert.Equal(t, []string{"peer-b/1"}, securityKeyProofIDs(t, store))
+		assert.Equal(t, []string{"key-1"}, securityKeyIDs(t, store), "registered keys belong to the user, not the peer")
+	})
 }

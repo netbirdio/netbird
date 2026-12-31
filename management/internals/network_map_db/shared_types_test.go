@@ -49,7 +49,7 @@ func TestConvertToNmdataPeers_CarriesTheVerifiedCertificates(t *testing.T) {
 	peers, _, err := ConvertToNmdataPeers([]Peer{
 		{MetaCertificates: []byte(`["-----BEGIN CERTIFICATE-----\nleaf\n-----END CERTIFICATE-----\n","chain-2"]`)},
 		{},
-	})
+	}, nil)
 
 	require.NoError(t, err)
 	require.Len(t, peers, 2)
@@ -58,7 +58,7 @@ func TestConvertToNmdataPeers_CarriesTheVerifiedCertificates(t *testing.T) {
 }
 
 func TestConvertToNmdataPeers_RejectsMalformedCertificates(t *testing.T) {
-	_, _, err := ConvertToNmdataPeers([]Peer{{MetaCertificates: []byte(`{"not":"a list"}`)}})
+	_, _, err := ConvertToNmdataPeers([]Peer{{MetaCertificates: []byte(`{"not":"a list"}`)}}, nil)
 
 	assert.Error(t, err, "a stored value that is not a list of chains must not load as no certificates")
 }
@@ -68,7 +68,7 @@ func TestConvertToNmdataPeers_CarriesTheLoginExpiredFlag(t *testing.T) {
 		{PeerStatusLoginExpired: sql.NullBool{Bool: true, Valid: true}},
 		{PeerStatusLoginExpired: sql.NullBool{Bool: false, Valid: true}},
 		{},
-	})
+	}, nil)
 
 	require.NoError(t, err)
 	require.Len(t, peers, 3)
@@ -98,7 +98,7 @@ func TestConvertToNmdataPeers_StaleEmbeddedProxyIsNotACandidate(t *testing.T) {
 		embedded("stale", session, time.Now().Add(-nbpeer.InstanceStaleAfter-time.Minute)),
 		embedded("no-instance", session, time.Time{}),
 		embedded("no-row", sql.NullInt64{}, time.Time{}),
-	})
+	}, nil)
 
 	require.NoError(t, err)
 	require.Len(t, peers, 4)

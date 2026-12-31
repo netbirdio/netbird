@@ -19,6 +19,7 @@ type ChecksDefinition struct {
 	PeerNetworkRangeCheck *PeerNetworkRangeCheck
 	ProcessCheck          *ProcessCheck
 	CertificateCheck      *CertificateCheck
+	SecurityKeyCheck      *SecurityKeyCheck
 }
 
 // Check is the slim twin of posture.Check. It is sealed: only the check types
@@ -82,6 +83,9 @@ func (pc *PostureChecks) GetChecks() []Check {
 	}
 	if pc.Checks.CertificateCheck != nil {
 		checks = append(checks, pc.Checks.CertificateCheck)
+	}
+	if pc.Checks.SecurityKeyCheck != nil {
+		checks = append(checks, pc.Checks.SecurityKeyCheck)
 	}
 	return checks
 }
