@@ -234,7 +234,9 @@ func (r *family) updateState() {
 		}
 	}
 	if currentState == nil {
-		currentState = &ShutdownState{}
+		// Init registers the state and Close deletes it. An update after Close
+		// must not bring it back: it would lack the interface for the cleanup.
+		return
 	}
 
 	currentState.Lock()

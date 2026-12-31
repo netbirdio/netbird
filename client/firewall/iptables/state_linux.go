@@ -50,6 +50,12 @@ func (s *ShutdownState) hasIPv6State() bool {
 }
 
 func (s *ShutdownState) Cleanup() error {
+	// Older versions could save a state after Close had removed the rules.
+	if s.InterfaceState == nil {
+		log.Warnf("%s has no interface, nothing to clean up", s.Name())
+		return nil
+	}
+
 	mtu := s.InterfaceState.MTU
 	if mtu == 0 {
 		mtu = iface.DefaultMTU
