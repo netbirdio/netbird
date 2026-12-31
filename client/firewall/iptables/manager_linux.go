@@ -28,6 +28,10 @@ type Manager struct {
 	ipv4Client *iptables.IPTables
 	family4    *family
 
+	// ipsetSupport is shared by both families, so a kernel without
+	// usable ipset support degrades them together.
+	ipsetSupport *ipsetSupport
+
 	// IPv6 counterparts. They exist when the interface has an IPv6 overlay address, and
 	// also when it has none but the host has IPv6, so IPv6 arriving on the interface is
 	// dropped instead of being left to the host's rules. Setting NB_ALLOW_UNFILTERED_IPV6
@@ -53,11 +57,12 @@ func Create(wgIface iFaceMapper, mtu uint16) (*Manager, error) {
 	}
 
 	m := &Manager{
-		wgIface:    wgIface,
-		ipv4Client: iptablesClient,
+		wgIface:      wgIface,
+		ipv4Client:   iptablesClient,
+		ipsetSupport: newIPSetSupport(),
 	}
 
-	m.family4, err = newFamily(iptablesClient, wgIface, mtu)
+	m.family4, err = newFamily(iptablesClient, wgIface, mtu, m.ipsetSupport)
 	if err != nil {
 		return nil, fmt.Errorf("create family: %w", err)
 	}
@@ -111,7 +116,7 @@ func (m *Manager) createIPv6Components(wgIface iFaceMapper, mtu uint16, filterOn
 		return fmt.Errorf("init ip6tables: %w", err)
 	}
 
-	family6, err := newFamily(ip6Client, wgIface, mtu)
+	family6, err := newFamily(ip6Client, wgIface, mtu, m.ipsetSupport)
 	if err != nil {
 		return fmt.Errorf("create v6 family: %w", err)
 	}
