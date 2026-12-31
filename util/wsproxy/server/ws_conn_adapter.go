@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/coder/websocket"
+	"github.com/netbirdio/websocket"
 	log "github.com/sirupsen/logrus"
 )
 

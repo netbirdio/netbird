@@ -18,9 +18,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/integrations/integrated_validator"
 	"github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -49,18 +46,16 @@ type Manager interface {
 
 type managerImpl struct {
 	store                   store.Store
-	permissionsManager      permissions.Manager
 	integratedPeerValidator integrated_validator.IntegratedValidator
 	accountManager          account.Manager
 	networkMapController    network_map.Controller
 	peerLiveness            peerliveness.Controller
 }
 
-func NewManager(store store.Store, permissionsManager permissions.Manager, peerLiveness peerliveness.Controller) Manager {
+func NewManager(store store.Store, peerLiveness peerliveness.Controller) Manager {
 	return &managerImpl{
-		store:              store,
-		permissionsManager: permissionsManager,
-		peerLiveness:       peerLiveness,
+		store:        store,
+		peerLiveness: peerLiveness,
 	}
 }
 
@@ -77,15 +72,6 @@ func (m *managerImpl) SetAccountManager(accountManager account.Manager) {
 }
 
 func (m *managerImpl) GetPeer(ctx context.Context, accountID, userID, peerID string) (*peer.Peer, error) {
-	allowed, ctx, err := m.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Peers, operations.Read)
-	if err != nil {
-		return nil, fmt.Errorf("failed to validate user permissions: %w", err)
-	}
-
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	return m.store.GetPeerByID(ctx, store.LockingStrengthNone, accountID, peerID)
 }
 
@@ -98,32 +84,7 @@ func (m *managerImpl) GetPeersByGroupIDs(ctx context.Context, accountID string, 
 }
 
 func (m *managerImpl) GetPeersPaginated(ctx context.Context, accountID, userID string, pagination store.PaginationState, filters store.PeerFilters, sorting store.PeerSorting) ([]*peer.Peer, int, error) {
-	user, err := m.store.GetUserByUserID(ctx, store.LockingStrengthNone, userID)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	allowed, ctx, err := m.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Peers, operations.Read)
-	if err != nil {
-		return nil, 0, status.NewPermissionValidationError(err)
-	}
-
-	if allowed {
-		return m.store.GetAccountPeersPaginated(ctx, store.LockingStrengthNone, accountID, pagination, filters, sorting)
-	}
-
-	settings, err := m.store.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to get account settings: %w", err)
-	}
-
-	if user.IsRestrictable() && settings.RegularUsersViewBlocked {
-		return []*peer.Peer{}, 0, nil
-	}
-
-	peers, err := m.store.GetUserPeers(ctx, store.LockingStrengthNone, accountID, userID)
-
-	return peers, len(peers), err
+	return m.store.GetAccountPeersPaginated(ctx, store.LockingStrengthNone, accountID, pagination, filters, sorting)
 }
 
 // GetPeerByTunnelIP delegates to the store's indexed lookup.

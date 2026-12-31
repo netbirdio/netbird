@@ -44,10 +44,11 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/netbirdio/netbird/client/embed"
+	"github.com/netbirdio/netbird/encryption/certwatch"
 	"github.com/netbirdio/netbird/proxy/internal/accesslog"
 	"github.com/netbirdio/netbird/proxy/internal/acme"
+	"github.com/netbirdio/netbird/proxy/internal/acme/dns01"
 	"github.com/netbirdio/netbird/proxy/internal/auth"
-	"github.com/netbirdio/netbird/proxy/internal/certwatch"
 	"github.com/netbirdio/netbird/proxy/internal/conntrack"
 	"github.com/netbirdio/netbird/proxy/internal/crowdsec"
 	"github.com/netbirdio/netbird/proxy/internal/debug"
@@ -173,9 +174,22 @@ type Server struct {
 	ACMEEABKID string
 	// ACMEEABHMACKey is the External Account Binding HMAC key (base64 URL-encoded) for CAs that require EAB.
 	ACMEEABHMACKey string
-	// ACMEChallengeType specifies the ACME challenge type: "http-01" or "tls-alpn-01".
-	// Defaults to "tls-alpn-01" if not specified.
+	// ACMEChallengeType specifies the ACME challenge type: "http-01",
+	// "tls-alpn-01" or "dns-01". Defaults to "tls-alpn-01" if not specified.
 	ACMEChallengeType string
+	// ACMEDNSProvider names the DNS provider used for dns-01: "cloudflare",
+	// "route53" or "gcloud". Its credentials come from the provider's own
+	// environment variables.
+	ACMEDNSProvider string
+	// ACMEDNSResolvers are optional recursive resolvers (host or host:port)
+	// used to check dns-01 record propagation.
+	ACMEDNSResolvers []string
+	// ACMEDNSWildcard makes dns-01 order one "*.parent" certificate shared by
+	// sibling service domains instead of one per domain.
+	ACMEDNSWildcard bool
+	// ACMEDNSFollowCNAME makes dns-01 follow a CNAME at the _acme-challenge
+	// name and publish the challenge record at its target.
+	ACMEDNSFollowCNAME bool
 	// CertLockMethod controls how ACME certificate locks are coordinated
 	// across replicas. Default: CertLockAuto (detect environment).
 	CertLockMethod acme.CertLockMethod
@@ -634,11 +648,21 @@ func (s *Server) initNetBirdClient() error {
 // proxy host's resolver instead of the tunnel's DNS.
 func (s *Server) initReverseProxy() {
 	upstreamRT := roundtrip.NewMultiTransport(s.netbird, s.Logger)
-	var rpOpts []proxy.Option
+	rpOpts := []proxy.Option{proxy.WithPassthroughLookup(s.hasPassthroughRoute)}
 	if s.middlewareManager != nil {
 		rpOpts = append(rpOpts, proxy.WithMiddlewareManager(s.middlewareManager))
 	}
 	s.proxy = proxy.NewReverseProxy(s.meter.RoundTripper(upstreamRT), s.ForwardedProto, s.TrustedProxies, s.Logger, rpOpts...)
+}
+
+// hasPassthroughRoute reports whether the main listener relays TLS connections
+// for host to a backend. The main router is created after the reverse proxy, so
+// it is read per request.
+func (s *Server) hasPassthroughRoute(host string) bool {
+	if s.mainRouter == nil {
+		return false
+	}
+	return s.mainRouter.HasPassthroughRoute(nbtcp.SNIHost(host))
 }
 
 // initGeoLookup configures the GeoLite2 lookup used for country-based
@@ -857,10 +881,18 @@ func (s *Server) dialManagement() (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
+// ACME challenge types accepted in ACMEChallengeType.
+const (
+	challengeTypeHTTP01    = "http-01"
+	challengeTypeTLSALPN01 = "tls-alpn-01"
+	challengeTypeDNS01     = "dns-01"
+)
+
 func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	tlsConfig := &tls.Config{}
 	if !s.GenerateACMECertificates {
 		s.Logger.Debug("ACME certificates disabled, using static certificates with file watching")
+		s.warnIgnoredDNS01Settings("ACME certificates are disabled")
 		certPath := filepath.Join(s.CertificateDirectory, s.CertificateFile)
 		keyPath := filepath.Join(s.CertificateDirectory, s.CertificateKeyFile)
 
@@ -875,20 +907,34 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	}
 
 	if s.ACMEChallengeType == "" {
-		s.ACMEChallengeType = "tls-alpn-01"
+		s.ACMEChallengeType = challengeTypeTLSALPN01
 	}
+	s.warnUnknownChallengeType()
 	s.Logger.WithFields(log.Fields{
 		"acme_server":    s.ACMEDirectory,
 		"challenge_type": s.ACMEChallengeType,
 	}).Debug("ACME certificates enabled, configuring certificate manager")
+
+	var issuer acme.Issuer
+	if s.ACMEChallengeType == challengeTypeDNS01 {
+		dnsIssuer, err := s.newDNS01Issuer()
+		if err != nil {
+			return nil, err
+		}
+		issuer = dnsIssuer
+	} else {
+		s.warnIgnoredDNS01Settings(fmt.Sprintf("ACME challenge type is %q", s.ACMEChallengeType))
+	}
 	var err error
 	s.acme, err = acme.NewManager(acme.ManagerConfig{
-		CertDir:     s.CertificateDirectory,
-		ACMEURL:     s.ACMEDirectory,
-		EABKID:      s.ACMEEABKID,
-		EABHMACKey:  s.ACMEEABHMACKey,
-		LockMethod:  s.CertLockMethod,
-		WildcardDir: s.WildcardCertDir,
+		CertDir:        s.CertificateDirectory,
+		ACMEURL:        s.ACMEDirectory,
+		EABKID:         s.ACMEEABKID,
+		EABHMACKey:     s.ACMEEABHMACKey,
+		LockMethod:     s.CertLockMethod,
+		WildcardDir:    s.WildcardCertDir,
+		Issuer:         issuer,
+		IssuerWildcard: issuer != nil && s.ACMEDNSWildcard,
 	}, s, s.Logger, s.meter)
 	if err != nil {
 		return nil, fmt.Errorf("create ACME manager: %w", err)
@@ -897,7 +943,7 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	go s.acme.WatchWildcards(ctx)
 	go s.acme.WatchExpiry(ctx)
 
-	if s.ACMEChallengeType == "http-01" {
+	if s.ACMEChallengeType == challengeTypeHTTP01 {
 		s.http = &http.Server{
 			Addr:     s.ACMEChallengeAddress,
 			Handler:  s.acme.HTTPHandler(nil),
@@ -909,11 +955,7 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 			}
 		}()
 	}
-	tlsConfig = s.acme.TLSConfig()
-
-	// autocert.Manager.TLSConfig() wires its own GetCertificate, which
-	// bypasses our override that checks wildcards first.
-	tlsConfig.GetCertificate = s.acme.GetCertificate
+	tlsConfig = s.acme.ServerTLSConfig()
 
 	// ServerName needs to be set to allow for ACME to work correctly
 	// when using CNAME URLs to access the proxy.
@@ -924,6 +966,63 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 		"challenge_type": s.ACMEChallengeType,
 	}).Debug("ACME certificate manager configured")
 	return tlsConfig, nil
+}
+
+// warnIgnoredDNS01Settings flags DNS-01 settings that have no effect for
+// reason without failing startup. The wildcard setting is left out because
+// it is on by default.
+func (s *Server) warnIgnoredDNS01Settings(reason string) {
+	if !s.hasDNS01Settings() {
+		return
+	}
+	s.Logger.Warnf("DNS-01 settings are ignored because %s", reason)
+}
+
+func (s *Server) hasDNS01Settings() bool {
+	return s.ACMEChallengeType == challengeTypeDNS01 ||
+		s.ACMEDNSProvider != "" ||
+		len(s.ACMEDNSResolvers) > 0 ||
+		s.ACMEDNSFollowCNAME
+}
+
+// warnUnknownChallengeType reports a challenge type outside the supported
+// set. Such values have always fallen back to tls-alpn-01, and deployments
+// relying on that must keep starting, so this only warns.
+func (s *Server) warnUnknownChallengeType() {
+	switch s.ACMEChallengeType {
+	case challengeTypeHTTP01, challengeTypeTLSALPN01, challengeTypeDNS01:
+		return
+	}
+	s.Logger.Warnf("unknown ACME challenge type %q, using %s; supported types are %s, %s and %s",
+		s.ACMEChallengeType, challengeTypeTLSALPN01,
+		challengeTypeHTTP01, challengeTypeTLSALPN01, challengeTypeDNS01)
+}
+
+// newDNS01Issuer builds the DNS-01 issuer from the server's ACME settings.
+func (s *Server) newDNS01Issuer() (*dns01.Issuer, error) {
+	provider, err := dns01.ParseProviderName(s.ACMEDNSProvider)
+	if err != nil {
+		return nil, fmt.Errorf("ACME challenge type %s: %w", challengeTypeDNS01, err)
+	}
+	issuer, err := dns01.NewIssuer(dns01.Config{
+		CertDir:      s.CertificateDirectory,
+		DirectoryURL: s.ACMEDirectory,
+		EABKID:       s.ACMEEABKID,
+		EABHMACKey:   s.ACMEEABHMACKey,
+		Provider:     provider,
+		Resolvers:    s.ACMEDNSResolvers,
+		FollowCNAME:  s.ACMEDNSFollowCNAME,
+		Logger:       s.Logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create DNS-01 issuer: %w", err)
+	}
+	s.Logger.WithFields(log.Fields{
+		"dns_provider": provider,
+		"wildcard":     s.ACMEDNSWildcard,
+		"follow_cname": s.ACMEDNSFollowCNAME,
+	}).Info("ACME DNS-01 challenge enabled")
+	return issuer, nil
 }
 
 // gracefulShutdown performs a zero-downtime shutdown sequence. It marks the
@@ -1742,11 +1841,11 @@ func (s *Server) setupHTTPMapping(ctx context.Context, mapping *proto.ProxyMappi
 		return nil
 	}
 
-	var wildcardHit bool
+	var certReady bool
 	if s.acme != nil {
-		wildcardHit = s.acme.AddDomain(d, accountID, svcID)
+		certReady = s.acme.AddDomain(d, accountID, svcID)
 	} else {
-		wildcardHit = s.staticCertCovers(d)
+		certReady = s.staticCertCovers(d)
 	}
 	httpRoute := nbtcp.Route{
 		Type:      nbtcp.RouteHTTP,
@@ -1762,7 +1861,7 @@ func (s *Server) setupHTTPMapping(ctx context.Context, mapping *proto.ProxyMappi
 		return fmt.Errorf("update mapping for domain %q: %w", d, err)
 	}
 
-	if wildcardHit {
+	if certReady {
 		if err := s.NotifyCertificateIssued(ctx, accountID, svcID, string(d), s.coveringCertificateIssuedAt(d)); err != nil {
 			s.Logger.Warnf("notify certificate ready for domain %q: %v", d, err)
 		}
@@ -1771,12 +1870,12 @@ func (s *Server) setupHTTPMapping(ctx context.Context, mapping *proto.ProxyMappi
 	return nil
 }
 
-// coveringCertificateIssuedAt returns the NotBefore of the wildcard or static certificate serving d,
-// or the zero time when it is not loaded.
+// coveringCertificateIssuedAt returns the NotBefore of the loaded certificate serving d,
+// or the zero time when none is loaded.
 func (s *Server) coveringCertificateIssuedAt(d domain.Domain) time.Time {
 	var leaf *x509.Certificate
 	if s.acme != nil {
-		leaf = s.acme.WildcardLeaf(d)
+		leaf = s.acme.CertificateLeaf(d)
 	} else if s.staticCertWatcher != nil {
 		leaf = s.staticCertWatcher.Leaf()
 	}

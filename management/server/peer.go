@@ -20,8 +20,6 @@ import (
 	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/server/idp"
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/shared/management/domain"
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 
@@ -47,20 +45,15 @@ const (
 	peerExpirationUserBlocked      peerExpirationReason = "blocked owner account"
 )
 
-// GetPeers returns peers visible to the user within an account.
-// Users with "peers:read" see all peers. Otherwise, users see only their own peers, or none if restricted by account settings.
-func (am *DefaultAccountManager) GetPeers(ctx context.Context, accountID, userID, nameFilter, ipFilter, macFilter string) ([]*nbpeer.Peer, error) {
+// GetPeers returns every peer of the account when all is set. Otherwise it returns only the user's own peers,
+// or none when the account restricts regular users from viewing peers.
+func (am *DefaultAccountManager) GetPeers(ctx context.Context, accountID, userID, nameFilter, ipFilter, macFilter string, all bool) ([]*nbpeer.Peer, error) {
 	user, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, userID)
 	if err != nil {
 		return nil, err
 	}
 
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Peers, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-
-	if allowed {
+	if all {
 		return am.Store.GetAccountPeers(ctx, store.LockingStrengthNone, accountID, nameFilter, ipFilter, macFilter)
 	}
 
@@ -247,15 +240,8 @@ func (am *DefaultAccountManager) resolvePeerLocation(ctx context.Context, peer *
 
 // UpdatePeer updates peer. Only Peer.Name, Peer.SSHEnabled, Peer.LoginExpirationEnabled and Peer.InactivityExpirationEnabled can be updated.
 func (am *DefaultAccountManager) UpdatePeer(ctx context.Context, accountID, userID string, update *nbpeer.Peer) (*nbpeer.Peer, error) {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Peers, operations.Update)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	var peer *nbpeer.Peer
+	var err error
 	var settings *types.Settings
 	var peerGroupList []string
 	var peerLabelChanged bool
@@ -413,14 +399,6 @@ func (am *DefaultAccountManager) UpdatePeer(ctx context.Context, accountID, user
 }
 
 func (am *DefaultAccountManager) CreatePeerJob(ctx context.Context, accountID, peerID, userID string, job *types.Job) error {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.RemoteJobs, operations.Create)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
-	}
-
 	p, err := am.Store.GetPeerByID(ctx, store.LockingStrengthNone, accountID, peerID)
 	if err != nil {
 		return err
@@ -488,15 +466,6 @@ func (am *DefaultAccountManager) CreatePeerJob(ctx context.Context, accountID, p
 }
 
 func (am *DefaultAccountManager) GetAllPeerJobs(ctx context.Context, accountID, userID, peerID string) ([]*types.Job, error) {
-	// todo: Create permissions for job
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.RemoteJobs, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	peerAccountID, err := am.Store.GetAccountIDByPeerID(ctx, store.LockingStrengthNone, peerID)
 	if err != nil {
 		return nil, err
@@ -515,14 +484,6 @@ func (am *DefaultAccountManager) GetAllPeerJobs(ctx context.Context, accountID, 
 }
 
 func (am *DefaultAccountManager) GetPeerJobByID(ctx context.Context, accountID, userID, peerID, jobID string) (*types.Job, error) {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.RemoteJobs, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	peerAccountID, err := am.Store.GetAccountIDByPeerID(ctx, store.LockingStrengthNone, peerID)
 	if err != nil {
 		return nil, err
@@ -542,14 +503,6 @@ func (am *DefaultAccountManager) GetPeerJobByID(ctx context.Context, accountID, 
 
 // DeletePeer removes peer from the account by its IP
 func (am *DefaultAccountManager) DeletePeer(ctx context.Context, accountID, peerID, userID string) error {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Peers, operations.Delete)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
-	}
-
 	peerAccountID, err := am.Store.GetAccountIDByPeerID(ctx, store.LockingStrengthNone, peerID)
 	if err != nil {
 		return err
@@ -708,16 +661,11 @@ func (am *DefaultAccountManager) handleUserAddedPeer(ctx context.Context, accoun
 	if user.PendingApproval {
 		return status.Errorf(status.PermissionDenied, "user pending approval cannot add peers")
 	}
+	if user.IsBlocked() {
+		return status.Errorf(status.PermissionDenied, "user is blocked")
+	}
 
-	if temporary {
-		allowed, _, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Peers, operations.Create)
-		if err != nil {
-			return status.NewPermissionValidationError(err)
-		}
-		if !allowed {
-			return status.NewPermissionDeniedError()
-		}
-	} else {
+	if !temporary {
 		config.AccountID = user.AccountID
 		config.GroupsToAdd = user.AutoGroups
 	}
@@ -1185,15 +1133,8 @@ func (am *DefaultAccountManager) accountSettings(ctx context.Context, accountID 
 
 // checkPeerMaySync rejects a peer whose owner is blocked or whose login expired.
 func checkPeerMaySync(ctx context.Context, st store.Store, peer *nbpeer.Peer, settings *types.Settings) error {
-	if peer.UserID != "" {
-		user, err := st.GetUserByUserID(ctx, store.LockingStrengthNone, peer.UserID)
-		if err != nil {
-			return err
-		}
-
-		if err = checkIfPeerOwnerIsBlocked(peer, user); err != nil {
-			return err
-		}
+	if err := checkPeerOwnerNotBlocked(ctx, st, peer); err != nil {
+		return err
 	}
 
 	if peerLoginExpired(ctx, peer, settings) {
@@ -1349,21 +1290,16 @@ func (am *DefaultAccountManager) applyPeerLoginChanges(ctx context.Context, tran
 }
 
 // checkPeerLogin rejects a login whose user does not own the peer, whose owner is
-// blocked, or that requests extra DNS labels the peer is not allowed to use.
+// blocked, or that requests extra DNS labels the peer is not allowed to use. The
+// owner is checked with and without a JWT.
 func (am *DefaultAccountManager) checkPeerLogin(ctx context.Context, st store.Store, peer *nbpeer.Peer, login types.PeerLogin) error {
-	if login.UserID != "" {
-		if peer.UserID != login.UserID {
-			log.Warnf("user mismatch when logging in peer %s: peer user %s, login user %s ", peer.ID, peer.UserID, login.UserID)
-			return status.NewPeerLoginMismatchError()
-		}
+	if login.UserID != "" && peer.UserID != login.UserID {
+		log.Warnf("user mismatch when logging in peer %s: peer user %s, login user %s ", peer.ID, peer.UserID, login.UserID)
+		return status.NewPeerLoginMismatchError()
+	}
 
-		user, err := st.GetUserByUserID(ctx, store.LockingStrengthNone, peer.UserID)
-		if err != nil {
-			return err
-		}
-		if err = checkIfPeerOwnerIsBlocked(peer, user); err != nil {
-			return err
-		}
+	if err := checkPeerOwnerNotBlocked(ctx, st, peer); err != nil {
+		return err
 	}
 
 	if !peer.AllowExtraDNSLabels && len(login.ExtraDNSLabels) > 0 {
@@ -1406,6 +1342,7 @@ func peerLoginChangesPeer(ctx context.Context, peer *nbpeer.Peer, login types.Pe
 //     LoginExpirationEnabled.
 //   - Account-level PeerLoginExpirationEnabled must be true.
 //   - The JWT user must match peer.UserID (mirrors LoginPeer at peer.go ~1028).
+//   - The peer owner must not be blocked or pending approval.
 //
 // Returns the new absolute UTC deadline.
 func (am *DefaultAccountManager) ExtendPeerSession(ctx context.Context, peerPubKey, userID string) (time.Time, error) {
@@ -1440,6 +1377,10 @@ func (am *DefaultAccountManager) ExtendPeerSession(ctx context.Context, peerPubK
 		if peer.UserID != userID {
 			log.WithContext(ctx).Warnf("user mismatch when extending session for peer %s: peer user %s, jwt user %s", peer.ID, peer.UserID, userID)
 			return status.NewPeerLoginMismatchError()
+		}
+
+		if err := checkPeerOwnerNotBlocked(ctx, transaction, peer); err != nil {
+			return err
 		}
 
 		peer = peer.UpdateLastLogin()
@@ -1608,6 +1549,19 @@ func (am *DefaultAccountManager) handleExpiredPeer(ctx context.Context, transact
 	return nil
 }
 
+// checkPeerOwnerNotBlocked rejects an SSO peer whose owning user is blocked or pending approval.
+func checkPeerOwnerNotBlocked(ctx context.Context, st store.Store, peer *nbpeer.Peer) error {
+	if !peer.AddedWithSSOLogin() {
+		return nil
+	}
+
+	user, err := st.GetUserByUserID(ctx, store.LockingStrengthNone, peer.UserID)
+	if err != nil {
+		return err
+	}
+	return checkIfPeerOwnerIsBlocked(peer, user)
+}
+
 func checkIfPeerOwnerIsBlocked(peer *nbpeer.Peer, user *types.User) error {
 	if peer.AddedWithSSOLogin() {
 		if user.IsBlocked() {
@@ -1642,33 +1596,10 @@ func peerLoginExpired(ctx context.Context, peer *nbpeer.Peer, settings *types.Se
 	return false
 }
 
-// GetPeer returns a peer visible to the user within an account.
-// Users with "peers:read" permission can access any peer. Otherwise, users can access only their own peer.
+// GetPeer returns a peer within an account. Callers are expected to have passed the
+// "peers:read" permission check at the HTTP layer.
 func (am *DefaultAccountManager) GetPeer(ctx context.Context, accountID, peerID, userID string) (*nbpeer.Peer, error) {
-	peer, err := am.Store.GetPeerByID(ctx, store.LockingStrengthNone, accountID, peerID)
-	if err != nil {
-		return nil, err
-	}
-
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Peers, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if allowed {
-		return peer, nil
-	}
-
-	user, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, userID)
-	if err != nil {
-		return nil, err
-	}
-
-	// if admin or user owns this peer, return peer
-	if user.IsAdminOrServiceUser() || peer.UserID == userID {
-		return peer, nil
-	}
-
-	return nil, status.Errorf(status.Internal, "user %s has no access to peer %s under account %s", userID, peer.ID, accountID)
+	return am.Store.GetPeerByID(ctx, store.LockingStrengthNone, accountID, peerID)
 }
 
 // UpdateAccountPeers updates all peers that belong to an account.

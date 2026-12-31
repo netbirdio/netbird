@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -17,8 +18,11 @@ import (
 
 	"github.com/netbirdio/signal-dispatcher/dispatcher"
 
+	"github.com/netbirdio/netbird/shared/alignedhb"
+	"github.com/netbirdio/netbird/shared/alignedhb/keepalive"
 	"github.com/netbirdio/netbird/shared/lifecycle"
 	"github.com/netbirdio/netbird/shared/profiling"
+	"github.com/netbirdio/netbird/shared/relay/messages"
 	"github.com/netbirdio/netbird/shared/signal/proto"
 	"github.com/netbirdio/netbird/signal/metrics"
 	"github.com/netbirdio/netbird/signal/peer"
@@ -50,14 +54,25 @@ const (
 	labelRegistrationFound    = "found"
 	labelRegistrationNotFound = "not_found"
 
+	labelReason            = "reason"
+	labelDropForeignSender = "foreign_sender"
+	labelDropInvalidKey    = "invalid_key"
+	labelDropReplaced      = "replaced"
+	labelDropQueueFull     = "queue_full"
+	labelDropStreamBudget  = "stream_budget"
+	labelDropExpired       = "token_expired"
+
 	labelRoute       = "route"
 	labelRouteLocal  = "local"
 	labelRouteRemote = "remote"
+	labelRouteStream = "stream"
 
 	sendTimeout = 10 * time.Second
 
 	applicationName = "signal"
 )
+
+var errStreamTokenExpired = status.Error(codes.Unauthenticated, "peer auth token expired")
 
 var (
 	ErrPeerRegisteredAgain = errors.New("peer registered again")
@@ -81,8 +96,17 @@ type Server struct {
 	successHeader metadata.MD
 
 	sendTimeout time.Duration
+	// streamMaxQueued bounds the messages each stream has pending.
+	streamMaxQueued int
 
 	peerAuth *peerAuth
+}
+
+// alignedAnswer is the answer to an aligned heartbeat request: the clamped
+// period and the phase the server sends heartbeats on.
+type alignedAnswer struct {
+	period time.Duration
+	phase  time.Duration
 }
 
 // NewServer creates a new Signal server
@@ -115,12 +139,13 @@ func NewServerWithPeerAuth(ctx context.Context, meter metric.Meter, peerAuthCfg 
 	}
 
 	s := &Server{
-		dispatcher:    d,
-		registry:      peer.NewRegistry(appMetrics),
-		metrics:       appMetrics,
-		successHeader: metadata.Pairs(proto.HeaderRegistered, "1"),
-		sendTimeout:   sTimeout,
-		peerAuth:      pa,
+		dispatcher:      d,
+		registry:        peer.NewRegistry(appMetrics),
+		metrics:         appMetrics,
+		successHeader:   metadata.Pairs(proto.HeaderRegistered, "1"),
+		sendTimeout:     sTimeout,
+		streamMaxQueued: streamMaxQueuedFromEnv(),
+		peerAuth:        pa,
 	}
 	s.OnStop(pa.start())
 
@@ -152,7 +177,7 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 	defer s.metrics.SendInflight.Add(ctx, -1)
 
 	md, _ := metadata.FromIncomingContext(ctx)
-	authenticated, err := s.peerAuth.authenticate(md, msg.Key)
+	authenticated, _, err := s.peerAuth.authenticate(md, msg.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -162,6 +187,12 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 		}
 	}
 
+	return s.deliver(ctx, msg)
+}
+
+// deliver routes an authorized msg to its destination: the local stream when the
+// peer is registered here, the dispatcher otherwise.
+func (s *Server) deliver(ctx context.Context, msg *proto.EncryptedMessage) (*proto.EncryptedMessage, error) {
 	if _, found := s.registry.Get(msg.RemoteKey); found {
 		s.recordReceived(ctx, msg, labelRouteLocal)
 		s.recordSendResult(ctx, labelRouteLocal, s.forwardMessageToPeer(ctx, msg))
@@ -169,7 +200,7 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 	}
 
 	s.recordReceived(ctx, msg, labelRouteRemote)
-	resp, err := s.dispatcher.SendMessage(ctx, msg)
+	resp, err := s.dispatcher.SendMessage(ctx, stripServerFields(msg))
 	if err != nil {
 		s.recordSendResult(ctx, labelRouteRemote, labelTypeDispatch)
 		return resp, err
@@ -178,7 +209,7 @@ func (s *Server) Send(ctx context.Context, msg *proto.EncryptedMessage) (*proto.
 	return resp, nil
 }
 
-// recordReceived counts msg as received through Send and records its size. A
+// recordReceived counts msg as received through Send or the stream and records its size. A
 // self-addressed message is also counted as a probe: the body is encrypted, so
 // the addressing is the only thing that identifies a client heartbeat.
 func (s *Server) recordReceived(ctx context.Context, msg *proto.EncryptedMessage, route string) {
@@ -209,8 +240,14 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 
 	defer s.DeregisterPeer(p)
 
+	version := streamVersion(stream.Context())
+	answer := s.alignedHeartbeatAnswer(stream.Context(), p.Id)
+	header := s.registrationHeader(answer)
+	if version > 0 {
+		header = metadata.Join(header, metadata.Pairs(proto.HeaderStreamVersion, strconv.Itoa(version)))
+	}
 	// needed to confirm that the peer has been registered so that the client can proceed
-	err = stream.SendHeader(s.successHeader)
+	err = stream.SendHeader(header)
 	if err != nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorFailedHeader)))
 		return err
@@ -218,13 +255,132 @@ func (s *Server) ConnectStream(stream proto.SignalExchange_ConnectStreamServer) 
 
 	log.Debugf("peer connected [%s] [streamID %d] [authenticated: %t]", p.Id, p.StreamID, p.Authenticated)
 
+	stopHeartbeat := s.startAlignedHeartbeat(stream.Context(), p, answer)
+	defer stopHeartbeat()
+
+	// The reader runs apart: Recv does not return on a re-registration takeover,
+	// which only cancels ctx. It ends with the stream once this handler returns.
+	if version > 0 {
+		go s.readStream(p)
+	}
+	tokenExpired, stopExpiry := streamExpiry(p, version)
+	defer stopExpiry()
+
 	select {
 	case <-stream.Context().Done():
 		log.Debugf("peer stream closing [%s] [streamID %d] ", p.Id, p.StreamID)
 		return nil
 	case <-ctx.Done():
 		return ErrPeerRegisteredAgain
+	case <-tokenExpired:
+		log.Debugf("peer auth token of [%s] expired, closing its stream [streamID %d]", p.Id, p.StreamID)
+		return errStreamTokenExpired
 	}
+}
+
+// streamExpiry fires when the token a message-carrying stream was authenticated with
+// expires: Send checks the token on every call, the stream only at registration. A
+// stream that carries no messages, or a legacy one, never fires.
+func streamExpiry(p *peer.Peer, version int) (<-chan time.Time, func()) {
+	if version < 1 || p.TokenExpiry.IsZero() {
+		return nil, func() {}
+	}
+	timer := time.NewTimer(time.Until(p.TokenExpiry))
+	return timer.C, func() { timer.Stop() }
+}
+
+// streamVersion returns the stream version both the client and this Signal speak,
+// 0 when the client announced none.
+func streamVersion(ctx context.Context) int {
+	return min(clientStreamVersion(ctx), proto.StreamVersion)
+}
+
+// clientStreamVersion returns the stream version the client announced, or 0 when
+// it announced none or an unparseable one.
+func clientStreamVersion(ctx context.Context) int {
+	values := metadata.ValueFromIncomingContext(ctx, proto.HeaderStreamVersion)
+	if len(values) == 0 {
+		return 0
+	}
+	version, err := strconv.Atoi(values[0])
+	if err != nil || version < 0 {
+		return 0
+	}
+	return version
+}
+
+// readStream handles what the client writes on its stream. Its own probes are
+// echoed at once, so the receive watchdog tests the stream both ways up to this
+// Signal instance and never waits behind a delivery. Every other message is queued
+// for delivery, in order per destination. It returns when the stream ends, on any
+// read error including EOF, once the queued messages were delivered.
+func (s *Server) readStream(p *peer.Peer) {
+	deliveries := newStreamDeliveries(p.Stream.Context(), p.Id, s.streamMaxQueued, s.sendTimeout, func(ctx context.Context, msg *proto.EncryptedMessage) {
+		if _, err := s.deliver(ctx, msg); err != nil {
+			log.Tracef("failed to deliver a stream message from peer [%s] to peer [%s]: %v", p.Id, msg.RemoteKey, err)
+		}
+	})
+	defer deliveries.wait()
+	for {
+		msg, err := p.Stream.Recv()
+		if err != nil {
+			return
+		}
+		if isProbeFrom(p, msg) {
+			if err := s.echoProbe(p, msg); err != nil {
+				return
+			}
+			continue
+		}
+		if reason := s.streamDropReason(p, msg); reason != "" {
+			s.recordStreamDrop(p, msg, reason)
+			continue
+		}
+		if reason := deliveries.enqueue(msg); reason != "" {
+			s.recordStreamDrop(p, msg, reason)
+		}
+	}
+}
+
+// isProbeFrom reports whether msg is a self-addressed probe from p.
+func isProbeFrom(p *peer.Peer, msg *proto.EncryptedMessage) bool {
+	return msg.GetKey() == p.Id && msg.GetRemoteKey() == p.Id
+}
+
+// streamDropReason returns why a message written on p's stream must not be
+// delivered, or "" when it may be. The stream was authenticated at registration, so
+// the message must come from p and p must still own its registration; Send
+// authenticates every call instead.
+func (s *Server) streamDropReason(p *peer.Peer, msg *proto.EncryptedMessage) string {
+	if msg.GetKey() != p.Id {
+		return labelDropForeignSender
+	}
+	if err := validatePeerKey(msg.GetRemoteKey()); err != nil {
+		return labelDropInvalidKey
+	}
+	if current, found := s.registry.Get(p.Id); !found || current != p {
+		return labelDropReplaced
+	}
+	if !p.TokenExpiry.IsZero() && !time.Now().Before(p.TokenExpiry) {
+		return labelDropExpired
+	}
+	return ""
+}
+
+func (s *Server) recordStreamDrop(p *peer.Peer, msg *proto.EncryptedMessage, reason string) {
+	log.Tracef("dropping a stream message from peer [%s] to peer [%s]: %s", p.Id, msg.GetRemoteKey(), reason)
+	s.metrics.StreamMessagesDropped.Add(p.Stream.Context(), 1, metric.WithAttributes(attribute.String(labelReason, reason)))
+}
+
+// echoProbe writes a probe back to the peer that wrote it on its stream. It returns
+// an error only when the echo could not be written.
+func (s *Server) echoProbe(p *peer.Peer, msg *proto.EncryptedMessage) error {
+	s.recordReceived(p.Stream.Context(), msg, labelRouteStream)
+	if err := p.Send(msg); err != nil {
+		log.Tracef("failed to echo a probe to peer [%s]: %v", p.Id, err)
+		return err
+	}
+	return nil
 }
 
 func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, cancel context.CancelFunc) (*peer.Peer, error) {
@@ -241,7 +397,7 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 	}
 
 	md, _ := metadata.FromIncomingContext(stream.Context())
-	authenticated, err := s.peerAuth.authenticate(md, id[0])
+	authenticated, tokenExpiry, err := s.peerAuth.authenticate(md, id[0])
 	if err != nil {
 		s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))
 		return nil, err
@@ -249,6 +405,7 @@ func (s *Server) RegisterPeer(stream proto.SignalExchange_ConnectStreamServer, c
 
 	p := peer.NewPeer(id[0], stream, cancel)
 	p.Authenticated = authenticated
+	p.TokenExpiry = tokenExpiry
 	if err := s.registry.Register(p); err != nil {
 		if errors.Is(err, peer.ErrAuthenticatedPeerExists) {
 			s.metrics.RegistrationFailures.Add(stream.Context(), 1, metric.WithAttributes(attribute.String(labelError, labelErrorPeerAuth)))
@@ -280,6 +437,7 @@ func (s *Server) DeregisterPeer(p *peer.Peer) {
 // returns labelResultDelivered or the failure type.
 func (s *Server) forwardMessageToPeer(ctx context.Context, msg *proto.EncryptedMessage) string {
 	log.Tracef("forwarding a new message from peer [%s] to peer [%s]", msg.Key, msg.RemoteKey)
+	msg = stripServerFields(msg)
 	getRegistrationStart := time.Now()
 
 	// lookup the target peer where the message is going to
@@ -332,4 +490,95 @@ func (s *Server) forwardMessageToPeer(ctx context.Context, msg *proto.EncryptedM
 		s.metrics.MessageForwardFailures.Add(ctx, 1, metric.WithAttributes(attribute.String(labelType, result)))
 	}
 	return result
+}
+
+// alignedHeartbeatAnswer reads the aligned heartbeat request from the stream
+// metadata and returns the answer for the peer. It is nil, and the stream
+// stays stock, when the client did not ask or sent a value this server
+// cannot read.
+func (s *Server) alignedHeartbeatAnswer(ctx context.Context, peerID string) *alignedAnswer {
+	v := metadata.ValueFromIncomingContext(ctx, alignedhb.MetadataKey)
+	if len(v) == 0 {
+		return nil
+	}
+	requested, err := alignedhb.ParseMetadataValue(v[0])
+	if err != nil {
+		log.Debugf("ignoring aligned heartbeat request from [%s]: %v", peerID, err)
+		return nil
+	}
+	period := alignedhb.ClampPeriod(requested)
+	if period != requested {
+		log.Debugf("aligned heartbeat period %s from [%s] clamped to %s", requested, peerID, period)
+	}
+	return &alignedAnswer{
+		period: period,
+		phase:  alignedhb.Phase(messages.HashID(peerID), period),
+	}
+}
+
+// registrationHeader returns the header that confirms the registration, with
+// the aligned heartbeat answer added when there is one.
+func (s *Server) registrationHeader(answer *alignedAnswer) metadata.MD {
+	if answer == nil {
+		return s.successHeader
+	}
+	return metadata.Join(s.successHeader, metadata.Pairs(alignedhb.MetadataKey, alignedhb.MetadataValue(answer.period)))
+}
+
+// startAlignedHeartbeat sends server heartbeats to the peer on the phase of
+// answer until the stream ends. It also sets the keepalive of the stream
+// connection and counts the stream on the gauge. A stream without an answer
+// never gets a heartbeat. Sends go through Peer.Send, so they never race
+// forwarded messages.
+func (s *Server) startAlignedHeartbeat(ctx context.Context, p *peer.Peer, answer *alignedAnswer) func() {
+	if answer == nil {
+		return func() {}
+	}
+	if err := keepalive.SetAlignedStream(ctx, answer.period); err != nil {
+		log.Debugf("aligned heartbeat keepalive for [%s]: %v", p.Id, err)
+	}
+	s.metrics.AlignedStreams.Add(ctx, 1)
+	hbCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		ticks := alignedhb.Ticker(hbCtx, answer.period, answer.phase, time.Now)
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticks:
+				if err := p.Send(heartbeatMessage(p.Id)); err != nil {
+					log.Debugf("signal heartbeat to [%s] failed: %v", p.Id, err)
+					return
+				}
+				log.Tracef("sent signal heartbeat to [%s]", p.Id)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		s.metrics.AlignedStreams.Add(ctx, -1)
+	}
+}
+
+// heartbeatMessage returns the server heartbeat for a peer. It has no sender
+// key and no body, so it never looks like a message from another peer.
+func heartbeatMessage(peerID string) *proto.EncryptedMessage {
+	return &proto.EncryptedMessage{
+		RemoteKey:       peerID,
+		ServerHeartbeat: &proto.ServerHeartbeat{},
+	}
+}
+
+// stripServerFields returns msg without the server heartbeat field. Only the
+// server writes a heartbeat, so it may never reach a peer: a forged
+// heartbeat would count as a Signal heartbeat on the victim. msg itself is
+// not changed.
+func stripServerFields(msg *proto.EncryptedMessage) *proto.EncryptedMessage {
+	if msg.GetServerHeartbeat() == nil {
+		return msg
+	}
+	log.Debugf("dropping server heartbeat field from peer [%s] to peer [%s]", msg.GetKey(), msg.GetRemoteKey())
+	out := gproto.Clone(msg).(*proto.EncryptedMessage)
+	out.ServerHeartbeat = nil
+	return out
 }

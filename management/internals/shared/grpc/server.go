@@ -29,6 +29,9 @@ import (
 	"github.com/netbirdio/netbird/shared/management/networkmap"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	rpservice "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/service"
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
@@ -57,14 +60,18 @@ const (
 	envLogBlockedPeers = "NB_LOG_BLOCKED_PEERS"
 	envBlockPeers      = "NB_BLOCK_SAME_PEERS"
 	envConcurrentSyncs = "NB_MAX_CONCURRENT_SYNCS"
+	// envNewPeerLoginSelectAccount sets SelectAccount in the PKCE flow for peers that are
+	// not registered yet. Registered peers follow their account setting.
+	envNewPeerLoginSelectAccount = "NB_NEW_PEER_LOGIN_SELECT_ACCOUNT"
 
 	defaultSyncLim = 1000
 )
 
 // Server an instance of a Management gRPC API server
 type Server struct {
-	accountManager  account.Manager
-	settingsManager settings.Manager
+	accountManager     account.Manager
+	settingsManager    settings.Manager
+	permissionsManager permissions.Manager
 	proto.UnimplementedManagementServiceServer
 	jobManager     *job.Manager
 	config         *nbconfig.Config
@@ -89,6 +96,8 @@ type Server struct {
 	syncLimEnabled bool
 	syncLim        int32
 
+	newPeerSelectAccount bool
+
 	reverseProxyManager rpservice.Manager
 	reverseProxyMu      sync.RWMutex
 
@@ -102,6 +111,7 @@ func NewServer(
 	config *nbconfig.Config,
 	accountManager account.Manager,
 	settingsManager settings.Manager,
+	permissionsManager permissions.Manager,
 	jobManager *job.Manager,
 	secretsManager SecretsManager,
 	appMetrics telemetry.AppMetrics,
@@ -149,6 +159,7 @@ func NewServer(
 		jobManager:               jobManager,
 		accountManager:           accountManager,
 		settingsManager:          settingsManager,
+		permissionsManager:       permissionsManager,
 		config:                   config,
 		secretsManager:           secretsManager,
 		authManager:              authManager,
@@ -164,7 +175,22 @@ func NewServer(
 
 		syncLim:        syncLim,
 		syncLimEnabled: syncLimEnabled,
+
+		newPeerSelectAccount: newPeerSelectAccountFromEnv(),
 	}, nil
+}
+
+func newPeerSelectAccountFromEnv() bool {
+	val := os.Getenv(envNewPeerLoginSelectAccount)
+	if val == "" {
+		return false
+	}
+	enabled, err := strconv.ParseBool(val)
+	if err != nil {
+		log.Warnf("failed to parse %s: %v", envNewPeerLoginSelectAccount, err)
+		return false
+	}
+	return enabled
 }
 
 func (s *Server) GetServerKey(ctx context.Context, req *proto.Empty) (*proto.ServerKeyResponse, error) {
@@ -228,6 +254,10 @@ func (s *Server) Job(srv proto.ManagementService_JobServer) error {
 	peer, err := s.accountManager.GetStore().GetPeerByPeerPubKey(ctx, store.LockingStrengthNone, peerKey.String())
 	if err != nil {
 		return status.Errorf(codes.Unauthenticated, "peer is not registered")
+	}
+
+	if err = s.accountManager.CheckPeerMaySync(ctx, accountID, peerKey.String(), nil); err != nil {
+		return mapError(ctx, err)
 	}
 
 	s.startResponseReceiver(ctx, srv)
@@ -343,8 +373,9 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		return mapError(ctx, err)
 	}
 
+	aligned := alignedHeartbeatAnswer(syncReq, peerKey)
 	trackChallenge := func() { s.accountManager.TrackCertificateChallenges(ctx, accountID, peer.ID, syncStart) }
-	err = s.sendInitialSync(ctx, peerKey, peer, nmapData, postureChecks, srv, dnsFwdPort, settings, trackChallenge)
+	err = s.sendInitialSync(ctx, peerKey, peer, nmapData, postureChecks, srv, dnsFwdPort, settings, aligned, trackChallenge)
 	if err != nil {
 		log.WithContext(ctx).Debugf("error while sending initial sync for %s: %v", peerKey.String(), err)
 		s.syncSem.Add(-1)
@@ -396,7 +427,7 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 	return PeerUpdateHandlerFactory(peerKey, updates, s.secretsManager, s.challenger,
 		trackChallenge,
 		srv, func() { s.cancelPeerRoutines(ctx, accountID, peer, syncStart, updates) }).
-		WithMetrics(s.appMetrics).HandleUpdates(ctx)
+		WithMetrics(s.appMetrics).WithAlignedHeartbeat(aligned).HandleUpdates(ctx)
 }
 
 func (s *Server) handleHandshake(ctx context.Context, srv proto.ManagementService_JobServer) (wgtypes.Key, error) {
@@ -999,7 +1030,7 @@ func (s *Server) IsHealthy(ctx context.Context, req *proto.Empty) (*proto.Empty,
 }
 
 // sendInitialSync sends initial proto.SyncResponse to the peer requesting synchronization
-func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer *nbpeer.Peer, nmapData *networkmap.NetworkMapData, postureChecks []*nmdata.PostureChecks, srv proto.ManagementService_SyncServer, dnsFwdPort int64, settings *types.Settings, onChallengeStamped func()) error {
+func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer *nbpeer.Peer, nmapData *networkmap.NetworkMapData, postureChecks []*nmdata.PostureChecks, srv proto.ManagementService_SyncServer, dnsFwdPort int64, settings *types.Settings, aligned *alignedHeartbeat, onChallengeStamped func()) error {
 	var err error
 	var turnToken *Token
 
@@ -1053,6 +1084,7 @@ func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer 
 		plainResp = ToSyncResponse(ctx, s.config, s.config.HttpConfig, s.config.DeviceAuthorizationFlow, types.TwinPeer(peer), turnToken, relayToken, networkMap, dnsName, postureChecks, nil, types.TwinAccountSettings(settings), settings.Extra, peerGroups, dnsFwdPort)
 	}
 
+	setAlignedHeartbeatConfig(plainResp, aligned)
 	setAuthToken(plainResp.NetbirdConfig, authToken)
 
 	key, err := s.secretsManager.GetWGKey()
@@ -1225,6 +1257,7 @@ func (s *Server) GetPKCEAuthorizationFlow(ctx context.Context, req *proto.Encryp
 		}
 	}
 
+	s.applyAccountLoginSettings(ctx, peerKey.String(), initInfoFlow)
 	flowInfoResp := s.integratedPeerValidator.ValidateFlowResponse(ctx, peerKey.String(), initInfoFlow)
 	applySessionExtendFlowPolicy(flowInfoResp, flowReq.GetSessionExtend())
 
@@ -1237,6 +1270,36 @@ func (s *Server) GetPKCEAuthorizationFlow(ctx context.Context, req *proto.Encryp
 		WgPubKey: key.PublicKey().String(),
 		Body:     encryptedResp,
 	}, nil
+}
+
+// applyAccountLoginSettings sets the login options the peer's account configures. A peer
+// that is not registered yet has no account, so its first login uses
+// NB_NEW_PEER_LOGIN_SELECT_ACCOUNT. A lookup failure is logged and keeps the provider
+// defaults, since the peer may be registered: it can still log in.
+func (s *Server) applyAccountLoginSettings(ctx context.Context, peerKey string, flow *proto.PKCEAuthorizationFlow) {
+	cfg := flow.GetProviderConfig()
+	if cfg == nil {
+		return
+	}
+
+	accountID, err := s.accountManager.GetStore().GetAccountIDByPeerPubKey(ctx, peerKey)
+	if err != nil {
+		if errStatus, ok := internalStatus.FromError(err); ok && errStatus.Type() == internalStatus.NotFound {
+			log.WithContext(ctx).Tracef("peer is not registered, using new peer login options for pkce flow")
+			cfg.SelectAccount = s.newPeerSelectAccount
+			return
+		}
+		log.WithContext(ctx).Warnf("failed to get account of peer for pkce flow, using default login options: %v", err)
+		return
+	}
+
+	settings, err := s.accountManager.GetStore().GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
+	if err != nil {
+		log.WithContext(ctx).Warnf("failed to get settings of account %s for pkce flow, using default login options: %v", accountID, err)
+		return
+	}
+
+	cfg.SelectAccount = settings.PeerLoginSelectAccountEnabled
 }
 
 // applySessionExtendFlowPolicy forces a prompt=login flow for a session extend.
@@ -1259,6 +1322,10 @@ func (s *Server) GetPKCEAuthorizationFlow(ctx context.Context, req *proto.Encryp
 // a login that cannot complete at all. Those deployments keep the silent flow
 // and, with several accounts signed in, an extend answered from the wrong one
 // still fails the user match.
+//
+// SelectAccount is left alone too: the account picker lets the user choose the
+// peer's account, and clients that honour it send no login_hint with it. LoginFlag
+// stays the fallback for clients that do not know SelectAccount.
 //
 // Called after ValidateFlowResponse so that a per-peer override cannot reinstate
 // the silent flow for an extend.
@@ -1347,6 +1414,14 @@ func (s *Server) Logout(ctx context.Context, req *proto.EncryptedMessage) (*prot
 	userID := peer.UserID
 	if userID == "" {
 		userID = activity.SystemInitiator
+	}
+
+	allowed, ctx, err := s.permissionsManager.ValidateUserPermissions(ctx, peer.AccountID, userID, modules.Peers, operations.Delete)
+	if err != nil {
+		return nil, mapError(ctx, internalStatus.NewPermissionValidationError(err))
+	}
+	if !allowed {
+		return nil, mapError(ctx, internalStatus.NewPermissionDeniedError())
 	}
 
 	if err = s.accountManager.DeletePeer(ctx, peer.AccountID, peer.ID, userID); err != nil {

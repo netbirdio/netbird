@@ -37,6 +37,7 @@ import (
 	"github.com/netbirdio/netbird/management/internals/controllers/peerliveness/peerlivenesstest"
 	"github.com/netbirdio/netbird/management/internals/modules/peers"
 	ephemeral_manager "github.com/netbirdio/netbird/management/internals/modules/peers/ephemeral/manager"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/domain"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy"
 	proxymanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/proxy/manager"
@@ -59,7 +60,6 @@ import (
 	routerTypes "github.com/netbirdio/netbird/management/server/networks/routers/types"
 	networkTypes "github.com/netbirdio/netbird/management/server/networks/types"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/posture"
 	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/store"
@@ -1047,28 +1047,6 @@ func TestAccountManager_AddAccountDeletionHook_RejectsNil(t *testing.T) {
 	assert.PanicsWithValue(t, "nil account deletion hook", func() {
 		manager.AddAccountDeletionHook(nil)
 	}, "registering a nil hook should panic instead of breaking a later deletion")
-}
-
-func TestAccountManager_DeleteAccount_DeletionHooksSkippedWithoutPermission(t *testing.T) {
-	manager, _, _ := createManagerWithNetworkMapStore(t)
-
-	ownerID := "account_creator"
-	account, err := createAccount(manager, "test_account", ownerID, "")
-	require.NoError(t, err)
-
-	adminID := "regular_admin"
-	account.Users[adminID] = types.NewAdminUser(adminID)
-	require.NoError(t, manager.Store.SaveAccount(context.Background(), account))
-
-	called := false
-	manager.AddAccountDeletionHook(func(context.Context, string) error {
-		called = true
-		return nil
-	})
-
-	err = manager.DeleteAccount(context.Background(), account.Id, adminID)
-	require.Error(t, err, "only the owner may delete the account")
-	assert.False(t, called, "hooks should not run for a caller who may not delete the account")
 }
 
 func BenchmarkTest_GetAccountWithclaims(b *testing.B) {
@@ -2810,6 +2788,68 @@ func TestDefaultAccountManager_UpdateAccountSettings_PQMLKEMMode(t *testing.T) {
 	assert.Equal(t, types.PQMLKEMModeOff, modeEvents[1].Meta["new_mode"])
 }
 
+func TestDefaultAccountManager_UpdateAccountSettings_PeerLoginSelectAccount(t *testing.T) {
+	manager, _, _ := createManagerWithNetworkMapStore(t)
+	ctx := context.Background()
+
+	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
+	require.NoError(t, err)
+
+	update := func(enabled bool) {
+		_, err := manager.UpdateAccountSettings(ctx, accountID, userID, &types.Settings{
+			PeerLoginExpiration:           time.Hour,
+			Extra:                         &types.ExtraSettings{},
+			PeerLoginSelectAccountEnabled: enabled,
+		})
+		require.NoError(t, err)
+	}
+	stored := func() bool {
+		settings, err := manager.Store.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
+		require.NoError(t, err)
+		return settings.PeerLoginSelectAccountEnabled
+	}
+
+	// Called from require.Eventually conditions, which run outside the test goroutine,
+	// so a lookup error makes the poll retry instead of failing the test there.
+	selectAccountEvents := func() ([]*activity.Event, error) {
+		events, err := manager.GetEvents(ctx, accountID, userID)
+		if err != nil {
+			return nil, err
+		}
+		var found []*activity.Event
+		for _, event := range events {
+			if event.Activity == activity.AccountPeerLoginSelectAccountEnabled ||
+				event.Activity == activity.AccountPeerLoginSelectAccountDisabled {
+				found = append(found, event)
+			}
+		}
+		return found, nil
+	}
+
+	update(true)
+	assert.True(t, stored(), "the enabled setting must be stored")
+	// Events are saved asynchronously and stamped when saved, so wait for the enable
+	// event before disabling to keep the two timestamps in order.
+	require.Eventually(t, func() bool {
+		found, err := selectAccountEvents()
+		return err == nil && len(found) >= 1
+	}, time.Second, 10*time.Millisecond)
+	update(true)
+	update(false)
+	assert.False(t, stored(), "the disabled setting must be stored")
+
+	var events []*activity.Event
+	require.Eventually(t, func() bool {
+		found, err := selectAccountEvents()
+		events = found
+		return err == nil && len(events) >= 2
+	}, time.Second, 10*time.Millisecond)
+	require.Len(t, events, 2, "only the two real changes are recorded, not the repeated enable")
+	slices.SortFunc(events, func(a, b *activity.Event) int { return a.Timestamp.Compare(b.Timestamp) })
+	assert.Equal(t, activity.AccountPeerLoginSelectAccountEnabled, events[0].Activity, "first event")
+	assert.Equal(t, activity.AccountPeerLoginSelectAccountDisabled, events[1].Activity, "second event")
+}
+
 func TestDefaultAccountManager_UpdateAccountSettings_OmittedExtraSkipsIntegration(t *testing.T) {
 	manager, _, _ := createManagerWithNetworkMapStore(t)
 
@@ -3957,7 +3997,7 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 
 	permissionsManager := permissions.NewManager(store)
 	peerLiveness := peerlivenesstest.NewStarted(t, store)
-	peersManager := peers.NewManager(store, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(store, peerLiveness)
 
 	proxyManager := proxy.NewMockManager(ctrl)
 	proxyManager.EXPECT().
@@ -3975,7 +4015,7 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 	requestBuffer := NewAccountRequestBuffer(ctx, store)
 
 	peerValidator := MockIntegratedValidator{}
-	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, peerValidator, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(store, peers.NewManager(store, permissionsManager, peerLiveness)), &config.Config{}, nmdataStore)
+	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, peerValidator, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(store, peers.NewManager(store, peerLiveness)), &config.Config{}, nmdataStore)
 	manager, err := BuildManager(ctx, &config.Config{}, store, networkMapController, job.NewJobManager(nil, store, peersManager), nil, "", eventStore, nil, false, peerValidator, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	if err != nil {
 		return nil, nil, err
@@ -3989,7 +4029,7 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 	if err != nil {
 		return nil, nil, err
 	}
-	manager.SetServiceManager(reverseproxymanager.NewManager(store, manager, permissionsManager, proxyController, proxyManager, nil))
+	manager.SetServiceManager(reverseproxymanager.NewManager(store, manager, proxyController, proxyManager, nil))
 
 	return manager, updateManager, nil
 }

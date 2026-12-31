@@ -255,7 +255,7 @@ func (m *Manager) processAnswer(remoteID RemoteID, a *AnswerMsg, via string) err
 		// (the responder already committed its PSK in processOffer, so the peers are split).
 		m.mu.Lock()
 		if cur := m.exchanges[remoteID]; cur != nil && cur.id == a.ExchangeID {
-			delete(m.exchanges, remoteID)
+			m.dropExchangeLocked(remoteID, cur)
 		}
 		initial := !m.established[remoteID]
 		fail := m.registerFailureLocked(remoteID)
@@ -291,7 +291,7 @@ func (m *Manager) processAnswer(remoteID RemoteID, a *AnswerMsg, via string) err
 		// in awaitingRekey on a key the data path never adopted.
 		m.mu.Lock()
 		if c := m.exchanges[remoteID]; c != nil && c.id == a.ExchangeID {
-			delete(m.exchanges, remoteID)
+			m.dropExchangeLocked(remoteID, c)
 		}
 		fail := m.registerFailureLocked(remoteID)
 		m.mu.Unlock()
@@ -347,7 +347,7 @@ func (m *Manager) initiatorLoop(ctx context.Context, remoteID RemoteID, id Excha
 			switch ex.state {
 			case stateAwaitingAnswer:
 				if attempts >= m.maxRetries {
-					delete(m.exchanges, remoteID)
+					m.dropExchangeLocked(remoteID, ex)
 					// A timed-out rotation hands the chain back to the exchange it
 					// acknowledged, so the next data-path rekey starts a new rotation.
 					// Without it rotation stops until the next Signal re-bootstrap.

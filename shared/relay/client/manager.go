@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -11,6 +10,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"github.com/netbirdio/netbird/shared/peerauth"
 	relayAuth "github.com/netbirdio/netbird/shared/relay/auth/hmac"
 )
 
@@ -67,7 +67,7 @@ func WithMaxBackoffInterval(d time.Duration) ManagerOption {
 }
 
 // WithAuthKey sets the key that signs the proof presented with the auth token.
-func WithAuthKey(key ed25519.PrivateKey) ManagerOption {
+func WithAuthKey(key *peerauth.PrivateKey) ManagerOption {
 	return func(m *Manager) { m.authKey = key }
 }
 
@@ -97,13 +97,15 @@ type Manager struct {
 	relayClients      map[string]*RelayTrack
 	relayClientsMutex sync.RWMutex
 
+	peerOpens *peerLocks
+
 	onReconnectedListenerFn func()
 	listenerLock            sync.Mutex
 
 	mtu                uint16
 	maxBackoffInterval time.Duration
 	netEvents          NetEvents
-	authKey            ed25519.PrivateKey
+	authKey            *peerauth.PrivateKey
 
 	cleanupInterval      time.Duration
 	keepUnusedServerTime time.Duration
@@ -133,6 +135,7 @@ func NewManager(ctx context.Context, serverURLs []string, peerID string, mtu uin
 			TransportFallback: tf,
 		},
 		relayClients:         make(map[string]*RelayTrack),
+		peerOpens:            newPeerLocks(),
 		cleanupInterval:      relayCleanupInterval,
 		keepUnusedServerTime: keepUnusedServerTime,
 	}
@@ -178,6 +181,11 @@ func (m *Manager) Serve() error {
 // serverIP, when valid and serverAddress is foreign, is used as a dial target if the FQDN-based dial fails.
 // Ignored for the local home-server path. TLS verification still uses the FQDN via SNI.
 func (m *Manager) OpenConn(ctx context.Context, serverAddress, peerKey string, serverIP netip.Addr) (*Conn, error) {
+	if err := m.peerOpens.Lock(ctx, peerKey); err != nil {
+		return nil, err
+	}
+	defer m.peerOpens.Unlock(peerKey)
+
 	m.relayClientMu.RLock()
 	homeClient := m.relayClient
 	m.relayClientMu.RUnlock()
@@ -203,7 +211,42 @@ func (m *Manager) OpenConn(ctx context.Context, serverAddress, peerKey string, s
 		return nil, err
 	}
 
-	return netConn, err
+	m.closeStaleConns(peerKey, netConn)
+	return netConn, nil
+}
+
+// closeStaleConns closes the connections to peerKey on every relay client other
+// than the one that owns keep. A peer that moved to another relay leaves its old
+// connection behind, and nothing else would notice it is dead. It runs only after
+// the new connection is established, so a failed dial keeps the old one.
+func (m *Manager) closeStaleConns(peerKey string, keep *Conn) {
+	m.relayClientMu.RLock()
+	clients := []*Client{m.relayClient}
+	m.relayClientMu.RUnlock()
+
+	// Snapshot the tracks and read each outside the map lock, as a track may be
+	// held by an in-progress dial.
+	m.relayClientsMutex.RLock()
+	tracks := make([]*RelayTrack, 0, len(m.relayClients))
+	for _, rt := range m.relayClients {
+		tracks = append(tracks, rt)
+	}
+	m.relayClientsMutex.RUnlock()
+
+	for _, rt := range tracks {
+		rt.RLock()
+		clients = append(clients, rt.relayClient)
+		rt.RUnlock()
+	}
+
+	for _, c := range clients {
+		if c == nil {
+			continue
+		}
+		if c.closeConnExcept(peerKey, keep) {
+			log.Infof("closed stale relayed connection to peer %s on %s", peerKey, c.connectionURL)
+		}
+	}
 }
 
 // Ready returns true if the home Relay client is connected to the relay server.
@@ -319,16 +362,24 @@ func (m *Manager) openConnVia(ctx context.Context, serverAddress, peerKey string
 	if !errors.Is(err, errForeignTrackGone) {
 		return conn, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return m.openConnViaTrack(ctx, serverAddress, peerKey, serverIP)
 }
 
 func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey string, serverIP netip.Addr) (*Conn, error) {
+	rt := m.getOrStartForeignTrack(serverAddress, serverIP)
+	return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+}
+
+func (m *Manager) getOrStartForeignTrack(serverAddress string, serverIP netip.Addr) *RelayTrack {
 	// check if already has a connection to the desired relay server
 	m.relayClientsMutex.RLock()
 	rt, ok := m.relayClients[serverAddress]
 	m.relayClientsMutex.RUnlock()
 	if ok {
-		return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+		return rt
 	}
 
 	// if not, establish a new connection but check it again (because changed the lock type) before starting the
@@ -337,7 +388,7 @@ func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey s
 	rt, ok = m.relayClients[serverAddress]
 	if ok {
 		m.relayClientsMutex.Unlock()
-		return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+		return rt
 	}
 
 	// Publish the track and release the map lock BEFORE dialing, so the dial does
@@ -351,22 +402,25 @@ func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey s
 	relayClient.SetTransportFallback(m.transportFallback)
 	relayClient.netEvents = m.netEvents
 	relayClient.authKey = m.authKey
-	s, err := relayClient.ConnectSession(m.ctx)
+	go m.dialForeignTrack(m.ctx, serverAddress, rt, relayClient)
+	return rt
+}
+
+func (m *Manager) dialForeignTrack(ctx context.Context, serverAddress string, rt *RelayTrack, relayClient *Client) {
+	s, err := relayClient.ConnectSession(ctx)
 	if err != nil {
 		rt.Lock()
 		rt.err = err
 		rt.Unlock()
-		close(rt.ready)
 		m.removeForeignTrack(serverAddress, rt)
-		return nil, err
+		close(rt.ready)
+		return
 	}
 	m.publishForeignSession(serverAddress, rt, s)
-
-	return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
 }
 
 // openConnOnTrack opens a peer connection through an existing relay track,
-// waiting for the dial started by another openConnVia call to finish. It waits
+// waiting for the dial of the track to finish. It waits
 // on rt.ready rather than the track lock, so it neither holds nor contends the
 // track lock across the dial.
 func (m *Manager) openConnOnTrack(ctx context.Context, serverAddress string, rt *RelayTrack, peerKey string) (*Conn, error) {
@@ -468,6 +522,9 @@ func (m *Manager) adoptHome(s *session) {
 	defer m.relayClientMu.Unlock()
 
 	m.relayClient = s.client
+	// Only the home relay session registers with hbwatch; foreign and
+	// picker-loser sessions never do.
+	s.startWatch()
 }
 
 func (m *Manager) isForeignServer(homeClient *Client, address string) (bool, error) {

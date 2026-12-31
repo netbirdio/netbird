@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,21 +11,48 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/management/server/mock_server"
 	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 )
 
+// newPermissionsManager returns a permissions manager that answers every routes check
+// of the test user with allowed and wraps the endpoints with the real permission check.
+func newPermissionsManager(t *testing.T, allowed bool) permissions.Manager {
+	t.Helper()
+	perms := permissions.NewMockManager(gomock.NewController(t))
+	perms.EXPECT().
+		ValidateUserPermissions(gomock.Any(), testAccountID, testUserID, modules.Routes, gomock.Any()).
+		DoAndReturn(func(ctx context.Context, _, _ string, _ modules.Module, _ operations.Operation) (bool, context.Context, error) {
+			return allowed, ctx, nil
+		}).AnyTimes()
+	perms.EXPECT().
+		WithPermission(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(module modules.Module, operation operations.Operation, h func(http.ResponseWriter, *http.Request, *auth.UserAuth), onDenied ...permissions.PermissionDeniedHandler) http.HandlerFunc {
+			return permissions.WithPermission(perms, module, operation, h, onDenied...)
+		}).AnyTimes()
+	return perms
+}
+
 // newTestRouter serves the API from a real manager and repository, so a test
 // sees what the database stored.
 func newTestRouter(t *testing.T) *mux.Router {
 	t.Helper()
+	return newTestRouterWithPermissions(t, newPermissionsManager(t, true))
+}
+
+func newTestRouterWithPermissions(t *testing.T, perms permissions.Manager) *mux.Router {
+	t.Helper()
 	conn := newTestConn(t, testAccountID)
-	m := NewManager(NewRepository(conn), conn, newTestStore(t), &mock_server.MockAccountManager{}, allowAll(t))
+	m := NewManager(NewRepository(conn), conn, newTestStore(t), &mock_server.MockAccountManager{})
 	router := mux.NewRouter()
-	RegisterEndpoints(router, m)
+	RegisterEndpoints(router, m, perms)
 	return router
 }
 
@@ -172,4 +200,28 @@ func TestAPI_ErrorStatusCodes(t *testing.T) {
 
 	rec = doRequest(t, router, http.MethodDelete, "/exit-nodes/unknown", nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code, "delete of an unknown exit node")
+}
+
+func TestAPI_PermissionDenied(t *testing.T) {
+	router := newTestRouterWithPermissions(t, newPermissionsManager(t, false))
+
+	req := api.ExitNodeRequest{
+		Name:    "US Egress",
+		Enabled: true,
+		Peers:   []api.ExitNodePeer{{PeerId: "peer-c", Metric: 100, Enabled: true}},
+	}
+
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{method: http.MethodGet, path: "/exit-nodes"},
+		{method: http.MethodPost, path: "/exit-nodes", body: req},
+		{method: http.MethodGet, path: "/exit-nodes/en-1"},
+		{method: http.MethodPut, path: "/exit-nodes/en-1", body: req},
+		{method: http.MethodDelete, path: "/exit-nodes/en-1"},
+	} {
+		rec := doRequest(t, router, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "%s %s should be denied", tc.method, tc.path)
+	}
 }
