@@ -46,6 +46,9 @@ type fakeSignalStream struct {
 
 func (s *fakeSignalStream) Header() (metadata.MD, error) { return s.header, nil }
 
+// Send accepts the registration probe the client writes on the stream.
+func (s *fakeSignalStream) Send(*proto.EncryptedMessage) error { return nil }
+
 func (s *fakeSignalStream) Recv() (*proto.EncryptedMessage, error) {
 	if s.idx >= len(s.msgs) {
 		return nil, io.EOF
@@ -75,12 +78,11 @@ func newSignalTestClient(t *testing.T, addr string) *GrpcClient {
 	key, err := wgtypes.GeneratePrivateKey()
 	require.NoError(t, err)
 	return &GrpcClient{
-		key:                       key,
-		sharedKeys:                encryption.NewSharedKeyCache(key),
-		ctx:                       context.Background(),
-		serverURL:                 addr,
-		registrationTimeout:       defaultRegistrationTimeout,
-		registrationProbeInterval: time.Hour,
+		key:                 key,
+		sharedKeys:          encryption.NewSharedKeyCache(key),
+		ctx:                 context.Background(),
+		serverURL:           addr,
+		registrationTimeout: defaultRegistrationTimeout,
 	}
 }
 
@@ -99,7 +101,7 @@ func TestConnectSendsPeriodAndReadsAlignedAnswer(t *testing.T) {
 
 	got, err := c.connect(context.Background(), func() {}, c.key.PublicKey().String())
 	require.NoError(t, err)
-	assert.Same(t, stream, got)
+	assert.Same(t, stream, got.SignalExchange_ConnectStreamClient, "connect returns the stream it opened")
 	assert.Equal(t, []string{"period=60"}, fake.md.Get(alignedhb.MetadataKey), "the request carries the period only")
 	assert.Equal(t, alignedhb.MinPeriod, c.getAlignedPeriod(), "the answer period is clamped, later fields ignored")
 	assert.Equal(t, alignedhb.ReceiveTimeout(alignedhb.MinPeriod), c.inactivityThreshold(),
@@ -300,6 +302,9 @@ func (s *blockingSignalStream) opened() int {
 }
 
 func (s *blockingSignalStream) Header() (metadata.MD, error) { return s.header, nil }
+
+// Send accepts the registration probe the client writes on the stream.
+func (s *blockingSignalStream) Send(*proto.EncryptedMessage) error { return nil }
 
 func (s *blockingSignalStream) Recv() (*proto.EncryptedMessage, error) {
 	s.mu.Lock()
