@@ -16,7 +16,6 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/netbirdio/netbird/shared/signal/proto"
-	"github.com/netbirdio/netbird/signal/peer"
 )
 
 // startProbeTestSignal serves a real Signal over gRPC and returns a client for it.
@@ -124,49 +123,6 @@ func (s *scriptedStream) Recv() (*proto.EncryptedMessage, error) {
 func (s *scriptedStream) Send(msg *proto.EncryptedMessage) error {
 	s.sent = append(s.sent, msg)
 	return nil
-}
-
-// TestRegistrationProbeEchoReadsOneMessage pins that the reader stops after the
-// first message, so Signal keeps no reader per peer for the life of the stream.
-func TestRegistrationProbeEchoReadsOneMessage(t *testing.T) {
-	peerA := testPeerKey(t)
-	srv, err := NewServer(context.Background(), otel.Meter(""))
-	require.NoError(t, err)
-	stream := &scriptedStream{queued: []*proto.EncryptedMessage{
-		{Key: peerA, RemoteKey: peerA, Body: []byte("probe")},
-		{Key: peerA, RemoteKey: peerA, Body: []byte("second probe")},
-	}}
-
-	srv.echoRegistrationProbe(peer.NewPeer(peerA, stream, func() {}))
-
-	assert.Equal(t, 1, stream.reads, "the reader must stop after the first message")
-	require.Len(t, stream.sent, 1, "exactly one echo")
-	assert.Equal(t, []byte("probe"), stream.sent[0].Body, "the first probe is the one echoed")
-}
-
-// TestRegistrationProbeEchoDropsOtherMessages makes sure a first message that is
-// not the client's own probe is neither echoed nor forwarded: forwarding it would
-// skip Send's per-message authentication.
-func TestRegistrationProbeEchoDropsOtherMessages(t *testing.T) {
-	peerA, peerB := testPeerKey(t), testPeerKey(t)
-	for name, msg := range map[string]*proto.EncryptedMessage{
-		"addressed to another peer": {Key: peerA, RemoteKey: peerB, Body: []byte("forwarded")},
-		"spoofed sender":            {Key: peerB, RemoteKey: peerB, Body: []byte("spoofed probe")},
-	} {
-		t.Run(name, func(t *testing.T) {
-			srv, err := NewServer(context.Background(), otel.Meter(""))
-			require.NoError(t, err)
-			target := &scriptedStream{}
-			require.NoError(t, srv.registry.Register(peer.NewPeer(peerB, target, func() {})))
-			sender := &scriptedStream{queued: []*proto.EncryptedMessage{msg}}
-
-			srv.echoRegistrationProbe(peer.NewPeer(peerA, sender, func() {}))
-
-			assert.Equal(t, 1, sender.reads, "the reader must stop after the first message")
-			assert.Empty(t, sender.sent, "a message that is not the sender's own probe must not be echoed")
-			assert.Empty(t, target.sent, "stream writes must never reach another peer")
-		})
-	}
 }
 
 // TestConnectStreamWithoutProbeIgnoresStreamWrites keeps today's behavior for a

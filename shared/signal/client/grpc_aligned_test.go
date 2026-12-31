@@ -101,7 +101,7 @@ func TestConnectSendsPeriodAndReadsAlignedAnswer(t *testing.T) {
 
 	got, err := c.connect(context.Background(), func() {}, c.key.PublicKey().String())
 	require.NoError(t, err)
-	assert.Same(t, stream, got)
+	assert.Same(t, stream, got.SignalExchange_ConnectStreamClient, "connect returns the stream it opened")
 	assert.Equal(t, []string{"period=60"}, fake.md.Get(alignedhb.MetadataKey), "the request carries the period only")
 	assert.Equal(t, alignedhb.MinPeriod, c.getAlignedPeriod(), "the answer period is clamped, later fields ignored")
 	assert.Equal(t, alignedhb.ReceiveTimeout(alignedhb.MinPeriod), c.inactivityThreshold(),
