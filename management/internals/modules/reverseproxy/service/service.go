@@ -145,6 +145,9 @@ type PINAuthConfig struct {
 type BearerAuthConfig struct {
 	Enabled            bool     `json:"enabled"`
 	DistributionGroups []string `json:"distribution_groups,omitempty" gorm:"serializer:json"`
+	// OIDCClient, when set, replaces the management-wide proxy OIDC client for
+	// this service's SSO login. Nil uses the management-wide client.
+	OIDCClient *OIDCClientConfig `json:"oidc_client,omitempty"`
 }
 
 // HeaderAuthConfig defines a static header-value auth check.
@@ -224,6 +227,9 @@ func (a *AuthConfig) ClearSecrets() {
 			h.Value = ""
 		}
 	}
+	if a.BearerAuth != nil && a.BearerAuth.OIDCClient != nil {
+		a.BearerAuth.OIDCClient.ClientSecret = ""
+	}
 }
 
 type Meta struct {
@@ -292,6 +298,7 @@ func (s *Service) ToAPIResponse() *api.Service {
 			Enabled:            s.Auth.BearerAuth.Enabled,
 			DistributionGroups: &s.Auth.BearerAuth.DistributionGroups,
 		}
+		authConfig.BearerAuth.OidcClient = s.Auth.BearerAuth.OIDCClient.toAPI()
 	}
 
 	if len(s.Auth.HeaderAuths) > 0 {
@@ -784,6 +791,7 @@ func authFromAPI(reqAuth *api.ServiceAuthConfig) AuthConfig {
 		if reqAuth.BearerAuth.DistributionGroups != nil {
 			bearerAuth.DistributionGroups = *reqAuth.BearerAuth.DistributionGroups
 		}
+		bearerAuth.OIDCClient = oidcClientFromAPI(reqAuth.BearerAuth.OidcClient)
 		auth.BearerAuth = bearerAuth
 	}
 	if reqAuth.HeaderAuths != nil {
@@ -883,6 +891,11 @@ func (s *Service) Validate() error {
 
 	if err := validateHeaderAuths(s.Auth.HeaderAuths); err != nil {
 		return err
+	}
+	if s.Auth.BearerAuth != nil {
+		if err := s.Auth.BearerAuth.OIDCClient.validate(); err != nil {
+			return err
+		}
 	}
 	if err := validateAccessRestrictions(&s.Restrictions); err != nil {
 		return err
@@ -1460,6 +1473,7 @@ func (s *Service) Copy() *Service {
 			ba.DistributionGroups = make([]string, len(s.Auth.BearerAuth.DistributionGroups))
 			copy(ba.DistributionGroups, s.Auth.BearerAuth.DistributionGroups)
 		}
+		ba.OIDCClient = s.Auth.BearerAuth.OIDCClient.Copy()
 		authCopy.BearerAuth = &ba
 	}
 	if len(s.Auth.HeaderAuths) > 0 {
@@ -1517,6 +1531,14 @@ func (s *Service) EncryptSensitiveData(enc *crypt.FieldEncrypt) error {
 		}
 	}
 
+	if c := s.oidcClient(); c != nil && c.ClientSecret != "" {
+		var err error
+		c.ClientSecret, err = enc.Encrypt(c.ClientSecret)
+		if err != nil {
+			return fmt.Errorf("encrypt oidc client secret: %w", err)
+		}
+	}
+
 	return nil
 }
 
@@ -1533,7 +1555,22 @@ func (s *Service) DecryptSensitiveData(enc *crypt.FieldEncrypt) error {
 		}
 	}
 
+	if c := s.oidcClient(); c != nil && c.ClientSecret != "" {
+		var err error
+		c.ClientSecret, err = enc.Decrypt(c.ClientSecret)
+		if err != nil {
+			return fmt.Errorf("decrypt oidc client secret: %w", err)
+		}
+	}
+
 	return nil
+}
+
+func (s *Service) oidcClient() *OIDCClientConfig {
+	if s.Auth.BearerAuth == nil {
+		return nil
+	}
+	return s.Auth.BearerAuth.OIDCClient
 }
 
 var pinRegexp = regexp.MustCompile(`^\d{6}$`)

@@ -27,6 +27,9 @@ type ConnectorConfig struct {
 	ClientSecret string
 	// RedirectURI is the OAuth2 redirect URI
 	RedirectURI string
+	// UserIDKey is the upstream claim Dex uses as the user ID (OIDC-based
+	// connectors only). Empty means Dex's default, the "sub" claim.
+	UserIDKey string
 }
 
 // CreateConnector creates a new connector in Dex storage.
@@ -285,6 +288,9 @@ func (p *Provider) parseStorageConnector(conn storage.Connector) (*ConnectorConf
 	}
 	if v, ok := configMap["issuer"].(string); ok {
 		cfg.Issuer = v
+	}
+	if v, ok := configMap["userIDKey"].(string); ok {
+		cfg.UserIDKey = v
 	}
 
 	// Infer the original identity provider type from Dex connector type and ID

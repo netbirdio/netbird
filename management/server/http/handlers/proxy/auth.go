@@ -73,9 +73,17 @@ func (h *AuthCallbackHandler) handleCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	oidcConfig := h.proxyService.GetOIDCConfig()
+	// The state is HMAC-signed over the redirect URL, so the service its host
+	// names is the one the login was started for, and its OIDC client is the
+	// one the code was issued to.
+	oidcClient, err := h.proxyService.OIDCClientForDomain(r.Context(), redirectURL.Hostname())
+	if err != nil {
+		log.WithError(err).Error("Failed to resolve OIDC client")
+		redirectWithAccessDenied(w, r, redirectURL, sessionTokenErrorDescription(err))
+		return
+	}
 
-	provider, err := oidc.NewProvider(r.Context(), oidcConfig.Issuer)
+	provider, err := oidc.NewProvider(r.Context(), oidcClient.Issuer)
 	if err != nil {
 		log.WithError(err).Error("Failed to create OIDC provider")
 		http.Error(w, "Failed to create OIDC provider", http.StatusInternalServerError)
@@ -83,9 +91,10 @@ func (h *AuthCallbackHandler) handleCallback(w http.ResponseWriter, r *http.Requ
 	}
 
 	token, err := (&oauth2.Config{
-		ClientID:    oidcConfig.ClientID,
-		Endpoint:    provider.Endpoint(),
-		RedirectURL: oidcConfig.CallbackURL,
+		ClientID:     oidcClient.ClientID,
+		ClientSecret: oidcClient.ClientSecret,
+		Endpoint:     provider.Endpoint(),
+		RedirectURL:  oidcClient.CallbackURL,
 	}).Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(codeVerifier))
 	if err != nil {
 		log.WithError(err).Error("Failed to exchange code for token")
@@ -93,7 +102,7 @@ func (h *AuthCallbackHandler) handleCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	userID := extractUserIDFromToken(r.Context(), provider, oidcConfig, token)
+	userID := extractUserIDFromToken(r.Context(), provider, oidcClient, token)
 	if userID == "" {
 		log.Error("Failed to extract user ID from OIDC token")
 		http.Error(w, "Failed to validate token", http.StatusUnauthorized)
@@ -107,12 +116,7 @@ func (h *AuthCallbackHandler) handleCallback(w http.ResponseWriter, r *http.Requ
 	sessionToken, err := h.proxyService.GenerateSessionToken(r.Context(), redirectURL.Hostname(), userID, auth.MethodOIDC)
 	if err != nil {
 		log.WithError(err).Error("Failed to create session token")
-		redirectURL.Scheme = "https"
-		query := redirectURL.Query()
-		query.Set("error", "access_denied")
-		query.Set("error_description", sessionTokenErrorDescription(err))
-		redirectURL.RawQuery = query.Encode()
-		http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+		redirectWithAccessDenied(w, r, redirectURL, sessionTokenErrorDescription(err))
 		return
 	}
 
@@ -135,6 +139,17 @@ func (h *AuthCallbackHandler) handleCallback(w http.ResponseWriter, r *http.Requ
 	http.Redirect(w, r, redirectURL.String(), http.StatusFound)
 }
 
+// redirectWithAccessDenied sends the user back to the proxy with an
+// access_denied error, which the proxy renders as its access denied page.
+func redirectWithAccessDenied(w http.ResponseWriter, r *http.Request, redirectURL *url.URL, description string) {
+	redirectURL.Scheme = "https"
+	query := redirectURL.Query()
+	query.Set("error", "access_denied")
+	query.Set("error_description", description)
+	redirectURL.RawQuery = query.Encode()
+	http.Redirect(w, r, redirectURL.String(), http.StatusFound)
+}
+
 // sessionTokenErrorDescription maps a session token failure to the text the
 // proxy renders on its access denied page. Account status denials get a message
 // the user can act on, while everything else stays generic so a lookup or
@@ -152,7 +167,7 @@ func sessionTokenErrorDescription(err error) string {
 	return "Service configuration error"
 }
 
-func extractUserIDFromToken(ctx context.Context, provider *oidc.Provider, config nbgrpc.ProxyOIDCConfig, token *oauth2.Token) string {
+func extractUserIDFromToken(ctx context.Context, provider *oidc.Provider, client *nbgrpc.OIDCClient, token *oauth2.Token) string {
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok {
 		log.Warn("No id_token in OIDC response")
@@ -160,7 +175,7 @@ func extractUserIDFromToken(ctx context.Context, provider *oidc.Provider, config
 	}
 
 	verifier := provider.Verifier(&oidc.Config{
-		ClientID: config.ClientID,
+		ClientID: client.ClientID,
 	})
 
 	idToken, err := verifier.Verify(ctx, rawIDToken)
@@ -169,15 +184,19 @@ func extractUserIDFromToken(ctx context.Context, provider *oidc.Provider, config
 		return ""
 	}
 
-	var claims struct {
-		Subject string `json:"sub"`
-	}
+	var claims map[string]any
 	if err := idToken.Claims(&claims); err != nil {
 		log.WithError(err).Warn("Failed to extract claims from ID token")
 		return ""
 	}
 
-	return claims.Subject
+	claim, _ := claims[client.UserIDClaim].(string)
+	if claim == "" {
+		log.WithField("claim", client.UserIDClaim).Warn("ID token has no user ID claim")
+		return ""
+	}
+
+	return client.UserID(claim)
 }
 
 // resolveClientIP extracts the real client IP from the request.
