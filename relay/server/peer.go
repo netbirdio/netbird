@@ -164,8 +164,11 @@ func (p *Peer) Version() messages.ProtocolVersion {
 func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *healthcheck.Sender, msg []byte, bufPtr *[]byte) bool {
 	switch msgType {
 	case messages.MsgTypeHealthCheck:
-		hc.OnHCResponse()
+		hc.MarkAlive()
 	case messages.MsgTypeTransport:
+		// On QUIC the health check answer is a datagram and can be lost while the peer
+		// keeps sending, so a transport message proves the peer alive too.
+		hc.MarkAlive()
 		p.metrics.TransferBytesRecv.Add(ctx, int64(len(msg)))
 		p.activity.Mark()
 		return p.handleTransportMsg(msg, bufPtr)
