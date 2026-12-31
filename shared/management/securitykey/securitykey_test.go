@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/shared/management/certposture"
+	"github.com/netbirdio/netbird/shared/management/securitykey/keyproof"
 )
 
 // The fixtures come from a YubiKey 5 (firmware 5.8.0): a packed-attested ES256 credential and
