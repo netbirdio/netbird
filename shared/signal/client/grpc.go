@@ -291,9 +291,9 @@ func (c *GrpcClient) UpdateAuthToken(token []byte) {
 }
 
 // renewStreamToken writes a probe with the current credentials on the message stream,
-// so Signal extends the stream past the token it registered with. Without one, Signal
-// does not close the stream at the token expiry. A lost renewal closes the stream at
-// that expiry, and the client reconnects with the current token.
+// so Signal extends the stream past the token it registered with. Without one, or
+// when the renewal is lost, Signal closes the stream at that token's expiry and the
+// client reconnects with the current token.
 func (c *GrpcClient) renewStreamToken() {
 	stream := c.currentMessageStream()
 	if stream == nil {

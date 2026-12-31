@@ -99,8 +99,8 @@ type EncryptedMessage struct {
 	// peer auth credentials for Signal, keyed by the gRPC metadata names in
 	// peerauth.MetadataKeys: x-netbird-auth-token-bin, x-netbird-auth-ts,
 	// x-netbird-auth-host and x-netbird-auth-sig-bin. Only a self-addressed probe on a
-	// stream of version 1 or later carries them: the registration probe to register,
-	// a later one to renew the token.
+	// stream whose x-netbird-stream-version request header announces 1 or later
+	// carries them: the registration probe to register, a later one to renew the token.
 	PeerAuth map[string][]byte `protobuf:"bytes,6,rep,name=peerAuth,proto3" json:"peerAuth,omitempty" protobuf_key:"bytes,1,opt,name=key,proto3" protobuf_val:"bytes,2,opt,name=value,proto3"`
 }
 
