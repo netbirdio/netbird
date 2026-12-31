@@ -29,8 +29,9 @@ func newUpstreamResolver(
 	statusRecorder *peer.Status,
 	_ *hostsDNSHolder,
 	d domain.Domain,
+	keepOrder bool,
 ) (*upstreamResolverIOS, error) {
-	upstreamResolverBase := newUpstreamResolverBase(ctx, statusRecorder, d)
+	upstreamResolverBase := newUpstreamResolverBase(ctx, statusRecorder, d, keepOrder)
 
 	ios := &upstreamResolverIOS{
 		upstreamResolverBase: upstreamResolverBase,
@@ -129,9 +130,4 @@ func GetClientPrivate(iface privateClientIface, upstreamIP netip.Addr, dialTimeo
 		Timeout: dialTimeout,
 	}
 	return client, nil
-}
-
-func getInterfaceIndex(interfaceName string) (int, error) {
-	iface, err := net.InterfaceByName(interfaceName)
-	return iface.Index, err
 }

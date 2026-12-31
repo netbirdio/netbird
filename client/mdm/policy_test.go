@@ -1,6 +1,7 @@
 package mdm
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -94,8 +95,11 @@ func TestPolicy_GetBool(t *testing.T) {
 		{"int zero", 0, false, true},
 		{"int64 nonzero", int64(2), true, true},
 		{"int64 zero", int64(0), false, true},
+		{"uint64 nonzero (macOS plist integer)", uint64(1), true, true},
+		{"uint64 zero (macOS plist integer)", uint64(0), false, true},
 		{"string garbage", "maybe", false, false},
-		{"float unsupported", 1.0, false, false},
+		{"float nonzero", 1.0, true, true},
+		{"float zero", 0.0, false, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -155,10 +159,67 @@ func TestPolicy_GetStringSlice(t *testing.T) {
 	})
 }
 
-func TestLoadPolicy_PlatformStubReturnsEmpty(t *testing.T) {
-	// loadPlatformPolicy is a stub on every OS for Phase 1. LoadPolicy must
-	// degrade gracefully and never return nil.
-	p := LoadPolicy()
+// encoding/json decodes every JSON number into float64, so the mobile
+// loaders never see int.
+func TestJSONLoader_BoolFromNumber(t *testing.T) {
+	p := NewJSONLoader(func() string { return `{"blockInbound":1,"disableProfiles":0}` }).Load()
+
+	got, ok := p.GetBool(KeyBlockInbound)
+	assert.True(t, ok)
+	assert.True(t, got)
+
+	got, ok = p.GetBool(KeyDisableProfiles)
+	assert.True(t, ok)
+	assert.False(t, got)
+}
+
+// Mobile payloads come straight from the MDM console, so a key copied from the
+// ADMX template ("ManagementURL") must resolve like it does on desktop.
+func TestJSONLoader_KeysAreCaseInsensitive(t *testing.T) {
+	p := NewJSONLoader(func() string {
+		return `{"ManagementURL":"https://mdm.example.com:443","BLOCKINBOUND":true,"notAKey":true}`
+	}).Load()
+
+	url, ok := p.GetString(KeyManagementURL)
+	assert.True(t, ok, "mis-cased managementURL should be managed")
+	assert.Equal(t, "https://mdm.example.com:443", url, "managementURL value")
+
+	blocked, ok := p.GetBool(KeyBlockInbound)
+	assert.True(t, ok, "mis-cased blockInbound should be managed")
+	assert.True(t, blocked, "blockInbound value")
+
+	assert.False(t, p.HasKey("notAKey"), "unknown keys should be dropped")
+}
+
+// When several spellings of one key are present the canonical one wins, then
+// the lowest name, so the result does not depend on map iteration order.
+func TestJSONLoader_CanonicalSpellingWins(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		p := NewJSONLoader(func() string {
+			return `{"ManagementURL":"https://wrong.example.com","managementURL":"https://right.example.com"}`
+		}).Load()
+		url, ok := p.GetString(KeyManagementURL)
+		require.True(t, ok)
+		assert.Equal(t, "https://right.example.com", url, "canonical spelling should win")
+
+		p = NewJSONLoader(func() string {
+			return `{"managementUrl":"https://second.example.com","ManagementURL":"https://first.example.com"}`
+		}).Load()
+		url, ok = p.GetString(KeyManagementURL)
+		require.True(t, ok)
+		assert.Equal(t, "https://first.example.com", url, "lowest non-canonical spelling should win")
+	}
+}
+
+func TestLoader_NilFetcherReturnsEmpty(t *testing.T) {
+	// Loader.Load with no fetcher (desktop construction) must degrade
+	// gracefully and never return nil; on linux loadPlatform is a stub
+	// returning (nil, nil), and Load is expected to translate that
+	// into a non-nil empty Policy.
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("a nil fetcher reads the OS-managed policy on this platform")
+	}
+	p := NewLoader(nil).Load()
 	require.NotNil(t, p)
 	assert.True(t, p.IsEmpty())
 	assert.Empty(t, p.ManagedKeys())

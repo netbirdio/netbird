@@ -13,6 +13,8 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/netbirdio/netbird/client/hbwatch"
+	"github.com/netbirdio/netbird/client/internal/peer"
 	"github.com/netbirdio/netbird/client/proto"
 	"github.com/netbirdio/netbird/version"
 )
@@ -242,6 +244,10 @@ var overview = OutputOverview{
 		Enabled:  false,
 		Sessions: []SSHSessionOutput{},
 	},
+	VNCServerState: VNCServerStateOutput{
+		Enabled:  false,
+		Sessions: []VNCSessionOutput{},
+	},
 }
 
 func TestConversionFromFullStatusToOutputOverview(t *testing.T) {
@@ -375,10 +381,11 @@ func TestParsingToJSON(t *testing.T) {
           "fqdn": "some-localhost.awesome-domain.com",
           "quantumResistance": false,
           "quantumResistancePermissive": false,
+          "mlkemEnabled": false,
+          "mlkemStrict": false,
           "networks": [
             "10.10.0.0/24"
           ],
-          "forwardingRules": 0,
           "dnsServers": [
             {
               "servers": [
@@ -405,6 +412,10 @@ func TestParsingToJSON(t *testing.T) {
           "lazyConnectionEnabled": false,
 		  "profileName":"",
 		  "sshServer":{
+		    "enabled":false,
+			"sessions":[]
+		  },
+		  "vncServer":{
 		    "enabled":false,
 			"sessions":[]
 		  }
@@ -494,9 +505,10 @@ wireguardPort: 51820
 fqdn: some-localhost.awesome-domain.com
 quantumResistance: false
 quantumResistancePermissive: false
+mlkemEnabled: false
+mlkemStrict: false
 networks:
     - 10.10.0.0/24
-forwardingRules: 0
 dnsServers:
     - servers:
         - 8.8.8.8:53
@@ -515,6 +527,9 @@ events: []
 lazyConnectionEnabled: false
 profileName: ""
 sshServer:
+    enabled: false
+    sessions: []
+vncServer:
     enabled: false
     sessions: []
 `
@@ -587,6 +602,7 @@ Wireguard port: %d
 Quantum resistance: false
 Lazy connection: false
 SSH Server: Disabled
+VNC Server: Disabled
 Networks: 10.10.0.0/24
 Peers count: 2/2 Connected
 `, lastConnectionUpdate1, lastHandshake1, lastConnectionUpdate2, lastHandshake2, runtime.GOOS, runtime.GOARCH, overview.CliVersion, overview.WgPort)
@@ -613,6 +629,7 @@ Wireguard port: 51820
 Quantum resistance: false
 Lazy connection: false
 SSH Server: Disabled
+VNC Server: Disabled
 Networks: 10.10.0.0/24
 Peers count: 2/2 Connected
 `
@@ -703,4 +720,23 @@ func TestMapRelaysTransport(t *testing.T) {
 	require.Len(t, out.Details, 2)
 	assert.Equal(t, "quic", out.Details[0].Transport)
 	assert.Equal(t, "ws", out.Details[1].Transport)
+}
+
+// TestToProtoFullStatusCopiesAlignedHeartbeat checks that the debug bundle
+// and proxy debug output carry the aligned heartbeat state, and that a client
+// without a watcher keeps the stock status.
+func TestToProtoFullStatusCopiesAlignedHeartbeat(t *testing.T) {
+	snap := &hbwatch.Snapshot{Streams: []hbwatch.StreamStatus{
+		{Service: hbwatch.Signal, Addr: "signal.example:443", Aligned: true, Period: time.Minute},
+	}}
+	out := ToProtoFullStatus(peer.FullStatus{AlignedHeartbeat: snap})
+	require.NotNil(t, out.GetAlignedHeartbeat(), "the aligned heartbeat state must be copied")
+	require.Len(t, out.GetAlignedHeartbeat().GetStreams(), 1)
+	st := out.GetAlignedHeartbeat().GetStreams()[0]
+	assert.Equal(t, "signal", st.GetService())
+	assert.Equal(t, "signal.example:443", st.GetAddress())
+	assert.True(t, st.GetAligned(), "the stream is aligned")
+	assert.Equal(t, uint32(60), st.GetPeriodSeconds())
+
+	assert.Nil(t, ToProtoFullStatus(peer.FullStatus{}).GetAlignedHeartbeat(), "no watcher, no state")
 }

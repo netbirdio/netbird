@@ -8,6 +8,7 @@ import (
 	"github.com/miekg/dns"
 
 	dnsconfig "github.com/netbirdio/netbird/client/internal/dns/config"
+	"github.com/netbirdio/netbird/client/internal/dns/local"
 	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/route"
 	"github.com/netbirdio/netbird/shared/management/domain"
@@ -21,6 +22,8 @@ type MockServer struct {
 	RegisterHandlerFunc    func(domain.List, dns.Handler, int)
 	DeregisterHandlerFunc  func(domain.List, int)
 	UpdateServerConfigFunc func(domains dnsconfig.ServerDomains) error
+
+	RefreshHostFallbackFunc func()
 }
 
 func (m *MockServer) RegisterHandler(domains domain.List, handler dns.Handler, priority int) {
@@ -59,6 +62,13 @@ func (m *MockServer) OnUpdatedHostDNSServer(addrs []netip.AddrPort) {
 	panic("implement me")
 }
 
+// RefreshHostFallback mock implementation of RefreshHostFallback from Server interface
+func (m *MockServer) RefreshHostFallback() {
+	if m.RefreshHostFallbackFunc != nil {
+		m.RefreshHostFallbackFunc()
+	}
+}
+
 // UpdateDNSServer mock implementation of UpdateDNSServer from Server interface
 func (m *MockServer) UpdateDNSServer(serial uint64, update nbdns.Config) error {
 	if m.UpdateDNSServerFunc != nil {
@@ -89,6 +99,11 @@ func (m *MockServer) SetRouteSources(selected, active func() route.HAMap) {
 
 // SetFirewall mock implementation of SetFirewall from Server interface
 func (m *MockServer) SetFirewall(Firewall) {
+	// Mock implementation - no-op
+}
+
+// SetPeerActivator mock implementation of SetPeerActivator from Server interface
+func (m *MockServer) SetPeerActivator(local.PeerActivator) {
 	// Mock implementation - no-op
 }
 

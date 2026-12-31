@@ -84,9 +84,7 @@ func (e *EphemeralManager) LoadInitialPeers(ctx context.Context) {
 
 	e.loadEphemeralPeers(ctx)
 	if e.headPeer != nil {
-		e.timer = time.AfterFunc(e.lifeTime, func() {
-			e.cleanup(ctx)
-		})
+		e.scheduleCleanup(ctx, e.lifeTime)
 	}
 }
 
@@ -146,10 +144,26 @@ func (e *EphemeralManager) OnPeerDisconnected(ctx context.Context, peer *nbpeer.
 		if delay < 0 {
 			delay = 0
 		}
-		e.timer = time.AfterFunc(delay, func() {
-			e.cleanup(ctx)
-		})
+		e.scheduleCleanup(ctx, delay)
 	}
+}
+
+// scheduleCleanup runs the cleanup after delay. The cleanup must not run on
+// the caller's context: that is often a request's, such as the login of the
+// peer that started tracking, and it is cancelled long before the delay is
+// over, which would make every deletion of the cleanup fail. Its values are
+// kept, for the logs.
+func (e *EphemeralManager) scheduleCleanup(ctx context.Context, delay time.Duration) {
+	e.scheduleNextCleanup(context.WithoutCancel(ctx), delay)
+}
+
+// scheduleNextCleanup runs the cleanup after delay on ctx as it is. A cleanup
+// reschedules itself on its own context, which is already detached: wrapping
+// it again would nest one more layer for every run.
+func (e *EphemeralManager) scheduleNextCleanup(ctx context.Context, delay time.Duration) {
+	e.timer = time.AfterFunc(delay, func() {
+		e.cleanup(ctx)
+	})
 }
 
 func (e *EphemeralManager) loadEphemeralPeers(ctx context.Context) {
@@ -191,9 +205,7 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 		if delay < 0 {
 			delay = 0
 		}
-		e.timer = time.AfterFunc(delay, func() {
-			e.cleanup(ctx)
-		})
+		e.scheduleNextCleanup(ctx, delay)
 	} else {
 		e.timer = nil
 	}
@@ -215,7 +227,7 @@ func (e *EphemeralManager) cleanup(ctx context.Context) {
 	}
 
 	for accountID, peerIDs := range peerIDsPerAccount {
-		log.WithContext(ctx).Tracef("cleanup: deleting %d ephemeral peers for account %s", len(peerIDs), accountID)
+		log.WithContext(ctx).Debugf("cleanup: deleting %d ephemeral peers for account %s: %s", len(peerIDs), accountID, peerIDs)
 		err := e.peersManager.DeletePeers(ctx, accountID, peerIDs, activity.SystemInitiator, true)
 		if err != nil {
 			log.WithContext(ctx).Errorf("failed to delete ephemeral peers: %s", err)

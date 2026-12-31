@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	neturl "net/url"
 	"sync"
 	"time"
 
@@ -13,20 +14,25 @@ import (
 
 	"github.com/netbirdio/netbird/client/ui/services"
 	"github.com/netbirdio/netbird/client/ui/updater"
+	"github.com/netbirdio/netbird/version"
 )
 
 // trayUpdater owns the tray UI that reacts to auto-update. Composed inside Tray.
 type trayUpdater struct {
 	app          *application.App
-	window       *application.WebviewWindow
+	showMainAt   func(url string)
 	update       *services.Update
-	notifier     *notifications.NotificationService
+	send         sendFn
 	loc          *Localizer
 	onIconChange func()
 	// onMenuChange drives a full tray relayout: the update row lives in the
 	// About submenu, which KDE/Plasma caches on first open and never re-fetches
 	// on a plain SetLabel/SetHidden — only a relayout (fresh submenu ids) repaints.
 	onMenuChange func()
+
+	// notificationsEnabled reports the notifications setting, user or MDM,
+	// at the time a notification is due.
+	notificationsEnabled func() bool
 
 	mu                 sync.Mutex
 	item               *application.MenuItem
@@ -35,16 +41,19 @@ type trayUpdater struct {
 	progressWindowOpen bool
 }
 
-func newTrayUpdater(app *application.App, window *application.WebviewWindow, update *services.Update, notifier *notifications.NotificationService, loc *Localizer, onIconChange func(), onMenuChange func()) *trayUpdater {
+func newTrayUpdater(app *application.App, showMainAt func(url string), update *services.Update, notifier *Notifier, notificationsEnabled func() bool, loc *Localizer, onIconChange func(), onMenuChange func()) *trayUpdater {
 	u := &trayUpdater{
 		app:          app,
-		window:       window,
+		showMainAt:   showMainAt,
 		update:       update,
-		notifier:     notifier,
 		loc:          loc,
 		onIconChange: onIconChange,
 		onMenuChange: onMenuChange,
 	}
+	if notifier != nil {
+		u.send = notifier.SendNotification
+	}
+	u.notificationsEnabled = notificationsEnabled
 	app.Event.On(updater.EventStateChanged, u.onStateEvent)
 	// Seed from cached state to cover an event that fired before wiring completed.
 	u.state = update.GetState()
@@ -76,15 +85,15 @@ func (u *trayUpdater) applyLanguage() {
 	u.refreshMenuItem(state)
 }
 
-// handleClick opens the GitHub releases page when not Enforced, otherwise shows
-// the progress page and asks the daemon to start the installer.
+// handleClick opens the installer download link when not Enforced, otherwise
+// shows the progress page and asks the daemon to start the installer.
 func (u *trayUpdater) handleClick() {
 	u.mu.Lock()
 	state := u.state
 	u.mu.Unlock()
 
 	if !state.Enforced {
-		_ = u.app.Browser.OpenURL(urlGitHubReleases)
+		_ = u.app.Browser.OpenURL(version.DownloadUrl())
 		return
 	}
 
@@ -167,14 +176,14 @@ func (u *trayUpdater) refreshMenuItem(st updater.State) {
 }
 
 func (u *trayUpdater) sendUpdateNotification(st updater.State) {
-	if u.notifier == nil {
+	if u.send == nil || (u.notificationsEnabled != nil && !u.notificationsEnabled()) {
 		return
 	}
 	body := u.loc.T("notify.update.body", "version", st.Version)
 	if st.Enforced {
 		body += u.loc.T("notify.update.enforcedSuffix")
 	}
-	_ = safeSendNotification(u.notifier.SendNotification, "update", notifications.NotificationOptions{
+	_ = safeSendNotification(u.send, "update", notifications.NotificationOptions{
 		ID:    notifyIDUpdatePrefix + st.Version,
 		Title: u.loc.T("notify.update.title"),
 		Body:  body,
@@ -184,14 +193,12 @@ func (u *trayUpdater) sendUpdateNotification(st updater.State) {
 // openProgressWindow points the main window at the /update progress page and
 // brings it forward.
 func (u *trayUpdater) openProgressWindow(version string) {
-	if u.window == nil {
+	if u.showMainAt == nil {
 		return
 	}
 	url := "/#/update"
 	if version != "" {
-		url += "?version=" + version
+		url += "?version=" + neturl.QueryEscape(version)
 	}
-	u.window.SetURL(url)
-	u.window.Show()
-	u.window.Focus()
+	u.showMainAt(url)
 }

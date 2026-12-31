@@ -22,6 +22,9 @@ type WelcomeStepTrayProps = {
 export function WelcomeStepTray({ onContinue }: Readonly<WelcomeStepTrayProps>) {
     const { t } = useTranslation();
     const trayScreenshot = trayScreenshotForOS();
+    // macOS has no tray — the icon sits in the menu bar, so the copy says so.
+    const titleKey = isMacOS() ? "welcome.titleMac" : "welcome.title";
+    const descriptionKey = isMacOS() ? "welcome.descriptionMac" : "welcome.description";
 
     return (
         <>
@@ -29,16 +32,16 @@ export function WelcomeStepTray({ onContinue }: Readonly<WelcomeStepTrayProps>) 
                 <img
                     src={trayScreenshot}
                     alt={""}
-                    className={"pointer-events-none h-auto w-full select-none rounded-2xl"}
+                    className={"pointer-events-none h-auto w-full rounded-2xl select-none"}
                     draggable={false}
                 />
             </div>
 
             <div className={"flex w-full flex-col gap-1"}>
-                <DialogHeading id={"nb-welcome-title"} align={"left"}>
-                    {t("welcome.title")}
+                <DialogHeading id={"nb-welcome-title"} align={"start"}>
+                    {t(titleKey)}
                 </DialogHeading>
-                <DialogDescription align={"left"}>{t("welcome.description")}</DialogDescription>
+                <DialogDescription align={"start"}>{t(descriptionKey)}</DialogDescription>
             </div>
 
             <DialogActions>

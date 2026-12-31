@@ -31,14 +31,13 @@ func TestPreferences_DefaultValues(t *testing.T) {
 		t.Errorf("invalid default management url: %s", defaultVar)
 	}
 
-	var preSharedKey string
-	preSharedKey, err = p.GetPreSharedKey()
+	hasPSK, err := p.HasPreSharedKey()
 	if err != nil {
-		t.Fatalf("failed to read default preshared key: %s", err)
+		t.Fatalf("failed to read default preshared key presence: %s", err)
 	}
 
-	if preSharedKey != "" {
-		t.Errorf("invalid preshared key: %s", preSharedKey)
+	if hasPSK {
+		t.Errorf("unexpected preshared key presence on fresh config")
 	}
 }
 
@@ -48,13 +47,14 @@ func TestPreferences_ReadUncommitedValues(t *testing.T) {
 	stateFile := filepath.Join(t.TempDir(), "state.json")
 	p := NewPreferences(cfgFile, stateFile)
 
+	// The admin URL is deprecated: setting it is a no-op.
 	p.SetAdminURL(exampleString)
 	resp, err := p.GetAdminURL()
 	if err != nil {
 		t.Fatalf("failed to read admin url: %s", err)
 	}
 
-	if resp != exampleString {
+	if resp != profilemanager.DefaultAdminURL {
 		t.Errorf("unexpected admin url: %s", resp)
 	}
 
@@ -69,13 +69,13 @@ func TestPreferences_ReadUncommitedValues(t *testing.T) {
 	}
 
 	p.SetPreSharedKey(exampleString)
-	resp, err = p.GetPreSharedKey()
+	hasPSK, err := p.HasPreSharedKey()
 	if err != nil {
-		t.Fatalf("failed to read preshared key: %s", err)
+		t.Fatalf("failed to read preshared key presence: %s", err)
 	}
 
-	if resp != exampleString {
-		t.Errorf("unexpected preshared key: %s", resp)
+	if !hasPSK {
+		t.Errorf("expected preshared key presence after staging one")
 	}
 }
 
@@ -101,7 +101,7 @@ func TestPreferences_Commit(t *testing.T) {
 		t.Fatalf("failed to read admin url: %s", err)
 	}
 
-	if resp != exampleURL {
+	if resp != profilemanager.DefaultAdminURL {
 		t.Errorf("unexpected admin url: %s", resp)
 	}
 
@@ -114,12 +114,66 @@ func TestPreferences_Commit(t *testing.T) {
 		t.Errorf("unexpected management url: %s", resp)
 	}
 
-	resp, err = p.GetPreSharedKey()
+	hasPSK, err := p.HasPreSharedKey()
 	if err != nil {
-		t.Fatalf("failed to read preshared key: %s", err)
+		t.Fatalf("failed to read preshared key presence: %s", err)
 	}
 
-	if resp != examplePresharedKey {
-		t.Errorf("unexpected preshared key: %s", resp)
+	if !hasPSK {
+		t.Errorf("expected preshared key presence after commit")
 	}
 }
+
+func TestPreferences_MLKEMCommit(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "netbird.json")
+	p := NewPreferences(cfgFile, filepath.Join(t.TempDir(), "state.json"))
+
+	p.SetMLKEMEnabled(true)
+	p.SetMLKEMStrict(true)
+	if err := p.Commit(); err != nil {
+		t.Fatalf("failed to save changes: %s", err)
+	}
+
+	p = NewPreferences(cfgFile, filepath.Join(t.TempDir(), "state.json"))
+	enabled, err := p.GetMLKEMEnabled()
+	if err != nil {
+		t.Fatalf("failed to read ML-KEM enabled: %s", err)
+	}
+	if !enabled {
+		t.Errorf("ML-KEM enabled must survive a commit")
+	}
+	strict, err := p.GetMLKEMStrict()
+	if err != nil {
+		t.Fatalf("failed to read ML-KEM strict: %s", err)
+	}
+	if !strict {
+		t.Errorf("ML-KEM strict must survive a commit")
+	}
+}
+
+func TestPreferences_MDMMLKEMBeatsLocalValues(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "netbird.json")
+	p := NewPreferences(cfgFile, filepath.Join(t.TempDir(), "state.json"))
+	p.SetMLKEMEnabled(true)
+	p.SetMLKEMStrict(false)
+	p.SetMDMPolicyFetcher(jsonFetcher(`{"mlkemEnabled": false, "mlkemStrict": "true"}`))
+
+	enabled, err := p.GetMLKEMEnabled()
+	if err != nil {
+		t.Fatalf("failed to read ML-KEM enabled: %s", err)
+	}
+	if enabled {
+		t.Errorf("the MDM mlkemEnabled value must win over the staged local value")
+	}
+	strict, err := p.GetMLKEMStrict()
+	if err != nil {
+		t.Fatalf("failed to read ML-KEM strict: %s", err)
+	}
+	if !strict {
+		t.Errorf("the MDM mlkemStrict value must win over the staged local value")
+	}
+}
+
+type jsonFetcher string
+
+func (f jsonFetcher) FetchJSON() string { return string(f) }

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
 
@@ -20,9 +22,10 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 
-	"github.com/netbirdio/netbird/client/firewall/uspfilter/common"
 	"github.com/netbirdio/netbird/client/firewall/uspfilter/conntrack"
 	nblog "github.com/netbirdio/netbird/client/firewall/uspfilter/log"
+	"github.com/netbirdio/netbird/client/iface/wgaddr"
+	"github.com/netbirdio/netbird/client/iface/wgbackend"
 	nftypes "github.com/netbirdio/netbird/client/internal/netflow/types"
 )
 
@@ -31,7 +34,18 @@ const (
 	defaultMaxInFlight   = 1024
 	iosReceiveWindow     = 16384
 	iosMaxInFlight       = 256
+
+	// envForceTCPRACK overrides the platform default for gVisor's RACK loss
+	// detection. Set to a truthy value to force RACK on, or a falsy value to
+	// force it off, on any platform.
+	envForceTCPRACK = "NB_FORCE_TCP_RACK"
 )
+
+// IFace provides the WireGuard device and overlay addresses the forwarder needs.
+type IFace interface {
+	GetWGDevice() *wgbackend.Device
+	Address() wgaddr.Address
+}
 
 type Forwarder struct {
 	logger     *nblog.Logger
@@ -51,7 +65,7 @@ type Forwarder struct {
 	pingSemaphore      chan struct{}
 }
 
-func New(iface common.IFaceMapper, logger *nblog.Logger, flowLogger nftypes.FlowLogger, netstack bool, mtu uint16) (*Forwarder, error) {
+func New(iface IFace, logger *nblog.Logger, flowLogger nftypes.FlowLogger, netstack bool, mtu uint16) (*Forwarder, error) {
 	s := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
 			ipv4.NewProtocol,
@@ -151,6 +165,8 @@ func New(iface common.IFaceMapper, logger *nblog.Logger, flowLogger nftypes.Flow
 		receiveWindow = iosReceiveWindow
 		maxInFlight = iosMaxInFlight
 	}
+
+	configureTCPRecovery(s)
 
 	tcpForwarder := tcp.NewForwarder(s, receiveWindow, maxInFlight, f.handleTCP)
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
@@ -388,6 +404,41 @@ func (f *Forwarder) determineDialAddr(addr tcpip.Address) netip.Addr {
 	return addrToNetipAddr(addr)
 }
 
+// egressesOverlay reports whether the host routes dst back into the overlay, which is the case for networks
+// this peer is itself a client of. Forwarded flows are host sockets, so such a flow would leave with our
+// overlay address and be granted our access by the next routing peer instead of the original sender's.
+func (f *Forwarder) egressesOverlay(dst netip.Addr) bool {
+	// Without a kernel interface the host routing table has no overlay routes.
+	if f.netstack {
+		return false
+	}
+
+	// Connecting a UDP socket only performs the route lookup, nothing is sent.
+	conn, err := (&net.Dialer{}).DialContext(f.ctx, "udp", net.JoinHostPort(dst.String(), "9"))
+	if err != nil {
+		// Fail closed, a destination the host can't look up can't be dialed either.
+		f.logger.Debug2("forwarder: route lookup error for %v: %v", dst, err)
+		return true
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			f.logger.Debug1("forwarder: route lookup socket close error: %v", err)
+		}
+	}()
+
+	return f.isOverlayAddr(conn.LocalAddr())
+}
+
+// isOverlayAddr reports whether the local address of a connected host UDP socket is one of our overlay addresses.
+func (f *Forwarder) isOverlayAddr(local net.Addr) bool {
+	udpAddr, ok := local.(*net.UDPAddr)
+	if !ok {
+		return false
+	}
+	addr := addrFromNetipAddr(udpAddr.AddrPort().Addr().Unmap())
+	return f.ip.Equal(addr) || f.ipv6.Equal(addr)
+}
+
 func (f *Forwarder) RegisterRuleID(srcIP, dstIP netip.Addr, srcPort, dstPort uint16, ruleID []byte) {
 	key := buildKey(srcIP, dstIP, srcPort, dstPort)
 	f.ruleIdMap.LoadOrStore(key, ruleID)
@@ -465,4 +516,32 @@ func probeRawICMP(network, addr string, logger *nblog.Logger) bool {
 
 	logger.Debug1("forwarder: raw %s socket access available", network)
 	return true
+}
+
+// configureTCPRecovery disables gVisor's RACK loss detection on Windows, where
+// it interacts poorly with the host and collapses throughput on routed TCP
+// connections (gVisor issue #9778). Other platforms keep the default. The
+// EnvForceTCPRACK environment variable overrides the platform default.
+func configureTCPRecovery(s *stack.Stack) {
+	disableRACK := runtime.GOOS == "windows"
+
+	if val := os.Getenv(envForceTCPRACK); val != "" {
+		force, err := strconv.ParseBool(val)
+		if err != nil {
+			log.Warnf("parse %s: %v", envForceTCPRACK, err)
+		} else {
+			disableRACK = !force
+		}
+	}
+
+	if !disableRACK {
+		return
+	}
+
+	opt := tcpip.TCPRecovery(0)
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); err != nil {
+		log.Warnf("disable TCP RACK loss detection: %v", err)
+		return
+	}
+	log.Info("forwarder: TCP RACK loss detection disabled")
 }

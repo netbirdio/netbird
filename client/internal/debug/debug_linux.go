@@ -359,10 +359,10 @@ func formatChain(conn *nftables.Conn, table *nftables.Table, chain *nftables.Cha
 		if chain.Policy != nil {
 			policy = fmt.Sprintf("; policy %s", formatPolicy(*chain.Policy))
 		}
-		builder.WriteString(fmt.Sprintf("\t\ttype %s hook %s priority %d%s\n",
+		builder.WriteString(fmt.Sprintf("\t\ttype %s hook %s priority %s%s\n",
 			formatChainType(chain.Type),
 			formatChainHook(chain.Hooknum),
-			chain.Priority,
+			formatChainPriority(chain.Priority),
 			policy))
 	}
 
@@ -440,6 +440,13 @@ func formatChainHook(hook *nftables.ChainHook) string {
 	default:
 		return fmt.Sprintf("hook-%d", *hook)
 	}
+}
+
+func formatChainPriority(priority *nftables.ChainPriority) string {
+	if priority == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%d", *priority)
 }
 
 func formatPolicy(policy nftables.ChainPolicy) string {
@@ -843,6 +850,10 @@ func collectSysctls() string {
 	writeSysctlGroup(&builder, "src_valid_mark", append(
 		[]string{"net.ipv4.conf.all.src_valid_mark", "net.ipv4.conf.default.src_valid_mark"},
 		listInterfaceSysctls("ipv4", "src_valid_mark")...,
+	))
+	writeSysctlGroup(&builder, "accept_ra", append(
+		[]string{"net.ipv6.conf.all.accept_ra", "net.ipv6.conf.default.accept_ra"},
+		listInterfaceSysctls("ipv6", "accept_ra")...,
 	))
 	writeSysctlGroup(&builder, "conntrack", []string{
 		"net.netfilter.nf_conntrack_acct",

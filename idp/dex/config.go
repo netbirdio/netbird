@@ -14,9 +14,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
 
-	"github.com/dexidp/dex/server"
-	"github.com/dexidp/dex/storage"
-	"github.com/dexidp/dex/storage/sql"
+	"github.com/netbirdio/dex/server"
+	"github.com/netbirdio/dex/storage"
+	"github.com/netbirdio/dex/storage/sql"
 
 	"github.com/netbirdio/netbird/idp/dex/web"
 )
@@ -308,7 +308,7 @@ func (s *Storage) OpenStorage(logger *slog.Logger) (storage.Storage, error) {
 		if file == "" {
 			return nil, fmt.Errorf("sqlite3 storage requires 'file' config")
 		}
-		return (&sql.SQLite3{File: file}).Open(logger)
+		return newSQLite3(file).Open(logger)
 	case "postgres":
 		dsn, _ := s.Config["dsn"].(string)
 		if dsn == "" {
@@ -611,6 +611,10 @@ func (c *YAMLConfig) ToServerConfig(stor storage.Storage, logger *slog.Logger) s
 
 	if len(c.OAuth2.ResponseTypes) > 0 {
 		cfg.SupportedResponseTypes = c.OAuth2.ResponseTypes
+	}
+
+	if len(c.OAuth2.GrantTypes) > 0 {
+		cfg.AllowedGrantTypes = c.OAuth2.GrantTypes
 	}
 
 	// Apply expiry settings
