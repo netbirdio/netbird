@@ -46,6 +46,9 @@ type Peer struct {
 
 	// Authenticated is set when the stream was opened with valid peer auth credentials.
 	Authenticated bool
+	// TokenExpiry is when the token the stream was authenticated with expires, zero
+	// for a legacy stream.
+	TokenExpiry time.Time
 
 	Cancel context.CancelFunc
 }
