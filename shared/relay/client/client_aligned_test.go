@@ -2,8 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"net"
 	"net/netip"
@@ -115,7 +113,7 @@ func newAlignedTestSession(t *testing.T, period time.Duration, conn net.Conn, ve
 // heartbeat or not.
 func boundTestClient(t *testing.T, serverURL string, asking bool) *Client {
 	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	store := &auth.TokenStore{}
 	require.NoError(t, store.UpdateAuthToken([]byte("opaque auth token")))
@@ -142,7 +140,9 @@ func handShakeWith(t *testing.T, c *Client, resp []byte) ([]byte, time.Duration)
 		authMsg <- buf[:n]
 		_, _ = relayEnd.Write(resp)
 	}()
-	addr, _, period, err := c.handShake(context.Background(), testRelayConn{Conn: clientEnd})
+	msg, advertised, err := c.authMsg()
+	require.NoError(t, err, "the auth message must marshal")
+	addr, _, period, err := c.handShake(context.Background(), testRelayConn{Conn: clientEnd}, msg, advertised)
 	require.NoError(t, err, "the handshake must succeed")
 	assert.Equal(t, "rels://relay.example.com:443", addr.String(), "the instance URL is read as before")
 	msg, ok := <-authMsg
@@ -238,9 +238,9 @@ func TestHandShakeLegacyTokenStaysStock(t *testing.T) {
 func TestClientAlignedWithRelay(t *testing.T) {
 	ctx := context.Background()
 	address, _ := freeAddr(t)
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	serverCfg := newClientTestServerConfig(address)
 	serverCfg.PeerAuth = server.PeerAuthConfig{Keys: keys}
@@ -260,12 +260,12 @@ func TestClientAlignedWithRelay(t *testing.T) {
 	connect := func(name string, asking bool) *session {
 		wgKey, err := wgtypes.GenerateKey()
 		require.NoError(t, err)
-		authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+		authKey, err := peerauth.GenerateKey()
 		require.NoError(t, err)
-		token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+		token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 			Expiry:  time.Now().Add(time.Hour),
 			WGPub:   wgKey.PublicKey(),
-			AuthPub: authPub,
+			AuthPub: authKey.Public(),
 		})
 		require.NoError(t, err)
 		store := &auth.TokenStore{}
@@ -367,12 +367,12 @@ func relayStream(w *hbwatch.Watcher) (hbwatch.StreamStatus, bool) {
 
 func TestGetDialersWSOnlyWhenAligned(t *testing.T) {
 	c := newAlignedTestClient(t, true)
-	dialers := c.getDialers(TransportModeAuto)
+	dialers := c.getDialers(TransportModeAuto, 0)
 	require.Len(t, dialers, 1, "an aligned mobile client dials WebSocket only")
 	assert.IsType(t, ws.Dialer{}, dialers[0], "the only dialer is WebSocket")
 
 	c = newAlignedTestClient(t, false)
-	dialers = c.getDialers(TransportModeAuto)
+	dialers = c.getDialers(TransportModeAuto, 0)
 	assert.Len(t, dialers, 2, "a stock client keeps the race dialer")
 }
 
