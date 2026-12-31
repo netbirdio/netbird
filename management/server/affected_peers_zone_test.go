@@ -36,7 +36,7 @@ func createAffectedZone(t *testing.T, s store.Store, accountID, domain string, e
 }
 
 func TestCollectGroupChange_ZoneLinked(t *testing.T) {
-	_, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	createAffectedZone(t, s, accountID, affectedZoneDomain, true, true, []string{groupIDs[0]})
@@ -49,7 +49,7 @@ func TestCollectGroupChange_ZoneLinked(t *testing.T) {
 }
 
 func TestCollectGroupChange_UnshippedZoneNotLinked(t *testing.T) {
-	_, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	// Disabled zone and zone without records are never shipped by the network map.
@@ -61,7 +61,7 @@ func TestCollectGroupChange_UnshippedZoneNotLinked(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_ZoneGroupMembershipChange(t *testing.T) {
-	_, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 
 	createAffectedZone(t, s, accountID, affectedZoneDomain, true, true, []string{groupIDs[0]})
 
@@ -77,7 +77,7 @@ func TestResolveAffectedPeers_ZoneGroupMembershipChange(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_ZoneDistributionChange(t *testing.T) {
-	_, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 
 	// Zone create/update/delete passes old and new distribution groups.
 	change := affectedpeers.Change{DistributionGroupIDs: []string{groupIDs[0], groupIDs[2]}}

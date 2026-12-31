@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"net"
 	"strconv"
 	"testing"
@@ -128,7 +126,7 @@ func TestRenewalProbeWithBadCredentialsKeepsTheExpiry(t *testing.T) {
 	_, err := stream.Header()
 	require.NoError(t, err)
 	bad := client.credentials(t, time.Now().Add(time.Hour))
-	bad[peerauth.MetadataSignature] = make([]byte, ed25519.SignatureSize)
+	bad[peerauth.MetadataSignature] = make([]byte, peerauth.SignatureSize)
 	require.NoError(t, stream.Send(client.probe(bad)))
 	requireProbeEchoes(t, stream, 2, "a failed renewal must leave the stream open until its first expiry")
 
@@ -180,7 +178,7 @@ func TestConnectStreamAuthenticatesFromTheRegistrationProbe(t *testing.T) {
 		_, conn := serveAuthTestSignal(t)
 		client := newStreamAuthClient(t)
 		bad := client.credentials(t, time.Now().Add(time.Hour))
-		bad[peerauth.MetadataSignature] = make([]byte, ed25519.SignatureSize)
+		bad[peerauth.MetadataSignature] = make([]byte, peerauth.SignatureSize)
 		stream := client.open(t, conn, client.credentials(t, time.Now().Add(time.Hour)), bad)
 		_, err := stream.Recv()
 		assert.Equal(t, codes.Unauthenticated, status.Code(err), "the probe credentials must be the ones checked")
@@ -199,17 +197,16 @@ func TestConnectStreamAuthenticatesFromTheRegistrationProbe(t *testing.T) {
 // streamAuthClient is a peer with an auth key, opening version 1 streams.
 type streamAuthClient struct {
 	wgKey   wgtypes.Key
-	authPub ed25519.PublicKey
-	authKey ed25519.PrivateKey
+	authKey *peerauth.PrivateKey
 }
 
 func newStreamAuthClient(t *testing.T) *streamAuthClient {
 	t.Helper()
 	wgKey, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	return &streamAuthClient{wgKey: wgKey, authPub: authPub, authKey: authKey}
+	return &streamAuthClient{wgKey: wgKey, authKey: authKey}
 }
 
 func (c *streamAuthClient) id() string {
@@ -219,10 +216,10 @@ func (c *streamAuthClient) id() string {
 // credentials returns a token expiring at expiry and a fresh proof, keyed as the metadata.
 func (c *streamAuthClient) credentials(t *testing.T, expiry time.Time) map[string][]byte {
 	t.Helper()
-	token, err := peerauth.IssueEd25519Token(signalTestMgmtKey("management"), peerauth.Token{
+	token, err := peerauth.IssueToken(signalTestMgmtKey(t, "management"), peerauth.Token{
 		Expiry:  expiry,
 		WGPub:   c.wgKey.PublicKey(),
-		AuthPub: c.authPub,
+		AuthPub: c.authKey.Public(),
 	})
 	require.NoError(t, err)
 	proof, err := peerauth.SignProof(c.authKey, peerauth.ServiceSignal, token, "signal.example.com", time.Now())
@@ -494,7 +491,7 @@ func TestStreamTokenEventsAreCounted(t *testing.T) {
 	stream := renewing.open(t, conn, nil, renewing.credentials(t, time.Now().Add(time.Minute)))
 	renewedExpiry := time.Now().Add(time.Hour)
 	bad := renewing.credentials(t, renewedExpiry)
-	bad[peerauth.MetadataSignature] = make([]byte, ed25519.SignatureSize)
+	bad[peerauth.MetadataSignature] = make([]byte, peerauth.SignatureSize)
 	require.NoError(t, stream.Send(renewing.probe(renewing.credentials(t, renewedExpiry))))
 	require.NoError(t, stream.Send(renewing.probe(renewing.credentials(t, renewedExpiry))))
 	require.NoError(t, stream.Send(renewing.probe(bad)))

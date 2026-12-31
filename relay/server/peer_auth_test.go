@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"strings"
 	"testing"
 	"time"
@@ -20,14 +18,17 @@ import (
 )
 
 // peerAuthTestMgmtKey is the Management signing key the test Relays trust.
-func peerAuthTestMgmtKey() ed25519.PrivateKey {
-	seed := sha256.Sum256([]byte("relay-test-management-key"))
-	return ed25519.NewKeyFromSeed(seed[:])
+func peerAuthTestMgmtKey(t *testing.T) *peerauth.PrivateKey {
+	t.Helper()
+	seed := sha512.Sum512([]byte("relay-test-management-key"))
+	key, err := peerauth.NewPrivateKey(seed[:])
+	require.NoError(t, err)
+	return key
 }
 
 func newPeerAuthTestRelay(t *testing.T, validator Validator, cfg PeerAuthConfig) *Relay {
 	t.Helper()
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{peerAuthTestMgmtKey().Public().(ed25519.PublicKey)})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{peerAuthTestMgmtKey(t).Public()})
 	require.NoError(t, err)
 	cfg.Keys = keys
 	relay, err := NewRelay(Config{
@@ -44,19 +45,19 @@ func newPeerAuthTestRelay(t *testing.T, validator Validator, cfg PeerAuthConfig)
 type boundPeer struct {
 	id      messages.PeerID
 	token   []byte
-	authKey ed25519.PrivateKey
+	authKey *peerauth.PrivateKey
 }
 
 func newBoundPeer(t *testing.T) boundPeer {
 	t.Helper()
 	wgKey, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, authKey, err := ed25519.GenerateKey(rand.Reader)
+	authKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(peerAuthTestMgmtKey(), peerauth.Token{
+	token, err := peerauth.IssueToken(peerAuthTestMgmtKey(t), peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   wgKey.PublicKey(),
-		AuthPub: authPub,
+		AuthPub: authKey.Public(),
 	})
 	require.NoError(t, err)
 	return boundPeer{id: messages.HashID(wgKey.PublicKey().String()), token: token, authKey: authKey}
@@ -271,26 +272,28 @@ func TestRelay_LegacyCannotTakeOverAuthenticatedPeer(t *testing.T) {
 // With Management's public keys configured, the Relay accepts tokens of every listed key, so a
 // rotation does not cut off peers holding a token of the old key, and refuses HMAC tokens, so the
 // auth secret it keeps for legacy peers cannot be used to mint bound tokens.
-func TestRelay_Ed25519Keys(t *testing.T) {
-	oldPub, oldPriv, err := ed25519.GenerateKey(rand.Reader)
+func TestRelay_TokenKeys(t *testing.T) {
+	oldPriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	newPub, newPriv, err := ed25519.GenerateKey(rand.Reader)
+	newPriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{oldPub, newPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{oldPriv.Public(), newPriv.Public()})
 	require.NoError(t, err)
 
-	issueEd25519 := func(priv ed25519.PrivateKey) func(peerauth.Token) ([]byte, error) {
-		return func(tok peerauth.Token) ([]byte, error) { return peerauth.IssueEd25519Token(priv, tok) }
+	issue := func(priv *peerauth.PrivateKey) func(peerauth.Token) ([]byte, error) {
+		return func(tok peerauth.Token) ([]byte, error) { return peerauth.IssueToken(priv, tok) }
 	}
-	// A token of the right size that names another algorithm, as a secret holder would forge one: only
-	// the algorithm byte differs from a valid token, so the algorithm check alone refuses it.
-	issueHMAC := func(tok peerauth.Token) ([]byte, error) {
-		signed, err := peerauth.IssueEd25519Token(oldPriv, tok)
-		if err != nil {
-			return nil, err
+	// A token of the right size that names another algorithm: only the algorithm byte differs from
+	// a valid token, so the algorithm check alone refuses it.
+	relabeled := func(algo byte) func(peerauth.Token) ([]byte, error) {
+		return func(tok peerauth.Token) ([]byte, error) {
+			signed, err := peerauth.IssueToken(oldPriv, tok)
+			if err != nil {
+				return nil, err
+			}
+			signed[0] = algo
+			return signed, nil
 		}
-		signed[0] = 1
-		return signed, nil
 	}
 
 	cases := []struct {
@@ -298,9 +301,10 @@ func TestRelay_Ed25519Keys(t *testing.T) {
 		issue    func(peerauth.Token) ([]byte, error)
 		accepted bool
 	}{
-		{"token of the old key", issueEd25519(oldPriv), true},
-		{"token of the new key", issueEd25519(newPriv), true},
-		{"HMAC token", issueHMAC, false},
+		{"token of the old key", issue(oldPriv), true},
+		{"token of the new key", issue(newPriv), true},
+		{"HMAC token", relabeled(1), false},
+		{"Ed25519 token", relabeled(2), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,7 +323,7 @@ func TestRelay_Ed25519Keys(t *testing.T) {
 			peer.token, err = tc.issue(peerauth.Token{
 				Expiry:  time.Now().Add(time.Hour),
 				WGPub:   wgKey.PublicKey(),
-				AuthPub: peer.authKey.Public().(ed25519.PublicKey),
+				AuthPub: peer.authKey.Public(),
 			})
 			require.NoError(t, err)
 

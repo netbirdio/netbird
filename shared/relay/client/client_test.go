@@ -3,8 +3,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"net"
 	"os"
 	"testing"
@@ -32,6 +30,11 @@ var (
 
 func TestMain(m *testing.M) {
 	_ = util.InitLog("debug", util.LogConsole)
+	// The dialer selection reads the proxy environment, which must not leak
+	// in from the machine running the tests.
+	for _, k := range []string{"NB_PROXY_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"} {
+		_ = os.Unsetenv(k)
+	}
 	code := m.Run()
 	os.Exit(code)
 }
@@ -394,7 +397,7 @@ func TestBindReconnect(t *testing.T) {
 
 	chBob, err := clientBob.OpenConn(ctx, "alice")
 	if err != nil {
-		t.Errorf("failed to bind channel: %s", err)
+		t.Fatalf("failed to bind channel: %s", err)
 	}
 
 	log.Infof("closing client Alice")
@@ -402,6 +405,15 @@ func TestBindReconnect(t *testing.T) {
 	if err != nil {
 		t.Errorf("failed to close client: %s", err)
 	}
+
+	// A reconnect that reaches the relay before the old peer is removed replaces it
+	// without an offline notification, so Bob's connection would stay open.
+	select {
+	case <-chBob.Context().Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Bob's connection was not closed after Alice disconnected")
+	}
+	require.ErrorIs(t, context.Cause(chBob.Context()), ErrPeerDisconnected, "Bob's connection must close because Alice went offline")
 
 	clientAlice = NewClient(serverCfg.ExposedAddress, hmacTokenStore, "alice", iface.DefaultMTU)
 	err = clientAlice.Connect(ctx)
@@ -411,7 +423,7 @@ func TestBindReconnect(t *testing.T) {
 
 	chAlice, err := clientAlice.OpenConn(ctx, "bob")
 	if err != nil {
-		t.Errorf("failed to bind channel: %s", err)
+		t.Fatalf("failed to bind channel: %s", err)
 	}
 
 	testString := "hello alice, I am bob"
@@ -422,7 +434,7 @@ func TestBindReconnect(t *testing.T) {
 
 	chBob, err = clientBob.OpenConn(ctx, "alice")
 	if err != nil {
-		t.Errorf("failed to bind channel: %s", err)
+		t.Fatalf("failed to bind channel: %s", err)
 	}
 
 	_, err = chBob.Write([]byte(testString))
@@ -824,8 +836,9 @@ func waitForServerToStart(errChan chan error) error {
 }
 
 func TestClient_AuthMsgWithAuthTokenCarriesProof(t *testing.T) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
+	pub := priv.Public()
 	token := []byte("opaque auth token")
 	store := &hmac.TokenStore{}
 	require.NoError(t, store.UpdateAuthToken(token))
@@ -852,7 +865,7 @@ func TestClient_AuthMsgWithAuthTokenCarriesProof(t *testing.T) {
 }
 
 func TestClient_AuthMsgWithLegacyTokenIsUnchanged(t *testing.T) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
 	store := &hmac.TokenStore{}
 	require.NoError(t, store.UpdateToken(&hmac.Token{Payload: "payload", Signature: "c2ln"}))
@@ -882,9 +895,9 @@ func TestClient_AuthTokenWithoutAuthKeyFails(t *testing.T) {
 func TestClient_AuthenticatedClientTalksToLegacyClient(t *testing.T) {
 	ctx := context.Background()
 	serverListenAddr := "127.0.0.1:51101"
-	mgmtPub, mgmtKey, err := ed25519.GenerateKey(rand.Reader)
+	mgmtKey, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtKey.Public()})
 	require.NoError(t, err)
 	serverCfg := newClientTestServerConfig(serverListenAddr)
 	serverCfg.PeerAuth = server.PeerAuthConfig{Keys: keys}
@@ -916,12 +929,12 @@ func TestClient_AuthenticatedClientTalksToLegacyClient(t *testing.T) {
 
 	aliceWG, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	alicePub, alicePriv, err := ed25519.GenerateKey(rand.Reader)
+	alicePriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	token, err := peerauth.IssueEd25519Token(mgmtKey, peerauth.Token{
+	token, err := peerauth.IssueToken(mgmtKey, peerauth.Token{
 		Expiry:  time.Now().Add(time.Hour),
 		WGPub:   aliceWG.PublicKey(),
-		AuthPub: alicePub,
+		AuthPub: alicePriv.Public(),
 	})
 	require.NoError(t, err)
 	aliceStore := &hmac.TokenStore{}

@@ -2,14 +2,10 @@ package grpc
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"hash"
 	"os"
 	"path/filepath"
@@ -118,6 +114,9 @@ func TestTimeBasedAuthSecretsManager_SetupRefresh(t *testing.T) {
 		TimeBasedCredentials: true,
 	}, rc, settingsMockManager, groupsManager)
 	require.NoError(t, err)
+	// Below the configurable minimum, so the refresh is observable within the test deadline.
+	tested.turnTTL = ttl.Duration
+	tested.relayTTL = ttl.Duration
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -263,32 +262,36 @@ func newPeerAuthTestManager(t *testing.T, peerAuth config.PeerAuth) (*TimeBasedA
 	return tested, peersManager
 }
 
-func newPeerAuthTestKeys(t *testing.T) (PeerAuthKeys, wgtypes.Key, ed25519.PublicKey) {
+func newPeerAuthTestKeys(t *testing.T) (PeerAuthKeys, wgtypes.Key, *peerauth.PublicKey) {
 	t.Helper()
 	wgKey, err := wgtypes.GenerateKey()
 	require.NoError(t, err)
-	authPub, _, err := ed25519.GenerateKey(rand.Reader)
+	authPriv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	keys := PeerAuthKeys{WGPubKey: wgKey.PublicKey().String(), AuthPubKey: base64.StdEncoding.EncodeToString(authPub)}
+	authPub := authPriv.Public()
+	keys := PeerAuthKeys{WGPubKey: wgKey.PublicKey().String(), AuthPubKey: base64.StdEncoding.EncodeToString(authPub.Bytes())}
 	return keys, wgKey.PublicKey(), authPub
 }
 
-func writePeerAuthSigningKey(t *testing.T) (string, ed25519.PublicKey) {
+// ed25519AuthKey is a stored auth key of a peer from before the ML-DSA-44 + Ed25519 key.
+const ed25519AuthKey = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+
+func writePeerAuthSigningKey(t *testing.T) (string, *peerauth.PublicKey) {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := peerauth.GenerateKey()
 	require.NoError(t, err)
-	der, err := x509.MarshalPKCS8PrivateKey(priv)
+	data, err := peerauth.MarshalSigningKeyPEM(priv)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "peer_auth.pem")
-	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600))
-	return path, pub
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return path, priv.Public()
 }
 
 // verifyPeerAuthToken checks the token the way a Signal or Relay verifier holding Management's
 // public key does.
-func verifyPeerAuthToken(t *testing.T, mgmtPub ed25519.PublicKey, token []byte) *peerauth.Token {
+func verifyPeerAuthToken(t *testing.T, mgmtPub *peerauth.PublicKey, token []byte) *peerauth.Token {
 	t.Helper()
-	keys, err := peerauth.NewEd25519Keys([]ed25519.PublicKey{mgmtPub})
+	keys, err := peerauth.NewTokenKeys([]*peerauth.PublicKey{mgmtPub})
 	require.NoError(t, err)
 	verified, err := peerauth.VerifyToken(token, keys, time.Now())
 	require.NoError(t, err, "a verifier holding Management's public key must accept the token")
@@ -318,15 +321,22 @@ func TestTimeBasedAuthSecretsManager_GenerateAuthToken(t *testing.T) {
 		token, err := tested.GenerateAuthToken(keys)
 		require.NoError(t, err)
 		verified := verifyPeerAuthToken(t, mgmtPub, token)
-		assert.Equal(t, peerauth.AlgoEd25519, verified.Algo, "the token must be signed with Ed25519")
+		assert.Equal(t, peerauth.AlgoMLDSA44Ed25519, verified.Algo, "the token must be signed with ML-DSA-44 + Ed25519")
 		assert.Equal(t, wgPub, verified.WGPub, "the token must be bound to the peer WireGuard key")
-		assert.Equal(t, authPub, verified.AuthPub, "the token must be bound to the peer auth key")
+		assert.Equal(t, authPub.Bytes(), verified.AuthPub.Bytes(), "the token must be bound to the peer auth key")
 		assert.WithinDuration(t, time.Now().Add(time.Hour), verified.Expiry, time.Minute, "the token must live as long as the relay credentials")
 	})
 
+	t.Run("peer with Ed25519 auth key", func(t *testing.T) {
+		token, err := tested.GenerateAuthToken(PeerAuthKeys{WGPubKey: keys.WGPubKey, AuthPubKey: ed25519AuthKey})
+		require.NoError(t, err)
+		assert.Nil(t, token, "a peer with an auth key of another size keeps the legacy relay token")
+	})
+
 	t.Run("malformed auth key", func(t *testing.T) {
-		_, err := tested.GenerateAuthToken(PeerAuthKeys{WGPubKey: keys.WGPubKey, AuthPubKey: "bm90LWEta2V5"})
-		assert.Error(t, err, "a stored auth key of the wrong size must not be signed")
+		malformed := strings.Repeat("!", len(keys.AuthPubKey))
+		_, err := tested.GenerateAuthToken(PeerAuthKeys{WGPubKey: keys.WGPubKey, AuthPubKey: malformed})
+		assert.Error(t, err, "a stored auth key that does not decode must not be signed")
 	})
 }
 
@@ -350,6 +360,13 @@ func TestNewTimeBasedAuthSecretsManager_PeerAuthSigningKeyFile(t *testing.T) {
 		})
 	}
 
+	t.Run("Ed25519 key file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "ed25519.pem")
+		ed25519PEM := "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA5nRdTx3a75pWVM+BenOvuWHyxI7/x3KUAQgz+mvdYG\n-----END PRIVATE KEY-----\n"
+		require.NoError(t, os.WriteFile(path, []byte(ed25519PEM), 0o600))
+		assert.ErrorIs(t, newManager(config.PeerAuth{SigningKeyFile: path}), peerauth.ErrEd25519Key, "an Ed25519 signing key must fail startup with the reason")
+	})
+
 	t.Run("logs the public key, no relay secret needed", func(t *testing.T) {
 		keyFile, pub := writePeerAuthSigningKey(t)
 		hook := logtest.NewGlobal()
@@ -359,7 +376,7 @@ func TestNewTimeBasedAuthSecretsManager_PeerAuthSigningKeyFile(t *testing.T) {
 
 		var logged bool
 		for _, e := range hook.AllEntries() {
-			if e.Level == log.InfoLevel && strings.Contains(e.Message, base64.StdEncoding.EncodeToString(pub)) {
+			if e.Level == log.InfoLevel && strings.Contains(e.Message, base64.StdEncoding.EncodeToString(pub.Bytes())) {
 				logged = true
 			}
 		}
@@ -375,7 +392,11 @@ func TestTimeBasedAuthSecretsManager_RefreshCarriesAuthToken(t *testing.T) {
 	tested, peersManager := newPeerAuthTestManager(t, config.PeerAuth{SigningKeyFile: keyFile})
 	ctx := context.Background()
 
-	for name, keys := range map[string]PeerAuthKeys{"with auth key": keys, "without auth key": {WGPubKey: keys.WGPubKey}} {
+	for name, keys := range map[string]PeerAuthKeys{
+		"with auth key":         keys,
+		"without auth key":      {WGPubKey: keys.WGPubKey},
+		"with Ed25519 auth key": {WGPubKey: keys.WGPubKey, AuthPubKey: ed25519AuthKey},
+	} {
 		t.Run(name, func(t *testing.T) {
 			updates := peersManager.CreateChannel(ctx, "peer")
 			t.Cleanup(func() { peersManager.CloseChannel(ctx, "peer") })
@@ -392,7 +413,7 @@ func TestTimeBasedAuthSecretsManager_RefreshCarriesAuthToken(t *testing.T) {
 				}
 				cfg := update.Update.GetNetbirdConfig()
 				require.NotNil(t, cfg.GetRelay(), "%s must carry the relay config", kind)
-				if keys.AuthPubKey == "" {
+				if !keys.hasAuthKey() {
 					assert.Nil(t, cfg.GetAuthToken(), "%s must not carry an auth token for a legacy peer", kind)
 					assert.NotEmpty(t, cfg.GetRelay().GetTokenPayload(), "%s must carry the legacy relay token", kind)
 					continue
@@ -474,6 +495,66 @@ func TestTimeBasedAuthSecretsManager_AuthTokenRefreshWithoutRelay(t *testing.T) 
 	assert.Nil(t, cfg.GetRelay(), "no relay config without a Relay")
 	assert.Empty(t, cfg.GetTurns(), "no TURN config without TURN")
 	verifyPeerAuthToken(t, mgmtPub, cfg.GetAuthToken())
+}
+
+// CredentialsTTL is optional in the Relay and TURN sections: when it is missing, the refresh
+// loops must tick on the 12h default rather than build a ticker from the zero config value,
+// which panics and takes Management down on the first peer sync. A TTL below a minute is raised
+// to a minute: a shorter one can truncate the refresh interval to zero (3ns/4*3 == 0) and leaves
+// no room for clock skew between Management and the Relay or Signal checking the token.
+func TestTimeBasedAuthSecretsManager_RefreshCredentialsTTL(t *testing.T) {
+	cases := []struct {
+		configured time.Duration
+		want       time.Duration
+	}{
+		{configured: 0, want: defaultDuration},
+		{configured: -time.Hour, want: defaultDuration},
+		{configured: 3 * time.Nanosecond, want: minCredentialsTTL},
+		{configured: 30 * time.Second, want: minCredentialsTTL},
+		{configured: 2 * time.Hour, want: 2 * time.Hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.configured.String(), func(t *testing.T) {
+			testRefreshCredentialsTTL(t, util.Duration{Duration: tc.configured}, tc.want)
+		})
+	}
+}
+
+func testRefreshCredentialsTTL(t *testing.T, ttl util.Duration, want time.Duration) {
+	t.Helper()
+	keyFile, _ := writePeerAuthSigningKey(t)
+	ctrl := gomock.NewController(t)
+	settingsMockManager := settings.NewMockManager(ctrl)
+	peersManager := update_channel.NewPeersUpdateManager(nil)
+
+	tested, err := NewTimeBasedAuthSecretsManager(peersManager, &config.TURNConfig{
+		CredentialsTTL:       ttl,
+		Secret:               "turn_secret",
+		Turns:                []*config.Host{TurnTestHost},
+		TimeBasedCredentials: true,
+	}, &config.Relay{
+		Addresses:      []string{"rels://relay.netbird.io:443"},
+		CredentialsTTL: ttl,
+		Secret:         peerAuthTestSecret,
+	}, settingsMockManager, groups.NewManagerMock(), WithPeerAuth(config.PeerAuth{SigningKeyFile: keyFile}))
+	require.NoError(t, err)
+
+	assert.Equal(t, want, tested.turnTTL, "TURN TTL")
+	assert.Equal(t, want, tested.relayTTL, "relay TTL")
+	assert.Equal(t, want, tested.peerAuth.ttl, "auth token TTL must match the relay refresh TTL")
+
+	// A closed cancel channel makes each loop return right after building its ticker, so the
+	// call is synchronous and a zero interval panics here instead of in a goroutine.
+	stopped := make(chan struct{})
+	close(stopped)
+	ctx := context.Background()
+
+	assert.NotPanics(t, func() {
+		tested.refreshRelayTokens(ctx, "account", "peer", PeerAuthKeys{}, stopped)
+	}, "relay refresh must tick on the resolved TTL")
+	assert.NotPanics(t, func() {
+		tested.refreshTURNTokens(ctx, "account", "peer", PeerAuthKeys{}, stopped)
+	}, "TURN refresh must tick on the resolved TTL")
 }
 
 func validateMAC(t *testing.T, algo func() hash.Hash, username string, actualMAC string, key []byte) {

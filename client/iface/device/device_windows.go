@@ -30,6 +30,10 @@ type TunDevice struct {
 	filteredDevice  *FilteredDevice
 	udpMux          *udpmux.UniversalUDPMuxDefault
 	configurer      WGConfigurer
+
+	// dnsRegGUID is the interface whose DNS registration values Create wrote and
+	// Close has to remove again.
+	dnsRegGUID string
 }
 
 func NewTunDevice(name string, address wgaddr.Address, port int, key string, mtu uint16, iceBind *bind.ICEBind) *TunDevice {
@@ -101,9 +105,23 @@ func (t *TunDevice) Create() (WGConfigurer, error) {
 			}
 		}
 	}
+	// The adapter GUID is a request: the live one is what the registry keys by.
+	t.dnsRegGUID = guid.String()
+	if liveGUID, err := luid.GUID(); err != nil {
+		log.Warnf("failed to read the interface GUID, using the requested one: %v", err)
+	} else {
+		t.dnsRegGUID = liveGUID.String()
+	}
+	if err := DisableDNSRegistration(t.dnsRegGUID); err != nil {
+		log.Warnf("failed to disable DNS registration before assigning the address: %v", err)
+	} else {
+		log.Infof("disabled DNS registration for interface %s before assigning the address", t.dnsRegGUID)
+	}
+
 	err = t.assignAddr()
 	if err != nil {
 		t.device.Close()
+		t.releaseDNSRegistration()
 		return nil, fmt.Errorf("error assigning ip: %s", err)
 	}
 
@@ -112,6 +130,7 @@ func (t *TunDevice) Create() (WGConfigurer, error) {
 	if err != nil {
 		t.device.Close()
 		t.configurer.Close()
+		t.releaseDNSRegistration()
 		return nil, fmt.Errorf("error configuring interface: %s", err)
 	}
 	return t.configurer, nil
@@ -147,12 +166,24 @@ func (t *TunDevice) Close() error {
 		t.device = nil
 	}
 
+	t.releaseDNSRegistration()
+
 	if t.udpMux != nil {
 		return t.udpMux.Close()
 
 	}
 	return nil
 }
+func (t *TunDevice) releaseDNSRegistration() {
+	if t.dnsRegGUID == "" {
+		return
+	}
+	if err := removeDNSRegistrationKey(t.dnsRegGUID); err != nil {
+		log.Warnf("failed to remove DNS registration settings of interface %s: %v", t.dnsRegGUID, err)
+	}
+	t.dnsRegGUID = ""
+}
+
 func (t *TunDevice) WgAddress() wgaddr.Address {
 	return t.address
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/netbirdio/management-integrations/integrations"
 
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/accesslogs"
 	accesslogsmanager "github.com/netbirdio/netbird/management/internals/modules/reverseproxy/accesslogs/manager"
 	"github.com/netbirdio/netbird/management/internals/modules/reverseproxy/domain/manager"
@@ -49,7 +50,6 @@ import (
 	"github.com/netbirdio/netbird/management/server/networks"
 	"github.com/netbirdio/netbird/management/server/networks/resources"
 	"github.com/netbirdio/netbird/management/server/networks/routers"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/settings"
 	nbstore "github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
@@ -85,9 +85,9 @@ func buildTestAPI(t testing_tools.TB, sqlFile string, peersUpdateManager network
 	validatorMock := server.MockIntegratedValidator{}
 	userManager := users.NewManager(store)
 	permissionsManager := permissions.NewManager(store)
-	settingsManager := settings.NewManager(store, userManager, integrations.NewManager(&activity.InMemoryEventStore{}), permissionsManager, settings.IdpConfig{})
+	settingsManager := settings.NewManager(store, userManager, integrations.NewManager(&activity.InMemoryEventStore{}), settings.IdpConfig{})
 	peerLiveness := peerlivenesstest.NewStarted(t, store)
-	peersManager := peers.NewManager(store, permissionsManager, peerLiveness)
+	peersManager := peers.NewManager(store, peerLiveness)
 
 	jobManager := job.NewJobManager(nil, store, peersManager)
 
@@ -129,7 +129,7 @@ func buildTestAPI(t testing_tools.TB, sqlFile string, peersUpdateManager network
 		t.Fatalf("Failed to create manager: %v", err)
 	}
 
-	accessLogsManager := accesslogsmanager.NewManager(newAccessLogsRepository(t), store, permissionsManager, nil)
+	accessLogsManager := accesslogsmanager.NewManager(newAccessLogsRepository(t), store, nil)
 	proxyTokenStore := nbgrpc.NewOneTimeTokenStore(ctx, cacheStore)
 	singleUseStore := nbgrpc.NewSingleUseStore(ctx, cacheStore)
 	noopMeter := noop.NewMeterProvider().Meter("")
@@ -142,12 +142,12 @@ func buildTestAPI(t testing_tools.TB, sqlFile string, peersUpdateManager network
 	// from context.Background(), independent of the cancellable ctx above;
 	// Close() cancels it so the goroutine does not outlive the test.
 	t.Cleanup(proxyServiceServer.Close)
-	domainManager := manager.NewManager(store, proxyMgr, permissionsManager, am)
+	domainManager := manager.NewManager(store, proxyMgr, am)
 	serviceProxyController, err := proxymanager.NewGRPCController(proxyServiceServer, noopMeter)
 	if err != nil {
 		t.Fatalf("Failed to create proxy controller: %v", err)
 	}
-	serviceManager := reverseproxymanager.NewManager(store, am, permissionsManager, serviceProxyController, proxyMgr, domainManager)
+	serviceManager := reverseproxymanager.NewManager(store, am, serviceProxyController, proxyMgr, domainManager)
 	proxyServiceServer.SetServiceManager(serviceManager)
 	am.SetServiceManager(serviceManager)
 
@@ -160,17 +160,17 @@ func buildTestAPI(t testing_tools.TB, sqlFile string, peersUpdateManager network
 		GetPATInfoFunc:                  authManager.GetPATInfo,
 	}
 
-	groupsManager := groups.NewManager(store, permissionsManager, am)
-	routersManager := routers.NewManager(store, permissionsManager, am)
-	resourcesManager := resources.NewManager(store, permissionsManager, groupsManager, am, serviceManager)
-	networksManager := networks.NewManager(store, permissionsManager, resourcesManager, routersManager, am)
-	customZonesManager := zonesManager.NewManager(store, am, permissionsManager, "")
-	zoneRecordsManager := recordsManager.NewManager(store, am, permissionsManager)
+	groupsManager := groups.NewManager(store, am)
+	routersManager := routers.NewManager(store, am)
+	resourcesManager := resources.NewManager(store, groupsManager, am, serviceManager)
+	networksManager := networks.NewManager(store, resourcesManager, routersManager, am)
+	customZonesManager := zonesManager.NewManager(store, am, "")
+	zoneRecordsManager := recordsManager.NewManager(store, am)
 
 	register := func(apiRouter *mux.Router) http.Handler {
 		apiHandler, err := http2.NewAPIHandler(ctx, apiRouter, am, networksManager, resourcesManager, routersManager,
 			groupsManager, geoMock, permissionsManager, settingsManager, customZonesManager, zoneRecordsManager,
-			networkMapController, nil, serviceManager, nil, nil, nil, nil, nil, nil, nil)
+			networkMapController, nil, serviceManager, &domainManager, accessLogsManager, nil, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("Failed to create API handler: %v", err)
 		}
@@ -272,7 +272,7 @@ func mockValidateAndParseToken(_ context.Context, token string) (auth.UserAuth, 
 	userAuth := auth.UserAuth{}
 
 	switch token {
-	case "testUserId", "testAdminId", "testOwnerId", "testServiceUserId", "testServiceAdminId", "blockedUserId":
+	case "testUserId", "testAdminId", "testOwnerId", "testAuditorId", "testServiceUserId", "testServiceAdminId", "blockedUserId":
 		userAuth.UserId = token
 		userAuth.AccountId = "testAccountId"
 		userAuth.Domain = "test.com"

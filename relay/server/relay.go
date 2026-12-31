@@ -205,8 +205,10 @@ func (r *Relay) Accept(conn listener.Conn) {
 	}
 	r.metrics.RecordAuthenticationTime(time.Since(acceptTime))
 
-	peer := NewPeer(r.metrics, *peerID, h.selectedVersion, conn, r.store, r.notifier)
+	activity := metrics.NewPeerActivity()
+	peer := NewPeer(r.metrics, activity, *peerID, h.selectedVersion, conn, r.store, r.notifier)
 	peer.authenticated = h.authenticated
+	peer.alignedPeriod = h.alignedPeriod
 	storeTime := time.Now()
 	isReconnection, err := r.store.AddPeer(peer)
 	if err != nil {
@@ -224,7 +226,7 @@ func (r *Relay) Accept(conn listener.Conn) {
 
 	transport := conn.Protocol()
 	r.metrics.RecordPeerStoreTime(time.Since(storeTime))
-	r.metrics.PeerConnected(peer.String(), transport)
+	r.metrics.PeerConnected(transport, activity)
 	r.metrics.RecordProtocolVersion(h.advertisedVersion, h.selectedVersion)
 	go func() {
 		peer.Work()
@@ -232,7 +234,7 @@ func (r *Relay) Accept(conn listener.Conn) {
 			r.notifier.PeerWentOffline(peer.ID())
 		}
 		peer.log.Debugf("relay connection closed")
-		r.metrics.PeerDisconnected(peer.String(), transport)
+		r.metrics.PeerDisconnected(transport, activity)
 	}()
 }
 
@@ -274,7 +276,7 @@ func (r *Relay) takesOverAuthenticatedPeer(peerID messages.PeerID, authenticated
 
 // newPeerAuthVerifier returns nil when no keys are configured: bound tokens are then refused.
 func newPeerAuthVerifier(cfg PeerAuthConfig, instanceURL url.URL) (*peerauth.Verifier, error) {
-	if len(cfg.Keys.Ed25519) == 0 {
+	if len(cfg.Keys.ByID) == 0 {
 		if cfg.Required {
 			return nil, errors.New("peer auth required without Management public keys")
 		}

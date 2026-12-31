@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	nbdns "github.com/netbirdio/netbird/dns"
 	"github.com/netbirdio/netbird/management/server/posture"
 )
 
@@ -36,7 +35,7 @@ func TestPrecomputePostureValidation_MatchesDirectEvaluation(t *testing.T) {
 	snapshot := func() map[string]result {
 		results := make(map[string]result, len(account.Peers))
 		for peerID := range account.Peers {
-			components := account.GetPeerNetworkMapComponents(ctx, peerID, nbdns.CustomZone{}, nil, validatedPeers, resourcePolicies, routers, nil)
+			components := account.GetPeerNetworkMapComponents(ctx, peerID, "", nil, validatedPeers, resourcePolicies, routers, nil)
 			require.NotNil(t, components)
 			peerSet := make(map[string]struct{}, len(components.Peers))
 			for id := range components.Peers {
@@ -66,7 +65,7 @@ func TestPrecomputePostureValidation_NoPostureChecks(t *testing.T) {
 	ctx := context.Background()
 	account.PrecomputePostureValidation(ctx)
 
-	components := account.GetPeerNetworkMapComponents(ctx, "peer-0", nbdns.CustomZone{}, nil, validatedPeers, account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil)
+	components := account.GetPeerNetworkMapComponents(ctx, "peer-0", "", nil, validatedPeers, account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(), nil)
 	require.NotNil(t, components)
 	assert.NotEmpty(t, components.Peers)
 }
