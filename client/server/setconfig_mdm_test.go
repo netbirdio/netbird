@@ -66,15 +66,25 @@ func setupServerWithProfile(t *testing.T) (s *Server, ctx context.Context, profN
 	origDefaultProfileDir := profilemanager.DefaultConfigPathDir
 	origDefaultConfigPath := profilemanager.DefaultConfigPath
 	origActiveProfileStatePath := profilemanager.ActiveProfileStatePath
+	origDeviceTunnelProfileStatePath := profilemanager.DeviceTunnelProfileStatePath
+	origDeviceTunnelPendingRestorePath := profilemanager.DeviceTunnelPendingRestorePath
 	profilemanager.ConfigDirOverride = tempDir
 	profilemanager.DefaultConfigPathDir = tempDir
 	profilemanager.ActiveProfileStatePath = tempDir + "/active_profile.json"
 	profilemanager.DefaultConfigPath = filepath.Join(tempDir, "default.json")
+	// Isolated even though most tests never touch the device tunnel: a few
+	// drive code that reads or writes this state as a side effect, and a
+	// forgotten isolation here would point them at the real production
+	// files instead of a test's own temp dir.
+	profilemanager.DeviceTunnelProfileStatePath = filepath.Join(tempDir, "device_profile.json")
+	profilemanager.DeviceTunnelPendingRestorePath = filepath.Join(tempDir, "device_tunnel_pending_restore.json")
 	t.Cleanup(func() {
 		profilemanager.DefaultConfigPathDir = origDefaultProfileDir
 		profilemanager.ActiveProfileStatePath = origActiveProfileStatePath
 		profilemanager.DefaultConfigPath = origDefaultConfigPath
 		profilemanager.ConfigDirOverride = ""
+		profilemanager.DeviceTunnelProfileStatePath = origDeviceTunnelProfileStatePath
+		profilemanager.DeviceTunnelPendingRestorePath = origDeviceTunnelPendingRestorePath
 	})
 
 	currUser, err := user.Current()

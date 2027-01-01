@@ -35,6 +35,18 @@ var (
 	DefaultConfigPath      = ""
 	ActiveProfileStatePath = ""
 
+	// DeviceTunnelProfileStatePath points at a profile ID written once by
+	// provisioning tooling (alongside active_profile.json), naming the profile
+	// the daemon should fall back to once a signed-in user's own session ends.
+	// Absence means the device-tunnel feature is not configured on this
+	// machine, not an error.
+	DeviceTunnelProfileStatePath = ""
+
+	// DeviceTunnelPendingRestorePath is daemon-internal state, not written by
+	// provisioning: it names the profile DeviceTunnelModeFallback displaced in
+	// order to restore it, without reconnecting, on the next console logon.
+	DeviceTunnelPendingRestorePath = ""
+
 	DefaultProfilePathDir = "profiles.v1"
 
 	ErrorOldDefaultConfigNotFound = errors.New("old default config not found")
@@ -121,6 +133,167 @@ func init() {
 	oldDefaultConfigPath = filepath.Join(oldDefaultConfigPathDir, "config.json")
 	DefaultConfigPath = filepath.Join(DefaultConfigPathDir, "default.json")
 	ActiveProfileStatePath = filepath.Join(DefaultConfigPathDir, "active_profile.json")
+	DeviceTunnelProfileStatePath = filepath.Join(DefaultConfigPathDir, "device_profile.json")
+	DeviceTunnelPendingRestorePath = filepath.Join(DefaultConfigPathDir, "device_tunnel_pending_restore.json")
+}
+
+// DeviceTunnelMode selects how aggressively the daemon reasserts the device
+// tunnel profile at boot and at console logoff, and whether a takeover is
+// reversible on the next logon. This is the single authoritative definition
+// of each mode's behavior; the boot, logoff, and logon handlers in
+// client/server/devicetunnel.go implement exactly this, and should be read
+// together with it rather than re-describing it themselves.
+type DeviceTunnelMode string
+
+const (
+	// DeviceTunnelModeAlways is the default. The device tunnel profile is
+	// the machine's steady state at every boot and every logoff; a signed-in
+	// user may switch to whatever profile they want, but that choice only
+	// lasts until their next logoff.
+	//
+	// Boot: unconditionally switches to the device tunnel profile, even if a
+	// console user is already signed in (e.g. a daemon restart mid-session).
+	//
+	// Logoff: switches to the device tunnel profile unless it is already
+	// the active one. A profile a user switched to by hand after logon
+	// stays active until their next logoff, at which point this reasserts
+	// the device tunnel again.
+	DeviceTunnelModeAlways DeviceTunnelMode = "always"
+
+	// DeviceTunnelModeFallback only steps in when nothing is actually
+	// connected, regardless of which profile is nominally active. Unlike
+	// DeviceTunnelModeAlways, it checks the daemon's live connection state
+	// rather than profile identity or console presence, so it never
+	// interrupts a connection that is up or in progress. It shares this gate
+	// with DeviceTunnelModeSticky; the two differ only in what happens after
+	// a takeover.
+	//
+	// Boot: nothing has connected yet this early in startup, so "connected"
+	// instead means "would the active profile auto-connect once Start
+	// resumes" — switches to the device tunnel profile only if it would not
+	// (DisableAutoConnect, or a brand-new profile with no MDM setup key). A
+	// user who was connected before a reboot comes back up on their own
+	// profile, same as without this feature; the device tunnel only fills
+	// in when that would otherwise leave the machine with no connection at
+	// the lock screen.
+	//
+	// Logoff: switches to the device tunnel profile only if the daemon is
+	// not currently connected or connecting.
+	//
+	// Logon: if a takeover displaced a profile, this mode alone records it
+	// and automatically switches back to it on the next console logon —
+	// profile pointer only, it never reconnects. If device_profile.json's
+	// mode is switched away from fallback before that logon happens, the
+	// pending record is discarded instead of acted on.
+	DeviceTunnelModeFallback DeviceTunnelMode = "fallback"
+
+	// DeviceTunnelModeSticky uses the same connection-respecting gate as
+	// DeviceTunnelModeFallback — it never interrupts a connection that is up
+	// or in progress — but a takeover is permanent: unlike
+	// DeviceTunnelModeFallback, it never records anything to restore and
+	// never switches away from the device tunnel on logon. Once it takes
+	// over, the device tunnel stays active until a human switches profiles
+	// by hand.
+	//
+	// Boot and logoff: same gate as DeviceTunnelModeFallback (see above).
+	//
+	// Logon: never acts. A record left over from an earlier
+	// DeviceTunnelModeFallback takeover is discarded rather than used, since
+	// this mode never wants to switch away from the device tunnel.
+	DeviceTunnelModeSticky DeviceTunnelMode = "sticky"
+)
+
+// Normalized returns m, or DeviceTunnelModeAlways when m is empty or not one
+// of the recognized values — DeviceTunnelModeAlways is this type's documented
+// default, so a missing or unrecognized Mode gets that behavior rather than
+// silently falling through to a zero value nothing checks for explicitly.
+func (m DeviceTunnelMode) Normalized() DeviceTunnelMode {
+	switch m {
+	case DeviceTunnelModeFallback, DeviceTunnelModeSticky:
+		return m
+	default:
+		return DeviceTunnelModeAlways
+	}
+}
+
+// DeviceTunnelState names the profile provisioning designated as the device
+// tunnel: the machine-identity profile the daemon reverts to once a
+// signed-in user's own session ends, and how aggressively it does so. The ID
+// field's JSON tag stays "name" to match ActiveProfileState's on-disk key,
+// even though it holds an ID: provisioning tooling writes both files and
+// should not need two different keys for the same kind of value.
+type DeviceTunnelState struct {
+	ID   ID               `json:"name"`
+	Mode DeviceTunnelMode `json:"mode,omitempty"`
+}
+
+// GetDeviceTunnelProfile returns the device tunnel configuration
+// provisioning wrote to DeviceTunnelProfileStatePath, and false when no such
+// file exists, which means the device-tunnel feature is not configured on
+// this machine. The returned Mode is always normalized; see
+// DeviceTunnelMode.Normalized.
+func (s *ServiceManager) GetDeviceTunnelProfile() (DeviceTunnelState, bool, error) {
+	var state DeviceTunnelState
+	if _, err := util.ReadJson(DeviceTunnelProfileStatePath, &state); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return DeviceTunnelState{}, false, nil
+		}
+		return DeviceTunnelState{}, false, fmt.Errorf("read device tunnel profile state: %w", err)
+	}
+	if state.ID == "" {
+		return DeviceTunnelState{}, false, nil
+	}
+	state.Mode = state.Mode.Normalized()
+	return state, true, nil
+}
+
+// deviceTunnelPendingRestore is the on-disk shape of
+// DeviceTunnelPendingRestorePath: the active-profile state
+// DeviceTunnelModeFallback displaced, not just its ID. The JSON tags match
+// ActiveProfileState's, for the same reason that type keeps a Username
+// alongside ID — a legacy ID is a display name two different users' own
+// profiles can share, and losing the hint here would risk restoring the
+// wrong one of them.
+type deviceTunnelPendingRestore struct {
+	ID       ID     `json:"name"`
+	Username string `json:"username"`
+}
+
+// GetDeviceTunnelPendingRestore returns the active-profile state
+// DeviceTunnelModeFallback displaced, and false when there is none recorded.
+func (s *ServiceManager) GetDeviceTunnelPendingRestore() (*ActiveProfileState, bool, error) {
+	var pending deviceTunnelPendingRestore
+	if _, err := util.ReadJson(DeviceTunnelPendingRestorePath, &pending); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read device tunnel pending restore: %w", err)
+	}
+	if pending.ID == "" {
+		return nil, false, nil
+	}
+	return &ActiveProfileState{ID: pending.ID, Username: pending.Username}, true, nil
+}
+
+// SetDeviceTunnelPendingRestore records state as the profile to restore on
+// the next console logon.
+func (s *ServiceManager) SetDeviceTunnelPendingRestore(state *ActiveProfileState) error {
+	if state == nil || state.ID == "" {
+		return errors.New("device tunnel pending restore ID is empty")
+	}
+	record := deviceTunnelPendingRestore{ID: state.ID, Username: state.Username}
+	if err := util.WriteJsonWithRestrictedPermission(context.Background(), DeviceTunnelPendingRestorePath, &record); err != nil {
+		return fmt.Errorf("write device tunnel pending restore: %w", err)
+	}
+	return nil
+}
+
+// ClearDeviceTunnelPendingRestore removes a recorded pending restore, if any.
+func (s *ServiceManager) ClearDeviceTunnelPendingRestore() error {
+	if err := os.Remove(DeviceTunnelPendingRestorePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove device tunnel pending restore: %w", err)
+	}
+	return nil
 }
 
 type ActiveProfileState struct {
