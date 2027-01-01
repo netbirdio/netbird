@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 
 	nbnet "github.com/netbirdio/netbird/client/net"
 )
 
+// LocalIPv6For returns the IPv6 address the kernel would use as the source of a packet
+// to remote. The lookup socket carries the same fwmark as the WireGuard socket, so it
+// follows the same policy routing. A loopback or unspecified result is an error.
 func LocalIPv6For(remote *net.UDPAddr) (net.IP, error) {
 	remoteIP := remote.IP.To16()
 	if remoteIP == nil || remote.IP.To4() != nil {
@@ -20,13 +24,11 @@ func LocalIPv6For(remote *net.UDPAddr) (net.IP, error) {
 
 	sa := &unix.SockaddrInet6{Port: remote.Port}
 	copy(sa.Addr[:], remoteIP)
-	if remote.Zone != "" {
-		ifi, err := net.InterfaceByName(remote.Zone)
-		if err != nil {
-			return nil, fmt.Errorf("resolve zone: %w", err)
-		}
-		sa.ZoneId = uint32(ifi.Index)
+	zoneID, err := zoneIndex(remote.Zone)
+	if err != nil {
+		return nil, err
 	}
+	sa.ZoneId = zoneID
 
 	conn, err := net.ListenUDP("udp6", &net.UDPAddr{})
 	if err != nil {
@@ -68,4 +70,19 @@ func LocalIPv6For(remote *net.UDPAddr) (net.IP, error) {
 		return nil, errors.New("no usable source address")
 	}
 	return ip, nil
+}
+
+func zoneIndex(zone string) (uint32, error) {
+	if zone == "" {
+		return 0, nil
+	}
+	if idx, err := strconv.ParseUint(zone, 10, 32); err == nil {
+		return uint32(idx), nil
+	}
+
+	ifi, err := net.InterfaceByName(zone)
+	if err != nil {
+		return 0, fmt.Errorf("resolve zone: %w", err)
+	}
+	return uint32(ifi.Index), nil
 }

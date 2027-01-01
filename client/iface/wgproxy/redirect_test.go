@@ -44,6 +44,11 @@ const (
 func addRoutableIPv6(t *testing.T) net.IP {
 	t.Helper()
 
+	// An interrupted earlier run can leave the link behind
+	if stale, err := netlink.LinkByName(redirectTestLink); err == nil {
+		require.NoError(t, netlink.LinkDel(stale), "stale dummy link must be removed")
+	}
+
 	link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: redirectTestLink}}
 	require.NoError(t, netlink.LinkAdd(link), "dummy link must be created")
 	t.Cleanup(func() {
