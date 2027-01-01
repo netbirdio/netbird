@@ -132,7 +132,7 @@ func TestFileDropPersistsSettingsPerProfile(t *testing.T) {
 	writeTestProfile(t, configDir, "aaaaaaaabbbbbbbbccccccccdddddddd")
 	writeTestProfile(t, configDir, "11111111222222223333333344444444")
 
-	first, err := NewFileDrop(configDir, "aaaaaaaabbbbbbbbccccccccdddddddd")
+	first, err := NewFileDrop(configDir, "aaaaaaaabbbbbbbbccccccccdddddddd", nil)
 	if err != nil {
 		t.Fatalf("NewFileDrop: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestFileDropPersistsSettingsPerProfile(t *testing.T) {
 		t.Fatalf("SetPeerRule: %v", err)
 	}
 
-	second, err := NewFileDrop(configDir, "11111111222222223333333344444444")
+	second, err := NewFileDrop(configDir, "11111111222222223333333344444444", nil)
 	if err != nil {
 		t.Fatalf("NewFileDrop: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestFileDropPersistsSettingsPerProfile(t *testing.T) {
 		t.Fatalf("second profile rule = %d, want %d", got, FileDropRuleDefault)
 	}
 
-	reopened, err := NewFileDrop(configDir, "aaaaaaaabbbbbbbbccccccccdddddddd")
+	reopened, err := NewFileDrop(configDir, "aaaaaaaabbbbbbbbccccccccdddddddd", nil)
 	if err != nil {
 		t.Fatalf("NewFileDrop: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestFileDropSeedsDefaultDestination(t *testing.T) {
 	configDir := t.TempDir()
 	writeTestProfile(t, configDir, "aaaaaaaabbbbbbbbccccccccdddddddd")
 
-	fd, err := NewFileDrop(configDir, "aaaaaaaabbbbbbbbccccccccdddddddd")
+	fd, err := NewFileDrop(configDir, "aaaaaaaabbbbbbbbccccccccdddddddd", nil)
 	if err != nil {
 		t.Fatalf("NewFileDrop: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestFileDropSendWithoutTunnelFails(t *testing.T) {
 	configDir := t.TempDir()
 	writeTestProfile(t, configDir, "aaaaaaaabbbbbbbbccccccccdddddddd")
 
-	fd, err := NewFileDrop(configDir, "aaaaaaaabbbbbbbbccccccccdddddddd")
+	fd, err := NewFileDrop(configDir, "aaaaaaaabbbbbbbbccccccccdddddddd", nil)
 	if err != nil {
 		t.Fatalf("NewFileDrop: %v", err)
 	}
