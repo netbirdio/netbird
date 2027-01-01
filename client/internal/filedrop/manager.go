@@ -209,17 +209,17 @@ func (m *Manager) StopReceiver() error {
 // It also clears the partial files earlier receivers left in the destination
 // and settles every unfinished incoming transfer as cancelled.
 func (m *Manager) DisableReceiving() error {
-	err := m.StopReceiver()
-
-	if m.sink == nil {
-		newDestinationSink(m.policy, nil).Purge()
-	}
-
 	for _, t := range m.history.List() {
 		if t.Direction != DirectionReceived || t.terminal() {
 			continue
 		}
 		m.finishTransfer(t.ID, StateCancelled, "")
+	}
+
+	err := m.StopReceiver()
+
+	if m.sink == nil {
+		newDestinationSink(m.policy, nil).Purge()
 	}
 	return err
 }
@@ -628,10 +628,20 @@ func (m *Manager) OnFailed(offer Offer, err error) {
 		m.emit(EventWithdrawn, m.transferOf(offer.ID))
 		return
 	}
+	if t, ok := m.history.Get(offer.ID); !ok || t.terminal() {
+		return
+	}
 	log.Warnf("file drop receive %s from %s (%s) failed: %v",
 		offer.ID, offer.SenderName, offer.Sender, err)
-	m.finishTransfer(offer.ID, StateFailed, err.Error())
+	m.finishTransferReason(offer.ID, StateFailed, err.Error(), failureReason(err))
 	m.emit(EventFailed, m.transferOf(offer.ID))
+}
+
+func failureReason(err error) FailureReason {
+	if errors.Is(err, ErrStalled) || errors.Is(err, ErrReceiverStopped) {
+		return ReasonInterrupted
+	}
+	return ReasonNone
 }
 
 // OnWithdrawn implements Notifier: the sender cancelled, so the consent prompt goes away.

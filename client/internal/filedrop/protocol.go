@@ -105,6 +105,9 @@ var (
 
 	ErrUntrustedDestination = errors.New("destination folder is not owned by the user it was set for")
 
+	ErrStalled         = errors.New("sender stopped sending")
+	ErrReceiverStopped = errors.New("receiver stopped before the transfer finished")
+
 	ErrSourceUnavailable = errors.New("source file unavailable")
 )
 

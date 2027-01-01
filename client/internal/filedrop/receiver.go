@@ -29,6 +29,8 @@ type receiver struct {
 	offers        *OfferStore
 	sink          Sink
 	partialMaxAge time.Duration
+	idleTimeout   time.Duration
+	stallTimeout  time.Duration
 
 	needsDestination bool
 }
@@ -41,6 +43,8 @@ func newReceiver(cfg ServerConfig, sink Sink, maxAge time.Duration) *receiver {
 		offers:        NewOfferStore(cfg.OfferTTL),
 		sink:          sink,
 		partialMaxAge: maxAge,
+		idleTimeout:   uploadIdleTimeout,
+		stallTimeout:  uploadStallTimeout,
 	}
 }
 
@@ -245,11 +249,15 @@ func (r *receiver) complete(offer Offer) error {
 	return err
 }
 
-// expireOverdue reclaims offers past their decision deadline and stale partial files.
+// expireOverdue reclaims offers past their decision deadline, offers whose
+// sender went quiet, and stale partial files.
 func (r *receiver) expireOverdue() {
 	for _, offer := range r.offers.ExpireOverdue() {
 		r.sink.Remove(offer.ID)
 		r.notifyFailed(offer, ErrExpired)
+	}
+	for _, offer := range r.offers.expireIdle(r.idleTimeout) {
+		r.abandon(offer, ErrStalled)
 	}
 	r.sink.Cleanup(r.partialMaxAge, time.Now())
 }
@@ -257,7 +265,26 @@ func (r *receiver) expireOverdue() {
 func (r *receiver) close() {
 	for _, offer := range r.offers.List() {
 		r.offers.Remove(offer.ID)
+
+		switch {
+		case offer.State == StateCompleted:
+		case offer.Decision == DecisionPending:
+			r.sink.Remove(offer.ID)
+			offer.State = StateCancelled
+			r.notifyWithdrawn(offer)
+		default:
+			r.abandon(offer, ErrReceiverStopped)
+		}
 	}
+}
+
+func (r *receiver) abandon(offer Offer, reason error) {
+	r.sink.Remove(offer.ID)
+	if offer.State.terminal() {
+		return
+	}
+	offer.State = StateFailed
+	r.notifyFailed(offer, reason)
 }
 
 // acceptedReader stops a staged copy as soon as the offer behind it stops being

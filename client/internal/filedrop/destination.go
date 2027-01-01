@@ -36,7 +36,6 @@ type staging struct {
 	folder    bool
 	writing   bool
 	removed   bool
-	active    time.Time
 	delivered []string
 }
 
@@ -82,7 +81,7 @@ func (s *destinationSink) Prepare(id OfferID) error {
 	defer s.mu.Unlock()
 
 	if _, ok := s.offers[id]; !ok {
-		s.offers[id] = &staging{tag: s.freeTag(id), active: time.Now()}
+		s.offers[id] = &staging{tag: s.freeTag(id)}
 	}
 	return nil
 }
@@ -173,9 +172,6 @@ func (s *destinationSink) Remove(id OfferID) {
 }
 
 func (s *destinationSink) Cleanup(maxAge time.Duration, now time.Time) {
-	for _, id := range s.abandoned(maxAge, now) {
-		s.Remove(id)
-	}
 	s.sweep(func(info fs.FileInfo) bool {
 		return now.Sub(info.ModTime()) >= maxAge
 	})
@@ -197,25 +193,6 @@ func (s *destinationSink) Close() error {
 		s.Remove(id)
 	}
 	return nil
-}
-
-func (s *destinationSink) abandoned(maxAge time.Duration, now time.Time) []OfferID {
-	s.mu.Lock()
-	stagings := make(map[OfferID]*staging, len(s.offers))
-	for id, st := range s.offers {
-		stagings[id] = st
-	}
-	s.mu.Unlock()
-
-	var ids []OfferID
-	for id, st := range stagings {
-		st.mu.Lock()
-		if st.partial != "" && !st.writing && now.Sub(st.active) >= maxAge {
-			ids = append(ids, id)
-		}
-		st.mu.Unlock()
-	}
-	return ids
 }
 
 func (s *destinationSink) get(id OfferID) *staging {
@@ -286,7 +263,6 @@ func (s *destinationSink) openPartial(id OfferID, st *staging, index int, path s
 		return nil, err
 	}
 	st.writing = true
-	st.active = time.Now()
 	return f, nil
 }
 
@@ -313,7 +289,6 @@ func (s *destinationSink) finishWrite(id OfferID, st *staging, complete bool, co
 	defer st.mu.Unlock()
 
 	st.writing = false
-	st.active = time.Now()
 
 	if st.removed {
 		st.discard()

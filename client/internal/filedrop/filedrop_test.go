@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -839,11 +840,6 @@ func TestCleanupDropsStalePartials(t *testing.T) {
 	assert.FileExists(t, fresh, "a recent partial file must survive")
 	assert.FileExists(t, own, "a file of the user must never be swept")
 	assert.FileExists(t, live, "the partial file of an open transfer must survive")
-
-	// Once nothing has been written to the open transfer for that long it is
-	// given up, and its partial file goes too.
-	sink.Cleanup(time.Hour, time.Now().Add(2*time.Hour))
-	assert.NoFileExists(t, live, "an abandoned transfer must not leave its partial file behind")
 }
 
 func TestPurgeDropsEveryPartial(t *testing.T) {
@@ -1030,17 +1026,216 @@ func TestChangedDestinationDoesNotMoveAnOpenTransfer(t *testing.T) {
 	assert.Empty(t, dirNames(t, second), "the new destination only takes transfers that start after the change")
 }
 
-func TestStoppingTheReceiverDropsOpenPartials(t *testing.T) {
-	srv, _, _ := startTestServer(t, ModeAutoAccept, staticResolver{key: testPeer})
+func TestStoppingTheReceiverSettlesWhatWasOpen(t *testing.T) {
+	srv, _, notifier := startTestServer(t, ModeAsk, staticResolver{key: testPeer})
 	dest := srv.Policy().DestinationDir()
 
-	offer := srv.Offers().Add(testPeer, "", fileManifest("big.bin", 10), DecisionAccepted)
-	require.NoError(t, srv.Sink().Prepare(offer.ID))
-	stagePartial(t, srv.Offers(), srv.Sink(), offer.ID, "big.bin", 10, "abc")
+	// One transfer is half way, another still waits for the user's answer.
+	receiving := srv.Offers().Add(testPeer, "", fileManifest("big.bin", 10), DecisionAccepted)
+	require.NoError(t, srv.Sink().Prepare(receiving.ID))
+	stagePartial(t, srv.Offers(), srv.Sink(), receiving.ID, "big.bin", 10, "abc")
 	require.Len(t, dirNames(t, dest), 1, "the partial file must exist before the stop")
 
+	waiting := srv.Offers().Add(testPeer, "", fileManifest("later.bin", 10), DecisionPending)
+	require.NoError(t, srv.Sink().Prepare(waiting.ID))
+
 	require.NoError(t, srv.Stop())
+
 	assert.Empty(t, dirNames(t, dest), "nothing can finish the transfer once the receiver is gone")
+	assert.Empty(t, srv.Offers().List(), "no offer may outlive the receiver")
+
+	_, _, failed, withdrawn := notifier.snapshot()
+	require.Len(t, failed, 1, "the transfer in flight must be reported as failed")
+	assert.Equal(t, receiving.ID, failed[0].ID, "the failed one is the transfer that was receiving")
+	require.Len(t, withdrawn, 1, "the unanswered offer must be taken back")
+	assert.Equal(t, waiting.ID, withdrawn[0].ID, "the withdrawn one is the offer that was waiting")
+}
+
+func TestStartClearsPartialsLeftByAnEarlierReceiver(t *testing.T) {
+	dest := t.TempDir()
+	leftover := filepath.Join(dest, "backup.tar.0badc0de"+partialSuffix)
+	own := filepath.Join(dest, "thesis.pdf")
+	require.NoError(t, os.WriteFile(leftover, []byte("half"), 0o600))
+	require.NoError(t, os.WriteFile(own, []byte("x"), 0o600))
+
+	policy := NewPolicyStore(testProfile)
+	require.NoError(t, policy.Set(Policy{Mode: ModeAutoAccept, DestinationDir: dest, DestinationOwner: processOwner()}))
+	srv, err := NewServer(ServerConfig{Policy: policy, Resolver: staticResolver{key: testPeer}})
+	require.NoError(t, err)
+
+	require.NoError(t, srv.Start(context.Background(), netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)))
+	t.Cleanup(func() {
+		require.NoError(t, srv.Stop())
+	})
+
+	assert.NoFileExists(t, leftover, "a partial file no offer can finish must go when the receiver starts")
+	assert.FileExists(t, own, "a file of the user must never be swept")
+}
+
+func TestStalledOfferIsGivenUp(t *testing.T) {
+	sink, dest := testSink(t)
+
+	now := time.Now()
+	store := NewOfferStore(time.Minute)
+	store.nowFunc = func() time.Time { return now }
+	notifier := &recordingNotifier{}
+	r := &receiver{
+		offers: store, policy: NewPolicyStore(testProfile), sink: sink, notifier: notifier,
+		idleTimeout: 5 * time.Minute, partialMaxAge: time.Hour,
+	}
+
+	manifest := Manifest{Kind: KindFiles, Files: FilesSummary{
+		FirstEntry: "first.txt", EntryCount: 2, FileCount: 2, TotalSize: 14,
+	}}
+	offer := store.Add(testPeer, "sender", manifest, DecisionAccepted)
+	require.NoError(t, sink.Prepare(offer.ID))
+
+	upload := func(index int, path, content string, size int64) error {
+		req := uploadRequest{index: index, path: path, size: size}
+		return r.upload(senderIdentity{key: testPeer}, offer.ID, req, strings.NewReader(content))
+	}
+	require.NoError(t, upload(0, "first.txt", "data", 4))
+	// The connection drops three bytes into the second file. The receiver
+	// keeps what came so the sender can pick it up from there.
+	require.NoError(t, upload(1, "big.bin", "abc", 10))
+	require.Len(t, dirNames(t, dest), 2, "the finished file and the partial one are both there")
+
+	// The sender may still come back for a while.
+	now = now.Add(4 * time.Minute)
+	r.expireOverdue()
+	_, ok := store.Get(testPeer, offer.ID)
+	require.True(t, ok, "an offer must survive a pause shorter than the idle limit")
+
+	now = now.Add(2 * time.Minute)
+	r.expireOverdue()
+
+	_, ok = store.Get(testPeer, offer.ID)
+	assert.False(t, ok, "an offer nobody sends to any more must be dropped")
+	assert.Equal(t, []string{"first.txt"}, dirNames(t, dest),
+		"the partial file goes, what had arrived stays")
+}
+
+func TestSilentSenderDoesNotHoldTheUploadOpen(t *testing.T) {
+	dest := t.TempDir()
+	policy := NewPolicyStore(testProfile)
+	require.NoError(t, policy.Set(Policy{Mode: ModeAutoAccept, DestinationDir: dest, DestinationOwner: processOwner()}))
+
+	notifier := &recordingNotifier{}
+	srv, err := NewServer(ServerConfig{Policy: policy, Resolver: staticResolver{key: testPeer}, Notifier: notifier})
+	require.NoError(t, err)
+	srv.recv.stallTimeout = 200 * time.Millisecond
+
+	require.NoError(t, srv.Start(context.Background(), netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)))
+	t.Cleanup(func() {
+		require.NoError(t, srv.Stop())
+	})
+	srv.mu.RLock()
+	addr := srv.listener.Addr().String()
+	srv.mu.RUnlock()
+
+	offer := srv.Offers().Add(testPeer, "sender", fileManifest("big.bin", 10), DecisionAccepted)
+	require.NoError(t, srv.Sink().Prepare(offer.ID))
+
+	// The sender announces ten bytes, sends three and then says nothing more,
+	// the way a phone does that left the network without closing anything.
+	body, feed := io.Pipe()
+	t.Cleanup(func() {
+		require.NoError(t, feed.Close())
+	})
+	go func() {
+		if _, err := feed.Write([]byte("abc")); err != nil {
+			t.Logf("feed the upload: %v", err)
+		}
+	}()
+
+	req, err := http.NewRequest(http.MethodPut, fileURL("http://"+addr, offer.ID, 0), body)
+	require.NoError(t, err)
+	req.ContentLength = 10
+	req.Header.Set(HeaderPath, "big.bin")
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	require.NoError(t, err, "the receiver must answer instead of waiting for the rest forever")
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusInsufficientStorage, resp.StatusCode, "a stalled upload ends as a failed one")
+
+	_, _, failed, _ := notifier.snapshot()
+	require.Len(t, failed, 1, "the receiver must report the transfer as failed")
+	assert.Equal(t, offer.ID, failed[0].ID, "the failed transfer is the stalled one")
+}
+
+func TestOfferBeingUploadedIsNotStalled(t *testing.T) {
+	now := time.Now()
+	store := NewOfferStore(time.Minute)
+	store.nowFunc = func() time.Time { return now }
+
+	offer := store.Add(testPeer, "sender", fileManifest("huge.bin", 100), DecisionAccepted)
+	_, _, err := store.beginUpload(testPeer, offer.ID, uploadRequest{index: 0, path: "huge.bin", size: 100})
+	require.NoError(t, err)
+
+	// One request can carry a whole file and run for hours.
+	now = now.Add(3 * time.Hour)
+	assert.Empty(t, store.expireIdle(5*time.Minute), "an offer with an upload in flight is not idle")
+
+	_, _, ok := store.endUpload(offer.ID, 40, false)
+	require.True(t, ok)
+	assert.Empty(t, store.expireIdle(5*time.Minute), "the idle clock starts when the upload ends")
+
+	now = now.Add(6 * time.Minute)
+	stalled := store.expireIdle(5 * time.Minute)
+	require.Len(t, stalled, 1, "the offer is idle once nothing followed the upload")
+	assert.Equal(t, offer.ID, stalled[0].ID)
+}
+
+func TestFinishedOfferIsNotReportedAsStalled(t *testing.T) {
+	now := time.Now()
+	store := NewOfferStore(time.Minute)
+	store.nowFunc = func() time.Time { return now }
+
+	offer := store.Add(testPeer, "sender", fileManifest("a.txt", 3), DecisionAccepted)
+	_, _, err := store.beginUpload(testPeer, offer.ID, uploadRequest{index: 0, path: "a.txt", size: 3})
+	require.NoError(t, err)
+	_, _, ok := store.endUpload(offer.ID, 3, true)
+	require.True(t, ok)
+	_, ok = store.Complete(offer.ID)
+	require.True(t, ok)
+
+	now = now.Add(time.Hour)
+	assert.Empty(t, store.expireIdle(5*time.Minute), "a delivered offer must never be failed afterwards")
+}
+
+func TestReceiverRowSettlesWhenTheReceiverStops(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stop func(*Manager) error
+		want State
+	}{
+		"network restart": {stop: (*Manager).StopReceiver, want: StateFailed},
+		"receiving off":   {stop: (*Manager).DisableReceiving, want: StateCancelled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dest := t.TempDir()
+			mgr, _ := receiverManager(t, Policy{Mode: ModeAutoAccept, DestinationDir: dest, DestinationOwner: processOwner()})
+
+			mgr.mu.Lock()
+			srv := mgr.server
+			mgr.mu.Unlock()
+
+			offer := srv.Offers().Add(testPeer, "sender", fileManifest("big.bin", 10), DecisionAccepted)
+			require.NoError(t, srv.Sink().Prepare(offer.ID))
+			mgr.OnOffer(offer)
+			stagePartial(t, srv.Offers(), srv.Sink(), offer.ID, "big.bin", 10, "abc")
+
+			require.NoError(t, tc.stop(mgr))
+
+			transfer, ok := mgr.history.Get(offer.ID)
+			require.True(t, ok, "the transfer must stay in the log")
+			assert.Equal(t, tc.want, transfer.State, "a transfer must not stay receiving once the receiver is gone")
+			if tc.want == StateFailed {
+				assert.Equal(t, ReasonInterrupted, transfer.Reason, "the row must say the transfer was cut short")
+			}
+			assert.Empty(t, dirNames(t, dest), "the partial file must go with the receiver")
+		})
+	}
 }
 
 func TestSanitizeFileNameStripsRenderingControls(t *testing.T) {

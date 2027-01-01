@@ -18,7 +18,9 @@ import (
 
 const (
 	defaultPartialMaxAge = 24 * time.Hour
-	janitorInterval      = 10 * time.Minute
+	janitorInterval      = time.Minute
+	uploadIdleTimeout    = 5 * time.Minute
+	uploadStallTimeout   = time.Minute
 	readHeaderTimeout    = 30 * time.Second
 	idleTimeout          = 5 * time.Minute
 )
@@ -138,6 +140,7 @@ func (s *Server) Start(ctx context.Context, addr netip.AddrPort) error {
 		s.mu.Unlock()
 		return errors.New("file drop server is already running")
 	}
+	s.dropOrphanedPartials()
 
 	ln, desc, err := s.createListener(ctx, addr)
 	if err != nil && addr.Port() != 0 {
@@ -261,6 +264,12 @@ func (s *Server) createListener(ctx context.Context, addr netip.AddrPort) (net.L
 		return nil, "", fmt.Errorf("listen: %w", err)
 	}
 	return ln, addr.String(), nil
+}
+
+func (s *Server) dropOrphanedPartials() {
+	if purger, ok := s.recv.sink.(interface{ Purge() }); ok {
+		purger.Purge()
+	}
 }
 
 func (s *Server) runJanitor(ctx context.Context, done chan struct{}) {

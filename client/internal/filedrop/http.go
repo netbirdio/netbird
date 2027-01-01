@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -18,6 +20,23 @@ import (
 // parses requests, maps domain errors to status codes, and encodes responses.
 type httpTransport struct {
 	recv *receiver
+}
+
+type stallGuard struct {
+	body    io.Reader
+	conn    *http.ResponseController
+	timeout time.Duration
+	armed   time.Time
+}
+
+func (g *stallGuard) Read(p []byte) (int, error) {
+	if now := time.Now(); now.Sub(g.armed) > g.timeout/4 {
+		if err := g.conn.SetReadDeadline(now.Add(g.timeout)); err != nil {
+			log.Debugf("set file drop upload deadline: %v", err)
+		}
+		g.armed = now
+	}
+	return g.body.Read(p)
 }
 
 func (t *httpTransport) routes() http.Handler {
@@ -130,7 +149,8 @@ func (t *httpTransport) handleUpload(w http.ResponseWriter, r *http.Request, sen
 		return
 	}
 
-	if err := t.recv.upload(sender, id, req, r.Body); err != nil {
+	body := &stallGuard{body: r.Body, conn: http.NewResponseController(w), timeout: t.recv.stallTimeout}
+	if err := t.recv.upload(sender, id, req, body); err != nil {
 		writeDomainError(w, err)
 		return
 	}

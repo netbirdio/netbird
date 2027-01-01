@@ -44,9 +44,10 @@ type uploadState struct {
 }
 
 type offerEntry struct {
-	offer   Offer
-	decided chan struct{}
-	upload  uploadState
+	offer      Offer
+	decided    chan struct{}
+	upload     uploadState
+	lastActive time.Time
 }
 
 // OfferStore tracks incoming offers and their decisions.
@@ -86,7 +87,8 @@ func (s *OfferStore) Add(sender PeerKey, senderName string, manifest Manifest, d
 			CreatedAt:  now,
 			ExpiresAt:  now.Add(s.ttl),
 		},
-		decided: make(chan struct{}),
+		decided:    make(chan struct{}),
+		lastActive: now,
 	}
 	if decision != DecisionPending {
 		close(entry.decided)
@@ -153,6 +155,7 @@ func (s *OfferStore) Decide(id OfferID, decision Decision) (Offer, bool) {
 	if decision == DecisionAccepted && entry.offer.awaitsNoUpload() {
 		entry.offer.State = StateCompleted
 	}
+	entry.lastActive = s.nowFunc()
 	close(entry.decided)
 
 	return entry.offer, true
@@ -273,6 +276,26 @@ func (s *OfferStore) ExpireOverdue() []Offer {
 }
 
 // Complete marks an offer completed once every file reached its announced size.
+func (s *OfferStore) expireIdle(idle time.Duration) []Offer {
+	now := s.nowFunc()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var stalled []Offer
+	for id, entry := range s.offers {
+		if entry.offer.Decision != DecisionAccepted || entry.offer.State == StateCompleted {
+			continue
+		}
+		if entry.upload.busy || now.Sub(entry.lastActive) < idle {
+			continue
+		}
+		stalled = append(stalled, entry.offer)
+		delete(s.offers, id)
+	}
+	return stalled
+}
+
 func (s *OfferStore) Complete(id OfferID) (Offer, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -310,6 +333,7 @@ func (s *OfferStore) beginUpload(sender PeerKey, id OfferID, req uploadRequest) 
 
 	entry.startFile(req)
 	entry.upload.busy = true
+	entry.lastActive = s.nowFunc()
 	return entry.offer, entry.upload.bytesDone, nil
 }
 
@@ -324,6 +348,7 @@ func (s *OfferStore) endUpload(id OfferID, received int64, staged bool) (Offer, 
 
 	up := &entry.upload
 	up.busy = false
+	entry.lastActive = s.nowFunc()
 
 	current := int64(0)
 	if cur := up.current; cur != nil {

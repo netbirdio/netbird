@@ -1,8 +1,10 @@
 package filedrop
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -184,6 +186,24 @@ func TestPlatformSinkDeliverWithoutDestinationsIsEmpty(t *testing.T) {
 	delivered, err := sink.Deliver(Offer{ID: "offer"})
 	require.NoError(t, err)
 	assert.Empty(t, delivered, "a text-only offer delivers nothing, rather than one empty path")
+}
+
+func TestPlatformSinkIsToldToDropWhatAStoppedReceiverHadOpen(t *testing.T) {
+	platform := newFakePlatformSink()
+	sink, err := NewPlatformSink(platform)
+	require.NoError(t, err)
+
+	policy := NewPolicyStore(testProfile)
+	require.NoError(t, policy.Set(Policy{Mode: ModeAutoAccept}))
+	srv, err := NewServer(ServerConfig{Sink: sink, Policy: policy, Resolver: staticResolver{key: testPeer}})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start(context.Background(), netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)))
+
+	offer := srv.Offers().Add(testPeer, "", fileManifest("big.bin", 10), DecisionAccepted)
+
+	require.NoError(t, srv.Stop())
+	assert.Equal(t, []string{string(offer.ID)}, platform.removed,
+		"the platform must hear about an offer the receiver gave up, or its partial entry stays")
 }
 
 func TestPlatformSinkCleanupPassesWholeSeconds(t *testing.T) {
