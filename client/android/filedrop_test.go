@@ -26,11 +26,11 @@ type stubSource struct {
 	chunk   int
 }
 
-func (s *stubStream) NextChunk(max int) ([]byte, error) {
-	if s.chunk > 0 && s.chunk < max {
-		max = s.chunk
+func (s *stubStream) NextChunk(maxBytes int) ([]byte, error) {
+	if s.chunk > 0 && s.chunk < maxBytes {
+		maxBytes = s.chunk
 	}
-	buf := make([]byte, max)
+	buf := make([]byte, maxBytes)
 
 	n, err := s.reader.Read(buf)
 	if errors.Is(err, io.EOF) || n == 0 {

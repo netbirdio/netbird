@@ -25,8 +25,8 @@ type FileSource interface {
 // a fill-my-buffer method would hand back the right length with no data. Only
 // the return value crosses the bridge intact.
 type SourceStream interface {
-	// NextChunk returns up to max bytes. An empty result means end of stream.
-	NextChunk(max int) ([]byte, error)
+	// NextChunk returns up to maxBytes bytes. An empty result means end of stream.
+	NextChunk(maxBytes int) ([]byte, error)
 	Close() error
 }
 
