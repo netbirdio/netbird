@@ -149,57 +149,6 @@ func TestIdleReader_CapsReadSize(t *testing.T) {
 	assert.Equal(t, idleReadSize, n, "a single read must not exceed idleReadSize")
 }
 
-type failingTransport struct{}
-
-func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("no network")
-}
-
-func TestNewGeolocation_WithoutDownload(t *testing.T) {
-	both := []string{mmdbPath, "../testdata/geonames_20240305.db"}
-
-	for name, tc := range map[string]struct {
-		open       func(ctx context.Context, dataDir string, autoUpdate bool) (Geolocation, error)
-		files      []string
-		autoUpdate bool
-		opens      bool
-	}{
-		"fallback, both databases, update on":  {open: NewGeolocationWithFallback, files: both, autoUpdate: true, opens: true},
-		"fallback, both databases, update off": {open: NewGeolocationWithFallback, files: both, opens: true},
-		"fallback, one database, update on":    {open: NewGeolocationWithFallback, files: both[:1], autoUpdate: true},
-		"fallback, no databases, update on":    {open: NewGeolocationWithFallback, autoUpdate: true},
-		"strict, both databases, update on":    {open: NewGeolocation, files: both, autoUpdate: true},
-		"strict, both databases, update off":   {open: NewGeolocation, files: both, opens: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			transport := http.DefaultTransport
-			http.DefaultTransport = failingTransport{}
-			t.Cleanup(func() { http.DefaultTransport = transport })
-
-			dir := t.TempDir()
-			for _, file := range tc.files {
-				require.NoError(t, util.CopyFileContents(file, filepath.Join(dir, filepath.Base(file))))
-			}
-
-			geo, err := tc.open(context.Background(), dir, tc.autoUpdate)
-			if !tc.opens {
-				require.Error(t, err)
-				assert.Nil(t, geo)
-				return
-			}
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, geo.Stop()) })
-
-			record, err := geo.Lookup(net.ParseIP("89.160.20.128"))
-			require.NoError(t, err)
-			assert.Equal(t, "SE", record.Country.ISOCode, "the existing database should answer")
-			countries, err := geo.GetAllCountries()
-			require.NoError(t, err)
-			assert.NotEmpty(t, countries, "the existing database should list countries")
-		})
-	}
-}
-
 func TestWriteDatabase(t *testing.T) {
 	dir := t.TempDir()
 	older := filepath.Join(dir, "GeoLite2-City_20240305.mmdb")

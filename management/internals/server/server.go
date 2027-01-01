@@ -79,7 +79,6 @@ type BaseServer struct {
 	disableMetrics              bool
 	dnsDomain                   string
 	disableGeoliteUpdate        bool
-	requireGeoliteUpdate        bool
 	userDeleteFromIDPEnabled    bool
 	mgmtSingleAccModeDomain     string
 	mgmtMetricsPort             int
@@ -130,9 +129,6 @@ type Config struct {
 	// LetsEncryptListenAddress is the separate Let's Encrypt challenge listener
 	// used when MgmtPort is not 443. Empty disables it.
 	LetsEncryptListenAddress string
-	// RequireGeoliteUpdate stops the start when the geolocation databases can't be updated,
-	// instead of using the existing ones. It has no effect with DisableGeoliteUpdate.
-	RequireGeoliteUpdate bool
 }
 
 // NewServer initializes and configures a new Server instance
@@ -144,7 +140,6 @@ func NewServer(cfg *Config) *BaseServer {
 		mgmtSingleAccModeDomain:     cfg.MgmtSingleAccModeDomain,
 		disableMetrics:              cfg.DisableMetrics,
 		disableGeoliteUpdate:        cfg.DisableGeoliteUpdate,
-		requireGeoliteUpdate:        cfg.RequireGeoliteUpdate,
 		userDeleteFromIDPEnabled:    cfg.UserDeleteFromIDPEnabled,
 		mgmtPort:                    cfg.MgmtPort,
 		disableLegacyManagementPort: cfg.DisableLegacyManagementPort,

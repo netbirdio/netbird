@@ -16,7 +16,10 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	log "github.com/sirupsen/logrus"
 )
 
 // A stalled connection must not block management startup. Filename lookups only read
@@ -25,6 +28,7 @@ import (
 var (
 	headRequestTimeout  = 30 * time.Second
 	downloadIdleTimeout = time.Minute
+	downloadLogInterval = 10 * time.Second
 )
 
 var errDownloadStalled = errors.New("download stalled")
@@ -178,7 +182,11 @@ func downloadFile(ctx context.Context, url, filepath string) error {
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(&idleReader{r: resp.Body, idle: idle})
+	body := &idleReader{r: resp.Body, idle: idle}
+	stopLogging := logProgress(ctx, path.Base(filepath), resp.ContentLength, &body.received)
+	defer stopLogging()
+
+	bodyBytes, err := io.ReadAll(body)
 	if err != nil {
 		return downloadError(ctx, err)
 	}
@@ -201,10 +209,11 @@ func downloadFile(ctx context.Context, url, filepath string) error {
 // until the buffer is full and would otherwise outlast the idle deadline on a slow link.
 const idleReadSize = 32 << 10
 
-// idleReader pushes the idle deadline back whenever data arrives.
+// idleReader pushes the idle deadline back whenever data arrives, and counts the data.
 type idleReader struct {
-	r    io.Reader
-	idle *time.Timer
+	r        io.Reader
+	idle     *time.Timer
+	received atomic.Int64
 }
 
 func (r *idleReader) Read(p []byte) (int, error) {
@@ -213,17 +222,51 @@ func (r *idleReader) Read(p []byte) (int, error) {
 	}
 	n, err := r.r.Read(p)
 	if n > 0 {
+		r.received.Add(int64(n))
 		r.idle.Reset(downloadIdleTimeout)
 	}
 	return n, err
 }
 
-// downloadError names a stall, which would otherwise surface as a bare "context canceled".
-func downloadError(ctx context.Context, err error) error {
-	if errors.Is(context.Cause(ctx), errDownloadStalled) {
-		return fmt.Errorf("no data received for %s: %w", downloadIdleTimeout, err)
+// logProgress logs how much of the file has arrived every downloadLogInterval, until the
+// returned function is called. A total below zero means that the size is unknown.
+func logProgress(ctx context.Context, file string, total int64, received *atomic.Int64) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(downloadLogInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				log.WithContext(ctx).Infof("downloading %s: %s", file, formatProgress(received.Load(), total))
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+func formatProgress(received, total int64) string {
+	const megabyte = 1e6
+	if total <= 0 {
+		return fmt.Sprintf("%.1f MB", float64(received)/megabyte)
 	}
-	return err
+	return fmt.Sprintf("%.1f of %.1f MB (%d%%)", float64(received)/megabyte, float64(total)/megabyte, received*100/total)
+}
+
+// downloadError names the reason for a cancelled download, which would otherwise surface as a
+// bare "context canceled" or "context deadline exceeded".
+func downloadError(ctx context.Context, err error) error {
+	cause := context.Cause(ctx)
+	switch {
+	case errors.Is(cause, errDownloadStalled):
+		return fmt.Errorf("no data received for %s: %w", downloadIdleTimeout, err)
+	case cause != nil && !errors.Is(err, cause):
+		return fmt.Errorf("%w: %w", cause, err)
+	default:
+		return err
+	}
 }
 
 func getFilenameFromURL(ctx context.Context, url string) (string, error) {
@@ -236,7 +279,7 @@ func getFilenameFromURL(ctx context.Context, url string) (string, error) {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", downloadError(ctx, err)
 	}
 
 	defer resp.Body.Close()

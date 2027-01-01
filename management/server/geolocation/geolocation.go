@@ -67,21 +67,6 @@ const (
 	geonamesdbPattern = "geonames_*.db"
 )
 
-// NewGeolocationWithFallback works like NewGeolocation, but uses the databases in dataDir when
-// it can't update them. It still fails when one of them is missing.
-func NewGeolocationWithFallback(ctx context.Context, dataDir string, autoUpdate bool) (Geolocation, error) {
-	geo, err := NewGeolocation(ctx, dataDir, autoUpdate)
-	if err == nil {
-		return geo, nil
-	}
-	if !autoUpdate || !hasDatabases(dataDir) {
-		return nil, err
-	}
-
-	log.WithContext(ctx).Warnf("failed to update the geolocation databases, using the existing ones in %s: %v", dataDir, err)
-	return NewGeolocation(ctx, dataDir, false)
-}
-
 // NewGeolocation opens the databases in dataDir and downloads the ones that are missing. With
 // autoUpdate, it also downloads newer ones, and fails when it can't.
 func NewGeolocation(ctx context.Context, dataDir string, autoUpdate bool) (Geolocation, error) {
