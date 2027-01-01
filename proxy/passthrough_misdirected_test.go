@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netbirdio/netbird/proxy/internal/auth"
 	nbtcp "github.com/netbirdio/netbird/proxy/internal/tcp"
 )
 
@@ -20,7 +21,7 @@ func TestReverseProxyFollowsMainRouterPassthroughRoutes(t *testing.T) {
 	srv, _ := newTargetAccessRuntime(t)
 	srv.mainRouter = nil
 	srv.initReverseProxy()
-	require.NoError(t, srv.auth.AddDomain("private.example.com", nil, "", 0, "acct-1", "svc-private", nil, true, nil))
+	require.NoError(t, srv.auth.AddDomain("private.example.com", auth.DomainSettings{AccountID: "acct-1", ServiceID: "svc-private", Private: true}))
 	handler := srv.auth.Protect(srv.proxy)
 
 	status := func(host string) int {

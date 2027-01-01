@@ -170,6 +170,7 @@ func (h *handler) getClusters(w http.ResponseWriter, r *http.Request, userAuth *
 			SupportsCustomPorts: c.SupportsCustomPorts,
 			RequireSubdomain:    c.RequireSubdomain,
 			SupportsCrowdsec:    c.SupportsCrowdSec,
+			SupportsAppsec:      c.SupportsAppSec,
 			Private:             c.Private,
 		})
 	}

@@ -43,8 +43,7 @@ func serveRecorded(handler http.Handler, req *http.Request) *httptest.ResponseRe
 func TestHeaderAuthFailuresCountAsRateLimitMisses(t *testing.T) {
 	mw := NewMiddleware(log.StandardLogger(), nil, nil)
 	kp := generateTestKeyPair(t)
-	require.NoError(t, mw.AddDomain("example.com", []Scheme{newHeaderScheme(t, "X-API-Key", "secret-key")},
-		kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{Schemes: []Scheme{newHeaderScheme(t, "X-API-Key", "secret-key")}, SessionPublicKey: kp.PublicKey, SessionExpiration: time.Hour, AccountID: "acc1", ServiceID: "svc1"}))
 	handler := missLimitedHandler(t, mw, 2)
 
 	for range 2 {
@@ -62,7 +61,7 @@ func TestLoginPageIsNotARateLimitMiss(t *testing.T) {
 	mw := NewMiddleware(log.StandardLogger(), nil, nil)
 	kp := generateTestKeyPair(t)
 	pin := &stubScheme{method: auth.MethodPIN, promptID: "pin"}
-	require.NoError(t, mw.AddDomain("example.com", []Scheme{pin}, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{Schemes: []Scheme{pin}, SessionPublicKey: kp.PublicKey, SessionExpiration: time.Hour, AccountID: "acc1", ServiceID: "svc1"}))
 	handler := missLimitedHandler(t, mw, 1)
 
 	for range 3 {
@@ -76,7 +75,7 @@ func TestIPRestrictionCountsAsRateLimitMiss(t *testing.T) {
 	mw := NewMiddleware(log.StandardLogger(), nil, nil)
 	kp := generateTestKeyPair(t)
 	filter := restrict.ParseFilter(restrict.FilterConfig{AllowedCIDRs: []string{"10.0.0.0/8"}})
-	require.NoError(t, mw.AddDomain("example.com", nil, kp.PublicKey, time.Hour, "acc1", "svc1", filter, false, nil))
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{SessionPublicKey: kp.PublicKey, SessionExpiration: time.Hour, AccountID: "acc1", ServiceID: "svc1", IPRestrictions: filter}))
 	handler := missLimitedHandler(t, mw, 2)
 
 	for range 2 {
@@ -128,7 +127,7 @@ func TestSharedCredentialBudgetIsNotTheSourcesMiss(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			kp := generateTestKeyPair(t)
-			require.NoError(t, tc.mw.AddDomain("example.com", []Scheme{tc.scheme}, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+			require.NoError(t, tc.mw.AddDomain("example.com", DomainSettings{Schemes: []Scheme{tc.scheme}, SessionPublicKey: kp.PublicKey, SessionExpiration: time.Hour, AccountID: "acc1", ServiceID: "svc1"}))
 			handler := missLimitedHandler(t, tc.mw, 3)
 
 			const attacker, victim = "198.51.100.1:4000", "203.0.113.50:4000"
@@ -145,4 +144,21 @@ func TestSharedCredentialBudgetIsNotTheSourcesMiss(t *testing.T) {
 				"refusals from the shared service budget must not block the victim instance-wide")
 		})
 	}
+}
+
+// An engine outage says nothing about the client, so it must not count towards
+// blocking the source on every service.
+func TestAppSecUnavailableDoesNotCountAsRateLimitMiss(t *testing.T) {
+	mw := NewMiddleware(log.StandardLogger(), nil, nil)
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{AccountID: "acc1", ServiceID: "svc1", AppSecMode: restrict.AppSecEnforce}))
+	require.NoError(t, mw.AddDomain("other.example.com", DomainSettings{AccountID: "acc1", ServiceID: "svc2"}))
+	handler := missLimitedHandler(t, mw, 2)
+
+	for range 5 {
+		rec := serveRecorded(handler, httptest.NewRequest(http.MethodGet, "http://example.com/", nil))
+		assert.Equal(t, http.StatusForbidden, rec.Code, "an uninspected request must still be refused")
+	}
+
+	rec := serveRecorded(handler, httptest.NewRequest(http.MethodGet, "http://other.example.com/", nil))
+	assert.Equal(t, http.StatusOK, rec.Code, "the source must not be blocked")
 }

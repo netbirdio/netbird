@@ -25,7 +25,7 @@ func headerLimiterHandler(t *testing.T, opts ...MiddlewareOption) (*Middleware, 
 	mw.headers.now = func() time.Time { return now }
 	kp := generateTestKeyPair(t)
 	hdr := newHeaderScheme(t, "X-API-Key", "secret-key")
-	require.NoError(t, mw.AddDomain("example.com", []Scheme{hdr}, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{Schemes: []Scheme{hdr}, SessionPublicKey: kp.PublicKey, SessionExpiration: time.Hour, AccountID: "acc1", ServiceID: "svc1"}))
 	handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -230,7 +230,7 @@ func TestHeaderAuthSchemeListedTwice(t *testing.T) {
 	mw := NewMiddleware(log.StandardLogger(), nil, nil)
 	kp := generateTestKeyPair(t)
 	hdr := newHeaderScheme(t, "X-API-Key", "secret-key")
-	require.NoError(t, mw.AddDomain("example.com", []Scheme{hdr, hdr}, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{Schemes: []Scheme{hdr, hdr}, SessionPublicKey: kp.PublicKey, SessionExpiration: time.Hour, AccountID: "acc1", ServiceID: "svc1"}))
 	handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -282,7 +282,7 @@ func TestHeaderAuthVerifiedValueSkipsPendingScheme(t *testing.T) {
 	kp := generateTestKeyPair(t)
 	first := newHeaderScheme(t, "X-First-Key", "first-secret")
 	second := newHeaderScheme(t, "X-Second-Key", "second-secret")
-	require.NoError(t, mw.AddDomain("example.com", []Scheme{first, second}, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{Schemes: []Scheme{first, second}, SessionPublicKey: kp.PublicKey, SessionExpiration: time.Hour, AccountID: "acc1", ServiceID: "svc1"}))
 	handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -329,7 +329,7 @@ func multiHeaderHandler(t *testing.T) (*Middleware, http.Handler) {
 		newHeaderScheme(t, "X-Token", "token-secret"),
 		newHeaderScheme(t, "X-Other", "other-secret"),
 	}
-	require.NoError(t, mw.AddDomain("example.com", schemes, kp.PublicKey, time.Hour, "acc1", "svc1", nil, false, nil))
+	require.NoError(t, mw.AddDomain("example.com", DomainSettings{Schemes: schemes, SessionPublicKey: kp.PublicKey, SessionExpiration: time.Hour, AccountID: "acc1", ServiceID: "svc1"}))
 	handler := mw.Protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
