@@ -54,16 +54,20 @@ func openKnownHostsStore(configDir, profileID string) (*knownHostsStore, error) 
 	return &knownHostsStore{prefs: prefs}, nil
 }
 
-func (st *knownHostsStore) verify(hostname string, remote net.Addr, key gossh.PublicKey) (hostKeyVerdict, error) {
+// verify looks the presented key up under the name the user asked for. The
+// address that name resolved to takes no part in it: an entry stored for one
+// host must not speak for another name that happens to reach the same address,
+// neither to accept it unseen nor to reject it as changed.
+func (st *knownHostsStore) verify(hostname string, key gossh.PublicKey) (hostKeyVerdict, error) {
 	lines, err := st.lines()
 	if err != nil {
 		return hostKeyUnknown, err
 	}
-	targets := knownHostsTargets(hostname, remote)
+	target := knownhosts.Normalize(hostname)
 
 	verdict := hostKeyUnknown
 	for _, line := range lines {
-		pubKey, ok := knownHostsLineKey(line, targets)
+		pubKey, ok := knownHostsLineKey(line, target)
 		if !ok {
 			continue
 		}
@@ -75,8 +79,9 @@ func (st *knownHostsStore) verify(hostname string, remote net.Addr, key gossh.Pu
 	return verdict, nil
 }
 
-func (st *knownHostsStore) append(hostname string, remote net.Addr, key gossh.PublicKey) error {
-	line := knownhosts.Line(knownHostsTargets(hostname, remote), key)
+// append stores the key under the hostname alone, which is all verify matches.
+func (st *knownHostsStore) append(hostname string, key gossh.PublicKey) error {
+	line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
 
 	knownHostsMu.Lock()
 	defer knownHostsMu.Unlock()
@@ -119,17 +124,10 @@ func (st *knownHostsStore) lines() ([]string, error) {
 	return section.KnownHosts, nil
 }
 
-func knownHostsTargets(hostname string, remote net.Addr) []string {
-	targets := []string{knownhosts.Normalize(hostname)}
-	if remote != nil {
-		if normalized := knownhosts.Normalize(remote.String()); normalized != targets[0] {
-			targets = append(targets, normalized)
-		}
-	}
-	return targets
-}
-
-func knownHostsLineKey(line string, targets []string) (gossh.PublicKey, bool) {
+// knownHostsLineKey returns the key of a known-hosts line whose address list
+// contains the normalized target. Comment, blank and unparsable lines never
+// match.
+func knownHostsLineKey(line, target string) (gossh.PublicKey, bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 		return nil, false
@@ -139,10 +137,8 @@ func knownHostsLineKey(line string, targets []string) (gossh.PublicKey, bool) {
 		return nil, false
 	}
 	for _, host := range hosts {
-		for _, target := range targets {
-			if host == target {
-				return pubKey, true
-			}
+		if host == target {
+			return pubKey, true
 		}
 	}
 	return nil, false
