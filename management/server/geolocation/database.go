@@ -42,7 +42,9 @@ func loadGeolocationDatabases(ctx context.Context, dataDir string, mmdbFile stri
 				if err := decompressTarGzFile(src, dst); err != nil {
 					return err
 				}
-				return copyFile(path.Join(dst, geoLiteCityMMDB), path.Join(dataDir, mmdbFile))
+				return writeDatabase(path.Join(dataDir, mmdbFile), func(tmp string) error {
+					return copyFile(path.Join(dst, geoLiteCityMMDB), tmp)
+				})
 			}
 			if err := loadDatabase(
 				geoLiteCitySha256TarURL,
@@ -58,7 +60,9 @@ func loadGeolocationDatabases(ctx context.Context, dataDir string, mmdbFile stri
 					return err
 				}
 				extractedCsvFile := path.Join(dst, geoLiteCityCSV)
-				return importCsvToSqlite(dataDir, extractedCsvFile, geonamesdbFile)
+				return writeDatabase(path.Join(dataDir, geonamesdbFile), func(tmp string) error {
+					return importCsvToSqlite(extractedCsvFile, tmp)
+				})
 			}
 
 			if err := loadDatabase(
@@ -116,14 +120,30 @@ func loadDatabase(checksumURL string, fileURL string, extractFunc func(src strin
 	return extractFunc(dbFile, temp)
 }
 
+// writeDatabase lets write create the file under a temporary name, and moves it to dbPath only
+// when it is complete. A partial file at dbPath would count as the newest database.
+func writeDatabase(dbPath string, write func(tmp string) error) error {
+	tmp := dbPath + ".tmp"
+	if err := os.Remove(tmp); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := write(tmp); err != nil {
+		if removeErr := os.Remove(tmp); removeErr != nil && !os.IsNotExist(removeErr) {
+			log.Warnf("failed to remove %s: %v", tmp, removeErr)
+		}
+		return err
+	}
+	return os.Rename(tmp, dbPath)
+}
+
 // importCsvToSqlite imports a CSV file into a SQLite database.
-func importCsvToSqlite(dataDir string, csvFile string, geonamesdbFile string) error {
+func importCsvToSqlite(csvFile string, dbPath string) error {
 	geonames, err := loadGeonamesCsv(csvFile)
 	if err != nil {
 		return err
 	}
 
-	db, err := gorm.Open(sqlite.Open(path.Join(dataDir, geonamesdbFile)), &gorm.Config{
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
 		Logger:          logger.Default.LogMode(logger.Silent),
 		CreateBatchSize: 1000,
 	})

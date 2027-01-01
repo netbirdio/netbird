@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"sync"
@@ -101,4 +102,24 @@ func TestNewGeolocation_WithoutDownload(t *testing.T) {
 			assert.NotEmpty(t, countries, "the existing database should list countries")
 		})
 	}
+}
+
+func TestWriteDatabase(t *testing.T) {
+	dir := t.TempDir()
+	older := filepath.Join(dir, "GeoLite2-City_20240305.mmdb")
+	newer := filepath.Join(dir, "GeoLite2-City_20240312.mmdb")
+	require.NoError(t, os.WriteFile(older, []byte("older"), 0o600))
+
+	err := writeDatabase(newer, func(tmp string) error {
+		require.NoError(t, os.WriteFile(tmp, []byte("par"), 0o600))
+		assert.Equal(t, []string{older}, getExistingDatabases(filepath.Join(dir, mmdbPattern)), "an unfinished file must not count")
+		return errors.New("disk full")
+	})
+	require.Error(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "only the older database should be left")
+
+	require.NoError(t, writeDatabase(newer, func(tmp string) error { return os.WriteFile(tmp, []byte("newer"), 0o600) }))
+	assert.Equal(t, []string{older, newer}, getExistingDatabases(filepath.Join(dir, mmdbPattern)))
 }
