@@ -190,6 +190,9 @@ type Server struct {
 	// ACMEDNSFollowCNAME makes dns-01 follow a CNAME at the _acme-challenge
 	// name and publish the challenge record at its target.
 	ACMEDNSFollowCNAME bool
+	// TLS restricts the TLS versions, cipher suites and session tickets the
+	// listener offers. The zero value keeps Go's defaults.
+	TLS TLSOptions
 	// CertLockMethod controls how ACME certificate locks are coordinated
 	// across replicas. Default: CertLockAuto (detect environment).
 	CertLockMethod acme.CertLockMethod
@@ -903,6 +906,9 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 		go certWatcher.Watch(ctx)
 		s.staticCertWatcher = certWatcher
 		tlsConfig.GetCertificate = certWatcher.GetCertificate
+		if err := s.TLS.apply(tlsConfig); err != nil {
+			return nil, err
+		}
 		return tlsConfig, nil
 	}
 
@@ -960,6 +966,10 @@ func (s *Server) configureTLS(ctx context.Context) (*tls.Config, error) {
 	// ServerName needs to be set to allow for ACME to work correctly
 	// when using CNAME URLs to access the proxy.
 	tlsConfig.ServerName = s.ProxyURL
+
+	if err := s.TLS.apply(tlsConfig); err != nil {
+		return nil, err
+	}
 
 	s.Logger.WithFields(log.Fields{
 		"ServerName":     s.ProxyURL,
