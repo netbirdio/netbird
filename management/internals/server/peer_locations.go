@@ -23,6 +23,7 @@ type peerLocations struct {
 	store          store.Store
 	accountManager account.Manager
 	geo            geolocation.Geolocation
+	secondDelay    time.Duration
 }
 
 // refresh runs twice, because a peer that was syncing during the first run may have saved a
@@ -33,7 +34,7 @@ func (p peerLocations) refresh(ctx context.Context) {
 	select {
 	case <-ctx.Done():
 		return
-	case <-time.After(secondRefreshDelay):
+	case <-time.After(p.secondDelay):
 	}
 	changedAgain := p.refreshAll(ctx)
 	for accountID := range changed {

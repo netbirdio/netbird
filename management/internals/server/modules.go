@@ -88,7 +88,8 @@ func (s *BaseServer) GeoLocationManager() geolocation.Geolocation {
 			log.Warnf("no geolocation databases in %s yet, location checks refuse peers until they are downloaded", s.Config.Datadir)
 		}
 		s.AfterInit(func(s *BaseServer) {
-			geo.Start(peerLocations{store: s.Store(), accountManager: s.AccountManager(), geo: geo}.refresh)
+			locations := peerLocations{store: s.Store(), accountManager: s.AccountManager(), geo: geo, secondDelay: secondRefreshDelay}
+			geo.Start(locations.refresh)
 		})
 		return geo
 	})
