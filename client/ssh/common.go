@@ -21,6 +21,13 @@ const (
 
 	UnixSSHConfigDir    = "/etc/ssh/ssh_config.d"
 	WindowsSSHConfigDir = "ssh/ssh_config.d"
+
+	// jwtAuthRequestTimeout bounds the RPC that starts the device flow. The
+	// interactive wait that follows is bounded by the device code lifetime.
+	jwtAuthRequestTimeout = 30 * time.Second
+	// defaultJWTWaitTimeout bounds the interactive wait when the daemon does
+	// not report how long the device code stays valid.
+	defaultJWTWaitTimeout = 5 * time.Minute
 )
 
 var (
@@ -104,6 +111,15 @@ func printAuthInstructions(stderr io.Writer, authResponse *proto.RequestJWTAuthR
 	_, _ = fmt.Fprintln(stderr, "Waiting for authentication...")
 }
 
+// jwtWaitContext bounds the interactive wait by the device code lifetime the
+// daemon reported, falling back to defaultJWTWaitTimeout when it reported none.
+func jwtWaitContext(ctx context.Context, expiresIn int64) (context.Context, context.CancelFunc) {
+	if expiresIn > 0 {
+		return context.WithTimeout(ctx, time.Duration(expiresIn)*time.Second)
+	}
+	return context.WithTimeout(ctx, defaultJWTWaitTimeout)
+}
+
 // RequestJWTToken requests or retrieves a JWT token for SSH authentication
 func RequestJWTToken(ctx context.Context, client proto.DaemonServiceClient, stdout, stderr io.Writer, useCache bool, hint string, openBrowser func(string) error) (string, error) {
 	// the ssh client runs in the user's session, the daemon does not: tell it what we can see
@@ -111,7 +127,9 @@ func RequestJWTToken(ctx context.Context, client proto.DaemonServiceClient, stdo
 	if hint != "" {
 		req.Hint = &hint
 	}
-	authResponse, err := client.RequestJWTAuth(ctx, req)
+	requestCtx, cancelRequest := context.WithTimeout(ctx, jwtAuthRequestTimeout)
+	authResponse, err := client.RequestJWTAuth(requestCtx, req)
+	cancelRequest()
 	if err != nil {
 		return "", fmt.Errorf("request JWT auth: %w", err)
 	}
@@ -131,7 +149,10 @@ func RequestJWTToken(ctx context.Context, client proto.DaemonServiceClient, stdo
 		}
 	}
 
-	tokenResponse, err := client.WaitJWTToken(ctx, &proto.WaitJWTTokenRequest{
+	waitCtx, cancelWait := jwtWaitContext(ctx, authResponse.ExpiresIn)
+	defer cancelWait()
+
+	tokenResponse, err := client.WaitJWTToken(waitCtx, &proto.WaitJWTTokenRequest{
 		DeviceCode: authResponse.DeviceCode,
 		UserCode:   authResponse.UserCode,
 	})
