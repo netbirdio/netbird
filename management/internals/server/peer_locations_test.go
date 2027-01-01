@@ -51,7 +51,7 @@ func newLocationTest(t *testing.T, dataDir string) *locationTest {
 	t.Setenv(geolocationDisabledKey, "")
 	t.Setenv(envGeolocationAsyncDownload, "true")
 	delay := secondRefreshDelay
-	secondRefreshDelay = 500 * time.Millisecond
+	secondRefreshDelay = 3 * time.Second
 	t.Cleanup(func() { secondRefreshDelay = delay })
 
 	key, err := crypt.GenerateKey()
