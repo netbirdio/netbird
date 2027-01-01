@@ -8,6 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/vishvananda/netlink"
+	"golang.org/x/net/ipv6"
+	"golang.org/x/sys/unix"
+
 	"github.com/netbirdio/netbird/client/iface/wgproxy/loopback"
 	"github.com/netbirdio/netbird/client/iface/wgproxy/udp"
 )
@@ -26,6 +32,36 @@ func compareUDPAddr(addr1, addr2 net.Addr) bool {
 	return udpAddr1.IP.Equal(udpAddr2.IP) && udpAddr1.Port == udpAddr2.Port
 }
 
+const (
+	redirectTestLink     = "nbredir0"
+	redirectTestLocalIP  = "fd00:56::1"
+	redirectTestRemoteIP = "fd00:56::56"
+)
+
+// addRoutableIPv6 gives the host an IPv6 address with an on-link route, so the
+// kernel has a source address to pick for redirectTestRemoteIP. It returns that
+// source address.
+func addRoutableIPv6(t *testing.T) net.IP {
+	t.Helper()
+
+	link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: redirectTestLink}}
+	require.NoError(t, netlink.LinkAdd(link), "dummy link must be created")
+	t.Cleanup(func() {
+		if err := netlink.LinkDel(link); err != nil {
+			t.Logf("failed to delete %s: %v", redirectTestLink, err)
+		}
+	})
+
+	addr, err := netlink.ParseAddr(redirectTestLocalIP + "/64")
+	require.NoError(t, err)
+	// Skip duplicate address detection, the address is unusable as a source while it runs
+	addr.Flags = unix.IFA_F_NODAD
+	require.NoError(t, netlink.AddrAdd(link, addr), "address must be assigned")
+	require.NoError(t, netlink.LinkSetUp(link), "dummy link must come up")
+
+	return addr.IP
+}
+
 // TestRedirectAs_UDP_IPv4 tests RedirectAs with UDP proxy using IPv4 addresses
 func TestRedirectAs_UDP_IPv4(t *testing.T) {
 	wgPort := 51852
@@ -42,7 +78,7 @@ func TestRedirectAs_UDP_IPv4(t *testing.T) {
 		Port: 51820,
 	}
 
-	testRedirectAs(t, proxy, wgPort, nbAddr, p2pEndpoint)
+	testRedirectAs(t, proxy, wgPort, nbAddr, p2pEndpoint, nil)
 }
 
 // TestRedirectAs_UDP_IPv6 tests RedirectAs with UDP proxy using IPv6 addresses
@@ -57,11 +93,11 @@ func TestRedirectAs_UDP_IPv6(t *testing.T) {
 	}
 
 	p2pEndpoint := &net.UDPAddr{
-		IP:   net.ParseIP("fe80::56"),
+		IP:   net.ParseIP(redirectTestRemoteIP),
 		Port: 51820,
 	}
 
-	testRedirectAs(t, proxy, wgPort, nbAddr, p2pEndpoint)
+	testRedirectAs(t, proxy, wgPort, nbAddr, p2pEndpoint, addRoutableIPv6(t))
 }
 
 // testRedirectAs is a helper function that tests the RedirectAs functionality
@@ -69,7 +105,8 @@ func TestRedirectAs_UDP_IPv6(t *testing.T) {
 // 1. Initial traffic from relay connection works
 // 2. After calling RedirectAs, packets appear to come from the p2p endpoint
 // 3. Multiple packets are correctly redirected with the new source address
-func testRedirectAs(t *testing.T, proxy Proxy, wgPort int, nbAddr, p2pEndpoint *net.UDPAddr) {
+// 4. Redirected IPv6 packets are addressed to wantDst6, the local address of the direct path
+func testRedirectAs(t *testing.T, proxy Proxy, wgPort int, nbAddr, p2pEndpoint *net.UDPAddr, wantDst6 net.IP) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -85,8 +122,10 @@ func testRedirectAs(t *testing.T, proxy Proxy, wgPort int, nbAddr, p2pEndpoint *
 	}
 	defer wgListener4.Close()
 
+	// WireGuard listens on the wildcard address, so it receives a packet whatever
+	// its destination address is and uses that address as the source of its replies
 	wgListener6, err := net.ListenUDP("udp6", &net.UDPAddr{
-		IP:   net.ParseIP("::1"),
+		IP:   net.IPv6unspecified,
 		Port: wgPort,
 	})
 	if err != nil {
@@ -94,13 +133,28 @@ func testRedirectAs(t *testing.T, proxy Proxy, wgPort int, nbAddr, p2pEndpoint *
 	}
 	defer wgListener6.Close()
 
-	// Determine which listener to use based on the NetBird address IP version
-	// (this is where initial traffic will come from before RedirectAs is called)
-	var wgListener *net.UDPConn
-	if p2pEndpoint.IP.To4() == nil {
-		wgListener = wgListener6
-	} else {
-		wgListener = wgListener4
+	wgPacketConn6 := ipv6.NewPacketConn(wgListener6)
+	require.NoError(t, wgPacketConn6.SetControlMessage(ipv6.FlagDst, true), "destination address must be readable")
+
+	// readRedirected reads one packet and returns its source and, for IPv6, its destination address
+	readRedirected := func(buf []byte) (int, net.Addr, net.IP, error) {
+		if p2pEndpoint.IP.To4() != nil {
+			if err := wgListener4.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				return 0, nil, nil, err
+			}
+			n, src, err := wgListener4.ReadFrom(buf)
+			return n, src, nil, err
+		}
+
+		if err := wgListener6.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			return 0, nil, nil, err
+		}
+		n, cm, src, err := wgPacketConn6.ReadFrom(buf)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		require.NotNil(t, cm, "IPv6 packet must carry its destination address")
+		return n, src, cm.Dst, nil
 	}
 
 	// Create relay server and connection
@@ -175,13 +229,16 @@ func testRedirectAs(t *testing.T, proxy Proxy, wgPort int, nbAddr, p2pEndpoint *
 			t.Fatalf("failed to write redirected message %d: %v", i+1, err)
 		}
 
-		if err := wgListener.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-			t.Fatalf("failed to set read deadline: %v", err)
-		}
-
-		n, srcAddr, err := wgListener.ReadFrom(buf)
+		n, srcAddr, dstIP, err := readRedirected(buf)
 		if err != nil {
 			t.Fatalf("failed to read redirected message %d: %v", i+1, err)
+		}
+
+		// WireGuard replies from the destination address of what it received. A
+		// loopback address there would leave the host as the source of the replies.
+		if wantDst6 != nil {
+			assert.False(t, dstIP.IsLoopback(), "message %d: redirected packet must not be addressed to loopback", i+1)
+			assert.True(t, wantDst6.Equal(dstIP), "message %d: expected destination %s, got %s", i+1, wantDst6, dstIP)
 		}
 
 		// Verify message content
@@ -224,7 +281,7 @@ func TestRedirectAs_Loopback_IPv4(t *testing.T) {
 		Port: 51820,
 	}
 
-	testRedirectAs(t, proxy, wgPort, nbAddr, p2pEndpoint)
+	testRedirectAs(t, proxy, wgPort, nbAddr, p2pEndpoint, nil)
 }
 
 // TestRedirectAs_Loopback_IPv6 tests RedirectAs with the loopback proxy using IPv6 addresses
@@ -249,11 +306,11 @@ func TestRedirectAs_Loopback_IPv6(t *testing.T) {
 	}
 
 	p2pEndpoint := &net.UDPAddr{
-		IP:   net.ParseIP("fe80::56"),
+		IP:   net.ParseIP(redirectTestRemoteIP),
 		Port: 51820,
 	}
 
-	testRedirectAs(t, proxy, wgPort, nbAddr, p2pEndpoint)
+	testRedirectAs(t, proxy, wgPort, nbAddr, p2pEndpoint, addRoutableIPv6(t))
 }
 
 // TestRedirectAs_Multiple_Switches tests switching between multiple endpoints

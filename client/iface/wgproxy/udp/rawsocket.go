@@ -43,10 +43,15 @@ func NewSrcFaker(dstPort int, srcAddr *net.UDPAddr) (*SrcFaker, error) {
 	var err error
 	var localHostAddr *net.IPAddr
 
+	dstIP := localHostNetIPAddrV4.IP
 	if srcAddr.IP.To4() != nil {
 		rawSocket, err = rawsocket.PrepareSenderRawSocketIPv4()
 		localHostAddr = localHostNetIPAddrV4
 	} else {
+		dstIP, err = rawsocket.LocalIPv6For(srcAddr)
+		if err != nil {
+			return nil, fmt.Errorf("resolve local address: %w", err)
+		}
 		rawSocket, err = rawsocket.PrepareSenderRawSocketIPv6()
 		localHostAddr = localHostNetIPAddrV6
 	}
@@ -54,7 +59,7 @@ func NewSrcFaker(dstPort int, srcAddr *net.UDPAddr) (*SrcFaker, error) {
 		return nil, err
 	}
 
-	ipH, udpH, err := prepareHeaders(dstPort, srcAddr)
+	ipH, udpH, err := prepareHeaders(dstPort, srcAddr, dstIP)
 	if err != nil {
 		if closeErr := rawSocket.Close(); closeErr != nil {
 			log.Warnf("failed to close raw socket: %v", closeErr)
@@ -98,7 +103,7 @@ func (f *SrcFaker) SendPkg(data []byte) (int, error) {
 	return n, nil
 }
 
-func prepareHeaders(dstPort int, srcAddr *net.UDPAddr) (gopacket.SerializableLayer, gopacket.SerializableLayer, error) {
+func prepareHeaders(dstPort int, srcAddr *net.UDPAddr, dstIP net.IP) (gopacket.SerializableLayer, gopacket.SerializableLayer, error) {
 	var ipH gopacket.SerializableLayer
 	var networkLayer gopacket.NetworkLayer
 
@@ -106,7 +111,7 @@ func prepareHeaders(dstPort int, srcAddr *net.UDPAddr) (gopacket.SerializableLay
 	if srcAddr.IP.To4() != nil {
 		// IPv4
 		ipv4 := &layers.IPv4{
-			DstIP:    localHostNetIPAddrV4.IP,
+			DstIP:    dstIP,
 			SrcIP:    srcAddr.IP,
 			Version:  4,
 			TTL:      64,
@@ -117,7 +122,7 @@ func prepareHeaders(dstPort int, srcAddr *net.UDPAddr) (gopacket.SerializableLay
 	} else {
 		// IPv6
 		ipv6 := &layers.IPv6{
-			DstIP:      localHostNetIPAddrV6.IP,
+			DstIP:      dstIP,
 			SrcIP:      srcAddr.IP,
 			Version:    6,
 			HopLimit:   64,
