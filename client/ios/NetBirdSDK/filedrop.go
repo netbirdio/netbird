@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	log "github.com/sirupsen/logrus"
@@ -47,6 +48,35 @@ func NewFileDrop(configDir, profileID string) (*FileDrop, error) {
 	fd.manager = manager
 	ensureFileDropDestination(fd)
 	return fd, nil
+}
+
+// FileDropReceivedEntries returns the received files and folders waiting in a
+// profile's destination folder, joined by newlines. Every one of them is
+// complete: an entry still being received is not listed. It reads the folder
+// only, so it is safe to call while another process runs the receiver.
+func FileDropReceivedEntries(configDir, profileID string) string {
+	if configDir == "" || profileID == "" {
+		return ""
+	}
+
+	prefs, err := NewProfileManager(configDir).impl.ProfilePrefs(profileID)
+	if err != nil {
+		log.Debugf("failed to read file drop settings: %v", err)
+		return ""
+	}
+
+	store := filedrop.NewProfileStore(prefs)
+	dir := filedrop.LoadPolicyStore(profilemanager.ID(profileID), store).DestinationDir()
+	if dir == "" {
+		dir = defaultFileDropDir(configDir, profileID)
+	}
+
+	entries, err := filedrop.FinishedEntries(dir)
+	if err != nil {
+		log.Debugf("failed to list received file drop entries: %v", err)
+		return ""
+	}
+	return strings.Join(entries, "\n")
 }
 
 // ProfileID returns the profile this handle belongs to.

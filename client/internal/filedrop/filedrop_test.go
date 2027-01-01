@@ -891,6 +891,65 @@ func TestFinishedFileNeverOverwritesAnExistingOne(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dest, "album (1)", "a.jpg"), "the received folder must land beside it")
 }
 
+func TestFinishedFileGetsItsNameWithoutHardLinks(t *testing.T) {
+	sink, dest := testSink(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "report.pdf"), []byte("mine"), 0o600))
+
+	id := OfferID("offer-nolinks")
+	require.NoError(t, sink.Prepare(id))
+	_, err := sink.Write(id, 0, "report.pdf", 0, strings.NewReader("the"), 6)
+	require.NoError(t, err)
+
+	// What a filesystem that cannot link falls back to.
+	st := sink.get(id)
+	taken, err := st.claimByRename("report.pdf")
+	require.NoError(t, err)
+	require.True(t, taken, "a name that is in use must be reported as taken")
+
+	taken, err = st.claimByRename("report (1).pdf")
+	require.NoError(t, err)
+	require.False(t, taken, "a free name must be claimed")
+
+	assert.ElementsMatch(t, []string{"report.pdf", "report (1).pdf"}, dirNames(t, dest),
+		"the partial name must be gone once the file is renamed")
+	mine, err := os.ReadFile(filepath.Join(dest, "report.pdf"))
+	require.NoError(t, err)
+	assert.Equal(t, "mine", string(mine), "the file that was already there must be untouched")
+	theirs, err := os.ReadFile(filepath.Join(dest, "report (1).pdf"))
+	require.NoError(t, err)
+	assert.Equal(t, "the", string(theirs), "the received bytes must be behind the claimed name")
+}
+
+func TestFinishedEntriesLeavesOutWhatIsStillBeingReceived(t *testing.T) {
+	sink, dest := testSink(t)
+
+	id := OfferID("offer-waiting")
+	require.NoError(t, sink.Prepare(id))
+	for i := range 7 {
+		name := fmt.Sprintf("photo-%d.jpg", i)
+		_, err := sink.Write(id, i, name, 0, strings.NewReader("abc"), 3)
+		require.NoError(t, err)
+	}
+	_, err := sink.Write(id, 7, "album/a.jpg", 0, strings.NewReader("aaa"), 3)
+	require.NoError(t, err)
+	_, err = sink.Write(id, 8, "big.bin", 0, strings.NewReader("ab"), 10)
+	require.NoError(t, err)
+
+	finished, err := FinishedEntries(dest)
+	require.NoError(t, err)
+
+	want := []string{filepath.Join(dest, "album")}
+	for i := range 7 {
+		want = append(want, filepath.Join(dest, fmt.Sprintf("photo-%d.jpg", i)))
+	}
+	assert.ElementsMatch(t, want, finished,
+		"every finished entry must be listed however many there are, and the unfinished file left out")
+
+	missing, err := FinishedEntries(filepath.Join(dest, "never-created"))
+	require.NoError(t, err, "a destination nothing was received into yet is not an error")
+	assert.Empty(t, missing, "a missing destination holds nothing")
+}
+
 func TestEachEntryGetsItsNameAsSoonAsItArrived(t *testing.T) {
 	dest := t.TempDir()
 	policy := NewPolicyStore(testProfile)

@@ -48,6 +48,27 @@ type destinationSink struct {
 	offers map[OfferID]*staging
 }
 
+// FinishedEntries lists what a destination folder holds that is not still
+// being received, for a platform that moves received entries on from there.
+func FinishedEntries(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read destination: %w", err)
+	}
+
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), partialSuffix) {
+			continue
+		}
+		paths = append(paths, filepath.Join(dir, entry.Name()))
+	}
+	return paths, nil
+}
+
 func newDestinationSink(source destinationSource, onDelivered func(OfferID, string)) *destinationSink {
 	return &destinationSink{
 		source:      source,
@@ -474,27 +495,58 @@ func (st *staging) publishFile() (string, error) {
 	for attempt := range maxNameAttempts {
 		candidate := uniqueName(st.final, attempt, true)
 
-		placeholder, err := st.root.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if errors.Is(err, fs.ErrExist) {
+		taken, err := st.claim(candidate)
+		if err != nil {
+			return "", err
+		}
+		if taken {
 			continue
 		}
-		if err != nil {
-			return "", fmt.Errorf("reserve name: %w", err)
-		}
-		closeFile(placeholder)
 
-		if err := st.root.Rename(st.partial, candidate); err != nil {
-			if rerr := st.root.Remove(candidate); rerr != nil {
-				log.Debugf("remove reserved name: %v", rerr)
-			}
-			return "", fmt.Errorf("rename: %w", err)
-		}
 		if err := st.root.Chmod(candidate, 0o644); err != nil {
 			log.Debugf("open up delivered file: %v", err)
 		}
 		return candidate, nil
 	}
 	return "", fmt.Errorf("no free name")
+}
+
+// claim gives the partial file the candidate name unless that name is taken.
+// A hard link does it in one step, so the name never shows up without the
+// content behind it. Filesystems without hard links get the name reserved and
+// the file renamed over the reservation.
+func (st *staging) claim(candidate string) (bool, error) {
+	err := st.root.Link(st.partial, candidate)
+	if errors.Is(err, fs.ErrExist) {
+		return true, nil
+	}
+	if err != nil {
+		return st.claimByRename(candidate)
+	}
+
+	if err := st.root.Remove(st.partial); err != nil {
+		log.Debugf("remove partial name: %v", err)
+	}
+	return false, nil
+}
+
+func (st *staging) claimByRename(candidate string) (bool, error) {
+	placeholder, err := st.root.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reserve name: %w", err)
+	}
+	closeFile(placeholder)
+
+	if err := st.root.Rename(st.partial, candidate); err != nil {
+		if rerr := st.root.Remove(candidate); rerr != nil {
+			log.Debugf("remove reserved name: %v", rerr)
+		}
+		return false, fmt.Errorf("rename: %w", err)
+	}
+	return false, nil
 }
 
 func (st *staging) publishFolder() (string, error) {
