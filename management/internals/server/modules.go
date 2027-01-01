@@ -42,11 +42,11 @@ import (
 const (
 	geolocationDisabledKey = "NB_DISABLE_GEOLOCATION"
 
-	envGeolocationAsyncDownload = "NB_GEOLOCATION_ASYNC_DOWNLOAD"
-	geolocationDownloadTimeout  = 120 * time.Second
-)
+	envGeolocationAsyncDownload   = "NB_GEOLOCATION_ASYNC_DOWNLOAD"
+	envGeolocationDownloadTimeout = "NB_GEOLOCATION_DOWNLOAD_TIMEOUT"
 
-var errGeolocationDownloadTimeout = fmt.Errorf("download not finished within %s", geolocationDownloadTimeout)
+	defaultGeolocationDownloadTimeout = 120 * time.Second
+)
 
 // isGeolocationAsyncByEnv reports whether the server starts without waiting for the
 // geolocation databases.
@@ -63,6 +63,22 @@ func isGeolocationAsyncByEnv() bool {
 	return async
 }
 
+// geolocationDownloadTimeoutByEnv returns how long the server start waits for the
+// geolocation databases.
+func geolocationDownloadTimeoutByEnv() time.Duration {
+	val := os.Getenv(envGeolocationDownloadTimeout)
+	if val == "" {
+		return defaultGeolocationDownloadTimeout
+	}
+	timeout, err := time.ParseDuration(val)
+	if err != nil || timeout <= 0 {
+		log.Warnf("invalid %s %q, using %s: set a positive duration such as 300s or 5m",
+			envGeolocationDownloadTimeout, val, defaultGeolocationDownloadTimeout)
+		return defaultGeolocationDownloadTimeout
+	}
+	return timeout
+}
+
 func (s *BaseServer) GeoLocationManager() geolocation.Geolocation {
 	if os.Getenv(geolocationDisabledKey) == "true" {
 		log.Info("geolocation service is disabled, skipping initialization")
@@ -71,13 +87,14 @@ func (s *BaseServer) GeoLocationManager() geolocation.Geolocation {
 
 	return Create(s, func() geolocation.Geolocation {
 		if !isGeolocationAsyncByEnv() {
-			ctx, cancel := context.WithTimeoutCause(context.Background(), geolocationDownloadTimeout, errGeolocationDownloadTimeout)
+			timeout := geolocationDownloadTimeoutByEnv()
+			ctx, cancel := context.WithTimeoutCause(context.Background(), timeout, fmt.Errorf("download not finished within %s", timeout))
 			defer cancel()
 			geo, err := geolocation.NewGeolocation(ctx, s.Config.Datadir, !s.disableGeoliteUpdate)
 			if err != nil {
 				log.Fatalf("load geolocation databases from %s: %v. Allow access to pkgs.netbird.io "+
-					"(see https://docs.netbird.io/selfhosted/maintenance/geo-support), or set %s=true to download them in the background",
-					s.Config.Datadir, err, envGeolocationAsyncDownload)
+					"(see https://docs.netbird.io/selfhosted/maintenance/geo-support), set a longer %s, or set %s=true to download them in the background",
+					s.Config.Datadir, err, envGeolocationDownloadTimeout, envGeolocationAsyncDownload)
 			}
 			log.Infof("geolocation service has been initialized from %s", s.Config.Datadir)
 			return geo
