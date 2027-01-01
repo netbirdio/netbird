@@ -1,4 +1,4 @@
-//go:build windows || js
+//go:build js
 
 package filedrop
 

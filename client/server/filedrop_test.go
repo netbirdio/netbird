@@ -242,7 +242,7 @@ func headlessReceiveWithoutADestination(t *testing.T, withCaller bool) {
 
 	// Once a destination is set the same send goes through.
 	dest := t.TempDir()
-	require.NoError(t, receiver.SetDestination(dest, strconv.Itoa(os.Getuid())))
+	require.NoError(t, receiver.SetDestinationDir(dest))
 
 	delivered := sendTestFile(t, sender, content)
 	require.Equal(t, filedrop.StateCompleted, delivered.State, "the send must succeed once a destination is set")
