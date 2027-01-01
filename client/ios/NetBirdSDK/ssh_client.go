@@ -33,6 +33,8 @@ const (
 // PasswordRequiredMarker tells Swift to prompt for a password and retry. It is
 // a string because gomobile flattens errors to their message, so a sentinel
 // value would not survive the binding.
+//
+//nolint:gosec // G101 false positive: a sentinel marker, not a credential
 const PasswordRequiredMarker = "netbird-ssh-password-required"
 
 // HostKeyUnknownMarker tells Swift to show the fingerprint and, on confirmation,
@@ -183,7 +185,16 @@ func (s *SSHClient) Connect(host string, port int, user, password string) error 
 	s.mu.Lock()
 	s.gen++
 	gen := s.gen
+	previous := s.detachConnLocked()
 	s.mu.Unlock()
+
+	// A reconnect reuses this client, and the connection of the attempt before
+	// is not necessarily closed: a session the remote end finished, or one
+	// whose shell never started, leaves it open. Overwriting it below would
+	// orphan a live connection on every reconnect.
+	if err := previous.close(); err != nil {
+		log.Debugf("ssh: close previous connection: %v", err)
+	}
 
 	// Every socket this dial opens has to be pinned to the tunnel interface;
 	// see makeWGDialer for why an unbound one cannot reach a peer from here.
@@ -192,7 +203,7 @@ func (s *SSHClient) Connect(host string, port int, user, password string) error 
 	serverType := detectServerType(host, port, dialer)
 	log.Debugf("SSH server type: %s", serverType)
 
-	authMethods, hostKeyCallback, err := s.buildAuth(cfg, cfgPath, engine, serverType, password)
+	authMethods, hostKeyCallback, err := s.buildAuth(gen, cfg, cfgPath, engine, serverType, password)
 	if err != nil {
 		return err
 	}
@@ -279,37 +290,54 @@ func (s *SSHClient) Close() error {
 		s.dialCancel()
 		s.dialCancel = nil
 	}
-	sshClient := s.sshClient
-	session := s.session
-	stdin := s.stdin
-	s.sshClient = nil
-	s.session = nil
-	s.stdin = nil
+	conn := s.detachConnLocked()
 	notify := !s.closed
 	s.closed = true
 	listener := s.listener
 	s.mu.Unlock()
 
-	if stdin != nil {
-		if err := stdin.Close(); err != nil {
-			log.Debugf("ssh: stdin close: %v", err)
-		}
-	}
-	if session != nil {
-		if err := session.Close(); err != nil && !errors.Is(err, io.EOF) {
-			log.Debugf("ssh: session close: %v", err)
-		}
-	}
-	var firstErr error
-	if sshClient != nil {
-		if err := sshClient.Close(); err != nil {
-			firstErr = err
-		}
-	}
+	err := conn.close()
 	if notify && listener != nil {
 		listener.OnClose("closed by client")
 	}
-	return firstErr
+	return err
+}
+
+// sshConn holds the handles that make up one established connection.
+type sshConn struct {
+	client  *gossh.Client
+	session *gossh.Session
+	stdin   io.WriteCloser
+}
+
+// detachConnLocked takes the current connection out of the client, leaving it
+// unconnected, and hands the handles to the caller to close outside the lock.
+// The caller must hold s.mu.
+func (s *SSHClient) detachConnLocked() sshConn {
+	conn := sshConn{client: s.sshClient, session: s.session, stdin: s.stdin}
+	s.sshClient = nil
+	s.session = nil
+	s.stdin = nil
+	return conn
+}
+
+// close releases the handles, innermost first, and reports the error of
+// closing the connection itself. Closing an empty sshConn is a no-op.
+func (c sshConn) close() error {
+	if c.stdin != nil {
+		if err := c.stdin.Close(); err != nil {
+			log.Debugf("ssh: stdin close: %v", err)
+		}
+	}
+	if c.session != nil {
+		if err := c.session.Close(); err != nil && !errors.Is(err, io.EOF) {
+			log.Debugf("ssh: session close: %v", err)
+		}
+	}
+	if c.client == nil {
+		return nil
+	}
+	return c.client.Close()
 }
 
 func (s *SSHClient) startSession(cols, rows int) error {
@@ -352,12 +380,12 @@ func (s *SSHClient) startSession(cols, rows int) error {
 	return nil
 }
 
-func (s *SSHClient) buildAuth(cfg *profilemanager.Config, cfgPath string, engine *internal.Engine,
+func (s *SSHClient) buildAuth(gen uint64, cfg *profilemanager.Config, cfgPath string, engine *internal.Engine,
 	serverType detection.ServerType, password string) ([]gossh.AuthMethod, gossh.HostKeyCallback, error) {
 
 	switch serverType {
 	case detection.ServerTypeNetBirdJWT:
-		token, err := s.requestJWTToken(cfg, cfgPath)
+		token, err := s.requestJWTToken(gen, cfg, cfgPath)
 		if err != nil {
 			return nil, nil, fmt.Errorf("jwt: %w", err)
 		}
@@ -433,8 +461,8 @@ func (s *SSHClient) tofuHostKeyCallback() (gossh.HostKeyCallback, error) {
 		return nil, fmt.Errorf("load known-hosts store: %w", err)
 	}
 
-	return func(hostname string, remote net.Addr, key gossh.PublicKey) error {
-		verdict, err := store.verify(hostname, remote, key)
+	return func(hostname string, _ net.Addr, key gossh.PublicKey) error {
+		verdict, err := store.verify(hostname, key)
 		if err != nil {
 			return err
 		}
@@ -452,7 +480,7 @@ func (s *SSHClient) tofuHostKeyCallback() (gossh.HostKeyCallback, error) {
 		if trusted != fingerprint {
 			return fmt.Errorf("SSH host key changed since it was confirmed for %s", hostname)
 		}
-		if err := store.append(hostname, remote, key); err != nil {
+		if err := store.append(hostname, key); err != nil {
 			return fmt.Errorf("persist trusted host key: %w", err)
 		}
 		// The confirmation is spent: now that the key is stored, a later
@@ -464,7 +492,7 @@ func (s *SSHClient) tofuHostKeyCallback() (gossh.HostKeyCallback, error) {
 	}, nil
 }
 
-func (s *SSHClient) requestJWTToken(cfg *profilemanager.Config, cfgPath string) (string, error) {
+func (s *SSHClient) requestJWTToken(gen uint64, cfg *profilemanager.Config, cfgPath string) (string, error) {
 	s.mu.Lock()
 	urlOpener := s.urlOpener
 	s.mu.Unlock()
@@ -480,6 +508,10 @@ func (s *SSHClient) requestJWTToken(cfg *profilemanager.Config, cfgPath string) 
 	// browser keeps waiting here — for up to the five minutes above — and
 	// Close returns to a caller whose connect attempt is still alive.
 	s.mu.Lock()
+	if gen != s.gen {
+		s.mu.Unlock()
+		return "", errClientClosed
+	}
 	s.dialCancel = cancel
 	s.mu.Unlock()
 

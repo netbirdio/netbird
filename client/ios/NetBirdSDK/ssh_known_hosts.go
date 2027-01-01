@@ -4,10 +4,11 @@ package NetBirdSDK
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
-	"sync"
 
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -20,8 +21,6 @@ const (
 	hostKeyMatched
 	hostKeyChanged
 )
-
-var knownHostsMu sync.Mutex
 
 type hostKeyVerdict uint8
 
@@ -54,16 +53,20 @@ func openKnownHostsStore(configDir, profileID string) (*knownHostsStore, error) 
 	return &knownHostsStore{prefs: prefs}, nil
 }
 
-func (st *knownHostsStore) verify(hostname string, remote net.Addr, key gossh.PublicKey) (hostKeyVerdict, error) {
+// verify looks the presented key up under the name the user asked for. The
+// address that name resolved to takes no part in it: an entry stored for one
+// host must not speak for another name that happens to reach the same address,
+// neither to accept it unseen nor to reject it as changed.
+func (st *knownHostsStore) verify(hostname string, key gossh.PublicKey) (hostKeyVerdict, error) {
 	lines, err := st.lines()
 	if err != nil {
 		return hostKeyUnknown, err
 	}
-	targets := knownHostsTargets(hostname, remote)
+	target := knownhosts.Normalize(hostname)
 
 	verdict := hostKeyUnknown
 	for _, line := range lines {
-		pubKey, ok := knownHostsLineKey(line, targets)
+		pubKey, ok := knownHostsLineKey(line, target)
 		if !ok {
 			continue
 		}
@@ -75,40 +78,58 @@ func (st *knownHostsStore) verify(hostname string, remote net.Addr, key gossh.Pu
 	return verdict, nil
 }
 
-func (st *knownHostsStore) append(hostname string, remote net.Addr, key gossh.PublicKey) error {
-	line := knownhosts.Line(knownHostsTargets(hostname, remote), key)
+// append stores the key under the hostname. The list is read and written in
+// one update: the app removes entries from the same section while the
+// extension adds them, and a separate read and write would let one of the two
+// overwrite the other.
+func (st *knownHostsStore) append(hostname string, key gossh.PublicKey) error {
+	line := knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)
 
-	knownHostsMu.Lock()
-	defer knownHostsMu.Unlock()
-
-	lines, err := st.lines()
-	if err != nil {
-		return err
-	}
-	return st.prefs.Put(knownHostsNamespace, knownHostsSection{KnownHosts: append(lines, line)})
+	return st.prefs.Update(knownHostsNamespace, func(current json.RawMessage) (any, bool, error) {
+		section, err := decodeKnownHosts(current)
+		if err != nil {
+			return nil, false, err
+		}
+		section.KnownHosts = append(section.KnownHosts, line)
+		return section, true, nil
+	})
 }
 
+// removeHost drops every entry of host:port, in one update for the same reason
+// append uses one.
 func (st *knownHostsStore) removeHost(host string, port int) error {
 	target := knownhosts.Normalize(net.JoinHostPort(host, strconv.Itoa(port)))
 
-	knownHostsMu.Lock()
-	defer knownHostsMu.Unlock()
-
-	lines, err := st.lines()
-	if err != nil {
-		return err
-	}
-	kept := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if knownHostsLineMatches(line, target) {
-			continue
+	return st.prefs.Update(knownHostsNamespace, func(current json.RawMessage) (any, bool, error) {
+		section, err := decodeKnownHosts(current)
+		if err != nil {
+			return nil, false, err
 		}
-		kept = append(kept, line)
+		kept := make([]string, 0, len(section.KnownHosts))
+		for _, line := range section.KnownHosts {
+			if knownHostsLineMatches(line, target) {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		if len(kept) == len(section.KnownHosts) {
+			return nil, false, nil
+		}
+		return knownHostsSection{KnownHosts: kept}, true, nil
+	})
+}
+
+// decodeKnownHosts parses the stored section; a section that does not exist
+// yet is an empty list.
+func decodeKnownHosts(raw json.RawMessage) (knownHostsSection, error) {
+	var section knownHostsSection
+	if raw == nil {
+		return section, nil
 	}
-	if len(kept) == len(lines) {
-		return nil
+	if err := json.Unmarshal(raw, &section); err != nil {
+		return section, fmt.Errorf("decode known hosts: %w", err)
 	}
-	return st.prefs.Put(knownHostsNamespace, knownHostsSection{KnownHosts: kept})
+	return section, nil
 }
 
 func (st *knownHostsStore) lines() ([]string, error) {
@@ -119,17 +140,10 @@ func (st *knownHostsStore) lines() ([]string, error) {
 	return section.KnownHosts, nil
 }
 
-func knownHostsTargets(hostname string, remote net.Addr) []string {
-	targets := []string{knownhosts.Normalize(hostname)}
-	if remote != nil {
-		if normalized := knownhosts.Normalize(remote.String()); normalized != targets[0] {
-			targets = append(targets, normalized)
-		}
-	}
-	return targets
-}
-
-func knownHostsLineKey(line string, targets []string) (gossh.PublicKey, bool) {
+// knownHostsLineKey returns the key of a known-hosts line whose address list
+// contains the normalized target. Comment, blank and unparsable lines never
+// match.
+func knownHostsLineKey(line, target string) (gossh.PublicKey, bool) {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 		return nil, false
@@ -139,10 +153,8 @@ func knownHostsLineKey(line string, targets []string) (gossh.PublicKey, bool) {
 		return nil, false
 	}
 	for _, host := range hosts {
-		for _, target := range targets {
-			if host == target {
-				return pubKey, true
-			}
+		if host == target {
+			return pubKey, true
 		}
 	}
 	return nil, false

@@ -3,6 +3,7 @@
 package NetBirdSDK
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
@@ -11,6 +12,7 @@ import (
 type prefsStore interface {
 	Get(namespace string, v any) (bool, error)
 	Put(namespace string, v any) error
+	Update(namespace string, fn func(current json.RawMessage) (next any, store bool, err error)) error
 }
 
 type profilePrefs struct {
@@ -34,4 +36,8 @@ func (p *profilePrefs) Get(namespace string, v any) (bool, error) {
 
 func (p *profilePrefs) Put(namespace string, v any) error {
 	return p.prefs.Put(namespace, v)
+}
+
+func (p *profilePrefs) Update(namespace string, fn func(current json.RawMessage) (next any, store bool, err error)) error {
+	return p.prefs.Update(namespace, fn)
 }
