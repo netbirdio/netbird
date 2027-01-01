@@ -142,12 +142,14 @@ func connectDB(ctx context.Context, filePath string) (*gorm.DB, error) {
 		return nil, err
 	}
 
-	if err := setupInMemoryDBFromFile(db, filePath); err != nil {
-		return nil, err
-	}
-
 	sql, err := db.DB()
 	if err != nil {
+		return nil, err
+	}
+	if err := setupInMemoryDBFromFile(db, filePath); err != nil {
+		if closeErr := sql.Close(); closeErr != nil {
+			log.WithContext(ctx).Debugf("failed to close the in-memory geonames db: %v", closeErr)
+		}
 		return nil, err
 	}
 	conns := runtime.NumCPU()

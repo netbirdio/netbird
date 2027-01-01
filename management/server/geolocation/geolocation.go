@@ -98,6 +98,9 @@ func NewGeolocation(ctx context.Context, dataDir string, autoUpdate bool) (Geolo
 
 	locationDB, err := NewSqliteStore(ctx, dataDir, geonamesDbFile)
 	if err != nil {
+		if closeErr := db.Close(); closeErr != nil {
+			log.WithContext(ctx).Debugf("failed to close %s: %v", mmdbPath, closeErr)
+		}
 		return nil, err
 	}
 

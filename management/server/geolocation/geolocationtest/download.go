@@ -60,11 +60,12 @@ func NewDownload(t *testing.T, mmdbPath string) *Download {
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
 
-	d := &Download{released: make(chan struct{}), files: map[string][]byte{
+	d := &Download{released: make(chan struct{}), files: make(map[string][]byte)}
+	for name, content := range map[string][]byte{
 		"GeoLite2-City_" + Date + ".tar.gz":  tarGz.Bytes(),
 		"GeoLite2-City-CSV_" + Date + ".zip": zipped.Bytes(),
-	}}
-	for name, content := range d.files {
+	} {
+		d.files[name] = content
 		d.files[name+".sha256"] = fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(content), name)
 	}
 
