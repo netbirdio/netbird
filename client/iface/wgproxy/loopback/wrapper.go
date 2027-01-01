@@ -208,6 +208,9 @@ func (p *ProxyWrapper) RedirectAs(endpoint *net.UDPAddr) {
 		return
 	}
 
+	// IPv4 keeps the loopback destination: the kernel clears a learned source that
+	// arrived on another interface than the route uses. Consider addressing IPv4
+	// the same way as IPv6, so it does not depend on that check.
 	dstIPv6 := localHostNetIPv6
 	if endpoint.IP.To4() == nil {
 		localIP, err := rawsocket.LocalIPv6For(endpoint)
