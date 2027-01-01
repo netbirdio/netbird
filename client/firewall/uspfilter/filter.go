@@ -188,8 +188,11 @@ type Manager struct {
 	fragments      *fragmentTracker
 	forwarder      atomic.Pointer[forwarder.Forwarder]
 	pendingCapture atomic.Pointer[forwarder.PacketCapture]
-	logger         *nblog.Logger
-	flowLogger     nftypes.FlowLogger
+	// dialerMu serializes SetRoutedDialer with initForwarder, so the forwarder always ends up with the last dialer set.
+	dialerMu      sync.Mutex
+	pendingDialer forwarder.RoutedDialFunc
+	logger        *nblog.Logger
+	flowLogger    nftypes.FlowLogger
 
 	blockRules []firewall.Rule
 
@@ -546,6 +549,19 @@ func (m *Manager) determineRouting() error {
 	return nil
 }
 
+// SetRoutedDialer sets the dialer that opens the outbound connections of routed
+// flows in userspace routing. A nil dialer restores host sockets to the
+// original destination.
+func (m *Manager) SetRoutedDialer(dial forwarder.RoutedDialFunc) {
+	m.dialerMu.Lock()
+	defer m.dialerMu.Unlock()
+
+	m.pendingDialer = dial
+	if fwder := m.forwarder.Load(); fwder != nil {
+		fwder.SetDialer(dial)
+	}
+}
+
 // SetPacketCapture sets or clears packet capture on the forwarder endpoint.
 // This captures outbound response packets that bypass the FilteredDevice in netstack mode.
 func (m *Manager) SetPacketCapture(pc forwarder.PacketCapture) {
@@ -578,7 +594,11 @@ func (m *Manager) initForwarder() error {
 		return fmt.Errorf("create forwarder: %w", err)
 	}
 
+	// Set the dialer before publishing the forwarder, so no routed flow reaches it without the dialer.
+	m.dialerMu.Lock()
+	forwarder.SetDialer(m.pendingDialer)
 	m.forwarder.Store(forwarder)
+	m.dialerMu.Unlock()
 
 	// Re-load after store: a concurrent SetPacketCapture may have seen forwarder as nil and only updated pendingCapture.
 	if pc := m.pendingCapture.Load(); pc != nil {

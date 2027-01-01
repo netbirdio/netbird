@@ -177,6 +177,10 @@ type EngineConfig struct {
 	DisableIPv6         bool
 	SyncMessageVersion  *int
 
+	// RoutedDialer opens the outbound connections of routed flows in userspace
+	// routing. Only the userspace firewall supports it.
+	RoutedDialer forwarder.RoutedDialFunc
+
 	// LazyConnection is the MDM-sourced lazy-connection override; StateUnset defers to
 	// the env var and management feature flag.
 	LazyConnection lazyconn.State
@@ -901,6 +905,11 @@ func (e *Engine) Start(netbirdConfig *mgmProto.NetbirdConfig, mgmtURL *url.URL) 
 }
 
 func (e *Engine) createFirewall() error {
+	// DisableServerRoutes is the effective value, after BlockInbound and MDM policy.
+	if e.config.RoutedDialer != nil && (e.config.DisableFirewall || e.config.DisableServerRoutes) {
+		return errors.New("create firewall manager: routed dialer needs the firewall and server routes")
+	}
+
 	if e.config.DisableFirewall {
 		log.Infof("firewall is disabled")
 		return nil
@@ -915,6 +924,16 @@ func (e *Engine) createFirewall() error {
 	}
 	if e.firewall == nil {
 		return fmt.Errorf("create firewall manager: received nil manager")
+	}
+
+	if e.config.RoutedDialer != nil {
+		setter, ok := e.firewall.(interface {
+			SetRoutedDialer(forwarder.RoutedDialFunc)
+		})
+		if !ok {
+			return fmt.Errorf("create firewall manager: routed dialer needs the userspace firewall")
+		}
+		setter.SetRoutedDialer(e.config.RoutedDialer)
 	}
 
 	if err := e.initFirewall(); err != nil {
