@@ -48,8 +48,7 @@ func TestWGWatcher_CheckSuccessCallback(t *testing.T) {
 	// as a suspended-machine timeout. The first check fires after wgHandshakeOvertime,
 	// so keep checkPeriod well above any scheduling jitter to avoid a false timeout
 	// converting the expected success into a disconnect on a loaded runner.
-	checkPeriod = 1 * time.Minute
-	wgHandshakeOvertime = 1 * time.Second
+	setWatcherTimings(t, 1*time.Minute, 1*time.Second)
 
 	mlog := log.WithField("peer", "tet")
 	// Use an old baseline so advance() yields a strictly newer handshake even on
@@ -59,19 +58,20 @@ func TestWGWatcher_CheckSuccessCallback(t *testing.T) {
 	watcher := NewWGWatcher(mlog, stats, "", newStateDump("peer", mlog, &Status{}))
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	watcher.PrepareInitialHandshake()
 
 	firstHandshake := make(chan struct{}, 1)
 	checkSuccess := make(chan struct{}, 1)
-	go watcher.EnableWgWatcher(ctx, time.Now(), func() {}, func(when time.Time) {
-		firstHandshake <- struct{}{}
-	}, func(time.Time) {
-		select {
-		case checkSuccess <- struct{}{}:
-		default:
-		}
+	startWatcher(t, cancel, func() {
+		watcher.EnableWgWatcher(ctx, time.Now(), func() {}, func(when time.Time) {
+			firstHandshake <- struct{}{}
+		}, func(time.Time) {
+			select {
+			case checkSuccess <- struct{}{}:
+			default:
+			}
+		})
 	})
 
 	stats.advance()
@@ -90,25 +90,25 @@ func TestWGWatcher_CheckSuccessCallback(t *testing.T) {
 }
 
 func TestWGWatcher_EnableWgWatcher(t *testing.T) {
-	checkPeriod = 5 * time.Second
-	wgHandshakeOvertime = 1 * time.Second
+	setWatcherTimings(t, 5*time.Second, 1*time.Second)
 
 	mlog := log.WithField("peer", "tet")
 	mocWgIface := &MocWgIface{}
 	watcher := NewWGWatcher(mlog, mocWgIface, "", newStateDump("peer", mlog, &Status{}))
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	watcher.PrepareInitialHandshake()
 
 	onDisconnected := make(chan struct{}, 1)
-	go watcher.EnableWgWatcher(ctx, time.Now(), func() {
-		mlog.Infof("onDisconnectedFn")
-		onDisconnected <- struct{}{}
-	}, func(when time.Time) {
-		mlog.Infof("onHandshakeSuccess: %v", when)
-	}, nil)
+	startWatcher(t, cancel, func() {
+		watcher.EnableWgWatcher(ctx, time.Now(), func() {
+			mlog.Infof("onDisconnectedFn")
+			onDisconnected <- struct{}{}
+		}, func(when time.Time) {
+			mlog.Infof("onHandshakeSuccess: %v", when)
+		}, nil)
+	})
 
 	// wait for initial reading
 	time.Sleep(2 * time.Second)
@@ -122,8 +122,7 @@ func TestWGWatcher_EnableWgWatcher(t *testing.T) {
 }
 
 func TestWGWatcher_ReEnable(t *testing.T) {
-	checkPeriod = 5 * time.Second
-	wgHandshakeOvertime = 1 * time.Second
+	setWatcherTimings(t, 5*time.Second, 1*time.Second)
 
 	mlog := log.WithField("peer", "tet")
 	mocWgIface := &MocWgIface{}
@@ -144,14 +143,15 @@ func TestWGWatcher_ReEnable(t *testing.T) {
 
 	// Re-enable with a new context
 	ctx, cancel = context.WithCancel(context.Background())
-	defer cancel()
 
 	watcher.PrepareInitialHandshake()
 
 	onDisconnected := make(chan struct{}, 1)
-	go watcher.EnableWgWatcher(ctx, time.Now(), func() {
-		onDisconnected <- struct{}{}
-	}, func(when time.Time) {}, nil)
+	startWatcher(t, cancel, func() {
+		watcher.EnableWgWatcher(ctx, time.Now(), func() {
+			onDisconnected <- struct{}{}
+		}, func(when time.Time) {}, nil)
+	})
 
 	time.Sleep(2 * time.Second)
 	mocWgIface.disconnect()
@@ -161,4 +161,26 @@ func TestWGWatcher_ReEnable(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Errorf("timeout")
 	}
+}
+
+func setWatcherTimings(t *testing.T, period, overtime time.Duration) {
+	t.Helper()
+	oldPeriod, oldOvertime := checkPeriod, wgHandshakeOvertime
+	checkPeriod, wgHandshakeOvertime = period, overtime
+	t.Cleanup(func() {
+		checkPeriod, wgHandshakeOvertime = oldPeriod, oldOvertime
+	})
+}
+
+func startWatcher(t *testing.T, cancel context.CancelFunc, run func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 }
