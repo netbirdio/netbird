@@ -97,11 +97,7 @@ type Manager struct {
 	relayClients      map[string]*RelayTrack
 	relayClientsMutex sync.RWMutex
 
-	// openedMu guards openedConns and serializes the stale-connection cleanup, so
-	// a cleanup that finds a newer open for its peer leaves every connection alone.
-	openedMu sync.Mutex
-	// openedConns holds the most recently opened connection per peer key.
-	openedConns map[string]*Conn
+	peerOpens *peerLocks
 
 	onReconnectedListenerFn func()
 	listenerLock            sync.Mutex
@@ -139,7 +135,7 @@ func NewManager(ctx context.Context, serverURLs []string, peerID string, mtu uin
 			TransportFallback: tf,
 		},
 		relayClients:         make(map[string]*RelayTrack),
-		openedConns:          make(map[string]*Conn),
+		peerOpens:            newPeerLocks(),
 		cleanupInterval:      relayCleanupInterval,
 		keepUnusedServerTime: keepUnusedServerTime,
 	}
@@ -185,6 +181,11 @@ func (m *Manager) Serve() error {
 // serverIP, when valid and serverAddress is foreign, is used as a dial target if the FQDN-based dial fails.
 // Ignored for the local home-server path. TLS verification still uses the FQDN via SNI.
 func (m *Manager) OpenConn(ctx context.Context, serverAddress, peerKey string, serverIP netip.Addr) (*Conn, error) {
+	if err := m.peerOpens.Lock(ctx, peerKey); err != nil {
+		return nil, err
+	}
+	defer m.peerOpens.Unlock(peerKey)
+
 	m.relayClientMu.RLock()
 	homeClient := m.relayClient
 	m.relayClientMu.RUnlock()
@@ -210,39 +211,15 @@ func (m *Manager) OpenConn(ctx context.Context, serverAddress, peerKey string, s
 		return nil, err
 	}
 
-	m.markOpened(peerKey, netConn)
 	m.closeStaleConns(peerKey, netConn)
 	return netConn, nil
-}
-
-// markOpened records conn as the newest connection opened to peerKey.
-func (m *Manager) markOpened(peerKey string, conn *Conn) {
-	m.openedMu.Lock()
-	defer m.openedMu.Unlock()
-	m.openedConns[peerKey] = conn
 }
 
 // closeStaleConns closes the connections to peerKey on every relay client other
 // than the one that owns keep. A peer that moved to another relay leaves its old
 // connection behind, and nothing else would notice it is dead. It runs only after
 // the new connection is established, so a failed dial keeps the old one.
-//
-// Only the newest open for a peer cleans up. When opens for the same peer overlap,
-// the older one finds a newer connection recorded and returns, as it would
-// otherwise close the newer connection as if it were stale.
 func (m *Manager) closeStaleConns(peerKey string, keep *Conn) {
-	m.openedMu.Lock()
-	defer m.openedMu.Unlock()
-
-	if m.openedConns[peerKey] != keep {
-		log.Debugf("skip stale connection cleanup for peer %s: a newer connection was opened meanwhile", peerKey)
-		return
-	}
-	// The newest open is settled once its cleanup ran, so the entry is not kept
-	// for every peer ever opened. Only this open removes it: the check above
-	// guarantees no newer connection is recorded.
-	defer delete(m.openedConns, peerKey)
-
 	m.relayClientMu.RLock()
 	clients := []*Client{m.relayClient}
 	m.relayClientMu.RUnlock()
@@ -385,16 +362,24 @@ func (m *Manager) openConnVia(ctx context.Context, serverAddress, peerKey string
 	if !errors.Is(err, errForeignTrackGone) {
 		return conn, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return m.openConnViaTrack(ctx, serverAddress, peerKey, serverIP)
 }
 
 func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey string, serverIP netip.Addr) (*Conn, error) {
+	rt := m.getOrStartForeignTrack(serverAddress, serverIP)
+	return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+}
+
+func (m *Manager) getOrStartForeignTrack(serverAddress string, serverIP netip.Addr) *RelayTrack {
 	// check if already has a connection to the desired relay server
 	m.relayClientsMutex.RLock()
 	rt, ok := m.relayClients[serverAddress]
 	m.relayClientsMutex.RUnlock()
 	if ok {
-		return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+		return rt
 	}
 
 	// if not, establish a new connection but check it again (because changed the lock type) before starting the
@@ -403,7 +388,7 @@ func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey s
 	rt, ok = m.relayClients[serverAddress]
 	if ok {
 		m.relayClientsMutex.Unlock()
-		return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
+		return rt
 	}
 
 	// Publish the track and release the map lock BEFORE dialing, so the dial does
@@ -417,22 +402,25 @@ func (m *Manager) openConnViaTrack(ctx context.Context, serverAddress, peerKey s
 	relayClient.SetTransportFallback(m.transportFallback)
 	relayClient.netEvents = m.netEvents
 	relayClient.authKey = m.authKey
-	s, err := relayClient.ConnectSession(m.ctx)
+	go m.dialForeignTrack(m.ctx, serverAddress, rt, relayClient)
+	return rt
+}
+
+func (m *Manager) dialForeignTrack(ctx context.Context, serverAddress string, rt *RelayTrack, relayClient *Client) {
+	s, err := relayClient.ConnectSession(ctx)
 	if err != nil {
 		rt.Lock()
 		rt.err = err
 		rt.Unlock()
-		close(rt.ready)
 		m.removeForeignTrack(serverAddress, rt)
-		return nil, err
+		close(rt.ready)
+		return
 	}
 	m.publishForeignSession(serverAddress, rt, s)
-
-	return m.openConnOnTrack(ctx, serverAddress, rt, peerKey)
 }
 
 // openConnOnTrack opens a peer connection through an existing relay track,
-// waiting for the dial started by another openConnVia call to finish. It waits
+// waiting for the dial of the track to finish. It waits
 // on rt.ready rather than the track lock, so it neither holds nor contends the
 // track lock across the dial.
 func (m *Manager) openConnOnTrack(ctx context.Context, serverAddress string, rt *RelayTrack, peerKey string) (*Conn, error) {

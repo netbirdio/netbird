@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/netbirdio/dex/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -154,6 +155,47 @@ func TestEmbeddedIdPManager_DeleteUser(t *testing.T) {
 	// Verify user no longer exists
 	_, err = manager.GetUserDataByID(ctx, userData.ID, AppMetadata{})
 	assert.Error(t, err)
+}
+
+// A local user and a user of an external connector can have the same raw user ID.
+// Operations on the external user must not reach the local one.
+func TestEmbeddedIdPManager_SameRawIDInOtherConnector(t *testing.T) {
+	ctx := context.Background()
+
+	manager, err := NewEmbeddedIdPManager(ctx, &EmbeddedIdPConfig{
+		Enabled: true,
+		Issuer:  "http://localhost:5556/dex",
+		Storage: EmbeddedStorageConfig{
+			Type:   "sqlite3",
+			Config: EmbeddedStorageTypeConfig{File: filepath.Join(t.TempDir(), "dex.db")},
+		},
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = manager.Stop(ctx) })
+
+	const password = "InitialPass123!"
+	local, err := manager.CreateUserWithPassword(ctx, "local@example.com", password, "Local User")
+	require.NoError(t, err)
+
+	rawID, _, err := dex.DecodeDexUserID(local.ID)
+	require.NoError(t, err)
+	externalID := dex.EncodeDexUserID(rawID, "okta")
+
+	_, err = manager.GetUserDataByID(ctx, externalID, AppMetadata{})
+	assert.ErrorIs(t, err, storage.ErrNotFound)
+
+	err = manager.UpdateUserPassword(ctx, externalID, externalID, password, "OtherPass456!")
+	assert.ErrorIs(t, err, storage.ErrNotFound)
+
+	err = manager.DeleteUser(ctx, externalID)
+	assert.ErrorIs(t, err, storage.ErrNotFound)
+
+	found, err := manager.GetUserDataByID(ctx, local.ID, AppMetadata{})
+	require.NoError(t, err, "local user must still exist")
+	assert.Equal(t, "local@example.com", found.Email)
+
+	err = manager.UpdateUserPassword(ctx, local.ID, local.ID, password, "OtherPass456!")
+	assert.NoError(t, err, "local user must keep the password")
 }
 
 func TestEmbeddedIdPManager_GetAccount(t *testing.T) {
