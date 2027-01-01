@@ -50,16 +50,12 @@ func NewFileDrop(configDir, profileID string, sink FileDropSink) (*FileDrop, err
 	}
 
 	fd := &FileDrop{configDir: configDir, profileID: profileID}
-	manager, err := filedrop.NewManager(filedrop.ManagerConfig{
+	manager := filedrop.NewManager(filedrop.ManagerConfig{
 		Profile: profilemanager.ID(profileID),
-		DataDir: filepath.Join(configDir, filedropDataSubdir, profileID),
 		Store:   filedrop.NewProfileStore(prefs.prefs),
 		Events:  fd.publish,
 		Sink:    platformSink,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("create file drop manager: %w", err)
-	}
 
 	fd.manager = manager
 	return fd, nil

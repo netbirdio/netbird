@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,11 +93,10 @@ func startTestServer(t *testing.T, mode Mode, resolver PeerResolver) (*Server, *
 	t.Helper()
 
 	policy := NewPolicyStore(testProfile)
-	require.NoError(t, policy.Set(Policy{Mode: mode, DestinationDir: t.TempDir()}))
+	require.NoError(t, policy.Set(Policy{Mode: mode, DestinationDir: t.TempDir(), DestinationOwner: processOwner()}))
 
 	notifier := &recordingNotifier{}
 	srv, err := NewServer(ServerConfig{
-		SpoolDir: t.TempDir(),
 		Policy:   policy,
 		Resolver: resolver,
 		Notifier: notifier,
@@ -158,15 +158,43 @@ func fileManifest(name string, size int64) Manifest {
 	return Manifest{Kind: KindFile, File: FileSummary{Name: name, Size: size}}
 }
 
-func stagePartial(t *testing.T, store *OfferStore, spool Sink, id OfferID, path string, size int64, content string) {
+func stagePartial(t *testing.T, store *OfferStore, sink Sink, id OfferID, path string, size int64, content string) {
 	t.Helper()
 
 	_, _, err := store.beginUpload(testPeer, id, uploadRequest{index: 0, path: path, size: size})
 	require.NoError(t, err)
-	written, err := spool.Write(id, 0, path, 0, strings.NewReader(content), size)
+	written, err := sink.Write(id, 0, path, 0, strings.NewReader(content), size)
 	require.NoError(t, err)
-	_, _, ok := store.endUpload(id, written)
+	_, _, ok := store.endUpload(id, written, true)
 	require.True(t, ok)
+}
+
+// testSink returns a sink staging into a fresh destination folder.
+func testSink(t *testing.T) (*destinationSink, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	policy := NewPolicyStore(testProfile)
+	require.NoError(t, policy.Set(Policy{Mode: ModeAutoAccept, DestinationDir: dir, DestinationOwner: processOwner()}))
+
+	sink := newDestinationSink(policy, nil)
+	t.Cleanup(func() {
+		require.NoError(t, sink.Close())
+	})
+	return sink, dir
+}
+
+// dirNames lists what a user browsing the folder would see.
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 func TestAutoAcceptTransfersPayload(t *testing.T) {
@@ -184,9 +212,11 @@ func TestAutoAcceptTransfersPayload(t *testing.T) {
 
 	assert.Equal(t, int64(len(content)), lastSent, "progress must reach the full payload size")
 
-	staged, err := os.ReadFile(srv.FileSpool().Path(id, 0, "report.bin"))
+	dest := srv.Policy().DestinationDir()
+	landed, err := os.ReadFile(filepath.Join(dest, "report.bin"))
 	require.NoError(t, err)
-	assert.Equal(t, content, staged, "staged bytes should match what was sent")
+	assert.Equal(t, content, landed, "the file in the destination should match what was sent")
+	assert.Equal(t, []string{"report.bin"}, dirNames(t, dest), "nothing but the finished file may be left behind")
 
 	offer, ok := srv.Offers().Get(testPeer, id)
 	require.True(t, ok, "offer must still be tracked")
@@ -215,12 +245,12 @@ func TestAskModeAcceptReleasesUpload(t *testing.T) {
 		}
 	}()
 
-	id, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{payload}}, nil)
+	_, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{payload}}, nil)
 	require.NoError(t, err)
 
-	staged, err := os.ReadFile(srv.FileSpool().Path(id, 0, "note.txt"))
+	landed, err := os.ReadFile(filepath.Join(srv.Policy().DestinationDir(), "note.txt"))
 	require.NoError(t, err)
-	assert.Equal(t, content, staged, "payload should arrive after acceptance")
+	assert.Equal(t, content, landed, "payload should arrive after acceptance")
 
 	offers, _, _, _ := notifier.snapshot()
 	require.Len(t, offers, 1, "the pending offer must be raised exactly once")
@@ -241,11 +271,10 @@ func TestAskModeDeclineKeepsPayloadOut(t *testing.T) {
 		}
 	}()
 
-	id, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{filePayload(t, "x.bin", []byte("data"))}}, nil)
+	_, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{filePayload(t, "x.bin", []byte("data"))}}, nil)
 	require.ErrorIs(t, err, ErrDeclined, "sender must see the decline")
 
-	_, statErr := os.Stat(srv.FileSpool().Path(id, 0, "x.bin"))
-	assert.True(t, os.IsNotExist(statErr), "declined payload must never be staged")
+	assert.Empty(t, dirNames(t, srv.Policy().DestinationDir()), "a declined payload must never reach the destination")
 }
 
 func TestOffModeRefusesOffer(t *testing.T) {
@@ -272,10 +301,17 @@ func TestUploadResumesFromConfirmedOffset(t *testing.T) {
 	payload := filePayload(t, "big.bin", content)
 
 	offer := srv.Offers().Add(testPeer, "", fileManifest("big.bin", payload.Meta.Size), DecisionAccepted)
-	require.NoError(t, srv.Spool().Prepare(offer.ID))
+	require.NoError(t, srv.Sink().Prepare(offer.ID))
 
 	half := int64(len(content) / 2)
-	stagePartial(t, srv.Offers(), srv.Spool(), offer.ID, "big.bin", payload.Meta.Size, string(content[:half]))
+	stagePartial(t, srv.Offers(), srv.Sink(), offer.ID, "big.bin", payload.Meta.Size, string(content[:half]))
+
+	// Half way through the user sees the file under its partial name only.
+	dest := srv.Policy().DestinationDir()
+	names := dirNames(t, dest)
+	require.Len(t, names, 1, "one partial file is expected while the upload is open")
+	assert.True(t, strings.HasPrefix(names[0], "big.bin."), "the partial file must be recognisable by its name")
+	assert.True(t, strings.HasSuffix(names[0], partialSuffix), "the partial file must be marked as unfinished")
 
 	srv.mu.RLock()
 	base := "http://" + srv.listener.Addr().String()
@@ -288,9 +324,10 @@ func TestUploadResumesFromConfirmedOffset(t *testing.T) {
 
 	require.NoError(t, client.putFile(context.Background(), base, offer.ID, 0, payload, confirmed, nil))
 
-	staged, err := os.ReadFile(srv.FileSpool().Path(offer.ID, 0, "big.bin"))
+	landed, err := os.ReadFile(filepath.Join(dest, "big.bin"))
 	require.NoError(t, err)
-	assert.Equal(t, content, staged, "resumed upload must reconstruct the full payload")
+	assert.Equal(t, content, landed, "resumed upload must reconstruct the full payload")
+	assert.Equal(t, []string{"big.bin"}, dirNames(t, dest), "the partial name must be gone once the file is whole")
 }
 
 func TestUploadIsBoundedByAnnouncedSize(t *testing.T) {
@@ -299,7 +336,7 @@ func TestUploadIsBoundedByAnnouncedSize(t *testing.T) {
 	// The request is issued raw: the stdlib client refuses to send a body that
 	announced := int64(10)
 	offer := srv.Offers().Add(testPeer, "", fileManifest("lie.bin", announced), DecisionAccepted)
-	require.NoError(t, srv.Spool().Prepare(offer.ID))
+	require.NoError(t, srv.Sink().Prepare(offer.ID))
 
 	srv.mu.RLock()
 	addr := srv.listener.Addr().String()
@@ -321,32 +358,30 @@ func TestUploadIsBoundedByAnnouncedSize(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(string(response), "HTTP/1.1 400"), "an upload over the announced size must be refused")
 
-	_, statErr := os.Stat(srv.FileSpool().Path(offer.ID, 0, "lie.bin"))
-	assert.True(t, os.IsNotExist(statErr), "nothing of a refused upload may be staged")
+	assert.Empty(t, dirNames(t, srv.Policy().DestinationDir()), "nothing of a refused upload may reach the destination")
 }
 
 func TestWithdrawIsRefusedOnceTheOfferCompleted(t *testing.T) {
-	spool, err := NewSpool(t.TempDir())
-	require.NoError(t, err)
+	sink, dest := testSink(t)
 
 	store := NewOfferStore(time.Minute)
 	notifier := &recordingNotifier{}
-	r := &receiver{offers: store, policy: NewPolicyStore(testProfile), spool: spool, notifier: notifier}
+	r := &receiver{offers: store, policy: NewPolicyStore(testProfile), sink: sink, notifier: notifier}
 
 	content := "payload"
 	offer := store.Add(testPeer, "sender", fileManifest("a.txt", int64(len(content))), DecisionAccepted)
-	require.NoError(t, spool.Prepare(offer.ID))
-	stagePartial(t, store, spool, offer.ID, "a.txt", int64(len(content)), content)
+	require.NoError(t, sink.Prepare(offer.ID))
+	stagePartial(t, store, sink, offer.ID, "a.txt", int64(len(content)), content)
 
 	_, ok := store.Complete(offer.ID)
 	require.True(t, ok, "the offer completes once fully staged")
 
-	err = r.withdraw(senderIdentity{key: testPeer}, offer.ID)
+	err := r.withdraw(senderIdentity{key: testPeer}, offer.ID)
 	require.ErrorIs(t, err, ErrNotAccepted, "a completed offer must not be withdrawn")
 
-	staged, serr := spool.Received(offer.ID, 0, "a.txt")
-	require.NoError(t, serr)
-	assert.Equal(t, int64(len(content)), staged, "the staged payload must survive the withdrawal")
+	landed, rerr := os.ReadFile(filepath.Join(dest, "a.txt"))
+	require.NoError(t, rerr, "the received file must survive the withdrawal")
+	assert.Equal(t, content, string(landed), "the received file must be whole")
 }
 
 func TestOfferLockSerialisesTheSameOfferOnly(t *testing.T) {
@@ -391,47 +426,39 @@ func TestOfferLockSerialisesTheSameOfferOnly(t *testing.T) {
 	assert.Zero(t, held, "released offers must not be retained in the lock map")
 }
 
-func TestDeliverHoldsTheOfferLockAgainstRemove(t *testing.T) {
-	spool, err := NewSpool(t.TempDir())
-	require.NoError(t, err)
+func TestRemoveRacingDeliverNeverTakesADeliveredEntry(t *testing.T) {
+	for range 50 {
+		sink, dest := testSink(t)
 
-	store := NewOfferStore(time.Minute)
-	content := strings.Repeat("Z", 8<<10)
-	offer := store.Add(testPeer, "sender", fileManifest("a.bin", int64(len(content))), DecisionAccepted)
-	require.NoError(t, spool.Prepare(offer.ID))
-	_, err = spool.Write(offer.ID, 0, "a.bin", 0, strings.NewReader(content), int64(len(content)))
-	require.NoError(t, err)
+		id := OfferID("offer-racing")
+		require.NoError(t, sink.Prepare(id))
+		_, err := sink.Write(id, 0, "album/a.jpg", 0, strings.NewReader("aaa"), 3)
+		require.NoError(t, err)
 
-	full, ok := store.Get(testPeer, offer.ID)
-	require.True(t, ok)
+		// A withdrawal arrives on another goroutine while delivery publishes
+		// the folder. Whichever wins, the outcome must be one of the two whole
+		// ones: the folder is there and reported, or it is gone and not reported.
+		var delivered []string
+		var derr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			delivered, derr = sink.Deliver(Offer{ID: id})
+		}()
+		sink.Remove(id)
+		<-done
 
-	// Hold the offer's lock the way a running Deliver does, then let a
-	// withdrawal's Remove race it: the removal must wait rather than pull the
-	// staged bytes out from under the copy.
-	release := spool.lock(offer.ID)
+		if derr != nil {
+			require.ErrorIs(t, derr, ErrOfferNotFound, "a delivery that lost the race must say the offer is gone")
+			assert.Empty(t, dirNames(t, dest), "a withdrawn offer must leave nothing behind")
+			continue
+		}
 
-	removed := make(chan struct{})
-	go func() {
-		spool.Remove(offer.ID)
-		close(removed)
-	}()
-
-	select {
-	case <-removed:
-		t.Fatal("Remove must block while the offer lock is held")
-	case <-time.After(100 * time.Millisecond):
+		require.Equal(t, []string{filepath.Join(dest, "album")}, delivered, "the folder must be reported once delivered")
+		got, rerr := os.ReadFile(filepath.Join(dest, "album", "a.jpg"))
+		require.NoError(t, rerr, "a reported entry must not be removed by the withdrawal")
+		assert.Equal(t, "aaa", string(got), "the delivered file must be whole")
 	}
-	release()
-
-	delivered, derr := spool.Deliver(full, t.TempDir())
-	require.NoError(t, derr)
-	require.Len(t, delivered, 1)
-
-	info, serr := os.Stat(delivered[0])
-	require.NoError(t, serr)
-	assert.Equal(t, int64(len(content)), info.Size(), "the delivered payload must be whole")
-
-	<-removed
 }
 
 func TestCancelWithdrawsPendingOffer(t *testing.T) {
@@ -476,9 +503,7 @@ func TestTextPayloadStaysInline(t *testing.T) {
 	assert.Equal(t, "hello peer", offer.Manifest.Text.Content, "text must arrive in the offer itself")
 	assert.Equal(t, StateCompleted, offer.State, "a text-only offer completes without an upload")
 
-	entries, err := os.ReadDir(srv.FileSpool().OfferDir(id))
-	require.NoError(t, err)
-	assert.Empty(t, entries, "text must not be written to the spool")
+	assert.Empty(t, dirNames(t, srv.Policy().DestinationDir()), "text must not be written to the destination")
 }
 
 func TestOfferExpiresWithoutDecision(t *testing.T) {
@@ -486,7 +511,6 @@ func TestOfferExpiresWithoutDecision(t *testing.T) {
 	require.NoError(t, policy.SetMode(ModeAsk))
 
 	srv, err := NewServer(ServerConfig{
-		SpoolDir: t.TempDir(),
 		Policy:   policy,
 		Resolver: staticResolver{key: testPeer},
 		OfferTTL: 100 * time.Millisecond,
@@ -529,36 +553,37 @@ func TestOfferIsScopedToItsSender(t *testing.T) {
 
 func TestBlockingASenderStopsAnAcceptedUpload(t *testing.T) {
 	policy := NewPolicyStore(testProfile)
-	require.NoError(t, policy.Set(Policy{Mode: ModeAutoAccept}))
+	require.NoError(t, policy.Set(Policy{Mode: ModeAutoAccept, DestinationDir: t.TempDir(), DestinationOwner: processOwner()}))
 
-	spool, err := NewSpool(t.TempDir())
-	require.NoError(t, err)
+	sink := newDestinationSink(policy, nil)
+	t.Cleanup(func() {
+		require.NoError(t, sink.Close())
+	})
 
 	store := NewOfferStore(time.Minute)
-	r := &receiver{offers: store, policy: policy, spool: spool}
+	r := &receiver{offers: store, policy: policy, sink: sink}
 
 	content := strings.Repeat("x", 512<<10)
 	offer := store.Add(testPeer, "sender", fileManifest("a.bin", int64(len(content))), DecisionAccepted)
-	require.NoError(t, spool.Prepare(offer.ID))
+	require.NoError(t, sink.Prepare(offer.ID))
 
 	require.NoError(t, policy.SetSenderRule(testPeer, SenderRuleBlock))
 
 	req := uploadRequest{index: 0, path: "a.bin", size: int64(len(content))}
-	err = r.upload(senderIdentity{key: testPeer}, offer.ID, req, strings.NewReader(content))
+	err := r.upload(senderIdentity{key: testPeer}, offer.ID, req, strings.NewReader(content))
 	require.ErrorIs(t, err, ErrNotAccepted, "a blocked sender must not keep uploading")
 
-	staged, serr := spool.Received(offer.ID, 0, "a.bin")
+	staged, serr := sink.Received(offer.ID, 0, "a.bin")
 	require.NoError(t, serr)
 	assert.Less(t, staged, int64(len(content)), "the copy must stop short of the announced size")
+	assert.NotContains(t, dirNames(t, policy.DestinationDir()), "a.bin", "a blocked upload must not get its final name")
 }
 
 func TestBlockingASenderRevokesAnAcceptedOffer(t *testing.T) {
-	mgr, err := NewManager(ManagerConfig{Profile: testProfile, DataDir: t.TempDir()})
-	require.NoError(t, err)
+	mgr := NewManager(ManagerConfig{Profile: testProfile})
 	require.NoError(t, mgr.Policy().Set(Policy{Mode: ModeAutoAccept}))
 
 	srv, err := NewServer(ServerConfig{
-		SpoolDir: t.TempDir(),
 		Policy:   mgr.Policy(),
 		Resolver: staticResolver{key: testPeer},
 		Notifier: mgr,
@@ -570,7 +595,7 @@ func TestBlockingASenderRevokesAnAcceptedOffer(t *testing.T) {
 	mgr.mu.Unlock()
 
 	offer := srv.Offers().Add(testPeer, "sender", fileManifest("a.bin", 10), DecisionAccepted)
-	require.NoError(t, srv.Spool().Prepare(offer.ID))
+	require.NoError(t, srv.Sink().Prepare(offer.ID))
 	mgr.OnOffer(offer)
 
 	require.NoError(t, mgr.SetSenderRule(testPeer, SenderRuleBlock))
@@ -683,15 +708,13 @@ func TestPolicyRejectsStoredInvalidModeOnLoad(t *testing.T) {
 func TestStoreKeepsPolicyAndHistoryApart(t *testing.T) {
 	prefs := newMemStore()
 
-	mgr, err := NewManager(ManagerConfig{Profile: testProfile, DataDir: t.TempDir(), Store: prefs})
-	require.NoError(t, err)
+	mgr := NewManager(ManagerConfig{Profile: testProfile, Store: prefs})
 	require.NoError(t, mgr.Policy().SetMode(ModeAutoAccept))
 	require.NoError(t, mgr.SetDestinationDir("/tmp/received"))
 	mgr.history.Upsert(Transfer{ID: "offer-1", PeerKey: testPeer, State: StateCompleted})
 	require.NoError(t, mgr.Close())
 
-	reloaded, err := NewManager(ManagerConfig{Profile: testProfile, DataDir: t.TempDir(), Store: prefs})
-	require.NoError(t, err)
+	reloaded := NewManager(ManagerConfig{Profile: testProfile, Store: prefs})
 	defer func() { require.NoError(t, reloaded.Close()) }()
 
 	assert.Equal(t, ModeAutoAccept, reloaded.Policy().Get().Mode, "the policy must survive a reload")
@@ -761,43 +784,204 @@ func TestHistorySettlesTransfersInterruptedByRestart(t *testing.T) {
 	assert.Equal(t, StateFailed, entry.State)
 }
 
-func TestSpoolWriteTruncatesStaleTail(t *testing.T) {
-	spool, err := NewSpool(t.TempDir())
+func TestPartialWriteTruncatesStaleTail(t *testing.T) {
+	sink, dest := testSink(t)
+
+	id := OfferID("offer-tail")
+	require.NoError(t, sink.Prepare(id))
+
+	_, err := sink.Write(id, 0, "f.bin", 0, strings.NewReader("AAAAAAAAAA"), 20)
 	require.NoError(t, err)
 
-	id := OfferID("offer")
-	require.NoError(t, spool.Prepare(id))
-
-	_, err = spool.Write(id, 0, "f.bin", 0, strings.NewReader("AAAAAAAAAA"), 10)
-	require.NoError(t, err)
-
-	total, err := spool.Write(id, 0, "f.bin", 2, strings.NewReader("BB"), 10)
+	total, err := sink.Write(id, 0, "f.bin", 2, strings.NewReader("BB"), 20)
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), total, "staged size follows the resumed write")
 
-	staged, err := os.ReadFile(spool.Path(id, 0, "f.bin"))
+	names := dirNames(t, dest)
+	require.Len(t, names, 1, "the unfinished file is the only entry")
+	staged, err := os.ReadFile(filepath.Join(dest, names[0]))
 	require.NoError(t, err)
 	assert.Equal(t, "AABB", string(staged), "stale bytes past the offset must be dropped")
 }
 
-func TestSpoolCleanupDropsStalePartials(t *testing.T) {
-	spool, err := NewSpool(t.TempDir())
-	require.NoError(t, err)
+func TestCleanupDropsStalePartials(t *testing.T) {
+	sink, dest := testSink(t)
 
-	stale, fresh := OfferID("stale"), OfferID("fresh")
-	require.NoError(t, spool.Prepare(stale))
-	require.NoError(t, spool.Prepare(fresh))
+	// Left behind by a receiver that went away mid-transfer, long ago and just now.
+	stale := filepath.Join(dest, "old.bin.0badc0de"+partialSuffix)
+	fresh := filepath.Join(dest, "new.bin.0badc0de"+partialSuffix)
+	staleFolder := filepath.Join(dest, "album.0badc0de"+partialSuffix)
+	require.NoError(t, os.WriteFile(stale, []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(fresh, []byte("x"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(staleFolder, "sub"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(staleFolder, "sub", "a.jpg"), []byte("x"), 0o600))
+
+	// The user's own file, untouched for just as long.
+	own := filepath.Join(dest, "thesis.pdf")
+	require.NoError(t, os.WriteFile(own, []byte("x"), 0o600))
+
+	// A transfer that is still open, whose partial file merely looks old.
+	id := OfferID("offer-live")
+	require.NoError(t, sink.Prepare(id))
+	_, err := sink.Write(id, 0, "live.bin", 0, strings.NewReader("abc"), 10)
+	require.NoError(t, err)
+	live := filepath.Join(dest, partialName("live.bin", sink.get(id).tag))
 
 	old := time.Now().Add(-2 * time.Hour)
-	require.NoError(t, os.Chtimes(spool.OfferDir(stale), old, old))
+	for _, path := range []string{stale, staleFolder, own, live} {
+		require.NoError(t, os.Chtimes(path, old, old))
+	}
 
-	spool.Cleanup(time.Hour, time.Now())
+	sink.Cleanup(time.Hour, time.Now())
 
-	_, err = os.Stat(spool.OfferDir(stale))
-	assert.True(t, os.IsNotExist(err), "the stale offer dir must be removed")
+	assert.NoFileExists(t, stale, "a stale partial file must be removed")
+	assert.NoDirExists(t, staleFolder, "a stale partial folder must be removed")
+	assert.FileExists(t, fresh, "a recent partial file must survive")
+	assert.FileExists(t, own, "a file of the user must never be swept")
+	assert.FileExists(t, live, "the partial file of an open transfer must survive")
 
-	_, err = os.Stat(spool.OfferDir(fresh))
-	assert.NoError(t, err, "a recent offer dir must survive")
+	// Once nothing has been written to the open transfer for that long it is
+	// given up, and its partial file goes too.
+	sink.Cleanup(time.Hour, time.Now().Add(2*time.Hour))
+	assert.NoFileExists(t, live, "an abandoned transfer must not leave its partial file behind")
+}
+
+func TestPurgeDropsEveryPartial(t *testing.T) {
+	sink, dest := testSink(t)
+
+	leftover := filepath.Join(dest, "new.bin.0badc0de"+partialSuffix)
+	own := filepath.Join(dest, "thesis.pdf")
+	require.NoError(t, os.WriteFile(leftover, []byte("x"), 0o600))
+	require.NoError(t, os.WriteFile(own, []byte("x"), 0o600))
+
+	sink.Purge()
+
+	assert.NoFileExists(t, leftover, "a partial file must go when receiving is turned off")
+	assert.FileExists(t, own, "a file of the user must never be swept")
+}
+
+func TestFinishedFileNeverOverwritesAnExistingOne(t *testing.T) {
+	sink, dest := testSink(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "report.pdf"), []byte("mine"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(dest, "album"), 0o755))
+
+	id := OfferID("offer-collide")
+	require.NoError(t, sink.Prepare(id))
+	_, err := sink.Write(id, 0, "report.pdf", 0, strings.NewReader("theirs"), 6)
+	require.NoError(t, err)
+	_, err = sink.Write(id, 1, "album/a.jpg", 0, strings.NewReader("aaa"), 3)
+	require.NoError(t, err)
+
+	delivered, err := sink.Deliver(Offer{ID: id})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		filepath.Join(dest, "report (1).pdf"),
+		filepath.Join(dest, "album (1)"),
+	}, delivered, "a taken name must be stepped around, not reused")
+
+	mine, err := os.ReadFile(filepath.Join(dest, "report.pdf"))
+	require.NoError(t, err)
+	assert.Equal(t, "mine", string(mine), "the file that was already there must be untouched")
+
+	theirs, err := os.ReadFile(filepath.Join(dest, "report (1).pdf"))
+	require.NoError(t, err)
+	assert.Equal(t, "theirs", string(theirs), "the received file must land beside it")
+
+	assert.Empty(t, dirNames(t, filepath.Join(dest, "album")), "an existing folder must not be merged into")
+	assert.FileExists(t, filepath.Join(dest, "album (1)", "a.jpg"), "the received folder must land beside it")
+}
+
+func TestEachEntryGetsItsNameAsSoonAsItArrived(t *testing.T) {
+	dest := t.TempDir()
+	policy := NewPolicyStore(testProfile)
+	require.NoError(t, policy.Set(Policy{Mode: ModeAutoAccept, DestinationDir: dest, DestinationOwner: processOwner()}))
+
+	var reported []string
+	sink := newDestinationSink(policy, func(_ OfferID, path string) {
+		reported = append(reported, path)
+	})
+
+	id := OfferID("offer-entries")
+	require.NoError(t, sink.Prepare(id))
+
+	_, err := sink.Write(id, 0, "first.txt", 0, strings.NewReader("data"), 4)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first.txt"}, dirNames(t, dest), "a finished file must not wait for the rest of the offer")
+
+	_, err = sink.Write(id, 1, "album/a.jpg", 0, strings.NewReader("aaa"), 3)
+	require.NoError(t, err)
+	assert.NoDirExists(t, filepath.Join(dest, "album"), "a folder must stay partial while its files may still come")
+
+	_, err = sink.Write(id, 2, "second.txt", 0, strings.NewReader("da"), 4)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(dest, "album", "a.jpg"), "a folder is whole once the next entry starts")
+
+	// The sender gives up in the middle of the third entry.
+	sink.Remove(id)
+
+	assert.ElementsMatch(t, []string{"first.txt", "album"}, dirNames(t, dest),
+		"what had arrived stays, the unfinished file goes")
+	assert.Equal(t, []string{filepath.Join(dest, "first.txt"), filepath.Join(dest, "album")}, reported,
+		"every entry must be reported as it lands")
+}
+
+func TestPartialIsPrivateUntilItIsFinished(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not describe access on Windows")
+	}
+	sink, dest := testSink(t)
+
+	id := OfferID("offer-private")
+	require.NoError(t, sink.Prepare(id))
+	_, err := sink.Write(id, 0, "secret.txt", 0, strings.NewReader("ab"), 4)
+	require.NoError(t, err)
+
+	partial := filepath.Join(dest, partialName("secret.txt", sink.get(id).tag))
+	info, err := os.Stat(partial)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "an unfinished file must be readable by its owner only")
+
+	_, err = sink.Write(id, 0, "secret.txt", 2, strings.NewReader("cd"), 4)
+	require.NoError(t, err)
+
+	info, err = os.Stat(filepath.Join(dest, "secret.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "a finished file gets ordinary permissions")
+}
+
+func TestChangedDestinationDoesNotMoveAnOpenTransfer(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	policy := NewPolicyStore(testProfile)
+	require.NoError(t, policy.Set(Policy{Mode: ModeAutoAccept, DestinationDir: first, DestinationOwner: processOwner()}))
+	sink := newDestinationSink(policy, nil)
+
+	id := OfferID("offer-pinned")
+	require.NoError(t, sink.Prepare(id))
+	_, err := sink.Write(id, 0, "big.bin", 0, strings.NewReader("ab"), 4)
+	require.NoError(t, err)
+
+	require.NoError(t, policy.SetDestination(second, processOwner()))
+
+	_, err = sink.Write(id, 0, "big.bin", 2, strings.NewReader("cd"), 4)
+	require.NoError(t, err)
+
+	delivered, err := sink.Deliver(Offer{ID: id})
+	require.NoError(t, err)
+	assert.Equal(t, []string{filepath.Join(first, "big.bin")}, delivered, "a transfer finishes where it started")
+	assert.Empty(t, dirNames(t, second), "the new destination only takes transfers that start after the change")
+}
+
+func TestStoppingTheReceiverDropsOpenPartials(t *testing.T) {
+	srv, _, _ := startTestServer(t, ModeAutoAccept, staticResolver{key: testPeer})
+	dest := srv.Policy().DestinationDir()
+
+	offer := srv.Offers().Add(testPeer, "", fileManifest("big.bin", 10), DecisionAccepted)
+	require.NoError(t, srv.Sink().Prepare(offer.ID))
+	stagePartial(t, srv.Offers(), srv.Sink(), offer.ID, "big.bin", 10, "abc")
+	require.Len(t, dirNames(t, dest), 1, "the partial file must exist before the stop")
+
+	require.NoError(t, srv.Stop())
+	assert.Empty(t, dirNames(t, dest), "nothing can finish the transfer once the receiver is gone")
 }
 
 func TestSanitizeFileNameStripsRenderingControls(t *testing.T) {
@@ -833,91 +1017,37 @@ func TestSanitizeFileNameBoundsTheNameLength(t *testing.T) {
 }
 
 func TestDeliverReportsWhatLandedWhenOneItemFails(t *testing.T) {
-	spool, err := NewSpool(t.TempDir())
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the process cannot rename in")
+	}
+	sink, dest := testSink(t)
+
+	id := OfferID("offer-broken")
+	require.NoError(t, sink.Prepare(id))
+	_, err := sink.Write(id, 0, "first.txt", 0, strings.NewReader("data"), 4)
 	require.NoError(t, err)
-	destDir := t.TempDir()
-
-	store := NewOfferStore(time.Minute)
-	manifest := Manifest{Kind: KindFiles, Files: FilesSummary{
-		FirstEntry: "first.txt", EntryCount: 3, FileCount: 3, TotalSize: 8,
-	}}
-	offer := store.Add(testPeer, "sender", manifest, DecisionAccepted)
-	require.NoError(t, spool.Prepare(offer.ID))
-
-	for i, name := range []string{"first.txt", "third.txt"} {
-		_, err = spool.Write(offer.ID, i, name, 0, strings.NewReader("data"), 4)
-		require.NoError(t, err)
-	}
-
-	// A staged entry that is not a regular file cannot be delivered; the spool
-	// never holds one, so it stands in for an entry whose delivery breaks.
-	if err := os.Symlink("first.txt", filepath.Join(spool.OfferDir(offer.ID), "second.txt")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-
-	full, ok := store.Get(testPeer, offer.ID)
-	require.True(t, ok)
-
-	delivered, derr := spool.Deliver(full, destDir)
-	require.Error(t, derr, "the broken entry must be reported")
-	assert.Contains(t, derr.Error(), "second.txt", "the error must name what failed")
-
-	require.Len(t, delivered, 2, "the entries that landed must be reported, not discarded")
-	for _, p := range delivered {
-		_, serr := os.Stat(p)
-		require.NoErrorf(t, serr, "a reported path must exist: %s", p)
-	}
-
-	names := map[string]bool{}
-	entries, err := os.ReadDir(destDir)
+	_, err = sink.Write(id, 1, "album/a.jpg", 0, strings.NewReader("aaa"), 3)
 	require.NoError(t, err)
-	for _, e := range entries {
-		names[e.Name()] = true
-	}
-	assert.True(t, names["first.txt"], "the entry before the failure must be delivered")
-	assert.True(t, names["third.txt"], "the entry after the failure must still be attempted")
-}
 
-func TestParseOfferPath(t *testing.T) {
-	tests := []struct {
-		path     string
-		id       OfferID
-		index    int
-		hasIndex bool
-		wantErr  bool
-	}{
-		{path: "/v1/offers/abc", id: "abc"},
-		{path: "/v1/offers/abc/files/3", id: "abc", index: 3, hasIndex: true},
-		{path: "/v1/offers/", wantErr: true},
-		{path: "/v1/offers/abc/files", wantErr: true},
-		{path: "/v1/offers/abc/other/1", wantErr: true},
-		{path: "/v1/offers/abc/files/-1", wantErr: true},
-		{path: "/v1/offers/abc/files/x", wantErr: true},
-	}
+	// The folder is still partial, and the destination stops taking renames.
+	require.NoError(t, os.Chmod(dest, 0o555))
+	t.Cleanup(func() {
+		require.NoError(t, os.Chmod(dest, 0o755))
+	})
 
-	for _, tc := range tests {
-		t.Run(tc.path, func(t *testing.T) {
-			id, index, hasIndex, err := parseOfferPath(tc.path)
-			if tc.wantErr {
-				assert.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.id, id)
-			assert.Equal(t, tc.index, index)
-			assert.Equal(t, tc.hasIndex, hasIndex)
-		})
-	}
+	delivered, derr := sink.Deliver(Offer{ID: id})
+	require.Error(t, derr, "the entry that could not be published must be reported")
+	assert.Contains(t, derr.Error(), "album", "the error must name what failed")
+	assert.Equal(t, []string{filepath.Join(dest, "first.txt")}, delivered,
+		"the entries that landed must be reported, not discarded")
+	assert.FileExists(t, filepath.Join(dest, "first.txt"), "a reported path must exist")
 }
 
 func TestOfferStoreBoundsOffersPerSender(t *testing.T) {
 	policy := NewPolicyStore(testProfile)
 	require.NoError(t, policy.Set(Policy{Mode: ModeAsk}))
 
-	spool, err := NewSpool(t.TempDir())
-	require.NoError(t, err)
-
-	r := &receiver{offers: NewOfferStore(time.Minute), policy: policy, spool: spool}
+	r := &receiver{offers: NewOfferStore(time.Minute), policy: policy, sink: newDestinationSink(policy, nil)}
 	req := OfferRequest{Manifest: fileManifest("a.bin", 10)}
 
 	for i := range MaxSenderOffers {
@@ -925,7 +1055,7 @@ func TestOfferStoreBoundsOffersPerSender(t *testing.T) {
 		require.NoErrorf(t, err, "offer %d must be accepted", i)
 	}
 
-	_, err = r.submitOffer(senderIdentity{key: testPeer}, req)
+	_, err := r.submitOffer(senderIdentity{key: testPeer}, req)
 	require.ErrorIs(t, err, ErrRefused, "the sender must be capped once its offers are open")
 
 	_, err = r.submitOffer(senderIdentity{key: PeerKey("other-peer")}, req)
@@ -943,7 +1073,6 @@ func TestOfferStoreBoundsOffersPerSender(t *testing.T) {
 
 func TestStopIsIdempotent(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
-		SpoolDir: t.TempDir(),
 		Policy:   NewPolicyStore(testProfile),
 		Resolver: staticResolver{key: testPeer},
 	})
@@ -958,7 +1087,6 @@ func TestStopIsIdempotent(t *testing.T) {
 
 func TestStartRejectsSecondStart(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
-		SpoolDir: t.TempDir(),
 		Policy:   NewPolicyStore(testProfile),
 		Resolver: staticResolver{key: testPeer},
 	})
@@ -980,12 +1108,12 @@ func TestStartRejectsSecondStart(t *testing.T) {
 }
 
 func TestNewServerRequiresResolver(t *testing.T) {
-	_, err := NewServer(ServerConfig{SpoolDir: t.TempDir(), Policy: NewPolicyStore(testProfile)})
+	_, err := NewServer(ServerConfig{Policy: NewPolicyStore(testProfile)})
 	require.Error(t, err, "a server without peer resolution must not be constructed")
 }
 
 func TestNewServerRequiresPolicy(t *testing.T) {
-	_, err := NewServer(ServerConfig{SpoolDir: t.TempDir(), Resolver: staticResolver{key: testPeer}})
+	_, err := NewServer(ServerConfig{Resolver: staticResolver{key: testPeer}})
 	require.Error(t, err, "a server without a profile policy must not be constructed")
 }
 
@@ -1010,7 +1138,6 @@ func TestServerFallsBackWhenPortBusy(t *testing.T) {
 	busyPort := uint16(blocker.Addr().(*net.TCPAddr).Port)
 
 	srv, err := NewServer(ServerConfig{
-		SpoolDir: t.TempDir(),
 		Policy:   NewPolicyStore(testProfile),
 		Resolver: staticResolver{key: testPeer},
 	})
@@ -1032,8 +1159,7 @@ func TestServerFallsBackWhenPortBusy(t *testing.T) {
 func senderManager(t *testing.T, serverAddr string, wantPort uint16) *Manager {
 	t.Helper()
 
-	mgr, err := NewManager(ManagerConfig{Profile: testProfile, DataDir: t.TempDir()})
-	require.NoError(t, err)
+	mgr := NewManager(ManagerConfig{Profile: testProfile})
 	t.Cleanup(func() {
 		require.NoError(t, mgr.Close())
 	})
@@ -1087,8 +1213,7 @@ func TestSendFailsWhenNothingListensOnTheWellKnownPort(t *testing.T) {
 func receiverManager(t *testing.T, policy Policy) (*Manager, string) {
 	t.Helper()
 
-	mgr, err := NewManager(ManagerConfig{Profile: testProfile, DataDir: t.TempDir()})
-	require.NoError(t, err)
+	mgr := NewManager(ManagerConfig{Profile: testProfile})
 	t.Cleanup(func() {
 		require.NoError(t, mgr.Close())
 	})
@@ -1109,7 +1234,6 @@ func TestFileOfferIsRefusedWithoutADestination(t *testing.T) {
 
 			notifier := &recordingNotifier{}
 			srv, err := NewServer(ServerConfig{
-				SpoolDir: t.TempDir(),
 				Policy:   policy,
 				Resolver: staticResolver{key: testPeer},
 				Notifier: notifier,
@@ -1169,6 +1293,33 @@ func TestSenderLearnsTheDeliveryFailed(t *testing.T) {
 	received := receiver.Transfers()
 	require.Len(t, received, 1, "the receiver must have recorded the transfer")
 	assert.Equal(t, StateFailed, received[0].State, "the receiver must record the failed delivery")
+}
+
+func TestReceiverRecordsWhereEachEntryLanded(t *testing.T) {
+	dest := t.TempDir()
+	receiver, addr := receiverManager(t, Policy{Mode: ModeAutoAccept, DestinationDir: dest, DestinationOwner: processOwner()})
+	sender := senderManager(t, addr, Port)
+
+	id, err := sender.Send(testPeer, "receiver", netip.AddrFrom4([4]byte{100, 64, 0, 9}), Outgoing{Files: []Payload{
+		treePayload(t, "notes.md", "notes"),
+		treePayload(t, "photos/a.jpg", "aaa"),
+		treePayload(t, "photos/sub/b.jpg", "bb"),
+	}})
+	require.NoError(t, err)
+
+	waitForState(t, sender, id, StateCompleted)
+
+	received := receiver.Transfers()
+	require.Len(t, received, 1, "the receiver must have recorded the transfer")
+	assert.Equal(t, StateCompleted, received[0].State, "the receiver must record the transfer as done")
+	assert.Equal(t, []string{filepath.Join(dest, "notes.md"), filepath.Join(dest, "photos")}, received[0].DeliveredPaths,
+		"every top-level item must be listed where the user finds it")
+
+	assert.ElementsMatch(t, []string{"notes.md", "photos"}, dirNames(t, dest),
+		"nothing but the received items may be left in the destination")
+	got, err := os.ReadFile(filepath.Join(dest, "photos", "sub", "b.jpg"))
+	require.NoError(t, err)
+	assert.Equal(t, "bb", string(got), "a nested file must arrive intact")
 }
 
 func TestTextArrivesWithoutADestination(t *testing.T) {

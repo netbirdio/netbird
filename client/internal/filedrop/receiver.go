@@ -23,24 +23,24 @@ type senderIdentity struct {
 // operation takes the already-authenticated sender identity and returns domain
 // errors for the transport to map.
 type receiver struct {
-	policy      *PolicyStore
-	resolver    PeerResolver
-	notifier    Notifier
-	offers      *OfferStore
-	spool       Sink
-	spoolMaxAge time.Duration
+	policy        *PolicyStore
+	resolver      PeerResolver
+	notifier      Notifier
+	offers        *OfferStore
+	sink          Sink
+	partialMaxAge time.Duration
 
 	needsDestination bool
 }
 
-func newReceiver(cfg ServerConfig, spool Sink, maxAge time.Duration) *receiver {
+func newReceiver(cfg ServerConfig, sink Sink, maxAge time.Duration) *receiver {
 	return &receiver{
-		policy:      cfg.Policy,
-		resolver:    cfg.Resolver,
-		notifier:    cfg.Notifier,
-		offers:      NewOfferStore(cfg.OfferTTL),
-		spool:       spool,
-		spoolMaxAge: maxAge,
+		policy:        cfg.Policy,
+		resolver:      cfg.Resolver,
+		notifier:      cfg.Notifier,
+		offers:        NewOfferStore(cfg.OfferTTL),
+		sink:          sink,
+		partialMaxAge: maxAge,
 	}
 }
 
@@ -83,10 +83,10 @@ func (r *receiver) submitOffer(sender senderIdentity, req OfferRequest) (Offer, 
 	}
 
 	offer := r.offers.Add(sender.key, senderName, req.Manifest, decision)
-	if err := r.spool.Prepare(offer.ID); err != nil {
+	if err := r.sink.Prepare(offer.ID); err != nil {
 		r.offers.Remove(offer.ID)
-		log.Errorf("prepare spool for offer: %v", err)
-		return Offer{}, fmt.Errorf("%w: prepare spool", ErrStorage)
+		log.Errorf("prepare staging for offer: %v", err)
+		return Offer{}, fmt.Errorf("%w: prepare staging", ErrStorage)
 	}
 
 	r.notifyOffer(offer)
@@ -115,16 +115,15 @@ func (r *receiver) withdraw(sender senderIdentity, id OfferID) error {
 		return ErrOfferNotFound
 	}
 
-	// A completed offer has already been handed to delivery, which copies out
-	// of the spool: discarding it here would pull the staged bytes out from
-	// under that copy and lose a payload the sender was told had arrived.
+	// A completed offer has already been handed to delivery: discarding it
+	// here would take a payload the sender was told had arrived.
 	if offer.State == StateCompleted {
 		return fmt.Errorf("%w: offer already completed", ErrNotAccepted)
 	}
 
 	r.offers.SetState(id, StateCancelled)
 	r.offers.Remove(id)
-	r.spool.Remove(id)
+	r.sink.Remove(id)
 
 	offer.State = StateCancelled
 	r.notifyWithdrawn(offer)
@@ -137,9 +136,9 @@ func (r *receiver) receivedBytes(sender senderIdentity, id OfferID, index int) (
 		return 0, complete, err
 	}
 
-	received, err := r.spool.Received(id, index, path)
+	received, err := r.sink.Received(id, index, path)
 	if err != nil {
-		log.Debugf("probe spool file: %v", err)
+		log.Debugf("probe staged file: %v", err)
 		return 0, false, fmt.Errorf("%w: read staged size", ErrStorage)
 	}
 	return received, false, nil
@@ -153,13 +152,13 @@ func (r *receiver) upload(sender senderIdentity, id OfferID, req uploadRequest, 
 
 	received, err := r.stage(sender, offer, base, req, body)
 
-	offer, allFiles, ok := r.offers.endUpload(id, received)
+	offer, allFiles, ok := r.offers.endUpload(id, received, err == nil)
 	if !ok {
 		return ErrOfferNotFound
 	}
 
 	// A withdrawn offer is an answer, not a failure: the state it moved to is
-	// the one the user chose, and the spool is already gone.
+	// the one the user chose, and the partial file is already gone.
 	if errors.Is(err, ErrNotAccepted) || errors.Is(err, ErrInvalidOffer) {
 		return err
 	}
@@ -167,10 +166,7 @@ func (r *receiver) upload(sender senderIdentity, id OfferID, req uploadRequest, 
 	r.notifyProgress(offer)
 
 	if err != nil {
-		r.offers.SetState(id, StateFailed)
-		r.notifyFailed(offer, err)
-		log.Warnf("file drop receive %s from %s: stage file %d: %v", id, offer.SenderName, req.index, err)
-		return fmt.Errorf("%w: stage payload", ErrStorage)
+		return r.failUpload(offer, req.index, err)
 	}
 
 	if !allFiles {
@@ -179,9 +175,23 @@ func (r *receiver) upload(sender senderIdentity, id OfferID, req uploadRequest, 
 	return r.complete(offer)
 }
 
+func (r *receiver) failUpload(offer Offer, index int, err error) error {
+	r.offers.SetState(offer.ID, StateFailed)
+	r.notifyFailed(offer, err)
+	log.Warnf("file drop receive %s from %s: stage file %d: %v", offer.ID, offer.SenderName, index, err)
+
+	if !errors.Is(err, ErrDelivery) {
+		return fmt.Errorf("%w: stage payload", ErrStorage)
+	}
+
+	r.offers.Remove(offer.ID)
+	r.sink.Remove(offer.ID)
+	return ErrDelivery
+}
+
 func (r *receiver) stage(sender senderIdentity, offer Offer, base int64, req uploadRequest, body io.Reader) (int64, error) {
 	if req.offset > 0 {
-		staged, err := r.spool.Received(offer.ID, req.index, req.path)
+		staged, err := r.sink.Received(offer.ID, req.index, req.path)
 		if err != nil {
 			return 0, fmt.Errorf("read staged size: %w", err)
 		}
@@ -192,7 +202,7 @@ func (r *receiver) stage(sender senderIdentity, offer Offer, base int64, req upl
 
 	// The decision is read once, at the top, but a whole file goes into this
 	// one request: a receiver that declines halfway through would otherwise be
-	// streamed the rest of it, into a spool it has already thrown away. The
+	// streamed the rest of it, into a file it has already thrown away. The
 	// policy is re-read alongside it, so blocking the sender mid-transfer stops
 	// the bytes too rather than only refusing its next offer.
 	watched := &acceptedReader{
@@ -220,7 +230,7 @@ func (r *receiver) stage(sender senderIdentity, offer Offer, base int64, req upl
 		},
 	}
 
-	return r.spool.Write(offer.ID, req.index, req.path, req.offset, staged, req.size)
+	return r.sink.Write(offer.ID, req.index, req.path, req.offset, staged, req.size)
 }
 
 func (r *receiver) complete(offer Offer) error {
@@ -235,13 +245,13 @@ func (r *receiver) complete(offer Offer) error {
 	return err
 }
 
-// expireOverdue reclaims offers past their decision deadline and stale spool data.
+// expireOverdue reclaims offers past their decision deadline and stale partial files.
 func (r *receiver) expireOverdue() {
 	for _, offer := range r.offers.ExpireOverdue() {
-		r.spool.Remove(offer.ID)
+		r.sink.Remove(offer.ID)
 		r.notifyFailed(offer, ErrExpired)
 	}
-	r.spool.Cleanup(r.spoolMaxAge, time.Now())
+	r.sink.Cleanup(r.partialMaxAge, time.Now())
 }
 
 func (r *receiver) close() {

@@ -313,7 +313,7 @@ func (s *OfferStore) beginUpload(sender PeerKey, id OfferID, req uploadRequest) 
 	return entry.offer, entry.upload.bytesDone, nil
 }
 
-func (s *OfferStore) endUpload(id OfferID, received int64) (Offer, bool, bool) {
+func (s *OfferStore) endUpload(id OfferID, received int64, staged bool) (Offer, bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -327,7 +327,7 @@ func (s *OfferStore) endUpload(id OfferID, received int64) (Offer, bool, bool) {
 
 	current := int64(0)
 	if cur := up.current; cur != nil {
-		if received >= cur.size {
+		if staged && received >= cur.size {
 			up.filesDone++
 			up.bytesDone += cur.size
 			up.current = nil

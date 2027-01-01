@@ -172,7 +172,7 @@ func TestPlatformSinkDeliverSplitsTheReportedDestinations(t *testing.T) {
 	sink, err := NewPlatformSink(platform)
 	require.NoError(t, err)
 
-	delivered, err := sink.Deliver(Offer{ID: "offer"}, "")
+	delivered, err := sink.Deliver(Offer{ID: "offer"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"content://media/1", "content://media/2"}, delivered)
 }
@@ -181,7 +181,7 @@ func TestPlatformSinkDeliverWithoutDestinationsIsEmpty(t *testing.T) {
 	sink, err := NewPlatformSink(newFakePlatformSink())
 	require.NoError(t, err)
 
-	delivered, err := sink.Deliver(Offer{ID: "offer"}, "")
+	delivered, err := sink.Deliver(Offer{ID: "offer"})
 	require.NoError(t, err)
 	assert.Empty(t, delivered, "a text-only offer delivers nothing, rather than one empty path")
 }
@@ -206,12 +206,10 @@ func TestManagerReportsThePlatformDestinationLabel(t *testing.T) {
 	sink, err := NewPlatformSink(platform)
 	require.NoError(t, err)
 
-	mgr, err := NewManager(ManagerConfig{
+	mgr := NewManager(ManagerConfig{
 		Profile: testProfile,
-		DataDir: t.TempDir(),
 		Sink:    sink,
 	})
-	require.NoError(t, err)
 
 	require.NoError(t, mgr.SetDestinationDir("/data/data/io.netbird.client/files"))
 	assert.Equal(t, "Download/NetBird", mgr.DestinationDir(),

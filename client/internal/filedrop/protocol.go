@@ -34,8 +34,8 @@ const HeaderPath = "Netbird-Path"
 const HeaderFileComplete = "Netbird-File-Complete"
 
 // MaxFileSize bounds one announced payload, and MaxOfferSize the whole offer.
-// Every announced byte is staged in the spool before it is delivered, so
-// without these one peer decides how much of the receiver's disk to consume.
+// Every announced byte is written to the receiver's destination, so without
+// these one peer decides how much of the receiver's disk to consume.
 const (
 	MaxFileSize  int64 = 100 << 30
 	MaxOfferSize int64 = 200 << 30
@@ -102,6 +102,8 @@ var (
 	ErrUploadBusy    = errors.New("another upload of this offer is in progress")
 	ErrNoDestination = errors.New("receiver has no folder to save files to")
 	ErrDelivery      = errors.New("receiver could not save the files")
+
+	ErrUntrustedDestination = errors.New("destination folder is not owned by the user it was set for")
 
 	ErrSourceUnavailable = errors.New("source file unavailable")
 )
@@ -218,10 +220,6 @@ func (m Mode) valid() bool {
 	default:
 		return false
 	}
-}
-
-func (k Kind) valid() bool {
-	return k == KindText || k == KindFile || k == KindFiles
 }
 
 // FileCount is the number of files the offer uploads; text uploads none.

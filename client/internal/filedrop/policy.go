@@ -21,9 +21,10 @@ type SenderRule uint8
 // Policy is the device-local receiving policy of one profile. An empty
 // DestinationDir means the platform's default download directory.
 type Policy struct {
-	Mode           Mode                   `json:"mode"`
-	Senders        map[PeerKey]SenderRule `json:"senders,omitempty"`
-	DestinationDir string                 `json:"destinationDir,omitempty"`
+	Mode             Mode                   `json:"mode"`
+	Senders          map[PeerKey]SenderRule `json:"senders,omitempty"`
+	DestinationDir   string                 `json:"destinationDir,omitempty"`
+	DestinationOwner string                 `json:"destinationOwner,omitempty"`
 }
 
 // PolicyStore holds the receiving policy of one profile and evaluates it per sender.
@@ -193,10 +194,18 @@ func (s *PolicyStore) DestinationDir() string {
 	return s.policy.DestinationDir
 }
 
-// SetDestinationDir persists the delivery directory.
-func (s *PolicyStore) SetDestinationDir(dir string) error {
+// Destination returns the delivery directory and the user it was set for.
+func (s *PolicyStore) Destination() (string, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.policy.DestinationDir, s.policy.DestinationOwner
+}
+
+// SetDestination persists the delivery directory and the user it was set for.
+func (s *PolicyStore) SetDestination(dir, owner string) error {
 	s.mu.Lock()
 	s.policy.DestinationDir = dir
+	s.policy.DestinationOwner = owner
 	store, stored := s.store, s.policy.clone()
 	s.mu.Unlock()
 

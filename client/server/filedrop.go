@@ -51,15 +51,11 @@ func (s *Server) fileDropManager(ctx context.Context) (*filedrop.Manager, error)
 		return nil, fmt.Errorf("resolve profile prefs: %w", err)
 	}
 
-	mgr, err := filedrop.NewManager(filedrop.ManagerConfig{
+	mgr := filedrop.NewManager(filedrop.ManagerConfig{
 		Profile: activeProf.ID,
-		DataDir: filepath.Join(profilemanager.DefaultConfigPathDir, "filedrop", activeProf.ID.String()),
 		Store:   filedrop.NewProfileStore(prefs),
 		Events:  s.publishFileDropEvent,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("create file drop manager: %w", err)
-	}
 
 	seedFileDropDestination(ctx, mgr, activeProf.Username)
 
@@ -243,11 +239,17 @@ func (s *Server) FileDropSetSettings(ctx context.Context, req *proto.FileDropSet
 	policy := mgr.Policy().Get()
 	policy.Mode = filedrop.Mode(req.GetMode())
 
-	if dir := req.GetDestinationDir(); dir != mgr.DestinationDir() {
-		if err := s.validateFileDropDestination(ctx, dir); err != nil {
+	dir := req.GetDestinationDir()
+	changed := dir != mgr.DestinationDir()
+	if changed || (dir != "" && policy.DestinationOwner == "") {
+		owner, err := s.validateFileDropDestination(ctx, dir)
+		if err != nil && changed {
 			return nil, err
 		}
-		policy.DestinationDir = dir
+		if err == nil {
+			policy.DestinationDir = dir
+			policy.DestinationOwner = owner
+		}
 	}
 
 	if err := mgr.Policy().Set(policy); err != nil {
@@ -256,25 +258,25 @@ func (s *Server) FileDropSetSettings(ctx context.Context, req *proto.FileDropSet
 	return &proto.FileDropSetSettingsResponse{}, nil
 }
 
-func (s *Server) validateFileDropDestination(ctx context.Context, dir string) error {
+func (s *Server) validateFileDropDestination(ctx context.Context, dir string) (string, error) {
 	if dir == "" {
-		return nil
+		return "", nil
 	}
 	if !filepath.IsAbs(dir) {
-		return errors.New("destination must be an absolute path")
+		return "", errors.New("destination must be an absolute path")
 	}
 
 	caller, ok := ipcauth.CallerIdentity(ctx)
 	if !ok {
-		return errors.New("caller identity required to change the destination")
+		return "", errors.New("caller identity required to change the destination")
 	}
 
 	info, err := os.Stat(dir)
 	if err != nil {
-		return fmt.Errorf("destination: %w", err)
+		return "", fmt.Errorf("destination: %w", err)
 	}
 	if !info.IsDir() {
-		return errors.New("destination is not a directory")
+		return "", errors.New("destination is not a directory")
 	}
 	return checkDirOwnership(caller, dir, info)
 }
@@ -381,7 +383,7 @@ func seedFileDropDestination(ctx context.Context, mgr *filedrop.Manager, usernam
 	}
 
 	dir := filepath.Join(u.HomeDir, "Downloads", "NetBird")
-	if err := mgr.SetDestinationDir(dir); err != nil {
+	if err := mgr.SetDestination(dir, destinationOwner(u)); err != nil {
 		log.Warnf("failed to set the default file drop destination: %v", err)
 	}
 }

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -39,11 +37,9 @@ type EventKind uint8
 type EventSink func(kind EventKind, transfer Transfer)
 
 // ManagerConfig configures a per-profile file drop manager. Policy and history
-// live in Store; DataDir only holds the spool of partially received files,
-// which is disposable and never outlives an offer's TTL.
+// live in Store; incoming files are written straight into the destination.
 type ManagerConfig struct {
 	Profile  profilemanager.ID
-	DataDir  string
 	Store    Store
 	Events   EventSink
 	OfferTTL time.Duration
@@ -61,7 +57,6 @@ type sendHandle struct {
 type Manager struct {
 	mu       sync.Mutex
 	profile  profilemanager.ID
-	dataDir  string
 	store    Store
 	policy   *PolicyStore
 	history  *History
@@ -77,17 +72,9 @@ type Manager struct {
 }
 
 // NewManager loads or initializes the file drop state for one profile.
-func NewManager(cfg ManagerConfig) (*Manager, error) {
-	if cfg.DataDir == "" {
-		return nil, errors.New("data dir is required")
-	}
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create file drop dir: %w", err)
-	}
-
-	m := &Manager{
+func NewManager(cfg ManagerConfig) *Manager {
+	return &Manager{
 		profile:  cfg.Profile,
-		dataDir:  cfg.DataDir,
 		store:    cfg.Store,
 		policy:   LoadPolicyStore(cfg.Profile, cfg.Store),
 		history:  LoadHistory(cfg.Store),
@@ -96,7 +83,6 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 		sink:     cfg.Sink,
 		sends:    make(map[OfferID]*sendHandle),
 	}
-	return m, nil
 }
 
 // Profile returns the profile this manager belongs to.
@@ -143,9 +129,15 @@ func (m *Manager) DestinationDir() string {
 	return m.policy.DestinationDir()
 }
 
-// SetDestinationDir persists the delivery directory.
+// SetDestinationDir persists a delivery directory this process chose for itself.
 func (m *Manager) SetDestinationDir(dir string) error {
-	return m.policy.SetDestinationDir(dir)
+	return m.policy.SetDestination(dir, processOwner())
+}
+
+// SetDestination persists the delivery directory together with the user it
+// was set for, whom a privileged daemon then requires the directory to belong to.
+func (m *Manager) SetDestination(dir, owner string) error {
+	return m.policy.SetDestination(dir, owner)
 }
 
 // StartReceiver binds the receiving server on addr. A non-nil control is
@@ -159,12 +151,12 @@ func (m *Manager) StartReceiver(ctx context.Context, addr netip.AddrPort, netsta
 	m.mu.Unlock()
 
 	server, err := NewServer(ServerConfig{
-		SpoolDir: filepath.Join(m.dataDir, "spool"),
-		Sink:     m.sink,
-		Policy:   m.policy,
-		Resolver: resolver,
-		Notifier: m,
-		OfferTTL: m.offerTTL,
+		Sink:        m.sink,
+		Policy:      m.policy,
+		Resolver:    resolver,
+		Notifier:    m,
+		OnDelivered: m.onEntryDelivered,
+		OfferTTL:    m.offerTTL,
 	})
 	if err != nil {
 		return fmt.Errorf("create receiver: %w", err)
@@ -199,8 +191,8 @@ func (m *Manager) AddReceiverListener(ctx context.Context, addr netip.AddrPort) 
 }
 
 // StopReceiver shuts the receiving server down, releasing its listeners and
-// offer store. The spool is left alone: an interrupted transfer resumes from
-// what is already staged once the receiver comes back.
+// offer store. What the offers in flight had written goes with them: nothing
+// tracks those offers any more, so nothing could finish the partial files.
 func (m *Manager) StopReceiver() error {
 	m.mu.Lock()
 	server := m.server
@@ -214,17 +206,13 @@ func (m *Manager) StopReceiver() error {
 }
 
 // DisableReceiving stops the receiver because the profile turned receiving off.
-// Unlike StopReceiver it discards what was in flight: nothing is coming back to
-// claim the staged bytes, so the spool is emptied and every unfinished incoming
-// transfer is settled as cancelled.
+// It also clears the partial files earlier receivers left in the destination
+// and settles every unfinished incoming transfer as cancelled.
 func (m *Manager) DisableReceiving() error {
 	err := m.StopReceiver()
 
-	spool, serr := NewSpool(filepath.Join(m.dataDir, "spool"))
-	if serr != nil {
-		log.Warnf("failed to open file drop spool for cleanup: %v", serr)
-	} else {
-		spool.Purge()
+	if m.sink == nil {
+		newDestinationSink(m.policy, nil).Purge()
 	}
 
 	for _, t := range m.history.List() {
@@ -364,7 +352,7 @@ func (m *Manager) Cancel(id OfferID) {
 
 	if server != nil {
 		if offer, ok := server.Offers().Revoke(id); ok {
-			server.Spool().Remove(offer.ID)
+			server.Sink().Remove(offer.ID)
 		}
 	}
 	m.finishTransfer(id, StateCancelled, "")
@@ -406,7 +394,7 @@ func (m *Manager) Decline(id OfferID) error {
 		return ErrOfferNotFound
 	}
 
-	server.Spool().Remove(offer.ID)
+	server.Sink().Remove(offer.ID)
 	m.finishTransfer(id, StateDeclined, "")
 	return nil
 }
@@ -429,13 +417,13 @@ func (m *Manager) SetSenderRule(peer PeerKey, rule SenderRule) error {
 
 	// Revoke rather than Decide: Decide only moves an offer out of Pending, so
 	// on its own it would leave a transfer the sender already had accepted
-	// streaming into the spool after the user blocked them.
+	// streaming into the destination after the user blocked them.
 	for _, offer := range server.Offers().List() {
 		if offer.Sender != peer || offer.State.terminal() {
 			continue
 		}
 		if revoked, ok := server.Offers().Revoke(offer.ID); ok {
-			server.Spool().Remove(revoked.ID)
+			server.Sink().Remove(revoked.ID)
 			m.finishTransfer(revoked.ID, StateDeclined, "")
 			m.emit(EventWithdrawn, m.transferOf(revoked.ID))
 		}
@@ -579,6 +567,11 @@ func (m *Manager) OnOffer(offer Offer) {
 	}
 }
 
+func (m *Manager) onEntryDelivered(id OfferID, path string) {
+	m.history.AddDelivered(id, path)
+	m.emit(EventProgress, m.transferOf(id))
+}
+
 // OnProgress implements Notifier.
 func (m *Manager) OnProgress(offer Offer) {
 	m.history.SetProgress(offer.ID, offer.Transferred)
@@ -599,11 +592,11 @@ func (m *Manager) OnCompleted(offer Offer) error {
 		return nil
 	}
 
-	delivered, err := server.Spool().Deliver(offer, m.policy.DestinationDir())
+	delivered, err := server.Sink().Deliver(offer)
 	if err != nil {
 		// Nothing will ask for these payloads again, and a sink that cannot
 		// address them by path has no sweep of its own to fall back on.
-		server.Spool().Remove(offer.ID)
+		server.Sink().Remove(offer.ID)
 		// Whatever did land is kept on the entry: those files are in the
 		// destination whether the rest arrived or not, and a failure with no
 		// paths would leave the user unable to find them. A transfer already

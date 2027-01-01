@@ -38,15 +38,11 @@ func NewFileDrop(configDir, profileID string) (*FileDrop, error) {
 	}
 
 	fd := &FileDrop{configDir: configDir, profileID: profileID}
-	manager, err := filedrop.NewManager(filedrop.ManagerConfig{
+	manager := filedrop.NewManager(filedrop.ManagerConfig{
 		Profile: profilemanager.ID(profileID),
-		DataDir: filepath.Join(configDir, filedropDataSubdir, profileID),
 		Store:   filedrop.NewProfileStore(prefs),
 		Events:  fd.publish,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("create file drop manager: %w", err)
-	}
 
 	fd.manager = manager
 	ensureFileDropDestination(fd)

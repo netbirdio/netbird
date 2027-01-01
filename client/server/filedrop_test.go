@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -107,6 +108,39 @@ func TestFileDropSetSettingsAppliesModeAndDestinationTogether(t *testing.T) {
 	assert.Equal(t, dest, mgr.Policy().DestinationDir())
 }
 
+func TestFileDropSetSettingsRecordsWhoOwnsTheDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("folder ownership is not recorded on Windows")
+	}
+	s := fileDropTestServer(t)
+	ctx := callerContext(t)
+
+	mgr, err := s.fileDropManager(ctx)
+	require.NoError(t, err)
+
+	self := strconv.Itoa(os.Getuid())
+	dest := t.TempDir()
+
+	_, err = s.FileDropSetSettings(ctx, &proto.FileDropSetSettingsRequest{
+		Mode:           proto.FileDropMode(filedrop.ModeAsk),
+		DestinationDir: dest,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, self, mgr.Policy().Get().DestinationOwner, "a new destination must be stored with its owner")
+
+	// A destination stored before owners were recorded is completed the next
+	// time the settings are saved, even though the path did not change.
+	require.NoError(t, mgr.Policy().Set(filedrop.Policy{Mode: filedrop.ModeAsk, DestinationDir: dest}))
+
+	_, err = s.FileDropSetSettings(ctx, &proto.FileDropSetSettingsRequest{
+		Mode:           proto.FileDropMode(filedrop.ModeAutoAccept),
+		DestinationDir: dest,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, self, mgr.Policy().Get().DestinationOwner, "an unchanged destination must gain its owner")
+	assert.Equal(t, filedrop.ModeAutoAccept, mgr.Policy().Get().Mode, "the rest of the request must still apply")
+}
+
 type fileDropTestResolver struct{}
 
 func (fileDropTestResolver) ResolvePeer(netip.Addr) (filedrop.PeerKey, string, bool) {
@@ -186,8 +220,7 @@ func headlessReceiveWithoutADestination(t *testing.T, withCaller bool) {
 	require.NoError(t, receiver.StartReceiver(context.Background(), loopback, nil, fileDropTestResolver{}, nil))
 	receiverAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(receiver.ReceiverPort())))
 
-	sender, err := filedrop.NewManager(filedrop.ManagerConfig{Profile: "laptop", DataDir: t.TempDir()})
-	require.NoError(t, err)
+	sender := filedrop.NewManager(filedrop.ManagerConfig{Profile: "laptop"})
 	t.Cleanup(func() {
 		if err := sender.Close(); err != nil {
 			t.Logf("close sender: %v", err)
@@ -209,7 +242,7 @@ func headlessReceiveWithoutADestination(t *testing.T, withCaller bool) {
 
 	// Once a destination is set the same send goes through.
 	dest := t.TempDir()
-	require.NoError(t, receiver.SetDestinationDir(dest))
+	require.NoError(t, receiver.SetDestination(dest, strconv.Itoa(os.Getuid())))
 
 	delivered := sendTestFile(t, sender, content)
 	require.Equal(t, filedrop.StateCompleted, delivered.State, "the send must succeed once a destination is set")

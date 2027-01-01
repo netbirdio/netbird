@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -16,10 +17,10 @@ import (
 )
 
 const (
-	defaultSpoolMaxAge = 24 * time.Hour
-	janitorInterval    = 10 * time.Minute
-	readHeaderTimeout  = 30 * time.Second
-	idleTimeout        = 5 * time.Minute
+	defaultPartialMaxAge = 24 * time.Hour
+	janitorInterval      = 10 * time.Minute
+	readHeaderTimeout    = 30 * time.Second
+	idleTimeout          = 5 * time.Minute
 )
 
 // PeerResolver maps the source overlay address of a connection to the peer that owns it.
@@ -36,17 +37,17 @@ type Notifier interface {
 	OnWithdrawn(offer Offer)
 }
 
-// ServerConfig configures the receiving side. Sink overrides the filesystem
-// spool, for a platform that stages payloads somewhere the engine cannot
-// address; SpoolDir is then unused.
+// ServerConfig configures the receiving side. Sink overrides staging in the
+// destination folder, for a platform whose destination the engine cannot
+// address by path. OnDelivered hears about every entry as it lands.
 type ServerConfig struct {
-	SpoolDir    string
-	Sink        Sink
-	Policy      *PolicyStore
-	Resolver    PeerResolver
-	Notifier    Notifier
-	OfferTTL    time.Duration
-	SpoolMaxAge time.Duration
+	Sink          Sink
+	Policy        *PolicyStore
+	Resolver      PeerResolver
+	Notifier      Notifier
+	OnDelivered   func(id OfferID, path string)
+	OfferTTL      time.Duration
+	PartialMaxAge time.Duration
 }
 
 // ListenControl is a raw-socket hook applied to host listeners before bind,
@@ -79,21 +80,17 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, errors.New("receiving policy is required")
 	}
 
-	spool := cfg.Sink
-	if spool == nil {
-		fsSpool, err := NewSpool(cfg.SpoolDir)
-		if err != nil {
-			return nil, fmt.Errorf("create spool: %w", err)
-		}
-		spool = fsSpool
+	sink := cfg.Sink
+	if sink == nil {
+		sink = newDestinationSink(cfg.Policy, cfg.OnDelivered)
 	}
 
-	maxAge := cfg.SpoolMaxAge
+	maxAge := cfg.PartialMaxAge
 	if maxAge <= 0 {
-		maxAge = defaultSpoolMaxAge
+		maxAge = defaultPartialMaxAge
 	}
 
-	recv := newReceiver(cfg, spool, maxAge)
+	recv := newReceiver(cfg, sink, maxAge)
 	recv.needsDestination = cfg.Sink == nil
 	return &Server{recv: recv}, nil
 }
@@ -117,16 +114,9 @@ func (s *Server) Offers() *OfferStore {
 	return s.recv.offers
 }
 
-// Spool returns the staging area, so the platform layer can deliver completed payloads.
-func (s *Server) Spool() Sink {
-	return s.recv.spool
-}
-
-// FileSpool returns the staging area as a filesystem spool, nil when the
-// platform staged payloads elsewhere.
-func (s *Server) FileSpool() *Spool {
-	spool, _ := s.recv.spool.(*Spool)
-	return spool
+// Sink returns the staging area, so the platform layer can deliver completed payloads.
+func (s *Server) Sink() Sink {
+	return s.recv.sink
 }
 
 // Policy returns the active profile's receiving policy store.
@@ -237,6 +227,12 @@ func (s *Server) Stop() error {
 	}
 
 	s.recv.close()
+
+	if closer, ok := s.recv.sink.(io.Closer); ok {
+		if cerr := closer.Close(); cerr != nil {
+			log.Debugf("close file drop staging: %v", cerr)
+		}
+	}
 
 	if err != nil {
 		return fmt.Errorf("close: %w", err)

@@ -132,6 +132,20 @@ func (h *History) SetProgress(id OfferID, transferred int64) {
 	}
 }
 
+// AddDelivered records where one entry of a transfer landed and persists the log.
+func (h *History) AddDelivered(id OfferID, path string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	i := h.indexOf(id)
+	if i < 0 || len(h.entries[i].DeliveredPaths) >= maxListedNames {
+		return
+	}
+	h.entries[i].DeliveredPaths = append(h.entries[i].DeliveredPaths, path)
+	h.entries[i].UpdatedAt = time.Now()
+	h.persist()
+}
+
 // Get returns the entry with the given ID.
 func (h *History) Get(id OfferID) (Transfer, bool) {
 	h.mu.RLock()

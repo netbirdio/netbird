@@ -15,7 +15,7 @@ type Sink interface {
 	Prepare(id OfferID) error
 	Received(id OfferID, index int, path string) (int64, error)
 	Write(id OfferID, index int, path string, offset int64, r io.Reader, limit int64) (int64, error)
-	Deliver(offer Offer, destDir string) ([]string, error)
+	Deliver(offer Offer) ([]string, error)
 	Remove(id OfferID)
 	Cleanup(maxAge time.Duration, now time.Time)
 }
@@ -54,10 +54,10 @@ type PlatformWriter interface {
 }
 
 // offerLocks serialises the calls that publish or discard one offer's staged
-// payloads. Delivery copies out of the spool while the sender may still send a
+// payloads. Delivery publishes them while the sender may still send a
 // withdrawal, and the two arrive on different goroutines through different
-// types, so without this a DELETE landing mid-delivery removes the bytes the
-// copy is reading.
+// types, so without this a DELETE landing mid-delivery removes the bytes being
+// published.
 type offerLocks struct {
 	mu    sync.Mutex
 	locks map[OfferID]*sync.Mutex
@@ -146,7 +146,7 @@ func (s *platformSink) Write(id OfferID, index int, path string, offset int64, r
 	return written, nil
 }
 
-func (s *platformSink) Deliver(offer Offer, _ string) ([]string, error) {
+func (s *platformSink) Deliver(offer Offer) ([]string, error) {
 	defer s.lock(offer.ID)()
 
 	delivered, err := s.platform.Deliver(string(offer.ID))

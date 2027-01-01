@@ -2,7 +2,6 @@ package filedrop
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,21 +43,22 @@ func TestFilesOfferRecreatesTheTree(t *testing.T) {
 	assert.Equal(t, 2, offer.Manifest.Files.EntryCount, "every top-level item must be counted")
 	assert.Equal(t, 4, offer.Manifest.Files.FileCount)
 
-	destDir := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(destDir, "photos"), 0o755))
+	destDir := srv.Policy().DestinationDir()
 
-	delivered, err := srv.Spool().Deliver(offer, destDir)
+	delivered, err := srv.Sink().Deliver(offer)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{
+	assert.Equal(t, []string{
 		filepath.Join(destDir, "notes.md"),
-		filepath.Join(destDir, "photos (1)"),
-	}, delivered, "an existing top-level folder must not be merged into")
+		filepath.Join(destDir, "photos"),
+	}, delivered, "every top-level item must be reported once")
+	assert.ElementsMatch(t, []string{"notes.md", "photos"}, dirNames(t, destDir),
+		"nothing but the received items may be left in the destination")
 
 	for path, want := range map[string]string{
-		"notes.md":             "notes",
-		"photos (1)/a.jpg":     "aaa",
-		"photos (1)/empty.txt": "",
-		"photos (1)/sub/b.jpg": "bb",
+		"notes.md":         "notes",
+		"photos/a.jpg":     "aaa",
+		"photos/empty.txt": "",
+		"photos/sub/b.jpg": "bb",
 	} {
 		got, err := os.ReadFile(filepath.Join(destDir, filepath.FromSlash(path)))
 		require.NoErrorf(t, err, "%s must be delivered", path)
@@ -164,18 +164,17 @@ func TestValidRelPath(t *testing.T) {
 }
 
 func TestReceiverRefusesUploadsOutsideTheManifest(t *testing.T) {
-	spool, err := NewSpool(t.TempDir())
-	require.NoError(t, err)
+	sink, _ := testSink(t)
 
 	store := NewOfferStore(time.Minute)
-	r := &receiver{offers: store, policy: NewPolicyStore(testProfile), spool: spool}
+	r := &receiver{offers: store, policy: NewPolicyStore(testProfile), sink: sink}
 	sender := senderIdentity{key: testPeer}
 
 	manifest := Manifest{Kind: KindFiles, Files: FilesSummary{
 		FirstEntry: "a", EntryCount: 1, FileCount: 2, TotalSize: 4,
 	}}
 	offer := store.Add(testPeer, "sender", manifest, DecisionAccepted)
-	require.NoError(t, spool.Prepare(offer.ID))
+	require.NoError(t, sink.Prepare(offer.ID))
 
 	upload := func(index int, path, content string) error {
 		req := uploadRequest{index: index, path: path, size: int64(len(content))}
@@ -196,21 +195,20 @@ func TestReceiverRefusesUploadsOutsideTheManifest(t *testing.T) {
 }
 
 func TestReceiverFailsAnOfferThatFallsShortOfItsTotal(t *testing.T) {
-	spool, err := NewSpool(t.TempDir())
-	require.NoError(t, err)
+	sink, _ := testSink(t)
 
 	store := NewOfferStore(time.Minute)
 	notifier := &recordingNotifier{}
-	r := &receiver{offers: store, policy: NewPolicyStore(testProfile), spool: spool, notifier: notifier}
+	r := &receiver{offers: store, policy: NewPolicyStore(testProfile), sink: sink, notifier: notifier}
 
 	manifest := Manifest{Kind: KindFiles, Files: FilesSummary{
 		FirstEntry: "a", EntryCount: 1, FileCount: 1, TotalSize: 10,
 	}}
 	offer := store.Add(testPeer, "sender", manifest, DecisionAccepted)
-	require.NoError(t, spool.Prepare(offer.ID))
+	require.NoError(t, sink.Prepare(offer.ID))
 
 	req := uploadRequest{index: 0, path: "a/x", size: 2}
-	err = r.upload(senderIdentity{key: testPeer}, offer.ID, req, strings.NewReader("xx"))
+	err := r.upload(senderIdentity{key: testPeer}, offer.ID, req, strings.NewReader("xx"))
 	require.ErrorIs(t, err, ErrInvalidOffer)
 
 	_, completed, failed, _ := notifier.snapshot()
@@ -273,17 +271,12 @@ func TestUploadPathTravelsEscaped(t *testing.T) {
 	srv, client, _ := startTestServer(t, ModeAutoAccept, staticResolver{key: testPeer})
 
 	name := "név ü/ä%20b.txt"
-	id, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{
+	_, err := client.Send(context.Background(), testAddr, Outgoing{Files: []Payload{
 		treePayload(t, name, "data"), treePayload(t, "z", "z"),
 	}}, nil)
 	require.NoError(t, err)
 
-	f, err := os.Open(srv.FileSpool().Path(id, 0, name))
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, f.Close())
-	}()
-	got, err := io.ReadAll(f)
+	got, err := os.ReadFile(filepath.Join(srv.Policy().DestinationDir(), filepath.FromSlash(name)))
 	require.NoError(t, err)
 	assert.Equal(t, "data", string(got), "a non-ASCII path must arrive intact")
 }
