@@ -27,7 +27,10 @@ func TestCollectWalksFoldersInOrder(t *testing.T) {
 }
 
 func TestCollectSkipsLinksInsideFolders(t *testing.T) {
-	dir := t.TempDir()
+	// Collect reports the resolved path, and on macOS the temp dir is itself
+	// reached through a link.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	writeFile(t, filepath.Join(dir, "photos", "a.jpg"), "a")
 	link := filepath.Join(dir, "photos", "link.jpg")
 	if err := os.Symlink(filepath.Join(dir, "photos", "a.jpg"), link); err != nil {

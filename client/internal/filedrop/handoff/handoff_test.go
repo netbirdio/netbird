@@ -68,7 +68,9 @@ func TestHandoffFailsWhenSenderLeaves(t *testing.T) {
 	payloads, _, err := Receive(selfIdentity(t), sender.Addr())
 	require.NoError(t, err)
 	sender.Close()
-	<-served
+	if err := <-served; err != nil {
+		t.Logf("handoff sender stopped: %v", err)
+	}
 
 	_, err = payloads[0].Open(0)
 	assert.ErrorIs(t, err, filedrop.ErrSourceUnavailable, "files cannot be fetched once the sender is gone")
@@ -95,7 +97,9 @@ func TestHandoffStopsMidFileWhenSenderLeaves(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	sender.Close()
-	<-served
+	if err := <-served; err != nil {
+		t.Logf("handoff sender stopped: %v", err)
+	}
 
 	// The open file stays readable on its own, so only the watcher can stop the
 	// read; one byte per attempt keeps data left until it does.
