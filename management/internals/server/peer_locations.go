@@ -26,30 +26,53 @@ type peerLocations struct {
 }
 
 // refresh runs twice, because a peer that was syncing during the first run may have saved a
-// location from before the change.
+// location from before the change. It may also have read its network map before the change,
+// and couldn't get an update yet, so the accounts of the first run get another one.
 func (p peerLocations) refresh(ctx context.Context) {
-	p.refreshAll(ctx)
+	changed := p.refreshAll(ctx)
 	select {
 	case <-ctx.Done():
+		return
 	case <-time.After(secondRefreshDelay):
-		p.refreshAll(ctx)
+	}
+	changedAgain := p.refreshAll(ctx)
+	for accountID := range changed {
+		if _, updated := changedAgain[accountID]; !updated {
+			p.updatePeers(ctx, accountID)
+		}
 	}
 }
 
-func (p peerLocations) refreshAll(ctx context.Context) {
+// refreshAll returns the accounts with changed peers.
+func (p peerLocations) refreshAll(ctx context.Context) map[string]struct{} {
 	outdated, err := p.outdated(ctx)
 	if err != nil {
 		log.WithContext(ctx).Errorf("failed to read the peer locations: %v", err)
-		return
+		return nil
 	}
+	changed := make(map[string]struct{})
 	for accountID, peerIDs := range outdated {
 		if ctx.Err() != nil {
-			return
+			return changed
 		}
-		if err := p.refreshAccount(ctx, accountID, peerIDs); err != nil {
+		updated, err := p.refreshAccount(ctx, accountID, peerIDs)
+		if err != nil {
 			log.WithContext(ctx).Errorf("failed to refresh the peer locations of account %s: %v", accountID, err)
+			continue
+		}
+		if updated {
+			changed[accountID] = struct{}{}
+			p.updatePeers(ctx, accountID)
 		}
 	}
+	return changed
+}
+
+func (p peerLocations) updatePeers(ctx context.Context, accountID string) {
+	p.accountManager.UpdateAccountPeers(ctx, accountID, types.UpdateReason{
+		Resource:  types.UpdateResourcePeer,
+		Operation: types.UpdateOperationUpdate,
+	})
 }
 
 // outdated returns the IDs of the peers whose saved location differs from the databases, by
@@ -100,7 +123,8 @@ func (p peerLocations) locate(ctx context.Context, peer *nbpeer.Peer) bool {
 	return true
 }
 
-func (p peerLocations) refreshAccount(ctx context.Context, accountID string, peerIDs []string) error {
+// refreshAccount returns whether a location changed.
+func (p peerLocations) refreshAccount(ctx context.Context, accountID string, peerIDs []string) (bool, error) {
 	var changed bool
 	err := p.store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
 		changed = false
@@ -122,13 +146,5 @@ func (p peerLocations) refreshAccount(ctx context.Context, accountID string, pee
 		}
 		return transaction.IncrementNetworkSerial(ctx, accountID)
 	})
-	if err != nil || !changed {
-		return err
-	}
-
-	p.accountManager.UpdateAccountPeers(ctx, accountID, types.UpdateReason{
-		Resource:  types.UpdateResourcePeer,
-		Operation: types.UpdateOperationUpdate,
-	})
-	return nil
+	return changed, err
 }

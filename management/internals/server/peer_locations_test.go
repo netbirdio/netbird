@@ -51,7 +51,7 @@ func newLocationTest(t *testing.T, dataDir string) *locationTest {
 	t.Setenv(geolocationDisabledKey, "")
 	t.Setenv(envGeolocationAsyncDownload, "true")
 	delay := secondRefreshDelay
-	secondRefreshDelay = time.Millisecond
+	secondRefreshDelay = 500 * time.Millisecond
 	t.Cleanup(func() { secondRefreshDelay = delay })
 
 	key, err := crypt.GenerateKey()
@@ -194,6 +194,15 @@ func TestAsyncDownload_LocationChecks(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("a connected peer should get an update once the locations are known")
 	}
+	// This peer read its map before the change, but is only ready for updates now.
+	late, err := l.NetworkMapController().OnPeerConnected(l.ctx, l.accountID, l.notBritain.ID)
+	require.NoError(t, err)
+	select {
+	case <-late:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a peer that connected during the change should get an update")
+	}
+
 	inSweden := []string{"new-sweden", "stayed-in-sweden"}
 	assert.Equal(t, inSweden, l.reaching(l.onlySweden))
 	assert.Equal(t, inSweden, l.reaching(l.notBritain), "a private address stays unknown")
