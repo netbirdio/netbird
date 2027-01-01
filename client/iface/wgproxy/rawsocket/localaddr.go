@@ -76,13 +76,15 @@ func zoneIndex(zone string) (uint32, error) {
 	if zone == "" {
 		return 0, nil
 	}
-	if idx, err := strconv.ParseUint(zone, 10, 32); err == nil {
-		return uint32(idx), nil
-	}
 
 	ifi, err := net.InterfaceByName(zone)
-	if err != nil {
+	if err == nil {
+		return uint32(ifi.Index), nil
+	}
+
+	idx, parseErr := strconv.ParseUint(zone, 10, 32)
+	if parseErr != nil {
 		return 0, fmt.Errorf("resolve zone: %w", err)
 	}
-	return uint32(ifi.Index), nil
+	return uint32(idx), nil
 }
