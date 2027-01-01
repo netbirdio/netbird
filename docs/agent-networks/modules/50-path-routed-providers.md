@@ -164,7 +164,7 @@ The `-stream` actions return `application/vnd.amazon.eventstream` (the AWS
 binary event-stream framing), and streaming **is metered**.
 `accumulateBedrockStream`
 ([llm_response_parser/streaming_bedrock.go](../../../proxy/internal/middleware/builtin/llm_response_parser/streaming_bedrock.go))
-decodes the frames with `aws-sdk-go-v2/aws/protocol/eventstream`:
+decodes the frames with `smithy-go/eventstream`:
 
 - InvokeModel `chunk` frames wrap a base64 `{"bytes":…}` payload carrying a
   vendor-native (Anthropic) stream event — folded through the shared Anthropic
