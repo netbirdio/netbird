@@ -10,15 +10,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// lockPrefsFile takes an exclusive lock guarding one profile's preference
-// file, and returns the call that releases it. See the Unix build of this
+// lockPrefsFile takes an exclusive lock guarding the preference files of the
+// directory path is in, and returns the call that releases it. See the Unix build of this
 // file for why the lock exists and why it lives in a file of its own.
 //
 // Windows has no mobile client and therefore no second process writing these
 // files, but the lock is kept here too so the store behaves the same
 // everywhere rather than being safe only where it was needed first.
 func lockPrefsFile(path string) (func(), error) {
-	lockPath := path + ".lock"
+	lockPath := filepath.Join(filepath.Dir(path), prefsLockFile)
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create prefs directory: %w", err)
 	}

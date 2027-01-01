@@ -9,8 +9,8 @@ import (
 	"syscall"
 )
 
-// lockPrefsFile takes an exclusive advisory lock guarding one profile's
-// preference file, and returns the call that releases it.
+// lockPrefsFile takes an exclusive advisory lock guarding the preference files
+// of the directory path is in, and returns the call that releases it.
 //
 // The in-process mutex is not enough on the mobile clients: there the app and
 // the network extension are separate processes writing the same file. Each
@@ -21,10 +21,12 @@ import (
 //
 // The lock lives in a file of its own rather than on the preference file,
 // because a write replaces that file and a lock held on the old inode would
-// guard nothing. Locks are released by the kernel when the descriptor closes,
-// so a process that dies holding one does not wedge the other.
+// guard nothing. There is one such file per directory, not per profile: it is
+// never removed, so a per-profile one would outlive every deleted profile.
+// Locks are released by the kernel when the descriptor closes, so a process
+// that dies holding one does not wedge the other.
 func lockPrefsFile(path string) (func(), error) {
-	lockPath := path + ".lock"
+	lockPath := filepath.Join(filepath.Dir(path), prefsLockFile)
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create prefs directory: %w", err)
 	}
