@@ -104,6 +104,22 @@ func TestRunResetMFA(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrNotFound)
 }
 
+func TestRunResetMFAUserOfOtherConnector(t *testing.T) {
+	ctx := context.Background()
+	st := newTestIDPStorage(t)
+
+	externalUserID := nbdex.EncodeDexUserID("user-1", "okta")
+	err := runResetMFA(ctx, st, io.Discard, userSelector{userID: externalUserID}, "")
+	require.ErrorContains(t, err, "not found")
+
+	identity, err := st.GetUserIdentity(ctx, "user-1", idp.LocalConnectorID)
+	require.NoError(t, err)
+	require.NotEmpty(t, identity.MFASecrets, "local user must keep the enrollment")
+	require.NotEmpty(t, identity.WebAuthnCredentials, "local user must keep the credentials")
+	_, err = st.GetAuthSession(ctx, "user-1", idp.LocalConnectorID)
+	require.NoError(t, err, "local user must keep the session")
+}
+
 func TestRunResetMFAWithoutEnrollment(t *testing.T) {
 	ctx := context.Background()
 	st := newTestIDPStorage(t)

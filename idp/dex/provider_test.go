@@ -2,6 +2,7 @@ package dex
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/netbirdio/dex/storage"
@@ -182,6 +185,47 @@ func TestEncodeDexUserID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, userID, decodedUserID)
 	assert.Equal(t, connectorID, decodedConnID)
+}
+
+func TestDexUserIDRoundTripLongValues(t *testing.T) {
+	for _, length := range []int{0, 127, 128, 300} {
+		t.Run(strconv.Itoa(length), func(t *testing.T) {
+			wantUserID := strings.Repeat("u", length)
+
+			userID, connectorID, err := DecodeDexUserID(EncodeDexUserID(wantUserID, "okta"))
+			require.NoError(t, err)
+			assert.Equal(t, wantUserID, userID, "user ID should survive the round trip")
+			assert.Equal(t, "okta", connectorID, "connector ID should survive the round trip")
+		})
+	}
+}
+
+// Dex writes the length of a value of 128 characters or more in two bytes.
+func TestDecodeDexUserID_LongDexSubject(t *testing.T) {
+	wantUserID := strings.Repeat("u", 200)
+	subject := base64.RawURLEncoding.EncodeToString([]byte("\x0a\xc8\x01" + wantUserID + "\x12\x04okta"))
+
+	userID, connectorID, err := DecodeDexUserID(subject)
+	require.NoError(t, err)
+	assert.Equal(t, wantUserID, userID)
+	assert.Equal(t, "okta", connectorID)
+}
+
+// A raw ID can happen to decode, but then it names no connector.
+func TestGetUserByID_RawIDThatDecodes(t *testing.T) {
+	ctx := context.Background()
+	provider, err := NewProvider(ctx, &Config{Issuer: "http://localhost:5556/dex", Port: 5556, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = provider.Storage().Close() })
+
+	const rawID = "ggEBeA"
+	_, _, err = DecodeDexUserID(rawID)
+	require.NoError(t, err)
+	require.NoError(t, provider.Storage().CreatePassword(ctx, storage.Password{Email: "user@example.com", UserID: rawID, Hash: []byte("hash")}))
+
+	user, err := provider.GetUserByID(ctx, rawID)
+	require.NoError(t, err)
+	assert.Equal(t, "user@example.com", user.Email)
 }
 
 func TestEncodeDexUserID_MatchesDexFormat(t *testing.T) {

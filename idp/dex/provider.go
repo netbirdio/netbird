@@ -25,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/bcrypt"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	nbjwt "github.com/netbirdio/netbird/shared/auth/jwt"
 )
@@ -41,6 +42,12 @@ type Config struct {
 }
 
 const LocalConnectorID = "local"
+
+// Protobuf field numbers of the Dex token subject.
+const (
+	dexUserIDField      protowire.Number = 1
+	dexConnectorIDField protowire.Number = 2
+)
 
 // Provider wraps a Dex server
 type Provider struct {
@@ -595,19 +602,11 @@ func (p *Provider) CreateUser(ctx context.Context, email, username, password str
 // Dex uses this format for the 'sub' claim in JWT tokens.
 // Format: base64(protobuf message with field 1 = user_id, field 2 = connector_id)
 func EncodeDexUserID(userID, connectorID string) string {
-	// Manually encode protobuf: field 1 (user_id) and field 2 (connector_id)
-	// Wire type 2 (length-delimited) for strings
 	var buf []byte
-
-	// Field 1: user_id (tag = 0x0a = field 1, wire type 2)
-	buf = append(buf, 0x0a)
-	buf = append(buf, byte(len(userID)))
-	buf = append(buf, []byte(userID)...)
-
-	// Field 2: connector_id (tag = 0x12 = field 2, wire type 2)
-	buf = append(buf, 0x12)
-	buf = append(buf, byte(len(connectorID)))
-	buf = append(buf, []byte(connectorID)...)
+	buf = protowire.AppendTag(buf, dexUserIDField, protowire.BytesType)
+	buf = protowire.AppendString(buf, userID)
+	buf = protowire.AppendTag(buf, dexConnectorIDField, protowire.BytesType)
+	buf = protowire.AppendString(buf, connectorID)
 
 	return base64.RawStdEncoding.EncodeToString(buf)
 }
@@ -623,38 +622,27 @@ func DecodeDexUserID(encodedID string) (userID, connectorID string, err error) {
 		}
 	}
 
-	// Parse protobuf manually
-	i := 0
-	for i < len(buf) {
-		if i >= len(buf) {
-			break
+	for len(buf) > 0 {
+		field, wireType, n := protowire.ConsumeTag(buf)
+		if n < 0 {
+			return "", "", fmt.Errorf("parse field tag: %w", protowire.ParseError(n))
 		}
-		tag := buf[i]
-		i++
+		buf = buf[n:]
 
-		fieldNum := tag >> 3
-		wireType := tag & 0x07
-
-		if wireType != 2 { // We only expect length-delimited strings
+		if wireType != protowire.BytesType { // We only expect length-delimited strings
 			return "", "", fmt.Errorf("unexpected wire type %d", wireType)
 		}
 
-		if i >= len(buf) {
-			return "", "", fmt.Errorf("truncated message")
+		value, n := protowire.ConsumeString(buf)
+		if n < 0 {
+			return "", "", fmt.Errorf("parse field %d: %w", field, protowire.ParseError(n))
 		}
-		length := int(buf[i])
-		i++
+		buf = buf[n:]
 
-		if i+length > len(buf) {
-			return "", "", fmt.Errorf("truncated string field")
-		}
-		value := string(buf[i : i+length])
-		i += length
-
-		switch fieldNum {
-		case 1:
+		switch field {
+		case dexUserIDField:
 			userID = value
-		case 2:
+		case dexConnectorIDField:
 			connectorID = value
 		}
 	}
@@ -674,15 +662,18 @@ func (p *Provider) GetUser(ctx context.Context, email string) (storage.Password,
 	return p.storage.GetPassword(ctx, email)
 }
 
-// GetUserByID returns a user by user ID.
+// GetUserByID returns a local user by user ID.
 // The userID can be either an encoded Dex ID (base64 protobuf) or a raw UUID.
+// An encoded ID of any other connector returns storage.ErrNotFound.
 // Note: This requires iterating through all users since dex storage doesn't index by userID.
 func (p *Provider) GetUserByID(ctx context.Context, userID string) (storage.Password, error) {
 	// Try to decode the user ID in case it's encoded
-	rawUserID, _, err := DecodeDexUserID(userID)
-	if err != nil {
-		// If decoding fails, assume it's already a raw UUID
+	rawUserID, connectorID, err := DecodeDexUserID(userID)
+	if err != nil || connectorID == "" {
+		// Dex always names a connector, so this is already a raw ID
 		rawUserID = userID
+	} else if connectorID != LocalConnectorID {
+		return storage.Password{}, storage.ErrNotFound
 	}
 
 	users, err := p.storage.ListPasswords(ctx)
