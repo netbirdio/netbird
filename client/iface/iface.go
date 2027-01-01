@@ -68,6 +68,7 @@ type WGIface struct {
 	tun           WGTunDevice
 	userspaceBind bool
 	tunOwnedByOS  bool // the OS keeps the interface after the tun is closed
+	created       bool // true once Create acquires or creates the interface
 	mu            sync.Mutex
 
 	configurer     device.WGConfigurer
@@ -219,15 +220,18 @@ func (w *WGIface) Close() error {
 	// take w.mu (e.g. the packet filter DNS hook calls GetDevice()), so
 	// holding the mutex here would deadlock the shutdown path.
 	tun := w.tun
+	created := w.created
+	w.created = false
 	w.mu.Unlock()
 
 	if err := tun.Close(); err != nil {
 		result = multierror.Append(result, fmt.Errorf("failed to close wireguard interface %s: %w", w.Name(), err))
 	}
 
-	// The OS owns this interface (iOS utun) and the next start reuses it, so do not wait
-	// for its removal or destroy it.
-	if nbnetstack.IsEnabled() || w.tunOwnedByOS {
+	// Skip removal waiting and fallback Destroy when using netstack, when the
+	// OS owns the interface (iOS utun or FreeBSD persistent tun), or when this
+	// WGIface never successfully created or acquired the interface.
+	if nbnetstack.IsEnabled() || w.tunOwnedByOS || !created {
 		return errors.FormatErrorOrNil(result)
 	}
 
