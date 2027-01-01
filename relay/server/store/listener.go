@@ -7,29 +7,39 @@ import (
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
-type event struct {
-	peerID messages.PeerID
-	online bool
+// pendingState is the undelivered notifications of one peer. Only four cases need
+// to reach the client: online, offline, online then offline, offline then online.
+// A pair must stay a pair because the client acts on both, while a third flip
+// cancels the pair back to its first notification. Two bits encode the four cases:
+// what comes first, and whether its opposite follows.
+type pendingState struct {
+	firstOnline        bool
+	followedByOpposite bool
+}
+
+type notificationBatch struct {
+	online  []messages.PeerID
+	offline []messages.PeerID
 }
 
 type Listener struct {
 	ctx context.Context
 
-	eventChan                 chan *event
-	interestedPeersForOffline map[messages.PeerID]struct{}
-	interestedPeersForOnline  map[messages.PeerID]struct{}
-	mu                        sync.RWMutex
+	wake    chan struct{}
+	pending map[messages.PeerID]pendingState
+	// interestedPeers stays registered across reconnections of a peer until it is
+	// removed, so every registration of the peer produces an online notification.
+	interestedPeers map[messages.PeerID]struct{}
+	mu              sync.Mutex
 }
 
 func newListener(ctx context.Context) *Listener {
 	l := &Listener{
 		ctx: ctx,
 
-		// important to use a single channel for offline and online events because with it we can ensure all events
-		// will be processed in the order they were sent
-		eventChan:                 make(chan *event, 244), //244 is the message size limit in the relay protocol
-		interestedPeersForOffline: make(map[messages.PeerID]struct{}),
-		interestedPeersForOnline:  make(map[messages.PeerID]struct{}),
+		wake:            make(chan struct{}, 1),
+		pending:         make(map[messages.PeerID]pendingState),
+		interestedPeers: make(map[messages.PeerID]struct{}),
 	}
 
 	return l
@@ -40,8 +50,7 @@ func (l *Listener) AddInterestedPeers(peerIDs []messages.PeerID) {
 	defer l.mu.Unlock()
 
 	for _, id := range peerIDs {
-		l.interestedPeersForOnline[id] = struct{}{}
-		l.interestedPeersForOffline[id] = struct{}{}
+		l.interestedPeers[id] = struct{}{}
 	}
 }
 
@@ -50,8 +59,8 @@ func (l *Listener) RemoveInterestedPeer(peerIDs []messages.PeerID) {
 	defer l.mu.Unlock()
 
 	for _, id := range peerIDs {
-		delete(l.interestedPeersForOffline, id)
-		delete(l.interestedPeersForOnline, id)
+		delete(l.interestedPeers, id)
+		delete(l.pending, id)
 	}
 }
 
@@ -60,63 +69,98 @@ func (l *Listener) listenForEvents(onPeersComeOnline, onPeersWentOffline func([]
 		select {
 		case <-l.ctx.Done():
 			return
-		case e := <-l.eventChan:
-			peersOffline := make([]messages.PeerID, 0)
-			peersOnline := make([]messages.PeerID, 0)
-			if e.online {
-				peersOnline = append(peersOnline, e.peerID)
-			} else {
-				peersOffline = append(peersOffline, e.peerID)
-			}
-
-			// Drain the channel to collect all events
-			for len(l.eventChan) > 0 {
-				e = <-l.eventChan
-				if e.online {
-					peersOnline = append(peersOnline, e.peerID)
-				} else {
-					peersOffline = append(peersOffline, e.peerID)
-				}
-			}
-
-			if len(peersOnline) > 0 {
-				onPeersComeOnline(peersOnline)
-			}
-			if len(peersOffline) > 0 {
-				onPeersWentOffline(peersOffline)
-			}
+		case <-l.wake:
 		}
+
+		if l.ctx.Err() != nil {
+			return
+		}
+
+		first, second := l.takePending()
+		first.deliver(onPeersComeOnline, onPeersWentOffline)
+		second.deliver(onPeersComeOnline, onPeersWentOffline)
 	}
 }
 
 func (l *Listener) peerWentOffline(peerID messages.PeerID) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
-	if _, ok := l.interestedPeersForOffline[peerID]; ok {
-		select {
-		case l.eventChan <- &event{
-			peerID: peerID,
-			online: false,
-		}:
-		case <-l.ctx.Done():
-		}
+	if _, ok := l.interestedPeers[peerID]; !ok {
+		return
 	}
+	l.enqueue(peerID, false)
 }
 
 func (l *Listener) peerComeOnline(peerID messages.PeerID) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if _, ok := l.interestedPeersForOnline[peerID]; ok {
-		select {
-		case l.eventChan <- &event{
-			peerID: peerID,
-			online: true,
-		}:
-		case <-l.ctx.Done():
-		}
+	if _, ok := l.interestedPeers[peerID]; !ok {
+		return
+	}
+	l.enqueue(peerID, true)
+}
 
-		delete(l.interestedPeersForOnline, peerID)
+func (l *Listener) enqueue(peerID messages.PeerID, online bool) {
+	state, ok := l.pending[peerID]
+	if !ok {
+		state = pendingState{firstOnline: online}
+	} else {
+		state = state.followedBy(online)
+	}
+	l.pending[peerID] = state
+
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (l *Listener) takePending() (notificationBatch, notificationBatch) {
+	l.mu.Lock()
+	pending := l.pending
+	l.pending = make(map[messages.PeerID]pendingState)
+	l.mu.Unlock()
+
+	var first, second notificationBatch
+	for id, state := range pending {
+		first.add(id, state.firstOnline)
+		if state.followedByOpposite {
+			second.add(id, !state.firstOnline)
+		}
+	}
+	return first, second
+}
+
+func (s pendingState) lastOnline() bool {
+	if s.followedByOpposite {
+		return !s.firstOnline
+	}
+	return s.firstOnline
+}
+
+func (s pendingState) followedBy(online bool) pendingState {
+	if online == s.lastOnline() {
+		return s
+	}
+	s.followedByOpposite = !s.followedByOpposite
+	return s
+}
+
+func (b *notificationBatch) add(peerID messages.PeerID, online bool) {
+	if online {
+		b.online = append(b.online, peerID)
+		return
+	}
+	b.offline = append(b.offline, peerID)
+}
+
+func (b notificationBatch) deliver(onPeersComeOnline, onPeersWentOffline func([]messages.PeerID)) {
+	if len(b.online) > 0 {
+		onPeersComeOnline(b.online)
+	}
+	if len(b.offline) > 0 {
+		onPeersWentOffline(b.offline)
 	}
 }

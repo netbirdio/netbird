@@ -8,6 +8,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	gstatus "google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/netbirdio/netbird/client/mdm"
 	"github.com/netbirdio/netbird/client/proto"
@@ -41,8 +42,18 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 	defer s.mutex.Unlock()
 
 	if !s.clientRunning {
-		// The client is not running, so there's no engine to restart.
-		return nil
+		// No engine to restart, but a daemon parked on a login can now
+		// enroll with a setup key the new policy brought. A Down or Logout
+		// does not wait for its run to exit, so wait here before starting
+		// another one.
+		if !s.awaitingMDMEnrollment() {
+			return nil
+		}
+		log.Info("MDM setup key available while waiting for a login, enrolling")
+		if err := s.waitPreviousRunLocked(); err != nil {
+			return err
+		}
+		return s.restartEngineForMDMLocked()
 	}
 	if s.actCancel != nil {
 		s.actCancel()
@@ -55,12 +66,8 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 	// happens in the function-scope defer of connectWithRetryRuns, on
 	// every exit path (ctx cancel, backoff exhausted, panic) — see the
 	// defer in server.go.
-	if s.clientGiveUpChan != nil {
-		select {
-		case <-s.clientGiveUpChan:
-		case <-time.After(10 * time.Second):
-			return fmt.Errorf("failed to restart the engine due to timeout")
-		}
+	if err := s.waitPreviousRunLocked(); err != nil {
+		return err
 	}
 
 	if err := s.restartEngineForMDMLocked(); err != nil {
@@ -83,6 +90,20 @@ func (s *Server) onMDMPolicyChange(_, _ *mdm.Policy) error {
 		},
 	)
 	return nil
+}
+
+// waitPreviousRunLocked waits for the last connectWithRetryRuns goroutine to
+// exit, so a new run does not share the status recorder and engine with it.
+func (s *Server) waitPreviousRunLocked() error {
+	if s.clientGiveUpChan == nil {
+		return nil
+	}
+	select {
+	case <-s.clientGiveUpChan:
+		return nil
+	case <-time.After(10 * time.Second):
+		return fmt.Errorf("failed to restart the engine due to timeout")
+	}
 }
 
 // publishConfigChangedEvent broadcasts a SystemEvent informing any active
@@ -133,6 +154,7 @@ func (s *Server) restartEngineForMDMLocked() error {
 	s.config = config
 	s.statusRecorder.UpdateManagementAddress(config.ManagementURL.String())
 	s.statusRecorder.UpdateRosenpass(config.RosenpassEnabled, config.RosenpassPermissive)
+	s.statusRecorder.UpdateMLKEM(config.MLKEMInEffect())
 
 	ctx, cancel := context.WithCancel(s.rootCtx)
 	s.actCancel = cancel
@@ -168,102 +190,37 @@ func mdmManagedFieldConflicts(msg *proto.SetConfigRequest, policy *mdm.Policy) [
 		mdm.ConflictStringPtr(mdm.KeyPreSharedKey, pskGot),
 		mdm.ConflictBool(mdm.KeyRosenpassEnabled, msg.RosenpassEnabled),
 		mdm.ConflictBool(mdm.KeyRosenpassPermissive, msg.RosenpassPermissive),
+		mdm.ConflictBool(mdm.KeyMLKEMEnabled, msg.PqMlkemEnabled),
+		mdm.ConflictBool(mdm.KeyMLKEMStrict, msg.PqMlkemStrict),
 		mdm.ConflictBool(mdm.KeyDisableAutoConnect, msg.DisableAutoConnect),
 		mdm.ConflictBool(mdm.KeyAllowServerSSH, msg.ServerSSHAllowed),
 		mdm.ConflictBool(mdm.KeyRemoteJobsAllowed, msg.RemoteJobsAllowed),
+		mdm.ConflictBool(mdm.KeyAllowServerVNC, msg.ServerVNCAllowed),
+		mdm.ConflictBool(mdm.KeyDisableVNCApproval, msg.DisableVNCApproval),
 		mdm.ConflictBool(mdm.KeyDisableClientRoutes, msg.DisableClientRoutes),
 		mdm.ConflictBool(mdm.KeyDisableServerRoutes, msg.DisableServerRoutes),
 		mdm.ConflictBool(mdm.KeyBlockInbound, msg.BlockInbound),
 		mdm.ConflictInt64(mdm.KeyWireguardPort, msg.WireguardPort),
 		mdm.ConflictBool(mdm.KeyEnableLocalMetrics, msg.EnableLocalMetrics),
 		mdm.ConflictStringPtr(mdm.KeyLocalMetricsAddress, msg.LocalMetricsAddress),
+		mdm.ConflictBool(mdm.KeyDisableDNS, msg.DisableDns),
+		mdm.ConflictBool(mdm.KeyDisableIPv6, msg.DisableIpv6),
+		mdm.ConflictBool(mdm.KeyForceRelay, msg.ForceRelay),
+		mdm.ConflictBool(mdm.KeyDisableFirewall, msg.DisableFirewall),
+		mdm.ConflictBool(mdm.KeyBlockLANAccess, msg.BlockLanAccess),
+		mdm.ConflictBool(mdm.KeyDisableNotifications, msg.DisableNotifications),
+		mdm.ConflictBool(mdm.KeyNetworkMonitor, msg.NetworkMonitor),
+		mdm.ConflictStringPtr(mdm.KeyInterfaceName, msg.InterfaceName),
+		mdm.ConflictInt64(mdm.KeyMTU, msg.Mtu),
+		mdm.ConflictDuration(mdm.KeyDNSRouteInterval, requestedDuration(msg.DnsRouteInterval)),
+		mdm.ConflictStringSlice(mdm.KeyNATExternalIPs, requestedNATExternalIPs(msg.NatExternalIPs, msg.CleanNATExternalIPs)),
+		mdm.ConflictBool(mdm.KeyEnableSSHRoot, msg.EnableSSHRoot),
+		mdm.ConflictBool(mdm.KeyEnableSSHSFTP, msg.EnableSSHSFTP),
+		mdm.ConflictBool(mdm.KeyEnableSSHLocalPortForwarding, msg.EnableSSHLocalPortForwarding),
+		mdm.ConflictBool(mdm.KeyEnableSSHRemotePortForwarding, msg.EnableSSHRemotePortForwarding),
+		mdm.ConflictBool(mdm.KeyDisableSSHAuth, msg.DisableSSHAuth),
+		mdm.ConflictInt64(mdm.KeySSHJWTCacheTTL, requestedInt64(msg.SshJWTCacheTTL)),
 	})
-}
-
-// setConfigRequestHasConfigOverrides reports whether the SetConfigRequest
-// carries ANY field that would actually mutate the persisted config.
-// The CLI builds a SetConfigRequest unconditionally on every
-// `netbird up` (see setupSetConfigReq in cmd/up.go) — a plain
-// `netbird up` produces a request with every field at its zero value;
-// the gate must skip such no-op invocations or it would always fire
-// even when the user did not pass any --flag. Returns false on a nil
-// msg; true when any management/admin URL, PSK, DNS/NAT list+clean
-// flag, interface/port/MTU, or any optional bool/duration field is set.
-func setConfigRequestHasConfigOverrides(msg *proto.SetConfigRequest) bool {
-	if msg == nil {
-		return false
-	}
-	return msg.ManagementUrl != "" ||
-		msg.AdminURL != "" ||
-		msg.OptionalPreSharedKey != nil ||
-		len(msg.CustomDNSAddress) > 0 ||
-		len(msg.NatExternalIPs) > 0 || msg.CleanNATExternalIPs ||
-		len(msg.ExtraIFaceBlacklist) > 0 ||
-		len(msg.DnsLabels) > 0 || msg.CleanDNSLabels ||
-		msg.DnsRouteInterval != nil ||
-		msg.RosenpassEnabled != nil ||
-		msg.RosenpassPermissive != nil ||
-		msg.InterfaceName != nil ||
-		msg.WireguardPort != nil ||
-		msg.Mtu != nil ||
-		msg.DisableAutoConnect != nil ||
-		msg.ServerSSHAllowed != nil ||
-		msg.RemoteJobsAllowed != nil ||
-		msg.NetworkMonitor != nil ||
-		msg.DisableClientRoutes != nil ||
-		msg.DisableServerRoutes != nil ||
-		msg.DisableDns != nil ||
-		msg.DisableFirewall != nil ||
-		msg.BlockLanAccess != nil ||
-		msg.DisableNotifications != nil ||
-		msg.BlockInbound != nil ||
-		msg.DisableIpv6 != nil ||
-		msg.EnableSSHRoot != nil ||
-		msg.EnableSSHSFTP != nil ||
-		msg.EnableSSHLocalPortForwarding != nil ||
-		msg.EnableSSHRemotePortForwarding != nil ||
-		msg.DisableSSHAuth != nil ||
-		msg.SshJWTCacheTTL != nil ||
-		msg.EnableLocalMetrics != nil ||
-		msg.LocalMetricsAddress != nil
-}
-
-// loginRequestHasConfigOverrides reports whether the LoginRequest
-// carries ANY field that would mutate persisted daemon configuration
-// (as opposed to pure-auth fields like setupKey, hostname, hint,
-// profileName, username). Used by the Login handler to decide whether
-// the `--disable-update-settings` / MDM gates must run: a re-auth that
-// changes nothing about the configuration is always allowed.
-func loginRequestHasConfigOverrides(msg *proto.LoginRequest) bool {
-	if msg == nil {
-		return false
-	}
-	return msg.ManagementUrl != "" ||
-		msg.AdminURL != "" ||
-		msg.PreSharedKey != "" || //nolint:staticcheck // SA1019: legacy proto field still accepted by Login
-		msg.OptionalPreSharedKey != nil ||
-		len(msg.CustomDNSAddress) > 0 ||
-		len(msg.NatExternalIPs) > 0 || msg.CleanNATExternalIPs ||
-		msg.RosenpassEnabled != nil ||
-		msg.InterfaceName != nil ||
-		msg.WireguardPort != nil ||
-		msg.DisableAutoConnect != nil ||
-		msg.ServerSSHAllowed != nil ||
-		msg.RemoteJobsAllowed != nil ||
-		msg.RosenpassPermissive != nil ||
-		len(msg.ExtraIFaceBlacklist) > 0 ||
-		msg.NetworkMonitor != nil ||
-		msg.DnsRouteInterval != nil ||
-		msg.DisableClientRoutes != nil ||
-		msg.DisableServerRoutes != nil ||
-		msg.DisableDns != nil ||
-		msg.DisableFirewall != nil ||
-		msg.BlockLanAccess != nil ||
-		msg.DisableNotifications != nil ||
-		len(msg.DnsLabels) > 0 || msg.CleanDNSLabels ||
-		msg.BlockInbound != nil ||
-		msg.EnableLocalMetrics != nil ||
-		msg.LocalMetricsAddress != nil
 }
 
 // loginRequestMDMConflicts mirrors mdmManagedFieldConflicts but for the
@@ -292,16 +249,62 @@ func loginRequestMDMConflicts(msg *proto.LoginRequest, policy *mdm.Policy) []str
 		mdm.ConflictStringPtr(mdm.KeyPreSharedKey, pskGot),
 		mdm.ConflictBool(mdm.KeyRosenpassEnabled, msg.RosenpassEnabled),
 		mdm.ConflictBool(mdm.KeyRosenpassPermissive, msg.RosenpassPermissive),
+		mdm.ConflictBool(mdm.KeyMLKEMEnabled, msg.PqMlkemEnabled),
+		mdm.ConflictBool(mdm.KeyMLKEMStrict, msg.PqMlkemStrict),
 		mdm.ConflictBool(mdm.KeyDisableAutoConnect, msg.DisableAutoConnect),
 		mdm.ConflictBool(mdm.KeyAllowServerSSH, msg.ServerSSHAllowed),
 		mdm.ConflictBool(mdm.KeyRemoteJobsAllowed, msg.RemoteJobsAllowed),
+		mdm.ConflictBool(mdm.KeyAllowServerVNC, msg.ServerVNCAllowed),
+		mdm.ConflictBool(mdm.KeyDisableVNCApproval, msg.DisableVNCApproval),
 		mdm.ConflictBool(mdm.KeyDisableClientRoutes, msg.DisableClientRoutes),
 		mdm.ConflictBool(mdm.KeyDisableServerRoutes, msg.DisableServerRoutes),
 		mdm.ConflictBool(mdm.KeyBlockInbound, msg.BlockInbound),
 		mdm.ConflictInt64(mdm.KeyWireguardPort, msg.WireguardPort),
 		mdm.ConflictBool(mdm.KeyEnableLocalMetrics, msg.EnableLocalMetrics),
 		mdm.ConflictStringPtr(mdm.KeyLocalMetricsAddress, msg.LocalMetricsAddress),
+		mdm.ConflictBool(mdm.KeyDisableDNS, msg.DisableDns),
+		mdm.ConflictBool(mdm.KeyDisableIPv6, msg.DisableIpv6),
+		mdm.ConflictBool(mdm.KeyForceRelay, msg.ForceRelay),
+		mdm.ConflictBool(mdm.KeyDisableFirewall, msg.DisableFirewall),
+		mdm.ConflictBool(mdm.KeyBlockLANAccess, msg.BlockLanAccess),
+		mdm.ConflictBool(mdm.KeyDisableNotifications, msg.DisableNotifications),
+		mdm.ConflictBool(mdm.KeyNetworkMonitor, msg.NetworkMonitor),
+		mdm.ConflictStringPtr(mdm.KeyInterfaceName, msg.InterfaceName),
+		mdm.ConflictInt64(mdm.KeyMTU, msg.Mtu),
+		mdm.ConflictDuration(mdm.KeyDNSRouteInterval, requestedDuration(msg.DnsRouteInterval)),
+		mdm.ConflictStringSlice(mdm.KeyNATExternalIPs, requestedNATExternalIPs(msg.NatExternalIPs, msg.CleanNATExternalIPs)),
+		mdm.ConflictBool(mdm.KeyEnableSSHRoot, msg.EnableSSHRoot),
+		mdm.ConflictBool(mdm.KeyEnableSSHSFTP, msg.EnableSSHSFTP),
+		mdm.ConflictBool(mdm.KeyEnableSSHLocalPortForwarding, msg.EnableSSHLocalPortForwarding),
+		mdm.ConflictBool(mdm.KeyEnableSSHRemotePortForwarding, msg.EnableSSHRemotePortForwarding),
+		mdm.ConflictBool(mdm.KeyDisableSSHAuth, msg.DisableSSHAuth),
+		mdm.ConflictInt64(mdm.KeySSHJWTCacheTTL, requestedInt64(msg.SshJWTCacheTTL)),
 	})
+}
+
+func requestedInt64(v *int32) *int64 {
+	if v == nil {
+		return nil
+	}
+	w := int64(*v)
+	return &w
+}
+
+func requestedDuration(d *durationpb.Duration) *time.Duration {
+	if d == nil {
+		return nil
+	}
+	v := d.AsDuration()
+	return &v
+}
+
+// requestedNATExternalIPs returns nil when the request leaves the mappings
+// alone and an empty list when it clears them.
+func requestedNATExternalIPs(ips []string, clean bool) []string {
+	if clean {
+		return []string{}
+	}
+	return ips
 }
 
 // rejectMDMManagedFieldConflicts returns a FailedPrecondition gRPC error

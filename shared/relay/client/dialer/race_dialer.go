@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -17,12 +16,12 @@ const (
 type DialeFn interface {
 	// Dial connects to address. serverName, when non-empty, overrides the TLS
 	// ServerName used for SNI/cert validation. Empty means derive from address.
-	Dial(ctx context.Context, address, serverName string) (net.Conn, error)
+	Dial(ctx context.Context, address, serverName string) (Conn, error)
 	Protocol() string
 }
 
 type dialResult struct {
-	Conn     net.Conn
+	Conn     Conn
 	Protocol string
 	Err      error
 }
@@ -65,13 +64,13 @@ func (r *RaceDial) WithSequential() *RaceDial {
 	return r
 }
 
-func (r *RaceDial) Dial(ctx context.Context) (net.Conn, error) {
+func (r *RaceDial) Dial(ctx context.Context) (Conn, error) {
 	if r.sequential {
 		return r.dialSequential(ctx)
 	}
 
 	connChan := make(chan dialResult, len(r.dialerFns))
-	winnerConn := make(chan net.Conn, 1)
+	winnerConn := make(chan Conn, 1)
 	errChan := make(chan error, 1)
 	abortCtx, abort := context.WithCancel(ctx)
 	defer abort()
@@ -91,7 +90,7 @@ func (r *RaceDial) Dial(ctx context.Context) (net.Conn, error) {
 
 // dialSequential tries each dialer in order, returning the first connection and
 // falling back to the next on failure.
-func (r *RaceDial) dialSequential(ctx context.Context) (net.Conn, error) {
+func (r *RaceDial) dialSequential(ctx context.Context) (Conn, error) {
 	var errs []error
 	for _, dfn := range r.dialerFns {
 		if err := ctx.Err(); err != nil {
@@ -124,7 +123,7 @@ func (r *RaceDial) dial(dfn DialeFn, abortCtx context.Context, connChan chan dia
 	connChan <- dialResult{Conn: conn, Protocol: dfn.Protocol(), Err: err}
 }
 
-func (r *RaceDial) processResults(connChan chan dialResult, winnerConn chan net.Conn, errChan chan error, abort context.CancelFunc) {
+func (r *RaceDial) processResults(connChan chan dialResult, winnerConn chan Conn, errChan chan error, abort context.CancelFunc) {
 	var hasWinner bool
 	errsByProtocol := make(map[string]error)
 	for i := 0; i < len(r.dialerFns); i++ {

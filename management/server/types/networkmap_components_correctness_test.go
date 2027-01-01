@@ -21,6 +21,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/posture"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/route"
+	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
 // scalableTestAccountWithoutDefaultPolicy creates an account without the blanket "Allow All" policy.
@@ -64,6 +65,10 @@ func buildScalableTestAccount(numPeers, numGroups int, withDefaultPolicy bool) (
 			p.LoginExpirationEnabled = true
 			pastTimestamp := time.Now().Add(-2 * time.Hour)
 			p.LastLogin = &pastTimestamp
+		}
+
+		if i == numPeers-3 {
+			p.Status.LoginExpired = true
 		}
 
 		peers[peerID] = p
@@ -253,7 +258,7 @@ func buildScalableTestAccount(numPeers, numGroups int, withDefaultPolicy bool) (
 // componentsNetworkMap is a convenience wrapper for GetPeerNetworkMapFromComponents.
 func componentsNetworkMap(account *types.Account, peerID string, validatedPeers map[string]struct{}) *types.NetworkMap {
 	return account.GetPeerNetworkMapFromComponents(
-		context.Background(), peerID, nbdns.CustomZone{}, nil,
+		context.Background(), peerID, "", nil,
 		validatedPeers, account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(),
 		nil, account.GetActiveGroupUsers(),
 	)
@@ -337,14 +342,13 @@ func TestComponents_ExpiredPeerInOfflineList(t *testing.T) {
 	nm := componentsNetworkMap(account, "peer-0", validatedPeers)
 	require.NotNil(t, nm)
 
-	offlineIDs := make(map[string]bool, len(nm.OfflinePeers))
+	offlineIDs := make(map[string]any, len(nm.OfflinePeers))
 	for _, p := range nm.OfflinePeers {
-		offlineIDs[p.ID] = true
+		offlineIDs[p.ID] = struct{}{}
 	}
-	assert.True(t, offlineIDs["peer-98"], "expired peer should be in OfflinePeers")
-	for _, p := range nm.Peers {
-		assert.NotEqual(t, "peer-98", p.ID, "expired peer should not be in active Peers")
-	}
+
+	assert.Equal(t, map[string]any{"peer-98": struct{}{}, "peer-97": struct{}{}}, offlineIDs, "expired peer should be in OfflinePeers")
+	assert.False(t, slices.ContainsFunc(nm.Peers, func(p *nmdata.Peer) bool { return p.ID == "peer-98" || p.ID == "peer-97" }))
 }
 
 func TestComponents_ExpirationDisabledSetting(t *testing.T) {
@@ -747,25 +751,6 @@ func TestComponents_DNSNameServerGroupDistribution(t *testing.T) {
 		}
 	}
 	assert.False(t, hasGroup0NSForPeer10, "peer-10 in group-1 should NOT receive ns-group-0")
-}
-
-func TestComponents_DNSCustomZone(t *testing.T) {
-	account, validatedPeers := scalableTestAccount(20, 2)
-	customZone := nbdns.CustomZone{
-		Domain: "netbird.cloud.",
-		Records: []nbdns.SimpleRecord{
-			{Name: "peer0.netbird.cloud.", Type: 1, Class: "IN", TTL: 300, RData: account.Peers["peer-0"].IP.String()},
-			{Name: "peer1.netbird.cloud.", Type: 1, Class: "IN", TTL: 300, RData: account.Peers["peer-1"].IP.String()},
-		},
-	}
-
-	nm := account.GetPeerNetworkMapFromComponents(
-		context.Background(), "peer-0", customZone, nil,
-		validatedPeers, account.GetResourcePoliciesMap(), account.GetResourceRoutersMap(),
-		nil, account.GetActiveGroupUsers(),
-	)
-	require.NotNil(t, nm)
-	assert.True(t, nm.DNSConfig.ServiceEnable)
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1411,4 +1396,45 @@ func TestPeerSSHEnabledFromPolicies_MatchesMap_Sweep(t *testing.T) {
 		}
 		assertSSHEquivalence(t, account, peerID, validatedPeers)
 	}
+}
+
+// The bidirectional shape is the one the three SSH deciders can disagree on:
+// Calculate walks ApplyResolvedRuleToState, the components sync path walks
+// ruleEnablesSSHForPeer, and the login/register path walks
+// PeerSSHEnabledFromPolicies. Every other case in this file sets
+// Bidirectional:false or omits it, so none of them exercise the source side.
+func TestPeerSSHEnabledFromPolicies_MatchesMap_BidirectionalNetbirdSSH(t *testing.T) {
+	account, validatedPeers := scalableTestAccountWithoutDefaultPolicy(20, 2)
+	account.Groups["ssh-users"] = &types.Group{ID: "ssh-users", Name: "SSH Users", Peers: []string{}}
+	// A member, so the rule authorizes somebody: with an empty group every map
+	// carries no users either way, and the source-side assertion below could
+	// not fail.
+	account.Users["user-dev"] = &types.User{Id: "user-dev", Role: types.UserRoleUser, AccountID: "test-account", AutoGroups: []string{"ssh-users"}}
+	account.Policies = append(account.Policies, &types.Policy{
+		ID: "policy-ssh-bidi", Name: "SSH Access", Enabled: true, AccountID: "test-account",
+		Rules: []*types.PolicyRule{{
+			ID: "rule-ssh-bidi", Name: "Allow SSH", Enabled: true,
+			Action: types.PolicyTrafficActionAccept, Protocol: types.PolicyRuleProtocolNetbirdSSH,
+			Bidirectional: true,
+			Sources:       []string{"group-0"}, Destinations: []string{"group-1"},
+			AuthorizedGroups: map[string][]string{"ssh-users": {"root"}},
+		}},
+	})
+
+	// peer-0 is source-only, peer-10 is destination-only.
+	assertSSHEquivalence(t, account, "peer-0", validatedPeers)
+	assertSSHEquivalence(t, account, "peer-10", validatedPeers)
+
+	sourceOnly := componentsNetworkMap(account, "peer-0", validatedPeers)
+	require.NotNil(t, sourceOnly)
+	assert.False(t, sourceOnly.EnableSSH,
+		"a bidirectional netbird-ssh rule must not enable SSH on its source-side peer")
+	assert.Empty(t, sourceOnly.AuthorizedUsers,
+		"a source-side peer must carry no authorized users")
+
+	destination := componentsNetworkMap(account, "peer-10", validatedPeers)
+	require.NotNil(t, destination)
+	assert.True(t, destination.EnableSSH, "the destination-side peer must have SSH enabled")
+	assert.NotEmpty(t, destination.AuthorizedUsers["root"],
+		"the destination-side peer must carry the group's user, or the source-side check proves nothing")
 }

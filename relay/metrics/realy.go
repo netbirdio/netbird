@@ -5,9 +5,10 @@ import (
 	"sync"
 	"time"
 
-	log "github.com/sirupsen/logrus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+
+	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
 const (
@@ -17,16 +18,17 @@ const (
 type Metrics struct {
 	metric.Meter
 
-	TransferBytesSent  metric.Int64Counter
-	TransferBytesRecv  metric.Int64Counter
-	AuthenticationTime metric.Float64Histogram
-	PeerStoreTime      metric.Float64Histogram
-	peerReconnections  metric.Int64Counter
-	peers              metric.Int64UpDownCounter
-	peerActivityChan   chan string
-	peerLastActive     map[string]time.Time
-	mutexActivity      sync.Mutex
-	ctx                context.Context
+	TransferBytesSent    metric.Int64Counter
+	TransferBytesRecv    metric.Int64Counter
+	AuthenticationTime   metric.Float64Histogram
+	PeerStoreTime        metric.Float64Histogram
+	AlignedPeers         metric.Int64UpDownCounter
+	peerReconnections    metric.Int64Counter
+	peerProtocolVersions metric.Int64Counter
+	peers                metric.Int64UpDownCounter
+	peerActivities       map[*PeerActivity]struct{}
+	mutexActivity        sync.Mutex
+	ctx                  context.Context
 }
 
 func NewMetrics(ctx context.Context, meter metric.Meter) (*Metrics, error) {
@@ -46,6 +48,13 @@ func NewMetrics(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 
 	peers, err := meter.Int64UpDownCounter("relay_peers",
 		metric.WithDescription("Number of connected peers"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	alignedPeers, err := meter.Int64UpDownCounter("relay_aligned_peers",
+		metric.WithDescription("Number of connected peers with the aligned heartbeat"),
 	)
 	if err != nil {
 		return nil, err
@@ -88,18 +97,26 @@ func NewMetrics(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 		return nil, err
 	}
 
-	m := &Metrics{
-		Meter:              meter,
-		TransferBytesSent:  bytesSent,
-		TransferBytesRecv:  bytesRecv,
-		AuthenticationTime: authTime,
-		PeerStoreTime:      peerStoreTime,
-		peers:              peers,
-		peerReconnections:  peerReconnections,
+	peerProtocolVersions, err := meter.Int64Counter("relay_peer_protocol_versions_total",
+		metric.WithDescription("Total number of peer connections by advertised and selected protocol version"),
+	)
+	if err != nil {
+		return nil, err
+	}
 
-		ctx:              ctx,
-		peerActivityChan: make(chan string, 10),
-		peerLastActive:   make(map[string]time.Time),
+	m := &Metrics{
+		Meter:                meter,
+		TransferBytesSent:    bytesSent,
+		TransferBytesRecv:    bytesRecv,
+		AuthenticationTime:   authTime,
+		PeerStoreTime:        peerStoreTime,
+		AlignedPeers:         alignedPeers,
+		peers:                peers,
+		peerReconnections:    peerReconnections,
+		peerProtocolVersions: peerProtocolVersions,
+
+		ctx:            ctx,
+		peerActivities: make(map[*PeerActivity]struct{}),
 	}
 
 	_, err = meter.RegisterCallback(
@@ -115,17 +132,16 @@ func NewMetrics(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 		return nil, err
 	}
 
-	go m.readPeerActivity()
 	return m, nil
 }
 
 // PeerConnected increments the number of connected peers and increments number of idle connections
-func (m *Metrics) PeerConnected(id, transport string) {
+func (m *Metrics) PeerConnected(transport string, activity *PeerActivity) {
 	m.peers.Add(m.ctx, 1, metric.WithAttributes(attribute.String("transport", transport)))
 	m.mutexActivity.Lock()
 	defer m.mutexActivity.Unlock()
 
-	m.peerLastActive[id] = time.Time{}
+	m.peerActivities[activity] = struct{}{}
 }
 
 // RecordAuthenticationTime measures the time taken for peer authentication
@@ -138,26 +154,42 @@ func (m *Metrics) RecordPeerStoreTime(duration time.Duration) {
 	m.PeerStoreTime.Record(m.ctx, float64(duration.Nanoseconds())/1e6)
 }
 
+// AlignedPeerConnected counts one more peer with the aligned heartbeat.
+func (m *Metrics) AlignedPeerConnected() {
+	if m == nil || m.AlignedPeers == nil {
+		return
+	}
+	m.AlignedPeers.Add(m.ctx, 1)
+}
+
+// AlignedPeerDisconnected counts one peer with the aligned heartbeat less.
+func (m *Metrics) AlignedPeerDisconnected() {
+	if m == nil || m.AlignedPeers == nil {
+		return
+	}
+	m.AlignedPeers.Add(m.ctx, -1)
+}
+
 // PeerDisconnected decrements the number of connected peers and decrements number of idle or active connections
-func (m *Metrics) PeerDisconnected(id, transport string) {
+func (m *Metrics) PeerDisconnected(transport string, activity *PeerActivity) {
 	m.peers.Add(m.ctx, -1, metric.WithAttributes(attribute.String("transport", transport)))
 	m.mutexActivity.Lock()
 	defer m.mutexActivity.Unlock()
 
-	delete(m.peerLastActive, id)
+	delete(m.peerActivities, activity)
 }
 
 func (m *Metrics) RecordPeerReconnection() {
 	m.peerReconnections.Add(m.ctx, 1)
 }
 
-// PeerActivity increases the active connections
-func (m *Metrics) PeerActivity(peerID string) {
-	select {
-	case m.peerActivityChan <- peerID:
-	default:
-		log.Tracef("peer activity channel is full, dropping activity metrics for peer %s", peerID)
-	}
+// RecordProtocolVersion counts a new peer connection by the protocol version the client advertised
+// and the version the server selected for it
+func (m *Metrics) RecordProtocolVersion(advertised, selected messages.ProtocolVersion) {
+	m.peerProtocolVersions.Add(m.ctx, 1, metric.WithAttributes(
+		attribute.Int("advertised", int(advertised)),
+		attribute.Int("selected", int(selected)),
+	))
 }
 
 func (m *Metrics) calculateActiveIdleConnections() (int64, int64) {
@@ -165,27 +197,15 @@ func (m *Metrics) calculateActiveIdleConnections() (int64, int64) {
 	m.mutexActivity.Lock()
 	defer m.mutexActivity.Unlock()
 
-	for _, lastActive := range m.peerLastActive {
-		if time.Since(lastActive) > idleTimeout {
+	now := time.Now()
+	for activity := range m.peerActivities {
+		if activity.Idle(now) {
 			idle++
 		} else {
 			active++
 		}
 	}
 	return active, idle
-}
-
-func (m *Metrics) readPeerActivity() {
-	for {
-		select {
-		case peerID := <-m.peerActivityChan:
-			m.mutexActivity.Lock()
-			m.peerLastActive[peerID] = time.Now()
-			m.mutexActivity.Unlock()
-		case <-m.ctx.Done():
-			return
-		}
-	}
 }
 
 func getStandardBucketBoundaries() []float64 {

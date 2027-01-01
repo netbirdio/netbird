@@ -82,13 +82,16 @@ type serviceNotification struct {
 // clientEntry holds an embedded NetBird client and tracks which services use it.
 type clientEntry struct {
 	client    *embed.Client
-	transport *http.Transport
+	transport *upstreamTransport
 	// insecureTransport is a clone of transport with TLS verification disabled,
 	// used when per-target skip_tls_verify is set.
-	insecureTransport *http.Transport
+	insecureTransport *upstreamTransport
 	services          map[ServiceKey]serviceInfo
 	createdAt         time.Time
 	started           bool
+	// spare is the newest mapping token this entry did not need. It lets the
+	// proxy replace the client if it stops before another mapping arrives.
+	spare *spareToken
 	// inbound is opaque per-account state owned by the NetBird parent's
 	// ReadyHandler. The roundtrip package never inspects this value; it
 	// only stores it so RemovePeer / StopAll can hand it back to the
@@ -144,6 +147,8 @@ type ClientConfig struct {
 	WGPort       uint16
 	PreSharedKey string
 	Performance  embed.Performance
+	// NATExternalIPs mirrors embed.Options.NATExternalIPs.
+	NATExternalIPs []string
 	// BlockInbound mirrors embed.Options.BlockInbound. Set to true on the
 	// standalone proxy where the embedded client never accepts inbound;
 	// set to false on the private/embedded proxy so the engine creates
@@ -194,6 +199,26 @@ type NetBird struct {
 	// startClient runs the post-create client startup. Nil uses runClientStartup;
 	// tests override it to avoid a real embed client.Start.
 	startClient func(accountID types.AccountID, client *embed.Client)
+
+	// clientRunErr reports why a started client stopped on its own. Nil uses
+	// embed.Client.RunErr; tests override it to simulate a dead client.
+	clientRunErr func(client *embed.Client) error
+
+	// clientStart starts an embedded client. Nil uses embed.Client.Start; tests override
+	// it to simulate a client that is running, exited or not started yet.
+	clientStart func(ctx context.Context, client *embed.Client) error
+
+	// clientDial dials through an embedded client. Nil uses embed.Client.DialContext;
+	// tests override it to see which client a dial went through.
+	clientDial func(ctx context.Context, client *embed.Client, network, addr string) (net.Conn, error)
+}
+
+// spareToken is an unused single-use CreateProxyPeer token and the service it is
+// bound to.
+type spareToken struct {
+	key       ServiceKey
+	serviceID types.ServiceID
+	token     string
 }
 
 // ClientDebugInfo contains debug information about a client.
@@ -217,12 +242,18 @@ type skipTLSVerifyContextKey struct{}
 func (n *NetBird) AddPeer(ctx context.Context, accountID types.AccountID, key ServiceKey, authToken string, serviceID types.ServiceID) error {
 	si := serviceInfo{serviceID: serviceID}
 
-	if n.registerExistingClient(accountID, key, si) {
+	if n.registerExistingClient(accountID, key, authToken, si) {
 		return nil
 	}
 
 	lifecycle := n.accountLifecycle(accountID)
 	lifecycle.Lock()
+	return n.addPeerLocked(ctx, lifecycle, accountID, key, authToken, si)
+}
+
+// addPeerLocked is AddPeer once the account's lifecycle mutex is held. It takes
+// ownership of the mutex and releases it, possibly from the client startup goroutine.
+func (n *NetBird) addPeerLocked(ctx context.Context, lifecycle *sync.Mutex, accountID types.AccountID, key ServiceKey, authToken string, si serviceInfo) error {
 	transferred := false
 	defer func() {
 		if !transferred {
@@ -230,9 +261,10 @@ func (n *NetBird) AddPeer(ctx context.Context, accountID types.AccountID, key Se
 		}
 	}()
 
-	if n.registerExistingClient(accountID, key, si) {
+	if n.registerExistingClient(accountID, key, authToken, si) {
 		return nil
 	}
+	exited := n.exitedClientEntry(accountID)
 
 	createStart := time.Now()
 	entry, err := n.createClientEntry(ctx, accountID, key, authToken, si)
@@ -244,6 +276,13 @@ func (n *NetBird) AddPeer(ctx context.Context, accountID types.AccountID, key Se
 	}
 
 	n.clientsMux.Lock()
+	if exited != nil {
+		for k, v := range exited.services {
+			if _, ok := entry.services[k]; !ok {
+				entry.services[k] = v
+			}
+		}
+	}
 	n.clients[accountID] = entry
 	n.clientsMux.Unlock()
 
@@ -255,6 +294,9 @@ func (n *NetBird) AddPeer(ctx context.Context, accountID types.AccountID, key Se
 	transferred = true
 	go func() {
 		defer lifecycle.Unlock()
+		if exited != nil {
+			n.stopClientEntry(accountID, exited)
+		}
 		n.startClientStartup(accountID, entry.client)
 	}()
 
@@ -272,14 +314,17 @@ func (n *NetBird) startClientStartup(accountID types.AccountID, client *embed.Cl
 // registerExistingClient registers the service against an already-present
 // client for the account and returns true when it did. It notifies management
 // of the new service when the client is already started.
-func (n *NetBird) registerExistingClient(accountID types.AccountID, key ServiceKey, si serviceInfo) bool {
+func (n *NetBird) registerExistingClient(accountID types.AccountID, key ServiceKey, authToken string, si serviceInfo) bool {
 	n.clientsMux.Lock()
 	entry, exists := n.clients[accountID]
-	if !exists {
+	if !exists || n.runErr(entry) != nil {
 		n.clientsMux.Unlock()
 		return false
 	}
 	entry.services[key] = si
+	if authToken != "" {
+		entry.spare = &spareToken{key: key, serviceID: si.serviceID, token: authToken}
+	}
 	started := entry.started
 	n.clientsMux.Unlock()
 
@@ -297,6 +342,122 @@ func (n *NetBird) registerExistingClient(accountID types.AccountID, key ServiceK
 		}
 	}
 	return true
+}
+
+// exitedClientEntry returns the account's entry when its client stopped on its own, for
+// example after Management deleted the peer. Its key cannot log in again, so the caller
+// replaces it with a new peer created from a fresh mapping token. Must be called with the
+// account's lifecycle mutex held.
+func (n *NetBird) exitedClientEntry(accountID types.AccountID) *clientEntry {
+	n.clientsMux.RLock()
+	defer n.clientsMux.RUnlock()
+	entry, exists := n.clients[accountID]
+	if !exists {
+		return nil
+	}
+	err := n.runErr(entry)
+	if err == nil {
+		return nil
+	}
+	n.logger.WithField("account_id", accountID).WithError(err).Warn("netbird client stopped, replacing it with a new peer")
+	return entry
+}
+
+// replaceExitedClient creates a new peer for an account whose client stopped on its
+// own, using the spare token kept from the last mapping. exited is the entry the caller
+// saw stop; a newer entry, or one no longer serving the spare's service, is left alone.
+// The token is single-use, so it is taken once; an expired token fails CreateProxyPeer
+// and the next mapping retries.
+func (n *NetBird) replaceExitedClient(accountID types.AccountID, exited *clientEntry) {
+	n.clientsMux.Lock()
+	if n.clients[accountID] != exited || exited.spare == nil {
+		n.clientsMux.Unlock()
+		return
+	}
+	spare := exited.spare
+	exited.spare = nil
+	n.clientsMux.Unlock()
+
+	go func() {
+		lifecycle := n.accountLifecycle(accountID)
+		lifecycle.Lock()
+		if !n.servesKey(accountID, exited, spare.key) {
+			lifecycle.Unlock()
+			return
+		}
+		si := serviceInfo{serviceID: spare.serviceID}
+		if err := n.addPeerLocked(n.ctx, lifecycle, accountID, spare.key, spare.token, si); err != nil {
+			n.logger.WithField("account_id", accountID).WithError(err).Warn("failed to replace stopped netbird client")
+		}
+	}()
+}
+
+// startForUse starts the entry's client before a request uses it. A running client
+// returns ErrClientAlreadyStarted, which is ignored; a timeout makes the request
+// unprocessable. An exited client starts its replacement. When this call is the one
+// that started the client, after a background startup timed out, it runs readiness.
+func (n *NetBird) startForUse(ctx context.Context, accountID types.AccountID, entry *clientEntry) error {
+	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err := n.startClientNow(startCtx, entry.client)
+	if err == nil {
+		// Readiness waits on Management; the request must not wait past its own deadline.
+		go n.readyAfterRequestStart(accountID, entry)
+		return nil
+	}
+	if errors.Is(err, embed.ErrClientRunExited) {
+		n.replaceExitedClient(accountID, entry)
+	}
+	if !errors.Is(err, embed.ErrClientAlreadyStarted) {
+		return fmt.Errorf("%w: %w", ErrClientStartFailed, err)
+	}
+	return nil
+}
+
+// readyAfterRequestStart runs readiness for a client a request started. It holds the
+// account lifecycle lock, as background startup does, so a removal or replacement cannot
+// run during readyHandler, and skips an entry that was replaced before it got the lock.
+func (n *NetBird) readyAfterRequestStart(accountID types.AccountID, entry *clientEntry) {
+	lifecycle := n.accountLifecycle(accountID)
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+
+	n.clientsMux.RLock()
+	current := n.clients[accountID] == entry
+	n.clientsMux.RUnlock()
+	if !current {
+		return
+	}
+	n.notifyClientReady(accountID, entry.client)
+}
+
+func (n *NetBird) startClientNow(ctx context.Context, client *embed.Client) error {
+	if n.clientStart != nil {
+		return n.clientStart(ctx, client)
+	}
+	return client.Start(ctx)
+}
+
+// servesKey reports whether entry is still the account's client and still serves key.
+func (n *NetBird) servesKey(accountID types.AccountID, entry *clientEntry, key ServiceKey) bool {
+	n.clientsMux.RLock()
+	defer n.clientsMux.RUnlock()
+	if n.clients[accountID] != entry {
+		return false
+	}
+	_, ok := entry.services[key]
+	return ok
+}
+
+// runErr returns why the entry's client stopped on its own, or nil while it runs.
+func (n *NetBird) runErr(entry *clientEntry) error {
+	if entry.client == nil {
+		return nil
+	}
+	if n.clientRunErr != nil {
+		return n.clientRunErr(entry.client)
+	}
+	return entry.client.RunErr()
 }
 
 // accountLifecycle returns the per-account lifecycle mutex, serialising client
@@ -402,6 +563,7 @@ func (n *NetBird) createClientEntry(ctx context.Context, accountID types.Account
 		WireguardPort:  &wgPort,
 		PreSharedKey:   n.clientCfg.PreSharedKey,
 		Performance:    n.clientCfg.Performance,
+		NATExternalIPs: n.clientCfg.NATExternalIPs,
 	}
 	logEmbedOptions(n.logger, accountID, serviceID, publicKey.String(), embedOpts)
 	client, err := embed.New(embedOpts)
@@ -414,7 +576,6 @@ func (n *NetBird) createClientEntry(ctx context.Context, accountID types.Account
 	// not work with reverse proxied requests.
 	transport := &http.Transport{
 		DialContext:           dialWithTimeout(client.DialContext),
-		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          n.transportCfg.maxIdleConns,
 		MaxIdleConnsPerHost:   n.transportCfg.maxIdleConnsPerHost,
 		MaxConnsPerHost:       n.transportCfg.maxConnsPerHost,
@@ -426,15 +587,17 @@ func (n *NetBird) createClientEntry(ctx context.Context, accountID types.Account
 		ReadBufferSize:        n.transportCfg.readBufferSize,
 		DisableCompression:    n.transportCfg.disableCompression,
 	}
-
+	// Clone runs the transport's one-time protocol setup, so the HTTP
+	// version must be applied first or the source loses HTTP/2 for good.
+	applyUpstreamHTTPVersion(transport, n.transportCfg.upstreamHTTPVersion)
 	insecureTransport := transport.Clone()
 	insecureTransport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 
 	return &clientEntry{
 		client:            client,
 		services:          map[ServiceKey]serviceInfo{key: si},
-		transport:         transport,
-		insecureTransport: insecureTransport,
+		transport:         newUpstreamTransport(transport, n.transportCfg.upstreamHTTPVersion, n.logger),
+		insecureTransport: newUpstreamTransport(insecureTransport, n.transportCfg.upstreamHTTPVersion, n.logger),
 		createdAt:         time.Now(),
 		started:           false,
 		inflightMap:       make(map[backendKey]chan struct{}),
@@ -453,7 +616,12 @@ func (n *NetBird) runClientStartup(accountID types.AccountID, client *embed.Clie
 	startCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if err := client.Start(startCtx); err != nil {
+	// Only the caller whose Start started the client runs readiness. A request or dial
+	// that got there first has run it already.
+	if err := n.startClientNow(startCtx, client); err != nil {
+		if errors.Is(err, embed.ErrClientAlreadyStarted) {
+			return
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			n.logger.WithField("account_id", accountID).Warn("netbird client start timed out, will retry on first request")
 		} else {
@@ -553,6 +721,9 @@ func (n *NetBird) RemovePeer(ctx context.Context, accountID types.AccountID, key
 	}
 
 	delete(entry.services, key)
+	if entry.spare != nil && entry.spare.key == key {
+		entry.spare = nil
+	}
 
 	stopClient := len(entry.services) == 0
 	if stopClient {
@@ -583,7 +754,12 @@ func (n *NetBird) RemovePeer(ctx context.Context, accountID types.AccountID, key
 // same account waits for this teardown.
 func (n *NetBird) stopClientLocked(accountID types.AccountID, lifecycle *sync.Mutex, entry *clientEntry) {
 	defer lifecycle.Unlock()
+	n.stopClientEntry(accountID, entry)
+}
 
+// stopClientEntry releases a client's resources. The caller holds the account's
+// lifecycle mutex.
+func (n *NetBird) stopClientEntry(accountID types.AccountID, entry *clientEntry) {
 	if entry.inbound != nil && n.stopHandler != nil {
 		n.stopHandler(accountID, entry.inbound)
 	}
@@ -636,7 +812,6 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 		n.clientsMux.RUnlock()
 		return nil, fmt.Errorf("%w for account: %s", ErrNoPeerConnection, accountID)
 	}
-	client := entry.client
 	transport := entry.transport
 	if skipTLSVerifyFromContext(req.Context()) {
 		transport = entry.insecureTransport
@@ -649,15 +824,8 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, ErrTooManyInflight
 	}
 
-	// Attempt to start the client, if the client is already running then
-	// it will return an error that we ignore, if this hits a timeout then
-	// this request is unprocessable.
-	startCtx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
-	defer cancel()
-	if err := client.Start(startCtx); err != nil {
-		if !errors.Is(err, embed.ErrClientAlreadyStarted) {
-			return nil, fmt.Errorf("%w: %w", ErrClientStartFailed, err)
-		}
+	if err := n.startForUse(req.Context(), accountID, entry); err != nil {
+		return nil, err
 	}
 
 	start := time.Now()
@@ -673,6 +841,29 @@ func (n *NetBird) RoundTrip(req *http.Request) (*http.Response, error) {
 	n.logger.Debugf("roundtrip: method=%s host=%s url=%s account=%s status=%d duration=%s",
 		req.Method, req.Host, req.URL.String(), accountID, resp.StatusCode, duration.Truncate(time.Millisecond))
 	return resp, nil
+}
+
+// DialContext dials addr through the account's embedded client. The client is looked up
+// on every call because an exited client is replaced while its services stay. It starts
+// the client like RoundTrip does, since L4-only accounts never reach RoundTrip.
+func (n *NetBird) DialContext(ctx context.Context, accountID types.AccountID, network, addr string) (net.Conn, error) {
+	n.clientsMux.RLock()
+	entry, exists := n.clients[accountID]
+	if !exists {
+		n.clientsMux.RUnlock()
+		return nil, fmt.Errorf("%w for account: %s", ErrNoPeerConnection, accountID)
+	}
+	client := entry.client
+	n.clientsMux.RUnlock()
+
+	if err := n.startForUse(ctx, accountID, entry); err != nil {
+		return nil, err
+	}
+
+	if n.clientDial != nil {
+		return n.clientDial(ctx, client, network, addr)
+	}
+	return client.DialContext(ctx, network, addr)
 }
 
 // StopAll stops all clients.
@@ -913,6 +1104,7 @@ func logEmbedOptions(logger *log.Logger, accountID types.AccountID, serviceID ty
 		"management_url":        opts.ManagementURL,
 		"log_level":             opts.LogLevel,
 		"wg_port":               wgPort,
+		"nat_external_ips":      opts.NATExternalIPs,
 		"mtu":                   mtu,
 		"block_inbound":         opts.BlockInbound,
 		"block_lan_access":      opts.BlockLANAccess,

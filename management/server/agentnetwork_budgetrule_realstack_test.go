@@ -9,18 +9,16 @@ import (
 
 	"github.com/netbirdio/netbird/management/internals/modules/agentnetwork"
 	agenttypes "github.com/netbirdio/netbird/management/internals/modules/agentnetwork/types"
-	"github.com/netbirdio/netbird/management/server/permissions"
 	"github.com/netbirdio/netbird/management/server/store"
 )
 
 // TestAgentNetwork_BudgetRuleCRUD_RealManager is the GC-1 no-mock guard for the
-// account budget-rule manager surface: real DefaultAccountManager, real store,
-// real permissions. It exercises create/get/list/update/delete through the
-// permission-gated manager (not the store directly) and asserts the reused
-// PolicyLimits cap shape and targets survive each step.
+// account budget-rule manager surface: real DefaultAccountManager and real
+// store. It exercises create/get/list/update/delete through the manager (not
+// the store directly) and asserts the reused PolicyLimits cap shape and
+// targets survive each step.
 func TestAgentNetwork_BudgetRuleCRUD_RealManager(t *testing.T) {
-	am, _, err := createManager(t)
-	require.NoError(t, err, "createManager must succeed")
+	am, _, _ := createManagerWithNetworkMapStore(t)
 	ctx := context.Background()
 
 	const (
@@ -30,7 +28,7 @@ func TestAgentNetwork_BudgetRuleCRUD_RealManager(t *testing.T) {
 	account := newAccountWithId(ctx, accountID, adminUserID, "agent-net.test", "", "", false)
 	require.NoError(t, am.Store.SaveAccount(ctx, account), "SaveAccount must succeed")
 
-	mgr := agentnetwork.NewManager(am.Store, permissions.NewManager(am.Store), am, nil)
+	mgr := agentnetwork.NewManager(am.Store, am, nil)
 
 	created, err := mgr.CreateBudgetRule(ctx, adminUserID, &agenttypes.AccountBudgetRule{
 		AccountID:    accountID,
@@ -73,8 +71,7 @@ func TestAgentNetwork_BudgetRuleCRUD_RealManager(t *testing.T) {
 // endpoint follows — and a request echoing anything else is rejected outright
 // rather than quietly ignored.
 func TestAgentNetwork_UpdateSettings_PreservesImmutableAndTogglesCollection(t *testing.T) {
-	am, _, err := createManager(t)
-	require.NoError(t, err, "createManager must succeed")
+	am, _, _ := createManagerWithNetworkMapStore(t)
 	ctx := context.Background()
 
 	const (
@@ -85,10 +82,11 @@ func TestAgentNetwork_UpdateSettings_PreservesImmutableAndTogglesCollection(t *t
 	account := newAccountWithId(ctx, accountID, adminUserID, "agent-net.test", "", "", false)
 	require.NoError(t, am.Store.SaveAccount(ctx, account), "SaveAccount must succeed")
 
-	mgr := agentnetwork.NewManager(am.Store, permissions.NewManager(am.Store), am, nil)
+	mgr := agentnetwork.NewManager(am.Store, am, nil)
 
 	// Bootstrap is an explicit settings create; providers have no settings
 	// side effects anymore.
+	seedPrivateProxyCluster(t, am.Store, clusterAddr)
 	before, err := mgr.CreateSettings(ctx, adminUserID, agenttypes.DefaultSettings(accountID), clusterAddr, "")
 	require.NoError(t, err, "CreateSettings must bootstrap the row")
 	require.Equal(t, clusterAddr, before.ProxyAddress, "proxy address pinned at bootstrap")

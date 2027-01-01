@@ -22,7 +22,7 @@ import (
 	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
 
-	"github.com/netbirdio/netbird/proxy/internal/certwatch"
+	"github.com/netbirdio/netbird/encryption/certwatch"
 	"github.com/netbirdio/netbird/proxy/internal/types"
 	"github.com/netbirdio/netbird/shared/management/domain"
 )
@@ -31,7 +31,7 @@ import (
 var oidSCTList = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 4, 2}
 
 type certificateNotifier interface {
-	NotifyCertificateIssued(ctx context.Context, accountID types.AccountID, serviceID types.ServiceID, domain string) error
+	NotifyCertificateIssued(ctx context.Context, accountID types.AccountID, serviceID types.ServiceID, domain string, issuedAt time.Time) error
 }
 
 type domainState int
@@ -47,6 +47,13 @@ type domainInfo struct {
 	serviceID types.ServiceID
 	state     domainState
 	err       string
+	// cert is the managed certificate serving the domain when an Issuer is
+	// configured; empty otherwise.
+	cert certName
+	// standIn is the domain's own certificate from the certificate directory,
+	// served only while the shared certificate named by cert is not in memory.
+	// Nothing renews it, so state ignores it and keeps a failing order visible.
+	standIn *tls.Certificate
 }
 
 type metricsRecorder interface {
@@ -79,6 +86,13 @@ type ManagerConfig struct {
 	// extracted from the certificates' SAN lists. Domains matching a
 	// wildcard are served from disk; all others go through ACME.
 	WildcardDir string
+	// Issuer, when set, obtains certificates instead of autocert (for
+	// example through DNS-01). Certificates are only ordered for domains
+	// registered with AddDomain, never on demand during a handshake.
+	Issuer Issuer
+	// IssuerWildcard makes the Issuer order one "*.parent" certificate
+	// shared by all sibling domains instead of one per domain.
+	IssuerWildcard bool
 }
 
 // Manager wraps autocert.Manager with domain tracking and cross-replica
@@ -98,6 +112,17 @@ type Manager struct {
 	certNotifier certificateNotifier
 	logger       *log.Logger
 	metrics      metricsRecorder
+
+	// issuer replaces autocert issuance when set; see ManagerConfig.Issuer.
+	issuer         Issuer
+	issuerWildcard bool
+	// issuerAuthority is the issuer's Authority, read once; empty when
+	// unknown or when no issuer is configured.
+	issuerAuthority string
+	// certs holds the issuer-managed certificates by name, guarded by mu.
+	certs map[certName]*managedCert
+	// retryDelay returns the wait before retrying a failed issuance.
+	retryDelay func(failures int) time.Duration
 }
 
 // NewManager creates a new ACME certificate manager.
@@ -112,6 +137,14 @@ func NewManager(cfg ManagerConfig, notifier certificateNotifier, logger *log.Log
 		certNotifier: notifier,
 		logger:       logger,
 		metrics:      metrics,
+
+		issuer:         cfg.Issuer,
+		issuerWildcard: cfg.IssuerWildcard,
+		certs:          make(map[certName]*managedCert),
+		retryDelay:     issueRetryDelay,
+	}
+	if cfg.Issuer != nil {
+		mgr.issuerAuthority = cfg.Issuer.Authority()
 	}
 
 	if cfg.WildcardDir != "" {
@@ -136,9 +169,16 @@ func NewManager(cfg ManagerConfig, notifier certificateNotifier, logger *log.Log
 		}
 	}
 
+	hostPolicy := mgr.hostPolicy
+	if mgr.issuer != nil {
+		// autocert stays constructed for its certificate cache, but must
+		// never order anything itself.
+		hostPolicy = denyAllHosts
+	}
+
 	mgr.Manager = &autocert.Manager{
 		Prompt:                 autocert.AcceptTOS,
-		HostPolicy:             mgr.hostPolicy,
+		HostPolicy:             hostPolicy,
 		Cache:                  autocert.DirCache(cfg.CertDir),
 		ExternalAccountBinding: eab,
 		Client: &acme.Client{
@@ -260,6 +300,31 @@ func (mgr *Manager) findWildcardEntry(host string) *wildcardEntry {
 	return nil
 }
 
+// WildcardLeaf returns the leaf of the loaded wildcard certificate that covers d, or nil when none does.
+func (mgr *Manager) WildcardLeaf(d domain.Domain) *x509.Certificate {
+	e := mgr.findWildcardEntry(d.PunycodeString())
+	if e == nil {
+		return nil
+	}
+	return e.watcher.Leaf()
+}
+
+// CertificateLeaf returns the leaf of the certificate in memory that serves
+// d: the static wildcard covering it, or else its issuer-managed certificate.
+// It returns nil when neither is loaded.
+func (mgr *Manager) CertificateLeaf(d domain.Domain) *x509.Certificate {
+	if leaf := mgr.WildcardLeaf(d); leaf != nil {
+		return leaf
+	}
+	mgr.mu.RLock()
+	defer mgr.mu.RUnlock()
+	_, cert := mgr.lookupManagedLocked(d.PunycodeString())
+	if cert == nil {
+		return nil
+	}
+	return cert.Leaf
+}
+
 // WildcardPatterns returns the wildcard patterns that are currently loaded.
 func (mgr *Manager) WildcardPatterns() []string {
 	patterns := make([]string, len(mgr.wildcards))
@@ -291,21 +356,47 @@ func (mgr *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate
 	if e := mgr.findWildcardEntry(hello.ServerName); e != nil {
 		return e.watcher.GetCertificate(hello)
 	}
-	return mgr.Manager.GetCertificate(hello)
+	if mgr.issuer != nil {
+		return mgr.managedCertificate(hello.ServerName)
+	}
+	cert, err := mgr.Manager.GetCertificate(hello)
+	if err != nil || cert.Leaf == nil || len(cert.Leaf.DNSNames) == 0 || time.Now().Before(cert.Leaf.NotAfter) {
+		return cert, err
+	}
+	// autocert serves its in-memory certificate without checking expiry. A
+	// newer one may already be on disk, renewed by another replica.
+	if fresh, derr := mgr.readCertFromDisk(context.Background(), cert.Leaf.DNSNames[0]); derr == nil {
+		return fresh, nil
+	}
+	return cert, nil
 }
 
-// AddDomain registers a domain for certificate management. Domains that
-// match a loaded wildcard are marked ready immediately (they use the
-// static wildcard certificate) and the method returns true. All other
-// domains go through ACME prefetch and the method returns false.
+// ecdsaHello returns a ClientHello autocert treats as ECDSA-capable, so it
+// works on the cache entry real clients are served and readCertFromDisk reads.
+func ecdsaHello(ctx context.Context, name string) *tls.ClientHelloInfo {
+	return &tls.ClientHelloInfo{
+		ServerName:       name,
+		Conn:             &dummyConn{ctx: ctx},
+		CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+		SignatureSchemes: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256},
+		SupportedCurves:  []tls.CurveID{tls.CurveP256},
+	}
+}
+
+// AddDomain registers a domain for certificate management. It returns true
+// when the domain's certificate is already loaded, either a static wildcard
+// or a valid certificate from the Issuer, and marks the domain ready. All
+// other domains get their certificate in the background and the method
+// returns false; the manager reports those itself.
 //
 // When AddDomain returns true the caller is responsible for sending any
 // certificate-ready notifications after the surrounding operation (e.g.
 // mapping update) has committed successfully.
-func (mgr *Manager) AddDomain(d domain.Domain, accountID types.AccountID, serviceID types.ServiceID) (wildcardHit bool) {
+func (mgr *Manager) AddDomain(d domain.Domain, accountID types.AccountID, serviceID types.ServiceID) (ready bool) {
 	name := d.PunycodeString()
 	if e := mgr.findWildcardEntry(name); e != nil {
 		mgr.mu.Lock()
+		mgr.detachDomainLocked(d)
 		mgr.domains[d] = &domainInfo{
 			accountID: accountID,
 			serviceID: serviceID,
@@ -314,6 +405,10 @@ func (mgr *Manager) AddDomain(d domain.Domain, accountID types.AccountID, servic
 		mgr.mu.Unlock()
 		mgr.logger.Debugf("domain %q matches wildcard %q, using static certificate", name, e.pattern)
 		return true
+	}
+
+	if mgr.issuer != nil {
+		return mgr.addIssuedDomain(d, accountID, serviceID)
 	}
 
 	mgr.mu.Lock()
@@ -355,6 +450,11 @@ func (mgr *Manager) prefetchCertificate(d domain.Domain) {
 
 	if cert, err := mgr.readCertFromDisk(ctx, name); err == nil {
 		mgr.logger.Infof("certificate for domain %q already on disk, skipping ACME", name)
+		// Load it into autocert too: autocert arms its renewal timer only for
+		// certificates it loads itself, which otherwise waits for traffic.
+		if _, err := mgr.Manager.GetCertificate(ecdsaHello(ctx, name)); err != nil {
+			mgr.logger.Warnf("load cached certificate for domain %q into autocert: %v", name, err)
+		}
 		mgr.recordAndNotify(ctx, d, name, cert, 0)
 		return
 	}
@@ -417,6 +517,19 @@ func (mgr *Manager) prefetchCertificate(d domain.Domain) {
 // DirCache, bypassing autocert's internal certState mutex. Safe to call
 // concurrently with an in-flight ACME request for the same domain.
 func (mgr *Manager) readCertFromDisk(ctx context.Context, name string) (*tls.Certificate, error) {
+	cert, err := mgr.loadCachedCert(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if time.Now().After(cert.Leaf.NotAfter) {
+		return nil, fmt.Errorf("cached certificate for %q expired at %s", name, cert.Leaf.NotAfter)
+	}
+	return cert, nil
+}
+
+// loadCachedCert reads and parses a certificate from the autocert DirCache,
+// expired or not.
+func (mgr *Manager) loadCachedCert(ctx context.Context, name string) (*tls.Certificate, error) {
 	if mgr.Cache == nil {
 		return nil, fmt.Errorf("no cache configured")
 	}
@@ -432,17 +545,82 @@ func (mgr *Manager) readCertFromDisk(ctx context.Context, name string) (*tls.Cer
 	if err != nil {
 		return nil, fmt.Errorf("parse cached certificate for %q: %w", name, err)
 	}
-	if len(cert.Certificate) > 0 {
-		leaf, err := x509.ParseCertificate(cert.Certificate[0])
-		if err != nil {
-			return nil, fmt.Errorf("parse leaf for %q: %w", name, err)
-		}
-		if time.Now().After(leaf.NotAfter) {
-			return nil, fmt.Errorf("cached certificate for %q expired at %s", name, leaf.NotAfter)
-		}
-		cert.Leaf = leaf
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse leaf for %q: %w", name, err)
 	}
+	cert.Leaf = leaf
 	return &cert, nil
+}
+
+const (
+	expiryCheckInterval = time.Hour
+	// renewalGrace is how long a certificate may stay unrenewed past
+	// autocert's renewal point before it is reported; autocert retries a
+	// failed renewal every 30-60 minutes.
+	renewalGrace = 24 * time.Hour
+)
+
+// WatchExpiry periodically checks the cached certificate of every ACME
+// domain and reports renewals that are overdue or certificates that expired.
+// autocert retries failed renewals without logging them.
+func (mgr *Manager) WatchExpiry(ctx context.Context) {
+	ticker := time.NewTicker(expiryCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			mgr.checkExpiry(ctx, time.Now())
+		}
+	}
+}
+
+func (mgr *Manager) checkExpiry(ctx context.Context, now time.Time) {
+	if mgr.issuer != nil {
+		mgr.checkManagedCerts(ctx, now)
+		return
+	}
+
+	mgr.mu.RLock()
+	domains := make([]domain.Domain, 0, len(mgr.domains))
+	for d, info := range mgr.domains {
+		if info.state != domainPending {
+			domains = append(domains, d)
+		}
+	}
+	mgr.mu.RUnlock()
+
+	for _, d := range domains {
+		name := d.PunycodeString()
+		if mgr.findWildcardEntry(name) != nil {
+			continue
+		}
+		cert, err := mgr.loadCachedCert(ctx, name)
+		if err != nil {
+			mgr.logger.Debugf("expiry check for domain %q: %v", name, err)
+			continue
+		}
+		leaf := cert.Leaf
+		if now.After(leaf.NotAfter) {
+			msg := fmt.Sprintf("certificate expired at %s and was not renewed", leaf.NotAfter.UTC().Format(time.RFC3339))
+			mgr.logger.Errorf("domain %q: %s", name, msg)
+			mgr.setDomainState(d, domainFailed, msg)
+			continue
+		}
+		if now.After(renewalDue(leaf).Add(renewalGrace)) {
+			mgr.logger.Warnf("certificate for domain %q expires at %s; renewal due since %s has not succeeded",
+				name, leaf.NotAfter.UTC().Format(time.RFC3339), renewalDue(leaf).UTC().Format(time.RFC3339))
+		}
+		mgr.setDomainState(d, domainReady, "")
+	}
+}
+
+// renewalDue mirrors autocert's default renewal point (renewal.go next()
+// without jitter); the manager leaves autocert.Manager.RenewBefore unset.
+func renewalDue(leaf *x509.Certificate) time.Time {
+	return leaf.NotAfter.Add(-min(leaf.NotAfter.Sub(leaf.NotBefore)/3, 30*24*time.Hour))
 }
 
 // recordAndNotify records metrics, marks the domain ready, logs cert details,
@@ -451,7 +629,23 @@ func (mgr *Manager) recordAndNotify(ctx context.Context, d domain.Domain, name s
 	if elapsed > 0 && mgr.metrics != nil {
 		mgr.metrics.RecordCertificateIssuance(elapsed)
 	}
+	mgr.markReadyAndNotify(ctx, d, name, cert, elapsed)
+}
+
+// markReadyAndNotify marks the domain ready, logs cert details, and notifies
+// the cert notifier.
+func (mgr *Manager) markReadyAndNotify(ctx context.Context, d domain.Domain, name string, cert *tls.Certificate, elapsed time.Duration) {
 	mgr.setDomainState(d, domainReady, "")
+	mgr.logCertReady(name, cert, elapsed)
+	mgr.mu.RLock()
+	info := mgr.domains[d]
+	mgr.mu.RUnlock()
+	if info != nil {
+		mgr.notifyIssued(ctx, info.accountID, info.serviceID, name, cert)
+	}
+}
+
+func (mgr *Manager) logCertReady(name string, cert *tls.Certificate, elapsed time.Duration) {
 	now := time.Now()
 	if cert != nil && cert.Leaf != nil {
 		leaf := cert.Leaf
@@ -467,13 +661,18 @@ func (mgr *Manager) recordAndNotify(ctx context.Context, d domain.Domain, name s
 	} else {
 		mgr.logger.Infof("certificate for domain %q ready in %s", name, elapsed.Round(time.Millisecond))
 	}
-	mgr.mu.RLock()
-	info := mgr.domains[d]
-	mgr.mu.RUnlock()
-	if info != nil && mgr.certNotifier != nil {
-		if err := mgr.certNotifier.NotifyCertificateIssued(ctx, info.accountID, info.serviceID, name); err != nil {
-			mgr.logger.Warnf("notify certificate ready for domain %q: %v", name, err)
-		}
+}
+
+func (mgr *Manager) notifyIssued(ctx context.Context, accountID types.AccountID, serviceID types.ServiceID, name string, cert *tls.Certificate) {
+	if mgr.certNotifier == nil {
+		return
+	}
+	var issuedAt time.Time
+	if cert != nil && cert.Leaf != nil {
+		issuedAt = cert.Leaf.NotBefore
+	}
+	if err := mgr.certNotifier.NotifyCertificateIssued(ctx, accountID, serviceID, name, issuedAt); err != nil {
+		mgr.logger.Warnf("notify certificate ready for domain %q: %v", name, err)
 	}
 }
 
@@ -583,6 +782,7 @@ func (c *dummyConn) SetWriteDeadline(t time.Time) error { return nil }
 func (mgr *Manager) RemoveDomain(d domain.Domain) {
 	mgr.mu.Lock()
 	defer mgr.mu.Unlock()
+	mgr.detachDomainLocked(d)
 	delete(mgr.domains, d)
 }
 

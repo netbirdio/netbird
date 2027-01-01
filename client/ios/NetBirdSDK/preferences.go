@@ -49,7 +49,7 @@ func (p *Preferences) GetManagementURL() (string, error) {
 		return p.configInput.ManagementURL, nil
 	}
 
-	cfg, err := profilemanager.ReadConfig(p.configInput.ConfigPath)
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
 	if err != nil {
 		return "", err
 	}
@@ -61,23 +61,17 @@ func (p *Preferences) SetManagementURL(url string) {
 	p.configInput.ManagementURL = url
 }
 
-// GetAdminURL read url from config file
+// GetAdminURL returns the default admin panel URL.
+//
+// Deprecated: the admin URL is no longer stored or used by the client.
 func (p *Preferences) GetAdminURL() (string, error) {
-	if p.configInput.AdminURL != "" {
-		return p.configInput.AdminURL, nil
-	}
-
-	cfg, err := profilemanager.ReadConfig(p.configInput.ConfigPath)
-	if err != nil {
-		return "", err
-	}
-	return cfg.AdminURL.String(), err
+	return profilemanager.DefaultAdminURL, nil
 }
 
-// SetAdminURL store the given url and wait for commit
-func (p *Preferences) SetAdminURL(url string) {
-	p.configInput.AdminURL = url
-}
+// SetAdminURL is a no-op kept for API compatibility.
+//
+// Deprecated: the admin URL is no longer stored or used by the client.
+func (p *Preferences) SetAdminURL(_ string) {}
 
 // HasPreSharedKey reports whether a pre-shared key is staged, persisted, or
 // enforced by MDM; the key itself is never handed to the native layer.
@@ -89,7 +83,7 @@ func (p *Preferences) HasPreSharedKey() (bool, error) {
 		return *p.configInput.PreSharedKey != "", nil
 	}
 
-	cfg, err := profilemanager.ReadConfig(p.configInput.ConfigPath)
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
 	if err != nil {
 		return false, err
 	}
@@ -115,7 +109,7 @@ func (p *Preferences) GetRosenpassEnabled() (bool, error) {
 		return *p.configInput.RosenpassEnabled, nil
 	}
 
-	cfg, err := profilemanager.ReadConfig(p.configInput.ConfigPath)
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
 	if err != nil {
 		return false, err
 	}
@@ -136,20 +130,65 @@ func (p *Preferences) GetRosenpassPermissive() (bool, error) {
 		return *p.configInput.RosenpassPermissive, nil
 	}
 
-	cfg, err := profilemanager.ReadConfig(p.configInput.ConfigPath)
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
 	if err != nil {
 		return false, err
 	}
 	return cfg.RosenpassPermissive, err
 }
 
+// SetMLKEMEnabled stores whether the ML-KEM post-quantum key exchange is enabled
+func (p *Preferences) SetMLKEMEnabled(enabled bool) {
+	p.configInput.MLKEMEnabled = &enabled
+}
+
+// GetMLKEMEnabled reads the ML-KEM enabled setting from config file
+func (p *Preferences) GetMLKEMEnabled() (bool, error) {
+	if v, ok := p.policy().GetBool(mdm.KeyMLKEMEnabled); ok {
+		return v, nil
+	}
+	if p.configInput.MLKEMEnabled != nil {
+		return *p.configInput.MLKEMEnabled, nil
+	}
+
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
+	if err != nil {
+		return false, err
+	}
+	return cfg.MLKEMEnabled, nil
+}
+
+// SetMLKEMStrict stores whether ML-KEM blocks peers without a post-quantum key
+func (p *Preferences) SetMLKEMStrict(strict bool) {
+	p.configInput.MLKEMStrict = &strict
+}
+
+// GetMLKEMStrict reads the ML-KEM strict setting from config file
+func (p *Preferences) GetMLKEMStrict() (bool, error) {
+	if v, ok := p.policy().GetBool(mdm.KeyMLKEMStrict); ok {
+		return v, nil
+	}
+	if p.configInput.MLKEMStrict != nil {
+		return *p.configInput.MLKEMStrict, nil
+	}
+
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
+	if err != nil {
+		return false, err
+	}
+	return cfg.MLKEMStrict, nil
+}
+
 // GetDisableIPv6 reads disable IPv6 setting from config file
 func (p *Preferences) GetDisableIPv6() (bool, error) {
+	if v, ok := p.policy().GetBool(mdm.KeyDisableIPv6); ok {
+		return v, nil
+	}
 	if p.configInput.DisableIPv6 != nil {
 		return *p.configInput.DisableIPv6, nil
 	}
 
-	cfg, err := profilemanager.ReadConfig(p.configInput.ConfigPath)
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
 	if err != nil {
 		return false, err
 	}
@@ -161,6 +200,22 @@ func (p *Preferences) SetDisableIPv6(disable bool) {
 	p.configInput.DisableIPv6 = &disable
 }
 
+// GetForceRelay reads the force relay setting from config file
+func (p *Preferences) GetForceRelay() (bool, error) {
+	if v, ok := p.policy().GetBool(mdm.KeyForceRelay); ok {
+		return v, nil
+	}
+	if p.configInput.ForceRelay != nil {
+		return *p.configInput.ForceRelay, nil
+	}
+
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
+	if err != nil {
+		return false, err
+	}
+	return cfg.ForceRelay, err
+}
+
 // GetRemoteJobsAllowed reads the remote jobs opt-in from config file
 func (p *Preferences) GetRemoteJobsAllowed() (bool, error) {
 	policy := p.policy()
@@ -168,7 +223,7 @@ func (p *Preferences) GetRemoteJobsAllowed() (bool, error) {
 		return *p.configInput.RemoteJobsAllowed, nil
 	}
 
-	cfg, err := profilemanager.ReadConfig(p.configInput.ConfigPath)
+	cfg, err := profilemanager.ReadConfigOrDefault(p.configInput.ConfigPath)
 	if err != nil {
 		return false, err
 	}

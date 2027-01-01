@@ -18,8 +18,16 @@ type hostManager interface {
 	string() string
 	// getOriginalNameservers returns the OS-side resolvers used as PriorityFallback
 	// upstreams: pre-takeover snapshots on desktop, the OS-pushed list on Android,
-	// hardcoded Quad9 on iOS, nil for noop / mock.
+	// hardcoded Quad9, Cloudflare and Google on iOS, nil for noop / mock.
 	getOriginalNameservers() []netip.Addr
+}
+
+// originalNameserversRefresher is implemented by host managers that snapshot the
+// OS resolvers at construction, so the snapshot can follow the host to a new
+// network without rebuilding the manager.
+type originalNameserversRefresher interface {
+	captureOriginalNameservers() ([]netip.Addr, error)
+	setOriginalNameservers(nameservers []netip.Addr)
 }
 
 type SystemDNSSettings struct {

@@ -77,7 +77,7 @@ make lint            # golangci-lint on files changed vs origin/main (also the p
 make lint-all        # full-repository lint, matches CI
 make test-unit       # host-safe unit tests, -tags devcert, no sudo
 make test-privileged # privileged-tagged suite in a Docker container with NET_ADMIN
-make setup-hooks     # wire make lint into .githooks/pre-push
+make setup-hooks     # wire .githooks: pre-push runs make lint, commit-msg refuses attribution trailers
 
 # Narrow runs
 go test ./client/internal/dns/...
@@ -777,7 +777,7 @@ repository, so their detail lives on the PR check, not in the Actions logs.
 ## Discussion and support
 
 - Discussions: <https://github.com/netbirdio/netbird/discussions>
-- Slack: <https://docs.netbird.io/slack-url>
+- Discord: <https://docs.netbird.io/discord-url>
 - Docs: <https://docs.netbird.io>
 - Security: <https://github.com/netbirdio/netbird/security/policy> — never in public
 - Contribution process: [CONTRIBUTING.md](CONTRIBUTING.md)

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"runtime"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/netbirdio/netbird/client/internal/ipcauth"
 	"github.com/netbirdio/netbird/client/internal/profilemanager"
+	"github.com/netbirdio/netbird/client/mdm"
+	"github.com/netbirdio/netbird/client/proto"
 )
 
 // ctxWithIdentity builds a request context carrying the identity the transport
@@ -38,24 +41,32 @@ var unprivUID = uint32(os.Geteuid() + 1)
 
 // The fabricated identities have to be shaped like the platform's: a uid says
 // nothing on Windows, and a zero uid there would read as root and be privileged.
+// withTarget is a request context as the gate leaves it: carrying the profile
+// the gate resolved and authorized out of the request's handle. A test that
+// calls a target-scoped handler directly supplies it, since the interceptor
+// that normally would is not in play.
+func withTarget(ctx context.Context, profilePath string) context.Context {
+	return ipcauth.ContextWithTarget(ctx, profilePath)
+}
+
 func rootCtx() context.Context { return ctxWithIdentity(privilegedIdentity()) }
 func userCtx() context.Context { return ctxWithIdentity(unprivilegedIdentity()) }
 
 func privilegedIdentity() ipcauth.Identity {
 	if runtime.GOOS == "windows" {
 		// LocalSystem, which is what the Windows service account is.
-		return ipcauth.Identity{SID: "S-1-5-18"}
+		return ipcauth.KnownForTest(ipcauth.Identity{SID: "S-1-5-18"})
 	}
-	return ipcauth.Identity{UID: 0}
+	return ipcauth.KnownForTest(ipcauth.Identity{UID: 0})
 }
 
 func unprivilegedIdentity() ipcauth.Identity {
 	if runtime.GOOS == "windows" {
 		// A plain user SID: no groups, so no BUILTIN\Administrators, and not
 		// elevated.
-		return ipcauth.Identity{SID: "S-1-5-21-1-2-3-1001"}
+		return ipcauth.KnownForTest(ipcauth.Identity{SID: "S-1-5-21-1-2-3-1001"})
 	}
-	return ipcauth.Identity{UID: unprivUID, GID: unprivUID}
+	return ipcauth.KnownForTest(ipcauth.Identity{UID: unprivUID, GID: unprivUID})
 }
 func noIdentityCtx() context.Context { return context.Background() }
 
@@ -214,7 +225,7 @@ func TestRequirePrivilegeForConfigChange_SSHFlags(t *testing.T) {
 			if tt.privileged {
 				ctx = rootCtx()
 			}
-			err := requirePrivilegeForConfigChange(ctx, tt.stored, tt.change)
+			err := requirePrivilegeForConfigChange(ctx, tt.stored, nil, tt.change)
 			if tt.wantDeny {
 				assertDenied(t, err)
 				return
@@ -310,7 +321,7 @@ func TestRequirePrivilegeForConfigChange_LocalMetrics(t *testing.T) {
 			if tt.privileged {
 				ctx = rootCtx()
 			}
-			err := requirePrivilegeForConfigChange(ctx, tt.stored, tt.change)
+			err := requirePrivilegeForConfigChange(ctx, tt.stored, nil, tt.change)
 			if tt.wantDeny {
 				assertDenied(t, err)
 				return
@@ -398,7 +409,7 @@ func TestRequirePrivilegeForConfigChange_ManagementURL(t *testing.T) {
 			if tt.privileged {
 				ctx = rootCtx()
 			}
-			err := requirePrivilegeForConfigChange(ctx, tt.stored, privilegedConfigChange{managementURL: tt.requested})
+			err := requirePrivilegeForConfigChange(ctx, tt.stored, nil, privilegedConfigChange{managementURL: tt.requested})
 			if tt.wantDeny {
 				assertDenied(t, err)
 				return
@@ -412,7 +423,7 @@ func TestRequirePrivilegeForConfigChange_ManagementURL(t *testing.T) {
 // state on a TCP daemon socket, where no peer credentials exist.
 func TestRequirePrivilegeForConfigChange_UnidentifiedCallerIsRefused(t *testing.T) {
 	err := requirePrivilegeForConfigChange(noIdentityCtx(),
-		&profilemanager.Config{ServerSSHAllowed: boolPtr(false)},
+		&profilemanager.Config{ServerSSHAllowed: boolPtr(false)}, nil,
 		privilegedConfigChange{serverSSHAllowed: boolPtr(true)})
 	assertDenied(t, err)
 
@@ -472,3 +483,124 @@ func TestRequirePrivilegeForDeregistration(t *testing.T) {
 // directly have no transport credentials, and the privileged-change gate refuses
 // a caller it cannot identify.
 func privilegedTestCtx() context.Context { return rootCtx() }
+
+// The engine keeps SSH and VNC down while inbound connections are blocked, so
+// clearing that block on a profile with one enabled starts the server. An
+// unprivileged caller must not be able to do it by that route either.
+func TestRequirePrivilegeForConfigChange_UnblockInbound(t *testing.T) {
+	tests := []struct {
+		name       string
+		stored     *profilemanager.Config
+		change     privilegedConfigChange
+		privileged bool
+		wantDeny   bool
+	}{
+		{
+			name:     "clearing the block with the SSH server enabled",
+			stored:   &profilemanager.Config{ServerSSHAllowed: boolPtr(true), BlockInbound: true},
+			change:   privilegedConfigChange{blockInbound: boolPtr(false)},
+			wantDeny: true,
+		},
+		{
+			name: "clearing the block with only the VNC server enabled",
+			stored: &profilemanager.Config{
+				ServerSSHAllowed: boolPtr(false),
+				ServerVNCAllowed: boolPtr(true),
+				BlockInbound:     true,
+			},
+			change:   privilegedConfigChange{blockInbound: boolPtr(false)},
+			wantDeny: true,
+		},
+		{
+			name:       "an administrator may clear it",
+			stored:     &profilemanager.Config{ServerSSHAllowed: boolPtr(true), BlockInbound: true},
+			change:     privilegedConfigChange{blockInbound: boolPtr(false)},
+			privileged: true,
+		},
+		{
+			name:   "restating the stored block is not a change",
+			stored: &profilemanager.Config{ServerSSHAllowed: boolPtr(true), BlockInbound: true},
+			change: privilegedConfigChange{blockInbound: boolPtr(true)},
+		},
+		{
+			name:   "turning the block on is never privileged",
+			stored: &profilemanager.Config{ServerSSHAllowed: boolPtr(true), BlockInbound: false},
+			change: privilegedConfigChange{blockInbound: boolPtr(true)},
+		},
+		{
+			name: "with no remote-access server enabled it is the user's own business",
+			stored: &profilemanager.Config{
+				ServerSSHAllowed: boolPtr(false),
+				ServerVNCAllowed: boolPtr(false),
+				BlockInbound:     true,
+			},
+			change: privilegedConfigChange{blockInbound: boolPtr(false)},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := userCtx()
+			if tt.privileged {
+				ctx = rootCtx()
+			}
+			err := requirePrivilegeForConfigChange(ctx, tt.stored, nil, tt.change)
+			if tt.wantDeny {
+				assertDenied(t, err)
+				return
+			}
+			assertAllowed(t, err)
+		})
+	}
+}
+
+// A policy source that exists but cannot be read must not leave the gate judging
+// a change against no policy: an unprivileged caller is refused any change, while
+// a restatement and a privileged caller still go through.
+func TestGatePolicy_UnreadableSource(t *testing.T) {
+	readErr := errors.New("registry access denied")
+	managed := mdm.NewPolicy(map[string]any{mdm.KeyAllowServerSSH: true})
+	changes := func() bool { return true }
+	restates := func() bool { return false }
+
+	got, err := gatePolicy(userCtx(), managed, nil, changes)
+	assertAllowed(t, err)
+	if !got.HasKey(mdm.KeyAllowServerSSH) {
+		t.Error("a readable policy must reach the checks unchanged")
+	}
+
+	_, err = gatePolicy(userCtx(), nil, readErr, changes)
+	if gstatus.Code(err) != codes.PermissionDenied {
+		t.Fatalf("unprivileged change with an unreadable policy: code = %v, want PermissionDenied", gstatus.Code(err))
+	}
+
+	_, err = gatePolicy(noIdentityCtx(), nil, readErr, changes)
+	if gstatus.Code(err) != codes.PermissionDenied {
+		t.Fatalf("unidentified change with an unreadable policy: code = %v, want PermissionDenied", gstatus.Code(err))
+	}
+
+	got, err = gatePolicy(userCtx(), nil, readErr, restates)
+	assertAllowed(t, err)
+	if !got.IsEmpty() {
+		t.Error("a restatement with an unreadable policy must be judged against no policy")
+	}
+
+	_, err = gatePolicy(rootCtx(), nil, readErr, changes)
+	assertAllowed(t, err)
+}
+
+// With the policy unreadable, a login is refused only when it changes something:
+// a privileged flag restating the stored value is not a change.
+func TestLoginGateInput_RestatedFlagIsNoChange(t *testing.T) {
+	stored := &profilemanager.Config{ServerSSHAllowed: boolPtr(true), BlockInbound: false}
+
+	restate := &proto.LoginRequest{ServerSSHAllowed: boolPtr(true), BlockInbound: boolPtr(false)}
+	if configChangeRequested(stored, loginGateInput(restate)) {
+		t.Error("a login restating the stored privileged flags must not count as a change")
+	}
+
+	change := &proto.LoginRequest{ServerSSHAllowed: boolPtr(false)}
+	if !configChangeRequested(stored, loginGateInput(change)) {
+		t.Error("a login flipping a privileged flag must count as a change")
+	}
+}

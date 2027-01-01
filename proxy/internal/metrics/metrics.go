@@ -46,6 +46,10 @@ type Metrics struct {
 	udpPacketsTotal  metric.Int64Counter
 	udpBytesTotal    metric.Int64Counter
 
+	// Instance rate limiter metrics.
+	rateLimitDecisions metric.Int64Counter
+	rateLimitBlocks    metric.Int64Counter
+
 	mappingsMux  sync.Mutex
 	mappingPaths map[string]int
 }
@@ -72,6 +76,9 @@ func New(ctx context.Context, meter metric.Meter) (*Metrics, error) {
 		return nil, err
 	}
 	if err := m.initL4Metrics(meter); err != nil {
+		return nil, err
+	}
+	if err := m.initRateLimitMetrics(meter); err != nil {
 		return nil, err
 	}
 
@@ -194,6 +201,21 @@ func (m *Metrics) RecordAddPeerDuration(d time.Duration, err error) {
 	m.addPeerDuration.Record(m.ctx, d.Milliseconds(), metric.WithAttributes(
 		attribute.String("result", result),
 	))
+}
+
+// RegisterClientObserver reports the number of embedded clients as a gauge.
+// clientCount runs on every collection cycle, so it must stay cheap.
+func (m *Metrics) RegisterClientObserver(clientCount func() int) error {
+	_, err := m.meter.Int64ObservableGauge(
+		"proxy.clients.count",
+		metric.WithUnit("1"),
+		metric.WithDescription("Current number of embedded NetBird clients running on the netbird proxy"),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			o.Observe(int64(clientCount()))
+			return nil
+		}),
+	)
+	return err
 }
 
 func (m *Metrics) initL4Metrics(meter metric.Meter) error {

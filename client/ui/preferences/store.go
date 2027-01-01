@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -49,10 +50,34 @@ func (v ViewMode) IsValid() bool {
 	return false
 }
 
+// Theme is the preferred UI appearance: follow the OS ("system") or force
+// "light"/"dark".
+type Theme string
+
+const (
+	ThemeSystem Theme = "system"
+	ThemeLight  Theme = "light"
+	ThemeDark   Theme = "dark"
+)
+
+// DefaultTheme applies when no file exists or its theme is empty/unknown.
+const DefaultTheme = ThemeSystem
+
+var ErrUnsupportedTheme = errors.New("unsupported theme")
+
+func (t Theme) IsValid() bool {
+	switch t {
+	case ThemeSystem, ThemeLight, ThemeDark:
+		return true
+	}
+	return false
+}
+
 // UIPreferences is rewritten in full on every change; there are no partial updates.
 type UIPreferences struct {
 	Language            i18n.LanguageCode `json:"language"`
 	ViewMode            ViewMode          `json:"viewMode"`
+	Theme               Theme             `json:"theme"`
 	OnboardingCompleted bool              `json:"onboardingCompleted"`
 	// AutostartInitialized records that the one-time autostart default
 	// decision has run for this OS user. It only ever transitions to true
@@ -62,6 +87,31 @@ type UIPreferences struct {
 	// Its false zero value preserves the historical disconnect-on-quit
 	// behaviour for preference files written before the field existed.
 	KeepConnectedOnQuit bool `json:"keepConnectedOnQuit"`
+	// MDMDefaults records, per preference, the last value an MDM policy
+	// proposed, so a proposal is applied once and again only when it changes.
+	MDMDefaults map[string]string `json:"mdmDefaults,omitempty"`
+}
+
+// MDMDefaults carries the preference values an MDM policy proposes; a nil
+// field means the policy does not propose that preference.
+type MDMDefaults struct {
+	Language *i18n.LanguageCode
+	ViewMode *ViewMode
+	Theme    *Theme
+}
+
+const (
+	mdmDefaultLanguage = "language"
+	mdmDefaultViewMode = "viewMode"
+	mdmDefaultTheme    = "theme"
+)
+
+// mdmProposal is one preference an MDM policy proposes.
+type mdmProposal struct {
+	key   string
+	value *string
+	valid bool
+	set   func(*UIPreferences)
 }
 
 // LanguageValidator rejects SetLanguage inputs with no shipped bundle.
@@ -105,7 +155,7 @@ func NewStore(validator LanguageValidator, emitter Emitter) (*Store, error) {
 		path:      path,
 		validator: validator,
 		emitter:   emitter,
-		current:   UIPreferences{ViewMode: DefaultViewMode},
+		current:   UIPreferences{ViewMode: DefaultViewMode, Theme: DefaultTheme},
 	}
 
 	if err := s.load(); err != nil {
@@ -119,7 +169,7 @@ func NewStore(validator LanguageValidator, emitter Emitter) (*Store, error) {
 func (s *Store) Get() UIPreferences {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.current
+	return s.current.clone()
 }
 
 // SetViewMode validates, persists, and broadcasts. No-op if unchanged.
@@ -135,6 +185,30 @@ func (s *Store) SetViewMode(mode ViewMode) error {
 	}
 	next := s.current
 	next.ViewMode = mode
+	if err := s.persistLocked(next); err != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("persist preferences: %w", err)
+	}
+	s.current = next
+	s.mu.Unlock()
+
+	s.broadcast(next)
+	return nil
+}
+
+// SetTheme validates, persists, and broadcasts. No-op if unchanged.
+func (s *Store) SetTheme(theme Theme) error {
+	if !theme.IsValid() {
+		return fmt.Errorf("%w: %q", ErrUnsupportedTheme, theme)
+	}
+
+	s.mu.Lock()
+	if s.current.Theme == theme {
+		s.mu.Unlock()
+		return nil
+	}
+	next := s.current
+	next.Theme = theme
 	if err := s.persistLocked(next); err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("persist preferences: %w", err)
@@ -196,6 +270,56 @@ func (s *Store) SetKeepConnectedOnQuit(keep bool) error {
 	}
 	next := s.current
 	next.KeepConnectedOnQuit = keep
+	if err := s.persistLocked(next); err != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("persist preferences: %w", err)
+	}
+	s.current = next
+	s.mu.Unlock()
+
+	s.broadcast(next)
+	return nil
+}
+
+// ApplyMDMDefaults applies each proposed value the first time it is seen and
+// again only when it changes, leaving the user free to change the preference
+// in between. A proposal that disappears is forgotten, so proposing the same
+// value again applies it again.
+func (s *Store) ApplyMDMDefaults(d MDMDefaults) error {
+	proposals := []mdmProposal{
+		{
+			key:   mdmDefaultLanguage,
+			value: (*string)(d.Language),
+			valid: d.Language != nil && *d.Language != "" && (s.validator == nil || s.validator.HasLanguage(*d.Language)),
+			set:   func(p *UIPreferences) { p.Language = *d.Language },
+		},
+		{
+			key:   mdmDefaultViewMode,
+			value: (*string)(d.ViewMode),
+			valid: d.ViewMode != nil && d.ViewMode.IsValid(),
+			set:   func(p *UIPreferences) { p.ViewMode = *d.ViewMode },
+		},
+		{
+			key:   mdmDefaultTheme,
+			value: (*string)(d.Theme),
+			valid: d.Theme != nil && d.Theme.IsValid(),
+			set:   func(p *UIPreferences) { p.Theme = *d.Theme },
+		},
+	}
+
+	s.mu.Lock()
+	next := s.current
+	next.MDMDefaults = maps.Clone(s.current.MDMDefaults)
+	changed := false
+	for _, proposal := range proposals {
+		if proposal.applyTo(&next) {
+			changed = true
+		}
+	}
+	if !changed {
+		s.mu.Unlock()
+		return nil
+	}
 	if err := s.persistLocked(next); err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("persist preferences: %w", err)
@@ -288,6 +412,9 @@ func (s *Store) load() error {
 	if !loaded.ViewMode.IsValid() {
 		loaded.ViewMode = DefaultViewMode
 	}
+	if !loaded.Theme.IsValid() {
+		loaded.Theme = DefaultTheme
+	}
 
 	s.mu.Lock()
 	s.current = loaded
@@ -307,6 +434,7 @@ func (s *Store) persistLocked(v UIPreferences) error {
 // broadcast fans v out to subscribers and the emitter. Full-buffer subscribers
 // are skipped: consumers only need the latest value, so dropping is safe.
 func (s *Store) broadcast(v UIPreferences) {
+	v = v.clone()
 	s.subsMu.Lock()
 	subs := make([]chan UIPreferences, len(s.subs))
 	copy(subs, s.subs)
@@ -325,10 +453,42 @@ func (s *Store) broadcast(v UIPreferences) {
 	}
 }
 
+// clone copies the MDMDefaults map so a caller cannot change the store's
+// state through the snapshot it was given.
+func (p UIPreferences) clone() UIPreferences {
+	p.MDMDefaults = maps.Clone(p.MDMDefaults)
+	return p
+}
+
 func preferencesPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, "netbird", preferencesFileName), nil
+}
+
+// applyTo applies the proposal to prefs and reports whether prefs changed.
+func (p mdmProposal) applyTo(prefs *UIPreferences) bool {
+	if p.value == nil {
+		if _, seen := prefs.MDMDefaults[p.key]; !seen {
+			return false
+		}
+		delete(prefs.MDMDefaults, p.key)
+		return true
+	}
+	if last, seen := prefs.MDMDefaults[p.key]; seen && last == *p.value {
+		return false
+	}
+	if !p.valid {
+		log.Warnf("MDM default %s %q is not supported; ignoring it", p.key, *p.value)
+		return false
+	}
+	p.set(prefs)
+	if prefs.MDMDefaults == nil {
+		prefs.MDMDefaults = map[string]string{}
+	}
+	prefs.MDMDefaults[p.key] = *p.value
+	log.Infof("MDM default %s %q applied", p.key, *p.value)
+	return true
 }

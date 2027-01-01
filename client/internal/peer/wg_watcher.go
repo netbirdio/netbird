@@ -62,7 +62,7 @@ func (w *WGWatcher) PrepareInitialHandshake() {
 // for context lifecycle management. onHandshakeSuccessFn is called only for the first
 // handshake observed by this run, onCheckSuccessFn for every check that observed a fresh
 // handshake, including the first.
-func (w *WGWatcher) EnableWgWatcher(ctx context.Context, enabledTime time.Time, onDisconnectedFn func(), onHandshakeSuccessFn func(when time.Time), onCheckSuccessFn func()) {
+func (w *WGWatcher) EnableWgWatcher(ctx context.Context, enabledTime time.Time, onDisconnectedFn func(), onHandshakeSuccessFn func(when time.Time), onCheckSuccessFn func(handshake time.Time)) {
 	w.periodicHandshakeCheck(ctx, onDisconnectedFn, onHandshakeSuccessFn, onCheckSuccessFn, enabledTime, w.initialHandshake)
 }
 
@@ -76,7 +76,7 @@ func (w *WGWatcher) Reset() {
 }
 
 // wgStateCheck help to check the state of the WireGuard handshake and relay connection
-func (w *WGWatcher) periodicHandshakeCheck(ctx context.Context, onDisconnectedFn func(), onHandshakeSuccessFn func(when time.Time), onCheckSuccessFn func(), enabledTime time.Time, initialHandshake time.Time) {
+func (w *WGWatcher) periodicHandshakeCheck(ctx context.Context, onDisconnectedFn func(), onHandshakeSuccessFn func(when time.Time), onCheckSuccessFn func(handshake time.Time), enabledTime time.Time, initialHandshake time.Time) {
 	w.log.Infof("WireGuard watcher started")
 
 	timer := time.NewTimer(wgHandshakeOvertime)
@@ -105,7 +105,7 @@ func (w *WGWatcher) periodicHandshakeCheck(ctx context.Context, onDisconnectedFn
 			}
 
 			if onCheckSuccessFn != nil && ctx.Err() == nil {
-				onCheckSuccessFn()
+				onCheckSuccessFn(*handshake)
 			}
 
 			lastHandshake = *handshake
@@ -160,15 +160,7 @@ func (w *WGWatcher) handshakeCheck(lastHandshake time.Time) (*time.Time, bool) {
 }
 
 func (w *WGWatcher) wgState() (time.Time, error) {
-	wgStates, err := w.wgIfaceStater.GetStats()
-	if err != nil {
-		return time.Time{}, err
-	}
-	wgState, ok := wgStates[w.peerKey]
-	if !ok {
-		return time.Time{}, fmt.Errorf("peer %s not found in WireGuard endpoints", w.peerKey)
-	}
-	return wgState.LastHandshake, nil
+	return peerHandshake(w.wgIfaceStater, w.peerKey)
 }
 
 // calcElapsed calculates elapsed time since watcher was enabled.
@@ -179,4 +171,17 @@ func calcElapsed(enabledTime, handshake time.Time) float64 {
 		elapsed = 0
 	}
 	return elapsed
+}
+
+// peerHandshake returns the time of the last completed handshake with the peer.
+func peerHandshake(stater WGInterfaceStater, peerKey string) (time.Time, error) {
+	wgStates, err := stater.GetStats()
+	if err != nil {
+		return time.Time{}, err
+	}
+	wgState, ok := wgStates[peerKey]
+	if !ok {
+		return time.Time{}, fmt.Errorf("peer %s not found in WireGuard endpoints", peerKey)
+	}
+	return wgState.LastHandshake, nil
 }

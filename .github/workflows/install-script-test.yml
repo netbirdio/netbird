@@ -8,6 +8,9 @@ on:
   pull_request:
     paths:
       - "release_files/install.sh"
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || github.actor_id }}
   cancel-in-progress: true
@@ -17,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
         skip_ui_mode: [true, false]
         install_binary: [true, false]
     runs-on: ${{ matrix.os }}
@@ -38,3 +41,35 @@ jobs:
 
       - name: check cli binary
         run: command -v netbird
+
+      - name: check ui binary
+        if: ${{ runner.os == 'Linux' && !matrix.skip_ui_mode }}
+        run: command -v netbird-ui
+
+  test-install-script-arm64-ui-unavailable:
+    runs-on: ubuntu-24.04-arm
+    # Ubuntu 22.04 ships GTK4 4.6, older than the 4.14 the UI package depends on,
+    # so apt refuses netbird-ui here and the script has to carry on without it.
+    container: ubuntu:22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: run install script
+        env:
+          SKIP_UI_APP: false
+          XDG_CURRENT_DESKTOP: none
+          DEBIAN_FRONTEND: noninteractive
+        run: sh -x release_files/install.sh
+
+      - name: check cli binary
+        run: command -v netbird
+
+      - name: check ui binary was not installed
+        run: |
+          if command -v netbird-ui; then
+            echo "netbird-ui must not be installed when its dependencies are unavailable"
+            exit 1
+          fi

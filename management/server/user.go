@@ -16,13 +16,14 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/netbirdio/netbird/idp/dex"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/account"
 	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
+	"github.com/netbirdio/netbird/management/server/geolocation"
 	"github.com/netbirdio/netbird/management/server/idp"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/management/server/users"
@@ -32,14 +33,6 @@ import (
 
 // createServiceUser creates a new service user under the given account.
 func (am *DefaultAccountManager) createServiceUser(ctx context.Context, accountID string, initiatorUserID string, role types.UserRole, serviceUserName string, nonDeletable bool, autoGroups []string) (*types.UserInfo, error) {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Create)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	if role == types.UserRoleOwner {
 		return nil, status.NewServiceUserRoleInvalidError()
 	}
@@ -49,7 +42,7 @@ func (am *DefaultAccountManager) createServiceUser(ctx context.Context, accountI
 	newUser.AccountID = accountID
 	log.WithContext(ctx).Debugf("New User: %v", newUser)
 
-	if err = am.Store.SaveUser(ctx, newUser); err != nil {
+	if err := am.Store.SaveUser(ctx, newUser); err != nil {
 		return nil, err
 	}
 
@@ -87,14 +80,6 @@ func (am *DefaultAccountManager) inviteNewUser(ctx context.Context, accountID, u
 		return nil, err
 	}
 
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Users, operations.Create)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	initiatorUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, userID)
 	if err != nil {
 		return nil, err
@@ -102,11 +87,11 @@ func (am *DefaultAccountManager) inviteNewUser(ctx context.Context, accountID, u
 
 	inviterID := userID
 	if initiatorUser.IsServiceUser {
-		createdBy, err := am.Store.GetAccountCreatedBy(ctx, store.LockingStrengthNone, accountID)
+		owner, err := am.Store.GetAccountOwner(ctx, store.LockingStrengthNone, accountID)
 		if err != nil {
 			return nil, err
 		}
-		inviterID = createdBy
+		inviterID = owner.Id
 	}
 
 	var idpUser *idp.UserData
@@ -238,17 +223,51 @@ func (am *DefaultAccountManager) GetUserFromUserAuth(ctx context.Context, userAu
 	// server when user authenticates a device. And we need to separate the Dashboard login event from the Device login event.
 	newLogin := user.LastDashboardLoginChanged(userAuth.LastLogin)
 
-	err = am.Store.SaveUserLastLogin(ctx, userAuth.AccountId, userAuth.UserId, userAuth.LastLogin)
-	if err != nil {
-		log.WithContext(ctx).Debugf("failed to update user last login: %v", err)
+	if userAuth.LastLogin.After(user.GetLastLogin()) {
+		if err := am.Store.SaveUserLastLogin(ctx, userAuth.AccountId, userAuth.UserId, userAuth.LastLogin); err != nil {
+			log.WithContext(ctx).Debugf("failed to update user last login: %v", err)
+		}
 	}
 
 	if newLogin {
 		meta := map[string]any{"timestamp": userAuth.LastLogin}
+		am.addLoginLocationMeta(ctx, meta)
 		am.StoreEvent(ctx, userAuth.UserId, userAuth.UserId, userAuth.AccountId, activity.DashboardLogin, meta)
 	}
 
 	return user, nil
+}
+
+// addLoginLocationMeta adds the request's source IP and, when geolocation is enabled, its
+// location to a dashboard login event's meta, using the keys peer events use. A failed lookup,
+// or a record without geo data, keeps the IP and leaves the location out.
+func (am *DefaultAccountManager) addLoginLocationMeta(ctx context.Context, meta map[string]any) {
+	clientIP, ok := nbcontext.GetClientIP(ctx)
+	if !ok {
+		return
+	}
+	meta["location_connection_ip"] = clientIP.String()
+
+	if am.geo == nil {
+		return
+	}
+	location, err := am.geo.Lookup(clientIP.AsSlice())
+	if err != nil {
+		log.WithContext(ctx).Debugf("failed to get location for dashboard login ip [%s]: %v", clientIP, err)
+		return
+	}
+	if !hasGeoData(location) {
+		return
+	}
+	meta["location_country_code"] = location.Country.ISOCode
+	meta["location_city_name"] = location.City.Names.En
+	meta["location_geo_name_id"] = location.City.GeonameID
+}
+
+// hasGeoData reports whether the lookup found anything; an address without geolocation
+// data (private or unknown) yields a zero-valued record and no error.
+func hasGeoData(location *geolocation.Record) bool {
+	return location.Country.ISOCode != "" || location.City.GeonameID != 0
 }
 
 // ListUsers returns lists of all users under the account.
@@ -273,12 +292,21 @@ func (am *DefaultAccountManager) UpdateUserPassword(ctx context.Context, account
 		return status.Errorf(status.InvalidArgument, "new password is required")
 	}
 
+	targetUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, targetUserID)
+	if err != nil {
+		return err
+	}
+
+	if targetUser.AccountID != accountID {
+		return status.NewUserNotFoundError(targetUserID)
+	}
+
 	embeddedIdp, ok := am.idpManager.(*idp.EmbeddedIdPManager)
 	if !ok {
 		return status.Errorf(status.Internal, "failed to get embedded IdP manager")
 	}
 
-	err := embeddedIdp.UpdateUserPassword(ctx, currentUserID, targetUserID, oldPassword, newPassword)
+	err = embeddedIdp.UpdateUserPassword(ctx, currentUserID, targetUserID, oldPassword, newPassword)
 	if err != nil {
 		return status.Errorf(status.InvalidArgument, "failed to update password: %v", err)
 	}
@@ -306,14 +334,6 @@ func (am *DefaultAccountManager) DeleteUser(ctx context.Context, accountID, init
 	initiatorUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, initiatorUserID)
 	if err != nil {
 		return err
-	}
-
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Delete)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
 	}
 
 	targetUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, targetUserID)
@@ -362,14 +382,6 @@ func (am *DefaultAccountManager) InviteUser(ctx context.Context, accountID strin
 		return status.Errorf(status.PreconditionFailed, "IdP manager must be enabled to send user invites")
 	}
 
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Create)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
-	}
-
 	// check if the user is already registered with this ID
 	user, err := am.lookupUserInCache(ctx, targetUserID, accountID)
 	if err != nil {
@@ -404,14 +416,6 @@ func (am *DefaultAccountManager) CreatePAT(ctx context.Context, accountID string
 
 	if expiresIn < account.PATMinExpireDays || expiresIn > account.PATMaxExpireDays {
 		return nil, status.Errorf(status.InvalidArgument, "expiration has to be between %d and %d", account.PATMinExpireDays, account.PATMaxExpireDays)
-	}
-
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Pats, operations.Create)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
 	}
 
 	initiatorUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, initiatorUserID)
@@ -450,14 +454,6 @@ func (am *DefaultAccountManager) CreatePAT(ctx context.Context, accountID string
 
 // DeletePAT deletes a specific PAT from a user
 func (am *DefaultAccountManager) DeletePAT(ctx context.Context, accountID string, initiatorUserID string, targetUserID string, tokenID string) error {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Pats, operations.Delete)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
-	}
-
 	initiatorUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, initiatorUserID)
 	if err != nil {
 		return err
@@ -493,14 +489,6 @@ func (am *DefaultAccountManager) DeletePAT(ctx context.Context, accountID string
 
 // GetPAT returns a specific PAT from a user
 func (am *DefaultAccountManager) GetPAT(ctx context.Context, accountID string, initiatorUserID string, targetUserID string, tokenID string) (*types.PersonalAccessToken, error) {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Pats, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	initiatorUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, initiatorUserID)
 	if err != nil {
 		return nil, err
@@ -524,14 +512,6 @@ func (am *DefaultAccountManager) GetPAT(ctx context.Context, accountID string, i
 
 // GetAllPATs returns all PATs for a user
 func (am *DefaultAccountManager) GetAllPATs(ctx context.Context, accountID string, initiatorUserID string, targetUserID string) ([]*types.PersonalAccessToken, error) {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Pats, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	initiatorUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, initiatorUserID)
 	if err != nil {
 		return nil, err
@@ -581,20 +561,12 @@ func (am *DefaultAccountManager) SaveOrAddUsers(ctx context.Context, accountID, 
 		return nil, nil //nolint:nilnil
 	}
 
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Create) // TODO: split by Create and Update
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
 	settings, err := am.Store.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
 	if err != nil {
 		return nil, err
 	}
 
-	var snaps []*affectedpeers.Snapshot
-	var changes []affectedpeers.Change
+	affected := make(affectedPeerSet)
 	var peersToExpire []*nbpeer.Peer
 	var addUserEvents []func()
 	var usersToSave = make([]*types.User, 0, len(updates))
@@ -616,11 +588,9 @@ func (am *DefaultAccountManager) SaveOrAddUsers(ctx context.Context, accountID, 
 			return nil, err
 		}
 		initiatorUser = result
-		role, ok := nbcontext.RoleFromContext(ctx)
-		if !ok {
-			return nil, status.Errorf(status.Internal, "failed to get user role from context")
+		if role, ok := nbcontext.RoleFromContext(ctx); ok {
+			initiatorUser.Role = types.UserRole(role)
 		}
-		initiatorUser.Role = types.UserRole(role)
 	}
 
 	var globalErr error
@@ -629,6 +599,8 @@ func (am *DefaultAccountManager) SaveOrAddUsers(ctx context.Context, accountID, 
 			return nil, status.Errorf(status.InvalidArgument, "provided user update is nil")
 		}
 
+		var itemSnap *affectedpeers.Snapshot
+		var itemChange affectedpeers.Change
 		err = am.Store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
 			change, updatedUser, userPeersToExpire, userEvents, err := am.processUserUpdate(
 				ctx, transaction, groupsMap, accountID, initiatorUserID, initiatorUser, update, addIfNotExists, settings,
@@ -647,8 +619,7 @@ func (am *DefaultAccountManager) SaveOrAddUsers(ctx context.Context, accountID, 
 				return err
 			}
 
-			snaps = append(snaps, snap)
-			changes = append(changes, change)
+			itemSnap, itemChange = snap, change
 			usersToSave = append(usersToSave, updatedUser)
 			addUserEvents = append(addUserEvents, userEvents...)
 			peersToExpire = append(peersToExpire, userPeersToExpire...)
@@ -662,10 +633,18 @@ func (am *DefaultAccountManager) SaveOrAddUsers(ctx context.Context, accountID, 
 			}
 			globalErr = errors.Join(globalErr, err)
 			// continue when updating multiple users
+			continue
 		}
+		affected.add(itemSnap.Expand(ctx, accountID, itemChange))
 	}
 
 	var updatedUsersInfo = make([]*types.UserInfo, 0, len(usersToSave))
+
+	if len(usersToSave) > 0 {
+		if err = am.Store.IncrementNetworkSerial(ctx, accountID); err != nil {
+			return nil, fmt.Errorf("increment network serial: %w", err)
+		}
+	}
 
 	userInfos, err := am.GetUsersFromAccount(ctx, accountID, initiatorUserID)
 	if err != nil {
@@ -685,15 +664,16 @@ func (am *DefaultAccountManager) SaveOrAddUsers(ctx context.Context, accountID, 
 	}
 
 	if len(peersToExpire) > 0 {
-		if err := am.expireAndUpdatePeers(ctx, accountID, peersToExpire, peerExpirationUserBlocked); err != nil {
+		expiredIDs, err := am.expirePeers(ctx, accountID, peersToExpire, peerExpirationUserBlocked)
+		if err == nil {
+			err = am.notifyPeersExpired(ctx, accountID, expiredIDs, affected)
+		}
+		if err != nil {
 			log.WithContext(ctx).Errorf("failed update expired peers: %s", err)
 			return nil, err
 		}
 	} else if len(usersToSave) > 0 {
-		if err = am.Store.IncrementNetworkSerial(ctx, accountID); err != nil {
-			return nil, fmt.Errorf("failed to increment network serial: %w", err)
-		}
-		go am.dispatchAffected(ctx, accountID, snaps, changes)
+		go am.dispatchAffectedPeerIDs(ctx, accountID, affected.ids(), types.UpdateReason{Resource: types.UpdateResourceUser, Operation: types.UpdateOperationUpdate})
 	}
 
 	return updatedUsersInfo, globalErr
@@ -820,8 +800,9 @@ func (am *DefaultAccountManager) processUserUpdate(ctx context.Context, transact
 	// blocking or unblocking a user adds it to or removes it from both, so every group
 	// it maps into changes — including the All group that holds every active user.
 	// Otherwise only the auto-groups it joined or left do.
-	if isNewUser || oldUser.IsBlocked() != updatedUser.IsBlocked() {
+	if !updatedUser.IsServiceUser && (isNewUser || oldUser.IsBlocked() != updatedUser.IsBlocked()) {
 		change.AllowedUsersChanged = true
+		change.ChangedUserIDs = []string{updatedUser.Id}
 		change.UserGroupIDs = slices.Concat(oldUser.AutoGroups, updatedUser.AutoGroups, allGroupIDs(groupsMap))
 	} else {
 		change.UserGroupIDs = slices.Concat(
@@ -861,9 +842,11 @@ func (am *DefaultAccountManager) processUserUpdate(ctx context.Context, transact
 		allGroupChanges := slices.Concat(removedGroups, addedGroups)
 		change.LinkGroups = allGroupChanges
 
-		if err := am.reconcileIPv6ForGroupChanges(ctx, transaction, accountID, allGroupChanges); err != nil {
+		ipv6Changed, err := am.reconcileIPv6ForGroupChanges(ctx, transaction, accountID, allGroupChanges)
+		if err != nil {
 			return change, nil, nil, nil, fmt.Errorf("reconcile IPv6 for group changes: %w", err)
 		}
+		change.ChangedPeerIDs = append(change.ChangedPeerIDs, ipv6Changed...)
 	}
 
 	userEventsToAdd := am.prepareUserUpdateEvents(ctx, updatedUser.AccountID, initiatorUserId, oldUser, updatedUser, transferredOwnerRole, isNewUser, removedGroups, addedGroups, transaction)
@@ -1169,10 +1152,19 @@ func (am *DefaultAccountManager) BuildUserInfosForAccount(ctx context.Context, a
 
 // expireAndUpdatePeers expires all peers of the given user and updates them in the account
 func (am *DefaultAccountManager) expireAndUpdatePeers(ctx context.Context, accountID string, peers []*nbpeer.Peer, reason peerExpirationReason) error {
+	peerIDs, err := am.expirePeers(ctx, accountID, peers, reason)
+	if err != nil || len(peerIDs) == 0 {
+		return err
+	}
+	return am.notifyPeersExpired(ctx, accountID, peerIDs, nil)
+}
+
+// expirePeers flags the given peers as login-expired, disconnects them and returns the IDs of the peers it expired.
+func (am *DefaultAccountManager) expirePeers(ctx context.Context, accountID string, peers []*nbpeer.Peer, reason peerExpirationReason) ([]string, error) {
 	log.WithContext(ctx).Debugf("Expiring %d peers for account %s", len(peers), accountID)
 	settings, err := am.Store.GetAccountSettings(ctx, store.LockingStrengthNone, accountID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dnsDomain := am.networkMapController.GetDNSDomain(settings)
 
@@ -1186,7 +1178,7 @@ func (am *DefaultAccountManager) expireAndUpdatePeers(ctx context.Context, accou
 		am.networkMapController.DisconnectPeers(ctx, accountID, peerIDs)
 	}()
 	for _, candidate := range peers {
-		// nolint:staticcheck
+		//nolint:staticcheck
 		peerCtx := context.WithValue(ctx, nbcontext.PeerIDKey, candidate.Key)
 
 		if candidate.UserID == "" {
@@ -1196,7 +1188,7 @@ func (am *DefaultAccountManager) expireAndUpdatePeers(ctx context.Context, accou
 
 		peer, err := am.expirePeerIfStillDue(peerCtx, accountID, candidate.ID, settings, reason)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if peer == nil {
 			continue
@@ -1211,15 +1203,23 @@ func (am *DefaultAccountManager) expireAndUpdatePeers(ctx context.Context, accou
 		)
 	}
 
-	if len(peerIDs) != 0 {
-		if err := am.Store.IncrementNetworkSerial(ctx, accountID); err != nil {
-			return err
-		}
+	if len(peerIDs) == 0 {
+		return nil, nil
 	}
 
-	affectedPeerIDs := am.resolveAffectedPeersForPeerChanges(ctx, am.Store, accountID, peerIDs)
-	err = am.networkMapController.OnPeersUpdated(ctx, accountID, peerIDs, affectedPeerIDs)
-	if err != nil {
+	if err := am.Store.IncrementNetworkSerial(ctx, accountID); err != nil {
+		return nil, err
+	}
+
+	return peerIDs, nil
+}
+
+// notifyPeersExpired sends the update for expired peers to the peers affected by them and by extraAffected.
+func (am *DefaultAccountManager) notifyPeersExpired(ctx context.Context, accountID string, peerIDs []string, extraAffected affectedPeerSet) error {
+	affected := make(affectedPeerSet)
+	affected.add(affectedpeers.NewAffectedPeersHelper(ctx, am.Store, accountID).ResolveAffectedPeersForPeerChanges(peerIDs))
+	affected.add(extraAffected.ids())
+	if err := am.networkMapController.OnPeersUpdated(ctx, accountID, peerIDs, affected.ids()); err != nil {
 		return fmt.Errorf("notify network map controller of peer update: %w", err)
 	}
 	return nil
@@ -1227,7 +1227,9 @@ func (am *DefaultAccountManager) expireAndUpdatePeers(ctx context.Context, accou
 
 // expirePeerIfStillDue flags the peer as login-expired and returns its fresh copy, or nil
 // when it no longer qualifies. The candidate list is read without a lock, so a login that
-// landed in between would otherwise be overwritten with a stale expired status.
+// landed in between would otherwise be overwritten with a stale expired status. The
+// connection released afterwards is the session read under the lock, so a session
+// established after the commit survives.
 func (am *DefaultAccountManager) expirePeerIfStillDue(ctx context.Context, accountID, peerID string, settings *types.Settings, reason peerExpirationReason) (*nbpeer.Peer, error) {
 	var expired *nbpeer.Peer
 	err := am.Store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
@@ -1248,8 +1250,11 @@ func (am *DefaultAccountManager) expirePeerIfStillDue(ctx context.Context, accou
 		expired = peer
 		return nil
 	})
-	if err != nil {
+	if err != nil || expired == nil {
 		return nil, err
+	}
+	if err := am.peerLiveness.ReleaseConnection(ctx, accountID, expired.ID, expired.Status.SessionStartedAt); err != nil {
+		log.WithContext(ctx).Warnf("release connection of expired peer %s: %v", expired.ID, err)
 	}
 	return expired, nil
 }
@@ -1296,14 +1301,6 @@ func (am *DefaultAccountManager) deleteUserFromIDP(ctx context.Context, targetUs
 // If an error occurs while deleting the user, the function skips it and continues deleting other users.
 // Errors are collected and returned at the end.
 func (am *DefaultAccountManager) DeleteRegularUsers(ctx context.Context, accountID, initiatorUserID string, targetUserIDs []string, userInfos map[string]*types.UserInfo) error {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Delete)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
-	}
-
 	initiatorUser, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, initiatorUserID)
 	if err != nil {
 		return err
@@ -1396,19 +1393,34 @@ func (am *DefaultAccountManager) deleteRegularUser(ctx context.Context, accountI
 			return fmt.Errorf("failed to get user peers: %w", err)
 		}
 
-		if len(userPeers) > 0 {
-			updateAccountPeers = true
-
-			var peerIDs []string
-			for _, peer := range userPeers {
-				peerIDs = append(peerIDs, peer.ID)
+		change = affectedpeers.Change{}
+		for _, peer := range userPeers {
+			change.ChangedPeerIDs = append(change.ChangedPeerIDs, peer.ID)
+		}
+		if !targetUser.IsServiceUser && !targetUser.IsBlocked() {
+			groups, err := transaction.GetAccountGroups(ctx, store.LockingStrengthNone, accountID)
+			if err != nil {
+				return fmt.Errorf("failed to get account groups: %w", err)
 			}
-			// Load before delete so the snapshot still has the peers' group
-			// memberships; the resolver derives them from the peer IDs during the walk.
-			change = affectedpeers.Change{ChangedPeerIDs: peerIDs}
+			groupsMap := make(map[string]*types.Group, len(groups))
+			for _, group := range groups {
+				groupsMap[group.ID] = group
+			}
+			change.AllowedUsersChanged = true
+			change.ChangedUserIDs = []string{targetUser.Id}
+			change.UserGroupIDs = slices.Concat(targetUser.AutoGroups, allGroupIDs(groupsMap))
+		}
+
+		// Load before delete so the snapshot still has the peers' group
+		// memberships; the resolver derives them from the peer IDs during the walk.
+		if len(userPeers) > 0 || change.AllowedUsersChanged {
 			if snap, err = affectedpeers.Load(ctx, transaction, accountID, change); err != nil {
 				return err
 			}
+		}
+
+		if len(userPeers) > 0 {
+			updateAccountPeers = true
 
 			addPeerRemovedEvents, err = deletePeers(ctx, am, transaction, accountID, targetUserInfo.ID, userPeers, settings)
 			if err != nil {
@@ -1418,6 +1430,10 @@ func (am *DefaultAccountManager) deleteRegularUser(ctx context.Context, accountI
 
 		if err = transaction.DeleteUser(ctx, accountID, targetUserInfo.ID); err != nil {
 			return fmt.Errorf("failed to delete user: %s %w", targetUserInfo.ID, err)
+		}
+
+		if err = transaction.IncrementNetworkSerial(ctx, accountID); err != nil {
+			return fmt.Errorf("increment network serial: %w", err)
 		}
 
 		return nil
@@ -1433,9 +1449,11 @@ func (am *DefaultAccountManager) deleteRegularUser(ctx context.Context, accountI
 			log.WithContext(ctx).Errorf("failed to delete peer %s from integrated validator: %v", peer.ID, err)
 		}
 	}
-	affectedPeerIDs := snap.Expand(ctx, accountID, change)
-	if err := am.networkMapController.OnPeersDeleted(ctx, accountID, peerIDs, affectedPeerIDs); err != nil {
-		log.WithContext(ctx).Errorf("failed to delete peers %s from network map: %v", peerIDs, err)
+	if snap != nil {
+		affectedPeerIDs := snap.Expand(ctx, accountID, change)
+		if err := am.networkMapController.OnPeersDeleted(ctx, accountID, peerIDs, affectedPeerIDs); err != nil {
+			log.WithContext(ctx).Errorf("failed to delete peers %s from network map: %v", peerIDs, err)
+		}
 	}
 
 	for _, addPeerRemovedEvent := range addPeerRemovedEvents {
@@ -1446,6 +1464,25 @@ func (am *DefaultAccountManager) deleteRegularUser(ctx context.Context, accountI
 	am.StoreEvent(ctx, initiatorUserID, targetUser.Id, accountID, activity.UserDeleted, meta)
 
 	return updateAccountPeers, nil
+}
+
+// pendingApprovalError refuses a user awaiting approval, naming the owner who
+// can approve them when their address resolves. Failing to resolve one is not a
+// reason to withhold the refusal, so the lookup is best effort.
+func (am *DefaultAccountManager) pendingApprovalError(ctx context.Context, accountID string) error {
+	owner, err := am.GetOwnerInfo(ctx, accountID)
+	if err != nil {
+		log.WithContext(ctx).Debugf("pending approval refusal: owner of account %s did not resolve: %v", accountID, err)
+		return status.NewUserPendingApprovalError()
+	}
+
+	masked := types.MaskEmail(owner.Email)
+	if masked == "" {
+		log.WithContext(ctx).Debugf("pending approval refusal: no address found for the owner of account %s", accountID)
+		return status.NewUserPendingApprovalError()
+	}
+
+	return status.NewUserPendingApprovalByOwnerError(masked)
 }
 
 // GetOwnerInfo retrieves the owner information for a given account ID.
@@ -1505,6 +1542,14 @@ func (am *DefaultAccountManager) GetCurrentUserInfo(ctx context.Context, userAut
 		return nil, err
 	}
 
+	// A user pending approval is blocked too, and the dashboard needs to tell
+	// the two apart: one is a dead end, the other resolves by itself once the
+	// owner acts. Naming that owner needs the address the IdP holds, which is
+	// why this is answered here rather than in the permission gate.
+	if user.IsBlocked() && user.PendingApproval {
+		return nil, am.pendingApprovalError(ctx, user.AccountID)
+	}
+
 	if user.IsBlocked() {
 		return nil, status.NewUserBlockedError()
 	}
@@ -1543,14 +1588,6 @@ func (am *DefaultAccountManager) GetCurrentUserInfo(ctx context.Context, userAut
 
 // ApproveUser approves a user that is pending approval
 func (am *DefaultAccountManager) ApproveUser(ctx context.Context, accountID, initiatorUserID, targetUserID string) (*types.UserInfo, error) {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Update)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	user, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, targetUserID)
 	if err != nil {
 		return nil, err
@@ -1584,14 +1621,6 @@ func (am *DefaultAccountManager) ApproveUser(ctx context.Context, accountID, ini
 
 // RejectUser rejects a user that is pending approval by deleting them
 func (am *DefaultAccountManager) RejectUser(ctx context.Context, accountID, initiatorUserID, targetUserID string) error {
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Delete)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
-	}
-
 	user, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, targetUserID)
 	if err != nil {
 		return err
@@ -1628,14 +1657,6 @@ func (am *DefaultAccountManager) CreateUserInvite(ctx context.Context, accountID
 
 	if err := validateUserInvite(invite); err != nil {
 		return nil, err
-	}
-
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Create)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
 	}
 
 	// Check if user already exists in NetBird DB
@@ -1748,14 +1769,6 @@ func (am *DefaultAccountManager) ListUserInvites(ctx context.Context, accountID,
 		return nil, status.Errorf(status.PreconditionFailed, "invite links are only available with embedded identity provider")
 	}
 
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Read)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
-	}
-
 	records, err := am.Store.GetAccountUserInvites(ctx, store.LockingStrengthNone, accountID)
 	if err != nil {
 		return nil, err
@@ -1838,7 +1851,7 @@ func (am *DefaultAccountManager) AcceptUserInvite(ctx context.Context, token, pa
 		if err := transaction.SaveUser(ctx, newUser); err != nil {
 			return fmt.Errorf("failed to save user: %w", err)
 		}
-		if err := transaction.DeleteUserInvite(ctx, invite.ID); err != nil {
+		if err := transaction.DeleteUserInvite(ctx, invite.AccountID, invite.ID); err != nil {
 			return fmt.Errorf("failed to delete invite: %w", err)
 		}
 		return nil
@@ -1860,14 +1873,6 @@ func (am *DefaultAccountManager) AcceptUserInvite(ctx context.Context, token, pa
 func (am *DefaultAccountManager) RegenerateUserInvite(ctx context.Context, accountID, initiatorUserID, inviteID string, expiresIn int) (*types.UserInvite, error) {
 	if !IsEmbeddedIdp(am.idpManager) {
 		return nil, status.Errorf(status.PreconditionFailed, "invite links are only available with embedded identity provider")
-	}
-
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Update)
-	if err != nil {
-		return nil, status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return nil, status.NewPermissionDeniedError()
 	}
 
 	// Get existing invite
@@ -1924,20 +1929,12 @@ func (am *DefaultAccountManager) DeleteUserInvite(ctx context.Context, accountID
 		return status.Errorf(status.PreconditionFailed, "invite links are only available with embedded identity provider")
 	}
 
-	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, initiatorUserID, modules.Users, operations.Delete)
-	if err != nil {
-		return status.NewPermissionValidationError(err)
-	}
-	if !allowed {
-		return status.NewPermissionDeniedError()
-	}
-
 	invite, err := am.Store.GetUserInviteByID(ctx, store.LockingStrengthUpdate, accountID, inviteID)
 	if err != nil {
 		return err
 	}
 
-	if err := am.Store.DeleteUserInvite(ctx, inviteID); err != nil {
+	if err := am.Store.DeleteUserInvite(ctx, accountID, inviteID); err != nil {
 		return err
 	}
 

@@ -3,6 +3,7 @@ package networkmap
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
@@ -11,6 +12,8 @@ import (
 
 const (
 	serviceModeUDP = "udp"
+
+	proxyAccessPolicyPrefix = "proxy-access-"
 
 	privateServicePortHTTP  = 80
 	privateServicePortHTTPS = 443
@@ -105,7 +108,7 @@ func (nmd *NetworkMapData) addInjectedPolicy(policy *nmdata.Policy) {
 }
 
 func proxyAccessPolicy(svc *nmdata.Service, target *nmdata.ServiceTarget, proxyPeer *nmdata.Peer, port uint16) *nmdata.Policy {
-	policyID := fmt.Sprintf("proxy-access-%s-%s-%s", svc.ID, proxyPeer.ID, target.Path)
+	policyID := proxyAccessPolicyID(svc.ID, proxyPeer.ID, target, port)
 
 	protocol := types.PolicyRuleProtocolTCP
 	if svc.Mode == serviceModeUDP {
@@ -134,6 +137,26 @@ func proxyAccessPolicy(svc *nmdata.Service, target *nmdata.ServiceTarget, proxyP
 			},
 		},
 	}
+}
+
+// proxyAccessPolicyID returns proxy-access-<service>-<proxy peer>-<target row id>-<target id>-<port>-<path>.
+func proxyAccessPolicyID(serviceID, proxyPeerID string, target *nmdata.ServiceTarget, port uint16) string {
+	var num [20]byte
+	var sb strings.Builder
+	sb.Grow(len(proxyAccessPolicyPrefix) + len(serviceID) + len(proxyPeerID) + len(target.TargetID) + len(target.Path) + 2*len(num) + 5)
+	sb.WriteString(proxyAccessPolicyPrefix)
+	sb.WriteString(serviceID)
+	sb.WriteByte('-')
+	sb.WriteString(proxyPeerID)
+	sb.WriteByte('-')
+	sb.Write(strconv.AppendUint(num[:0], uint64(target.ID), 10))
+	sb.WriteByte('-')
+	sb.WriteString(target.TargetID)
+	sb.WriteByte('-')
+	sb.Write(strconv.AppendUint(num[:0], uint64(port), 10))
+	sb.WriteByte('-')
+	sb.WriteString(target.Path)
+	return sb.String()
 }
 
 func privateAccessPolicy(svc *nmdata.Service, proxyPeer *nmdata.Peer, accessGroups []string) *nmdata.Policy {

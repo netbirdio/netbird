@@ -13,10 +13,11 @@ import (
 	"golang.org/x/exp/maps"
 
 	"github.com/netbirdio/netbird/management/internals/controllers/network_map"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	roles2 "github.com/netbirdio/netbird/management/internals/modules/permissions/roles"
 	nbcache "github.com/netbirdio/netbird/management/server/cache"
-	"github.com/netbirdio/netbird/management/server/permissions"
-	"github.com/netbirdio/netbird/management/server/permissions/modules"
-	"github.com/netbirdio/netbird/management/server/permissions/roles"
+	nbcontext "github.com/netbirdio/netbird/management/server/context"
 	"github.com/netbirdio/netbird/management/server/users"
 	"github.com/netbirdio/netbird/management/server/util"
 	"github.com/netbirdio/netbird/shared/auth"
@@ -62,6 +63,7 @@ func TestUser_CreatePAT_ForSameUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = s.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -112,6 +114,7 @@ func TestUser_CreatePAT_ForDifferentUser(t *testing.T) {
 		Id:            mockTargetUserId,
 		IsServiceUser: false,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -140,6 +143,7 @@ func TestUser_CreatePAT_ForServiceUser(t *testing.T) {
 		Id:            mockTargetUserId,
 		IsServiceUser: true,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -169,6 +173,7 @@ func TestUser_CreatePAT_WithWrongExpiration(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -194,6 +199,7 @@ func TestUser_CreatePAT_WithEmptyName(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -228,6 +234,7 @@ func TestUser_DeletePAT(t *testing.T) {
 		},
 		Role: types.UserRoleAdmin,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -272,6 +279,7 @@ func TestUser_GetPAT(t *testing.T) {
 		},
 		Role: types.UserRoleAdmin,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -316,6 +324,7 @@ func TestUser_GetAllPATs(t *testing.T) {
 		},
 		Role: types.UserRoleAdmin,
 	}
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -355,6 +364,7 @@ func TestUser_PAT_CrossAccountProtection(t *testing.T) {
 		require.NoError(t, err, "creating store")
 
 		accountA := newAccountWithId(context.Background(), accountAID, userAID, "", "", "", false)
+		//nolint:staticcheck
 		require.NoError(t, s.SaveAccount(context.Background(), accountA))
 
 		accountB := newAccountWithId(context.Background(), accountBID, adminBID, "", "", "", false)
@@ -376,6 +386,7 @@ func TestUser_PAT_CrossAccountProtection(t *testing.T) {
 			AccountID: accountBID,
 			Role:      types.UserRoleUser,
 		}
+		//nolint:staticcheck
 		require.NoError(t, s.SaveAccount(context.Background(), accountB))
 
 		pm := permissions.NewManager(s)
@@ -512,6 +523,7 @@ func TestUser_CreateServiceUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -559,6 +571,7 @@ func TestUser_CreateUser_ServiceUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -607,6 +620,7 @@ func TestUser_CreateUser_RegularUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -638,6 +652,7 @@ func TestUser_InviteNewUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -706,6 +721,70 @@ func TestUser_InviteNewUser(t *testing.T) {
 	assert.Errorf(t, err, "Invite user with owner role should throw error")
 }
 
+func TestUser_InviteNewUser_ServiceUserAfterCreatorRemoved(t *testing.T) {
+	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	const (
+		creatorID    = "creatorID"
+		newOwnerID   = "newOwnerID"
+		newOwnerMail = "new-owner@test.com"
+	)
+
+	account := newAccountWithId(context.Background(), mockAccountID, creatorID, "", "", "", false)
+	delete(account.Users, creatorID)
+	account.Users[newOwnerID] = &types.User{
+		Id:        newOwnerID,
+		AccountID: mockAccountID,
+		Role:      types.UserRoleOwner,
+	}
+	account.Users[mockServiceUserID] = &types.User{
+		Id:              mockServiceUserID,
+		AccountID:       mockAccountID,
+		Role:            types.UserRoleAdmin,
+		IsServiceUser:   true,
+		ServiceUserName: mockServiceUserName,
+	}
+	//nolint:staticcheck
+	require.NoError(t, s.SaveAccount(context.Background(), account))
+
+	am := DefaultAccountManager{
+		Store:              s,
+		eventStore:         &activity.InMemoryEventStore{},
+		cacheLoading:       map[string]chan struct{}{},
+		permissionsManager: permissions.NewManager(s),
+	}
+
+	cs, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
+	require.NoError(t, err)
+	cacheManager := nbcache.NewAccountUserDataCache(am.loadAccount, cs)
+	t.Cleanup(func() { assert.NoError(t, cacheManager.Close()) })
+	am.cacheManager = cacheManager
+
+	idpUsers := []*idp.UserData{{ID: newOwnerID, Email: newOwnerMail, Name: "new owner"}}
+	var invitedBy string
+	am.idpManager = &idp.MockIDP{
+		CreateUserFunc: func(_ context.Context, email, name, _, invitedByEmail string) (*idp.UserData, error) {
+			invitedBy = invitedByEmail
+			newUser := &idp.UserData{ID: "invitedID", Email: email, Name: name}
+			idpUsers = append(idpUsers, newUser)
+			return newUser, nil
+		},
+		GetAccountFunc: func(_ context.Context, _ string) ([]*idp.UserData, error) {
+			return idpUsers, nil
+		},
+	}
+
+	_, err = am.inviteNewUser(context.Background(), mockAccountID, mockServiceUserID, &types.UserInfo{
+		Name:  "invited",
+		Email: "invited@test.com",
+		Role:  mockRole,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, newOwnerMail, invitedBy, "service user invites should be sent on behalf of the current owner")
+}
+
 func TestUser_DeleteUser_ServiceUser(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -746,6 +825,7 @@ func TestUser_DeleteUser_ServiceUser(t *testing.T) {
 			account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 			account.Users[mockServiceUserID] = tt.serviceUser
 
+			//nolint:staticcheck
 			err = store.SaveAccount(context.Background(), account)
 			if err != nil {
 				t.Fatalf("Error when saving account: %s", err)
@@ -775,6 +855,54 @@ func TestUser_DeleteUser_ServiceUser(t *testing.T) {
 	}
 }
 
+func TestUser_DeleteUser_CrossAccountRejected(t *testing.T) {
+	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	if err != nil {
+		t.Fatalf("Error when creating store: %s", err)
+	}
+	t.Cleanup(cleanup)
+
+	// Create two accounts with users
+	account1 := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
+	targetServiceUser := &types.User{
+		Id:              mockServiceUserID,
+		IsServiceUser:   true,
+		ServiceUserName: mockServiceUserName,
+	}
+	account1.Users[mockServiceUserID] = targetServiceUser
+
+	otherAccountID := "otherAccountID"
+	otherUserID := "otherUserID"
+	account2 := newAccountWithId(context.Background(), otherAccountID, otherUserID, "", "", "", false)
+
+	//nolint:staticcheck
+	err = s.SaveAccount(context.Background(), account1)
+	if err != nil {
+		t.Fatalf("Error when saving account1: %s", err)
+	}
+	//nolint:staticcheck
+	err = s.SaveAccount(context.Background(), account2)
+	if err != nil {
+		t.Fatalf("Error when saving account2: %s", err)
+	}
+
+	permissionsManager := permissions.NewManager(s)
+	am := DefaultAccountManager{
+		Store:              s,
+		eventStore:         &activity.InMemoryEventStore{},
+		permissionsManager: permissionsManager,
+	}
+
+	// otherUserID (from account2) tries to delete mockServiceUserID (from account1)
+	err = am.DeleteUser(context.Background(), otherAccountID, otherUserID, mockServiceUserID)
+	assert.Error(t, err, "cross-account user deletion should be rejected")
+
+	// Verify the target user still exists
+	account, err := s.GetAccount(context.Background(), mockAccountID)
+	assert.NoError(t, err)
+	assert.NotNil(t, account.Users[mockServiceUserID], "target user should not have been deleted")
+}
+
 func TestUser_DeleteUser_SelfDelete(t *testing.T) {
 	store, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
 	if err != nil {
@@ -784,6 +912,7 @@ func TestUser_DeleteUser_SelfDelete(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -810,6 +939,7 @@ func TestUser_DeleteUser_OtherAccount(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
+	//nolint:staticcheck
 	if err = testStore.SaveAccount(context.Background(), account); err != nil {
 		t.Fatalf("Error when saving account: %s", err)
 	}
@@ -827,6 +957,7 @@ func TestUser_DeleteUser_OtherAccount(t *testing.T) {
 		IsServiceUser:   true,
 		ServiceUserName: "otherServiceUser",
 	}
+	//nolint:staticcheck
 	if err = testStore.SaveAccount(context.Background(), otherAccount); err != nil {
 		t.Fatalf("Error when saving other account: %s", err)
 	}
@@ -884,6 +1015,7 @@ func TestUser_DeleteUser_regularUser(t *testing.T) {
 		Role:          types.UserRoleOwner,
 	}
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -953,6 +1085,7 @@ func TestUser_deleteRegularUser_RejectsOwner(t *testing.T) {
 		Issued: types.UserIssuedAPI,
 		Role:   types.UserRoleOwner,
 	}
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account))
 
 	am := DefaultAccountManager{Store: s}
@@ -967,6 +1100,7 @@ func TestUser_deleteRegularUser_InitiatorOwnerDeletesThemself(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account))
 
 	networkMapControllerMock := network_map.NewMockController(gomock.NewController(t))
@@ -1043,6 +1177,7 @@ func TestUser_DeleteUser_RegularUsers(t *testing.T) {
 		Role:          types.UserRoleAdmin,
 	}
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1162,6 +1297,7 @@ func TestDefaultAccountManager_GetUser(t *testing.T) {
 
 	account := newAccountWithId(context.Background(), mockAccountID, mockUserID, "", "", "", false)
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1200,6 +1336,7 @@ func TestDefaultAccountManager_ListUsers(t *testing.T) {
 	account.Users["normal_user1"] = types.NewRegularUser("normal_user1", "", "")
 	account.Users["normal_user2"] = types.NewRegularUser("normal_user2", "", "")
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1250,6 +1387,7 @@ func TestDefaultAccountManager_ExternalCache(t *testing.T) {
 	}
 	account.Users[externalUser.Id] = externalUser
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1294,6 +1432,48 @@ func TestDefaultAccountManager_ExternalCache(t *testing.T) {
 	assert.Equal(t, "user@example.com", user.Email)
 }
 
+func TestDefaultAccountManager_UserInfoForForeignAccount(t *testing.T) {
+	s, cleanup, err := store.NewTestStoreFromSQL(context.Background(), "", t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+
+	tenant := newAccountWithId(context.Background(), "tenant", "tenantOwner", "", "", "", false)
+	//nolint:staticcheck
+	require.NoError(t, s.SaveAccount(context.Background(), tenant))
+
+	msp := newAccountWithId(context.Background(), "msp", "mspOwner", "", "", "", false)
+	msp.Users["mspOwner"].Email = "owner@msp.example"
+	//nolint:staticcheck
+	require.NoError(t, s.SaveAccount(context.Background(), msp))
+
+	am := DefaultAccountManager{
+		Store:              s,
+		eventStore:         &activity.InMemoryEventStore{},
+		idpManager:         &idp.GoogleWorkspaceManager{},
+		cacheLoading:       map[string]chan struct{}{},
+		permissionsManager: permissions.NewManager(s),
+	}
+
+	cacheStore, err := nbcache.NewStore(context.Background(), nbcache.DefaultIDPCacheExpirationMax, nbcache.DefaultIDPCacheCleanupInterval, nbcache.DefaultIDPCacheOpenConn)
+	require.NoError(t, err)
+	am.externalCacheManager = nbcache.NewUserDataCache(cacheStore)
+	am.cacheManager = nbcache.NewAccountUserDataCache(am.loadAccount, cacheStore)
+	require.NoError(t, am.cacheManager.Set(am.ctx, tenant.Id, []*idp.UserData{{ID: "tenantOwner", Name: "tenantOwner"}}, time.Minute))
+
+	mspOwner, err := s.GetUserByUserID(context.Background(), store.LockingStrengthNone, "mspOwner")
+	require.NoError(t, err)
+
+	info, err := am.getUserInfo(context.Background(), mspOwner, tenant.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "mspOwner", info.ID)
+	assert.Equal(t, "owner@msp.example", info.Email)
+
+	err = am.InviteUser(context.Background(), tenant.Id, "tenantOwner", "mspOwner")
+	sErr, ok := status.FromError(err)
+	require.True(t, ok, "expected a status error, got %v", err)
+	assert.Equal(t, status.NotFound, sErr.Type())
+}
+
 func TestUser_IsAdmin(t *testing.T) {
 
 	user := types.NewAdminUser(mockUserID)
@@ -1317,6 +1497,7 @@ func TestUser_GetUsersFromAccount_ForAdmin(t *testing.T) {
 		IsServiceUser: true,
 	}
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1351,6 +1532,7 @@ func TestUser_GetUsersFromAccount_ForUser(t *testing.T) {
 		IsServiceUser: true,
 	}
 
+	//nolint:staticcheck
 	err = store.SaveAccount(context.Background(), account)
 	if err != nil {
 		t.Fatalf("Error when saving account: %s", err)
@@ -1368,16 +1550,12 @@ func TestUser_GetUsersFromAccount_ForUser(t *testing.T) {
 		t.Fatalf("Error when getting users from account: %s", err)
 	}
 
-	// Service users should see all users
-	assert.Equal(t, 2, len(users))
+	// Service users follow their role like any other user, a role user only sees themselves
+	assert.Equal(t, 1, len(users))
 }
 
 func TestDefaultAccountManager_SaveUser(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	regularUserID := "regularUser"
 	serviceUserID := "serviceUser"
@@ -1515,13 +1693,14 @@ func TestDefaultAccountManager_SaveUser(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 
 			// create an account and an admin user
-			account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: ownerUserID, Domain: "netbird.io"})
+			account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: tc.name, Domain: "netbird.io"})
 			if err != nil {
 				t.Fatal(err)
 			}
 
 			// create other users
 			account.Users[regularUserID] = types.NewRegularUser(regularUserID, "", "")
+			account.Users[ownerUserID] = types.NewOwnerUser(ownerUserID, "", "")
 			account.Users[adminUserID] = types.NewAdminUser(adminUserID)
 			account.Users[serviceUserID] = &types.User{IsServiceUser: true, Id: serviceUserID, Role: types.UserRoleAdmin, ServiceUserName: "service"}
 			err = manager.Store.SaveAccount(context.Background(), account)
@@ -1544,167 +1723,267 @@ func TestDefaultAccountManager_SaveUser(t *testing.T) {
 }
 
 func TestUserAccountPeersUpdate(t *testing.T) {
-	// account groups propagation is enabled
-	manager, updateManager, account, peer1, peer2, peer3 := setupNetworkMapTest(t)
+	runPeerUpdateTest(t, func(t *testing.T) {
+		// account groups propagation is enabled
+		manager, updateManager, account, peer1, peer2, peer3 := setupNetworkMapTest(t)
 
-	err := manager.CreateGroup(context.Background(), account.Id, userID, &types.Group{
-		ID:    "groupA",
-		Name:  "GroupA",
-		Peers: []string{peer1.ID, peer2.ID, peer3.ID},
-	})
-	require.NoError(t, err)
+		err := manager.CreateGroup(context.Background(), account.Id, userID, &types.Group{
+			ID:    "groupA",
+			Name:  "GroupA",
+			Peers: []string{peer1.ID, peer2.ID, peer3.ID},
+		})
+		require.NoError(t, err)
 
-	policy := &types.Policy{
-		Enabled: true,
-		Rules: []*types.PolicyRule{
-			{
-				Enabled:       true,
-				Sources:       []string{"groupA"},
-				Destinations:  []string{"groupA"},
-				Bidirectional: true,
-				Action:        types.PolicyTrafficActionAccept,
+		policy := &types.Policy{
+			Enabled: true,
+			Rules: []*types.PolicyRule{
+				{
+					Enabled:       true,
+					Sources:       []string{"groupA"},
+					Destinations:  []string{"groupA"},
+					Bidirectional: true,
+					Action:        types.PolicyTrafficActionAccept,
+				},
 			},
-		},
-	}
-	_, err = manager.SavePolicy(context.Background(), account.Id, userID, policy, true)
-	require.NoError(t, err)
-
-	updMsg := updateManager.CreateChannel(context.Background(), peer1.ID)
-	t.Cleanup(func() {
-		updateManager.CloseChannel(context.Background(), peer1.ID)
-	})
-
-	// Creating a new regular user should send peer update (as users are not filtered yet)
-	t.Run("creating new regular user with no groups", func(t *testing.T) {
-		done := make(chan struct{})
-		go func() {
-			peerShouldReceiveUpdate(t, updMsg)
-			close(done)
-		}()
-
-		_, err = manager.SaveOrAddUser(context.Background(), account.Id, userID, &types.User{
-			Id:        "regularUser1",
-			AccountID: account.Id,
-			Role:      types.UserRoleUser,
-			Issued:    types.UserIssuedAPI,
-		}, true)
+		}
+		_, err = manager.SavePolicy(context.Background(), account.Id, userID, policy, true)
 		require.NoError(t, err)
 
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Error("timeout waiting for peerShouldNotReceiveUpdate")
-		}
-	})
+		updMsg := updateManager.CreateChannel(context.Background(), peer1.ID)
+		t.Cleanup(func() {
+			updateManager.CloseChannel(context.Background(), peer1.ID)
+		})
 
-	// updating user with no linked peers should update account peers and send peer update (as users are not filtered yet)
-	t.Run("updating user with no linked peers", func(t *testing.T) {
-		done := make(chan struct{})
-		go func() {
-			peerShouldReceiveUpdate(t, updMsg)
-			close(done)
-		}()
+		// Creating a new regular user should send peer update (as users are not filtered yet)
+		step(t, "creating new regular user with no groups", func(t *testing.T) {
+			settleAffectedUpdates(updMsg)
 
-		_, err = manager.SaveOrAddUser(context.Background(), account.Id, userID, &types.User{
-			Id:        "regularUser1",
-			AccountID: account.Id,
-			Role:      types.UserRoleUser,
-			Issued:    types.UserIssuedAPI,
-		}, false)
-		require.NoError(t, err)
+			done := make(chan struct{})
+			go func() {
+				peerShouldReceiveUpdate(t, updMsg)
+				close(done)
+			}()
 
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Error("timeout waiting for peerShouldNotReceiveUpdate")
-		}
-	})
+			_, err = manager.SaveOrAddUser(context.Background(), account.Id, userID, &types.User{
+				Id:        "regularUser1",
+				AccountID: account.Id,
+				Role:      types.UserRoleUser,
+				Issued:    types.UserIssuedAPI,
+			}, true)
+			require.NoError(t, err)
 
-	// drain any buffered updates from previous subtests
-	drainPeerUpdates(updMsg)
+			select {
+			case <-done:
+			case <-time.After(peerUpdateTimeout):
+				t.Error("timeout waiting for peerShouldReceiveUpdate")
+			}
+		})
 
-	// deleting user with no linked peers should not update account peers and not send peer update
-	t.Run("deleting user with no linked peers", func(t *testing.T) {
-		done := make(chan struct{})
-		go func() {
-			peerShouldNotReceiveUpdate(t, updMsg)
-			close(done)
-		}()
+		// saving an unchanged user with no linked peers should not update account peers and not send peer update
+		step(t, "updating user with no linked peers", func(t *testing.T) {
+			done := make(chan struct{})
+			go func() {
+				peerShouldNotReceiveUpdate(t, updMsg)
+				close(done)
+			}()
 
-		err = manager.DeleteUser(context.Background(), account.Id, userID, "regularUser1")
-		require.NoError(t, err)
+			_, err = manager.SaveOrAddUser(context.Background(), account.Id, userID, &types.User{
+				Id:        "regularUser1",
+				AccountID: account.Id,
+				Role:      types.UserRoleUser,
+				Issued:    types.UserIssuedAPI,
+			}, false)
+			require.NoError(t, err)
 
-		select {
-		case <-done:
-		case <-time.After(time.Second):
-			t.Error("timeout waiting for peerShouldNotReceiveUpdate")
-		}
-	})
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Error("timeout waiting for peerShouldNotReceiveUpdate")
+			}
+		})
 
-	// create a user and add new peer with the user
-	_, err = manager.SaveOrAddUser(context.Background(), account.Id, userID, &types.User{
-		Id:        "regularUser2",
-		AccountID: account.Id,
-		Role:      types.UserRoleAdmin,
-		Issued:    types.UserIssuedAPI,
-	}, true)
-	require.NoError(t, err)
+		// drain any buffered updates from previous subtests
+		drainPeerUpdates(updMsg)
 
-	key, err := wgtypes.GeneratePrivateKey()
-	require.NoError(t, err)
+		// deleting a user with no linked peers changes the allowed-user set and sends peer update
+		step(t, "deleting user with no linked peers", func(t *testing.T) {
+			done := make(chan struct{})
+			go func() {
+				peerShouldReceiveUpdate(t, updMsg)
+				close(done)
+			}()
 
-	expectedPeerKey := key.PublicKey().String()
-	peer4, _, _, _, err := manager.AddPeer(context.Background(), "", "", "regularUser2", &nbpeer.Peer{
-		Key:  expectedPeerKey,
-		Meta: nbpeer.PeerSystemMeta{Hostname: expectedPeerKey},
-	}, false)
-	require.NoError(t, err)
+			err = manager.DeleteUser(context.Background(), account.Id, userID, "regularUser1")
+			require.NoError(t, err)
 
-	// updating user with linked peers should update account peers and send peer update
-	t.Run("updating user with linked peers", func(t *testing.T) {
-		done := make(chan struct{})
-		go func() {
-			peerShouldReceiveUpdate(t, updMsg)
-			close(done)
-		}()
+			select {
+			case <-done:
+			case <-time.After(peerUpdateTimeout):
+				t.Error("timeout waiting for peerShouldReceiveUpdate")
+			}
+		})
 
+		// create a user and add new peer with the user
 		_, err = manager.SaveOrAddUser(context.Background(), account.Id, userID, &types.User{
 			Id:        "regularUser2",
 			AccountID: account.Id,
 			Role:      types.UserRoleAdmin,
 			Issued:    types.UserIssuedAPI,
+		}, true)
+		require.NoError(t, err)
+
+		key, err := wgtypes.GeneratePrivateKey()
+		require.NoError(t, err)
+
+		expectedPeerKey := key.PublicKey().String()
+		peer4, _, _, _, err := manager.AddPeer(context.Background(), "", "", "regularUser2", &nbpeer.Peer{
+			Key:  expectedPeerKey,
+			Meta: nbpeer.PeerSystemMeta{Hostname: expectedPeerKey},
 		}, false)
 		require.NoError(t, err)
 
-		select {
-		case <-done:
-		case <-time.After(peerUpdateTimeout):
-			t.Error("timeout waiting for peerShouldReceiveUpdate")
-		}
-	})
+		// updating user with linked peers should update account peers and send peer update
+		step(t, "updating user with linked peers", func(t *testing.T) {
+			done := make(chan struct{})
+			go func() {
+				peerShouldReceiveUpdate(t, updMsg)
+				close(done)
+			}()
 
-	peer4UpdMsg := updateManager.CreateChannel(context.Background(), peer4.ID)
+			_, err = manager.SaveOrAddUser(context.Background(), account.Id, userID, &types.User{
+				Id:        "regularUser2",
+				AccountID: account.Id,
+				Role:      types.UserRoleAdmin,
+				Issued:    types.UserIssuedAPI,
+			}, false)
+			require.NoError(t, err)
+
+			select {
+			case <-done:
+			case <-time.After(peerUpdateTimeout):
+				t.Error("timeout waiting for peerShouldReceiveUpdate")
+			}
+		})
+
+		peer4UpdMsg := updateManager.CreateChannel(context.Background(), peer4.ID)
+		t.Cleanup(func() {
+			updateManager.CloseChannel(context.Background(), peer4.ID)
+		})
+
+		// deleting user with linked peers should update account peers and send peer update
+		step(t, "deleting user with linked peers", func(t *testing.T) {
+			done := make(chan struct{})
+			go func() {
+				peerShouldReceiveUpdate(t, peer4UpdMsg)
+				close(done)
+			}()
+
+			err = manager.DeleteUser(context.Background(), account.Id, userID, "regularUser2")
+			require.NoError(t, err)
+
+			select {
+			case <-done:
+			case <-time.After(peerUpdateTimeout):
+				t.Error("timeout waiting for peerShouldReceiveUpdate")
+			}
+		})
+	})
+}
+
+// sshUserAuthorizations are the ways an SSH rule authorizes a single user: through
+// a group mapping the user, or by naming the user ID directly.
+var sshUserAuthorizations = map[string]func(rule *types.PolicyRule, sshUserID string){
+	"authorized group": func(rule *types.PolicyRule, _ string) {
+		rule.AuthorizedGroups = map[string][]string{"sshUsers": {"root"}}
+	},
+	"authorized user": func(rule *types.PolicyRule, sshUserID string) {
+		rule.AuthorizedUser = sshUserID
+	},
+}
+
+func setupSSHAuthorizedUserTest(t *testing.T, sshUser *types.User, authorize func(rule *types.PolicyRule, sshUserID string)) (*DefaultAccountManager, *types.Account, <-chan *network_map.UpdateMessage) {
+	t.Helper()
+	ctx := context.Background()
+
+	manager, updateManager, account, _, peer2, peer3 := setupNetworkMapTest(t)
+
+	policies, err := manager.Store.GetAccountPolicies(ctx, store.LockingStrengthNone, account.Id)
+	require.NoError(t, err)
+	for _, p := range policies {
+		require.NoError(t, manager.Store.DeletePolicy(ctx, account.Id, p.ID))
+	}
+
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshSources", Name: "sshSources", Peers: []string{peer3.ID}}))
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshDestinations", Name: "sshDestinations", Peers: []string{peer2.ID}}))
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, userID, &types.Group{ID: "sshUsers", Name: "sshUsers"}))
+
+	rule := &types.PolicyRule{
+		Enabled:      true,
+		Sources:      []string{"sshSources"},
+		Destinations: []string{"sshDestinations"},
+		Protocol:     types.PolicyRuleProtocolNetbirdSSH,
+		Action:       types.PolicyTrafficActionAccept,
+	}
+	authorize(rule, sshUser.Id)
+	_, err = manager.SavePolicy(ctx, account.Id, userID, &types.Policy{Enabled: true, Rules: []*types.PolicyRule{rule}}, true)
+	require.NoError(t, err)
+
+	sshUser.AccountID = account.Id
+	sshUser.Role = types.UserRoleUser
+	sshUser.Issued = types.UserIssuedAPI
+	sshUser.AutoGroups = []string{"sshUsers"}
+	_, err = manager.SaveOrAddUser(ctx, account.Id, userID, sshUser, true)
+	require.NoError(t, err)
+
+	updMsg := updateManager.CreateChannel(ctx, peer2.ID)
 	t.Cleanup(func() {
-		updateManager.CloseChannel(context.Background(), peer4.ID)
+		updateManager.CloseChannel(ctx, peer2.ID)
 	})
+	settleAffectedUpdates(updMsg)
 
-	// deleting user with linked peers should update account peers and send peer update
-	t.Run("deleting user with linked peers", func(t *testing.T) {
-		done := make(chan struct{})
-		go func() {
-			peerShouldReceiveUpdate(t, peer4UpdMsg)
-			close(done)
-		}()
+	return manager, account, updMsg
+}
 
-		err = manager.DeleteUser(context.Background(), account.Id, userID, "regularUser2")
-		require.NoError(t, err)
+func TestUser_Block_RefreshesSSHDestinationsAuthorizingUser(t *testing.T) {
+	for name, authorize := range sshUserAuthorizations {
+		t.Run(name, func(t *testing.T) {
+			runPeerUpdateTest(t, func(t *testing.T) {
+				sshUser := &types.User{Id: "sshUser"}
+				manager, account, destUpdates := setupSSHAuthorizedUserTest(t, sshUser, authorize)
+				ctx := context.Background()
 
-		select {
-		case <-done:
-		case <-time.After(peerUpdateTimeout):
-			t.Error("timeout waiting for peerShouldReceiveUpdate")
-		}
-	})
+				key, err := wgtypes.GeneratePrivateKey()
+				require.NoError(t, err)
+				_, _, _, _, err = manager.AddPeer(ctx, "", "", sshUser.Id, &nbpeer.Peer{
+					Key:  key.PublicKey().String(),
+					Meta: nbpeer.PeerSystemMeta{Hostname: "ssh-user-peer"},
+				}, false)
+				require.NoError(t, err)
+				settleAffectedUpdates(destUpdates)
+
+				blocked := sshUser.Copy()
+				blocked.Blocked = true
+				_, err = manager.SaveOrAddUser(ctx, account.Id, userID, blocked, false)
+				require.NoError(t, err)
+
+				peerShouldReceiveUpdate(t, destUpdates)
+			})
+		})
+	}
+}
+
+func TestUser_Delete_WithoutPeers_RefreshesSSHDestinationsAuthorizingUser(t *testing.T) {
+	for name, authorize := range sshUserAuthorizations {
+		t.Run(name, func(t *testing.T) {
+			runPeerUpdateTest(t, func(t *testing.T) {
+				manager, account, destUpdates := setupSSHAuthorizedUserTest(t, &types.User{Id: "sshUser"}, authorize)
+
+				require.NoError(t, manager.DeleteUser(context.Background(), account.Id, userID, "sshUser"))
+
+				peerShouldReceiveUpdate(t, destUpdates)
+			})
+		})
+	}
 }
 
 func TestSaveOrAddUser_PreventAccountSwitch(t *testing.T) {
@@ -1721,9 +2000,11 @@ func TestSaveOrAddUser_PreventAccountSwitch(t *testing.T) {
 		AccountID:       account1.Id,
 		ServiceUserName: "user2username",
 	}
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account1))
 
 	account2 := newAccountWithId(context.Background(), "account2", "ownerAccount2", "", "", "", false)
+	//nolint:staticcheck
 	require.NoError(t, s.SaveAccount(context.Background(), account2))
 
 	permissionsManager := permissions.NewManager(s)
@@ -1770,6 +2051,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 		Id:   "admin-user",
 		Role: types.UserRoleAdmin,
 	}
+	//nolint:staticcheck
 	require.NoError(t, store.SaveAccount(context.Background(), account1))
 
 	account2 := newAccountWithId(context.Background(), "account2", "account2Owner", "", "", "", false)
@@ -1777,7 +2059,48 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 		Id:   "settings-blocked-user",
 		Role: types.UserRoleUser,
 	}
+	//nolint:staticcheck
 	require.NoError(t, store.SaveAccount(context.Background(), account2))
+
+	account3 := newAccountWithId(context.Background(), "account3", "account3Owner", "", "owner@example.com", "", false)
+	account3.Users["pending-user"] = &types.User{
+		Id:              "pending-user",
+		AccountID:       account3.Id,
+		Role:            types.UserRoleUser,
+		Blocked:         true,
+		PendingApproval: true,
+	}
+	//nolint:staticcheck
+	require.NoError(t, store.SaveAccount(context.Background(), account3))
+
+	// The owner has no address to name, so the refusal falls back to the generic one.
+	account4 := newAccountWithId(context.Background(), "account4", "account4Owner", "", "", "", false)
+	account4.Users["pending-user-without-owner-email"] = &types.User{
+		Id:              "pending-user-without-owner-email",
+		AccountID:       account4.Id,
+		Role:            types.UserRoleUser,
+		Blocked:         true,
+		PendingApproval: true,
+	}
+	//nolint:staticcheck
+	require.NoError(t, store.SaveAccount(context.Background(), account4))
+
+	// No user holds the owner role, so the owner lookup itself fails.
+	account5 := newAccountWithId(context.Background(), "account5", "account5Admin", "", "", "", false)
+	account5.Users["account5Admin"].Role = types.UserRoleAdmin
+	account5.Users["pending-user-without-owner"] = &types.User{
+		Id:              "pending-user-without-owner",
+		AccountID:       account5.Id,
+		Role:            types.UserRoleUser,
+		Blocked:         true,
+		PendingApproval: true,
+	}
+	//nolint:staticcheck
+	require.NoError(t, store.SaveAccount(context.Background(), account5))
+
+	account6 := newAccountWithId(context.Background(), "account6", "account6Owner", "", "stranger@example.com", "", false)
+	//nolint:staticcheck
+	require.NoError(t, store.SaveAccount(context.Background(), account6))
 
 	permissionsManager := permissions.NewManager(store)
 	am := DefaultAccountManager{
@@ -1798,11 +2121,6 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 			expectedErr: status.NewUserNotFoundError("not-found"),
 		},
 		{
-			name:        "not part of account",
-			userAuth:    auth.UserAuth{AccountId: account1.Id, UserId: "account2Owner"},
-			expectedErr: status.NewUserNotPartOfAccountError(),
-		},
-		{
 			name:        "blocked",
 			userAuth:    auth.UserAuth{AccountId: account1.Id, UserId: "blocked-user"},
 			expectedErr: status.NewUserBlockedError(),
@@ -1811,6 +2129,34 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 			name:        "service user",
 			userAuth:    auth.UserAuth{AccountId: account1.Id, UserId: "service-user"},
 			expectedErr: status.NewPermissionDeniedError(),
+		},
+		{
+			name:        "pending approval names the owner",
+			userAuth:    auth.UserAuth{AccountId: account3.Id, UserId: "pending-user"},
+			expectedErr: status.NewUserPendingApprovalByOwnerError("ow****r@example.com"),
+		},
+		{
+			name:        "pending approval without an owner address",
+			userAuth:    auth.UserAuth{AccountId: account4.Id, UserId: "pending-user-without-owner-email"},
+			expectedErr: status.NewUserPendingApprovalError(),
+		},
+		{
+			name:        "pending approval without an owner",
+			userAuth:    auth.UserAuth{AccountId: account5.Id, UserId: "pending-user-without-owner"},
+			expectedErr: status.NewUserPendingApprovalError(),
+		},
+		{
+			// The account claim points at an account the caller is not in. The
+			// owner named has to be the one of the account holding the caller's
+			// own record, never the one the claim asks for.
+			name:        "pending approval ignores a mismatched account claim",
+			userAuth:    auth.UserAuth{AccountId: account6.Id, UserId: "pending-user"},
+			expectedErr: status.NewUserPendingApprovalByOwnerError("ow****r@example.com"),
+		},
+		{
+			name:        "blocked user answers before the account claim is validated",
+			userAuth:    auth.UserAuth{AccountId: account6.Id, UserId: "blocked-user"},
+			expectedErr: status.NewUserBlockedError(),
 		},
 		{
 			name:     "owner user",
@@ -1829,7 +2175,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					Issued:               "api",
 					IntegrationReference: integration_reference.IntegrationReference{},
 				},
-				Permissions: mergeRolePermissions(roles.Owner),
+				Permissions: mergeRolePermissions(roles2.Owner),
 			},
 		},
 		{
@@ -1848,7 +2194,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					Issued:               "api",
 					IntegrationReference: integration_reference.IntegrationReference{},
 				},
-				Permissions: mergeRolePermissions(roles.User),
+				Permissions: mergeRolePermissions(roles2.User),
 			},
 		},
 		{
@@ -1867,7 +2213,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					Issued:               "api",
 					IntegrationReference: integration_reference.IntegrationReference{},
 				},
-				Permissions: mergeRolePermissions(roles.Admin),
+				Permissions: mergeRolePermissions(roles2.Admin),
 			},
 		},
 		{
@@ -1886,7 +2232,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					Issued:               "api",
 					IntegrationReference: integration_reference.IntegrationReference{},
 				},
-				Permissions: mergeRolePermissions(roles.User),
+				Permissions: mergeRolePermissions(roles2.User),
 				Restricted:  true,
 			},
 		},
@@ -1907,7 +2253,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					Issued:               "api",
 					IntegrationReference: integration_reference.IntegrationReference{},
 				},
-				Permissions: mergeRolePermissions(roles.User),
+				Permissions: mergeRolePermissions(roles2.User),
 				Restricted:  false,
 			},
 		},
@@ -1928,7 +2274,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 					Issued:               "api",
 					IntegrationReference: integration_reference.IntegrationReference{},
 				},
-				Permissions: mergeRolePermissions(roles.Owner),
+				Permissions: mergeRolePermissions(roles2.Owner),
 			},
 		},
 	}
@@ -1938,7 +2284,7 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 			result, err := am.GetCurrentUserInfo(context.Background(), tc.userAuth)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, err, tc.expectedErr)
+				assert.Equal(t, tc.expectedErr, err)
 				return
 			}
 
@@ -1948,8 +2294,8 @@ func TestDefaultAccountManager_GetCurrentUserInfo(t *testing.T) {
 	}
 }
 
-func mergeRolePermissions(role roles.RolePermissions) roles.Permissions {
-	permissions := roles.Permissions{}
+func mergeRolePermissions(role roles2.RolePermissions) roles2.Permissions {
+	permissions := roles2.Permissions{}
 
 	for k := range modules.All {
 		if rolePermissions, ok := role.Permissions[k]; ok {
@@ -1963,14 +2309,11 @@ func mergeRolePermissions(role roles.RolePermissions) roles.Permissions {
 }
 
 func TestApproveUser(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account with admin and pending approval user
 	account := newAccountWithId(context.Background(), "account-1", "admin-user", "example.com", "", "", false)
-	err = manager.Store.SaveAccount(context.Background(), account)
+	err := manager.Store.SaveAccount(context.Background(), account)
 	require.NoError(t, err)
 
 	// Create admin user
@@ -2003,33 +2346,14 @@ func TestApproveUser(t *testing.T) {
 	_, err = manager.ApproveUser(context.Background(), account.Id, adminUser.Id, pendingUser.Id)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not pending approval")
-
-	// Test approval by non-admin should fail
-	regularUser := types.NewRegularUser("regular-user", "", "")
-	regularUser.AccountID = account.Id
-	err = manager.Store.SaveUser(context.Background(), regularUser)
-	require.NoError(t, err)
-
-	pendingUser2 := types.NewRegularUser("pending-user-2", "", "")
-	pendingUser2.AccountID = account.Id
-	pendingUser2.Blocked = true
-	pendingUser2.PendingApproval = true
-	err = manager.Store.SaveUser(context.Background(), pendingUser2)
-	require.NoError(t, err)
-
-	_, err = manager.ApproveUser(context.Background(), account.Id, regularUser.Id, pendingUser2.Id)
-	require.Error(t, err)
 }
 
 func TestRejectUser(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _, _ := createManagerWithNetworkMapStore(t)
 
 	// Create account with admin and pending approval user
 	account := newAccountWithId(context.Background(), "account-1", "admin-user", "example.com", "", "", false)
-	err = manager.Store.SaveAccount(context.Background(), account)
+	err := manager.Store.SaveAccount(context.Background(), account)
 	require.NoError(t, err)
 
 	// Create admin user
@@ -2063,17 +2387,6 @@ func TestRejectUser(t *testing.T) {
 	err = manager.RejectUser(context.Background(), account.Id, adminUser.Id, regularUser.Id)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not pending approval")
-
-	// Test rejection by non-admin should fail
-	pendingUser2 := types.NewRegularUser("pending-user-2", "", "")
-	pendingUser2.AccountID = account.Id
-	pendingUser2.Blocked = true
-	pendingUser2.PendingApproval = true
-	err = manager.Store.SaveUser(context.Background(), pendingUser2)
-	require.NoError(t, err)
-
-	err = manager.RejectUser(context.Background(), account.Id, regularUser.Id, pendingUser2.Id)
-	require.Error(t, err)
 }
 
 func TestUser_Operations_WithEmbeddedIDP(t *testing.T) {
@@ -2108,6 +2421,7 @@ func TestUser_Operations_WithEmbeddedIDP(t *testing.T) {
 
 	// Create account with owner user
 	account := newAccountWithId(ctx, mockAccountID, mockUserID, "", "owner@test.com", "Owner User", false)
+	//nolint:staticcheck
 	require.NoError(t, testStore.SaveAccount(ctx, account))
 
 	// Create mock network map controller
@@ -2220,4 +2534,25 @@ func TestUser_Operations_WithEmbeddedIDP(t *testing.T) {
 		assert.Error(t, err, "Creating user with duplicate email should fail")
 		t.Logf("Duplicate email error: %v", err)
 	})
+}
+
+func TestDefaultAccountManager_UserMutations_BumpNetworkSerial(t *testing.T) {
+	manager, _, account, _, _, _ := setupNetworkMapTest(t)
+
+	account, err := manager.Store.GetAccount(context.Background(), account.Id)
+	require.NoError(t, err)
+	account.Users["regular-user"] = types.NewRegularUser("regular-user", "", "")
+	require.NoError(t, manager.Store.SaveAccount(context.Background(), account))
+
+	ctx := nbcontext.WithRole(context.Background(), string(types.UserRoleOwner))
+
+	before := networkSerial(t, manager, account.Id)
+	_, err = manager.SaveUser(ctx, account.Id, userID, &types.User{Id: "regular-user", Role: types.UserRoleUser, Blocked: true})
+	require.NoError(t, err)
+	afterSave := networkSerial(t, manager, account.Id)
+	assert.Greater(t, afterSave, before, "SaveUser must bump the serial")
+
+	_, err = manager.deleteRegularUser(ctx, account.Id, userID, &types.UserInfo{ID: "regular-user"})
+	require.NoError(t, err)
+	assert.Greater(t, networkSerial(t, manager, account.Id), afterSave, "deleteRegularUser must bump the serial")
 }

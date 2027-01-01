@@ -2,6 +2,8 @@ package roundtrip
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -335,6 +337,80 @@ func TestNetBird_AddPeer_ExistingStartedClient_NotifiesStatus(t *testing.T) {
 		"already-started NotifyStatus must use a background ctx, not the cancelled caller ctx")
 }
 
+// countingMgmtClient counts CreateProxyPeer calls, so tests can tell a reused client from
+// a newly created peer.
+type countingMgmtClient struct {
+	mu        sync.Mutex
+	calls     int
+	lastToken string
+}
+
+func (m *countingMgmtClient) CreateProxyPeer(_ context.Context, req *proto.CreateProxyPeerRequest, _ ...grpc.CallOption) (*proto.CreateProxyPeerResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	m.lastToken = req.GetToken()
+	return &proto.CreateProxyPeerResponse{Success: true}, nil
+}
+
+func (m *countingMgmtClient) token() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastToken
+}
+
+func (m *countingMgmtClient) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
+}
+
+// TestNetBird_AddPeer_ReplacesExitedClient covers a proxy peer deleted by Management (an
+// ephemeral peer offline past its lifetime). Its embedded client stops for good, and the
+// next mapping must create a new peer from its fresh token instead of reusing the dead
+// client, keeping every service registered on the old one.
+func TestNetBird_AddPeer_ReplacesExitedClient(t *testing.T) {
+	mgmt := &countingMgmtClient{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, nil, mgmt)
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var deadMu sync.Mutex
+	var dead *embed.Client
+	nb.clientRunErr = func(c *embed.Client) error {
+		deadMu.Lock()
+		defer deadMu.Unlock()
+		if c == dead {
+			return errors.New("peer is not registered")
+		}
+		return nil
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain1.test", "token-1", types.ServiceID("svc-1")))
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain2.test", "token-2", types.ServiceID("svc-2")))
+	require.Equal(t, 1, mgmt.count(), "a running client is reused")
+
+	nb.clientsMux.RLock()
+	old := nb.clients[accountID].client
+	nb.clientsMux.RUnlock()
+	deadMu.Lock()
+	dead = old
+	deadMu.Unlock()
+
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain1.test", "token-3", types.ServiceID("svc-1")))
+
+	assert.Equal(t, 2, mgmt.count(), "an exited client must be replaced by a new peer")
+	assert.Equal(t, "token-3", mgmt.token(), "the fresh mapping token must create the new peer")
+	nb.clientsMux.RLock()
+	current := nb.clients[accountID]
+	nb.clientsMux.RUnlock()
+	require.NotNil(t, current, "the account must still have a client")
+	assert.NotSame(t, old, current.client, "the dead client must not stay in place")
+	assert.Equal(t, 2, nb.ServiceCount(accountID), "services of the dead client must move to the new one")
+}
+
 // TestNetBird_IdentityForIP_UnknownAccountReturnsFalse confirms that the
 // public lookup short-circuits when no client has been registered for
 // the queried account. The auth middleware uses ok=false as a fast deny.
@@ -549,4 +625,390 @@ func TestNotifyClientReady_UsesBackgroundCtx(t *testing.T) {
 	require.NotNil(t, calls[0].ctx, "NotifyStatus must receive a context")
 	require.NoError(t, calls[0].ctx.Err(),
 		"NotifyStatus must receive a background context, not an inherited cancelled one")
+}
+
+// TestNetBird_ReplaceExitedClient_UsesSpareToken covers the client dying right after a
+// mapping reused it, with no further mapping coming. The token that mapping carried is
+// kept and spent once to create a new peer.
+func TestNetBird_ReplaceExitedClient_UsesSpareToken(t *testing.T) {
+	mgmt := &countingMgmtClient{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, nil, mgmt)
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var deadMu sync.Mutex
+	var dead *embed.Client
+	nb.clientRunErr = func(c *embed.Client) error {
+		deadMu.Lock()
+		defer deadMu.Unlock()
+		if c == dead {
+			return errors.New("peer is not registered")
+		}
+		return nil
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain1.test", "token-1", types.ServiceID("svc-1")))
+	// A snapshot arrives while the client still runs: it is reused and token-2 is kept.
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain1.test", "token-2", types.ServiceID("svc-1")))
+	require.Equal(t, 1, mgmt.count(), "a running client is reused")
+
+	nb.clientsMux.RLock()
+	oldEntry := nb.clients[accountID]
+	nb.clientsMux.RUnlock()
+	old := oldEntry.client
+	deadMu.Lock()
+	dead = old
+	deadMu.Unlock()
+
+	nb.replaceExitedClient(accountID, oldEntry)
+	nb.replaceExitedClient(accountID, oldEntry)
+
+	require.Eventually(t, func() bool {
+		nb.clientsMux.RLock()
+		defer nb.clientsMux.RUnlock()
+		e, ok := nb.clients[accountID]
+		return ok && e.client != old
+	}, 10*time.Second, 10*time.Millisecond, "the dead client must be replaced using the spare token")
+	assert.Equal(t, "token-2", mgmt.token(), "the kept token must create the new peer")
+	assert.Equal(t, 2, mgmt.count(), "the spare token is spent once, even when asked twice")
+}
+
+// TestNetBird_RemovePeer_DropsSpareTokenOfRemovedService covers a service removed while
+// its client keeps serving another one. The token kept from that service's mapping must
+// be dropped, or a later client death would register the removed service again.
+func TestNetBird_RemovePeer_DropsSpareTokenOfRemovedService(t *testing.T) {
+	mgmt := &countingMgmtClient{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, nil, mgmt)
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain1.test", "token-1", types.ServiceID("svc-1")))
+	// svc-2 reuses the running client, so its token-2 is kept as the spare.
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain2.test", "token-2", types.ServiceID("svc-2")))
+	require.NoError(t, nb.RemovePeer(context.Background(), accountID, "domain2.test"))
+	require.Equal(t, 1, nb.ServiceCount(accountID), "svc-1 must still be served")
+
+	nb.clientsMux.RLock()
+	spare := nb.clients[accountID].spare
+	nb.clientsMux.RUnlock()
+	assert.Nil(t, spare, "the removed service's token must not stay as the spare")
+}
+
+// TestNetBird_ReplaceExitedClient_IgnoresStaleEntry covers a request that saw a client
+// die after the account already moved to a new client. It must not spend the new
+// client's spare token, or create another peer.
+func TestNetBird_ReplaceExitedClient_IgnoresStaleEntry(t *testing.T) {
+	mgmt := &countingMgmtClient{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, nil, mgmt)
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var deadMu sync.Mutex
+	var dead *embed.Client
+	nb.clientRunErr = func(c *embed.Client) error {
+		deadMu.Lock()
+		defer deadMu.Unlock()
+		if c == dead {
+			return errors.New("peer is not registered")
+		}
+		return nil
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain1.test", "token-1", types.ServiceID("svc-1")))
+	nb.clientsMux.RLock()
+	stale := nb.clients[accountID]
+	nb.clientsMux.RUnlock()
+	deadMu.Lock()
+	dead = stale.client
+	deadMu.Unlock()
+
+	// A mapping replaces the dead client, then another one leaves token-3 as the spare.
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain1.test", "token-2", types.ServiceID("svc-1")))
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, "domain1.test", "token-3", types.ServiceID("svc-1")))
+	require.Equal(t, 2, mgmt.count(), "the dead client must have been replaced once")
+
+	nb.replaceExitedClient(accountID, stale)
+
+	nb.clientsMux.RLock()
+	current := nb.clients[accountID]
+	spare := current.spare
+	nb.clientsMux.RUnlock()
+	assert.NotSame(t, stale, current, "the stale entry must not come back")
+	require.NotNil(t, spare, "the current client's spare must not be spent")
+	assert.Equal(t, "token-3", spare.token, "the current client's spare must be untouched")
+}
+
+// TestNetBird_DialContext_UsesCurrentClient covers an L4 service whose client is replaced
+// while the service stays. The UDP relay keeps one dial function for its lifetime, so a
+// dial after the replacement must go through the new client, not the stopped one.
+func TestNetBird_DialContext_UsesCurrentClient(t *testing.T) {
+	mgmt := &countingMgmtClient{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, nil, mgmt)
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var mu sync.Mutex
+	var dead, dialed *embed.Client
+	nb.clientRunErr = func(c *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if c == dead {
+			return errors.New("peer is not registered")
+		}
+		return nil
+	}
+	nb.clientStart = func(context.Context, *embed.Client) error { return embed.ErrClientAlreadyStarted }
+	errDialed := errors.New("dial recorded")
+	nb.clientDial = func(_ context.Context, c *embed.Client, _, _ string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dialed = c
+		return nil, errDialed
+	}
+
+	accountID := types.AccountID("account-1")
+	svcKey := L4ServiceKey("svc-udp")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, svcKey, "token-1", types.ServiceID("svc-udp")))
+	old, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must have a client")
+	mu.Lock()
+	dead = old
+	mu.Unlock()
+
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, svcKey, "token-2", types.ServiceID("svc-udp")))
+	current, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must still have a client")
+	require.NotSame(t, old, current, "the dead client must have been replaced")
+
+	_, err := nb.DialContext(context.Background(), accountID, "udp", "10.0.0.1:53")
+	require.ErrorIs(t, err, errDialed)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Same(t, current, dialed, "the dial must go through the replacement client")
+}
+
+func TestNetBird_DialContext_RequiresExistingClient(t *testing.T) {
+	nb := mockNetBird()
+	_, err := nb.DialContext(context.Background(), "unknown", "tcp", "10.0.0.1:80")
+	assert.ErrorIs(t, err, ErrNoPeerConnection)
+}
+
+// TestNetBird_DialContext_ReplacesExitedClient covers an account with only L4 services.
+// No HTTP request ever reaches RoundTrip, so a TCP or UDP dial must notice the dead
+// client itself and spend the spare token to replace it.
+func TestNetBird_DialContext_ReplacesExitedClient(t *testing.T) {
+	mgmt := &countingMgmtClient{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, nil, mgmt)
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var mu sync.Mutex
+	var dead *embed.Client
+	nb.clientRunErr = func(c *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if c == dead {
+			return errors.New("peer is not registered")
+		}
+		return nil
+	}
+	nb.clientStart = func(_ context.Context, c *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if c == dead {
+			return embed.ErrClientRunExited
+		}
+		return embed.ErrClientAlreadyStarted
+	}
+	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
+		return nil, errors.New("engine not started")
+	}
+
+	accountID := types.AccountID("account-1")
+	svcKey := L4ServiceKey("svc-tcp")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, svcKey, "token-1", types.ServiceID("svc-tcp")))
+	// A snapshot arrives while the client still runs: it is reused and token-2 is kept.
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, svcKey, "token-2", types.ServiceID("svc-tcp")))
+	require.Equal(t, 1, mgmt.count(), "a running client is reused")
+
+	old, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must have a client")
+	mu.Lock()
+	dead = old
+	mu.Unlock()
+
+	_, err := nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+	assert.ErrorIs(t, err, embed.ErrClientRunExited, "a dial through a dead client must report it")
+
+	require.Eventually(t, func() bool {
+		c, ok := nb.GetClient(accountID)
+		return ok && c != old
+	}, 10*time.Second, 10*time.Millisecond, "an L4 dial must replace the dead client using the spare token")
+	assert.Equal(t, "token-2", mgmt.token(), "the kept token must create the new peer")
+	assert.Equal(t, 1, nb.ServiceCount(accountID), "the L4 service must move to the new client")
+}
+
+// TestNetBird_DialContext_StartsClient covers an L4-only account whose client startup
+// timed out. No HTTP request will retry Start, so the next TCP or UDP dial must start
+// the client before dialing through it.
+func TestNetBird_DialContext_StartsClient(t *testing.T) {
+	nb := mockNetBird()
+
+	var mu sync.Mutex
+	var started, dialed *embed.Client
+	nb.clientStart = func(_ context.Context, c *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		started = c
+		return nil
+	}
+	errDialed := errors.New("dial recorded")
+	nb.clientDial = func(_ context.Context, c *embed.Client, _, _ string) (net.Conn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		dialed = c
+		return nil, errDialed
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+	client, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must have a client")
+
+	_, err := nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+	require.ErrorIs(t, err, errDialed)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Same(t, client, started, "the dial must start the account's client")
+	assert.Same(t, client, dialed, "the dial must go through the started client")
+}
+
+// TestNetBird_DialContext_StartFailure covers a startup that fails again on the dial.
+// The dial must report the start failure instead of dialing a client that is not up.
+func TestNetBird_DialContext_StartFailure(t *testing.T) {
+	nb := mockNetBird()
+	nb.clientStart = func(context.Context, *embed.Client) error { return context.DeadlineExceeded }
+	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
+		t.Error("a client that failed to start must not be dialed")
+		return nil, errors.New("unexpected dial")
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+
+	_, err := nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+	assert.ErrorIs(t, err, ErrClientStartFailed)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// TestNetBird_DialContext_StartCompletesReadiness covers a background startup that timed
+// out, followed by a dial that starts the client. The dial started it, so it must mark the
+// client started and tell Management the service is connected, exactly once.
+func TestNetBird_DialContext_StartCompletesReadiness(t *testing.T) {
+	notifier := &mockStatusNotifier{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, notifier, &mockMgmtClient{})
+	// The background startup timed out: it neither started the client nor ran readiness.
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+
+	var mu sync.Mutex
+	running := false
+	nb.clientStart = func(context.Context, *embed.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if running {
+			return embed.ErrClientAlreadyStarted
+		}
+		running = true
+		return nil
+	}
+	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
+		return nil, errors.New("dial recorded")
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+	require.Empty(t, notifier.calls(), "no readiness before the client starts")
+
+	_, _ = nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+	_, _ = nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+
+	require.Eventually(t, func() bool {
+		nb.clientsMux.RLock()
+		defer nb.clientsMux.RUnlock()
+		return nb.clients[accountID].started
+	}, 5*time.Second, 10*time.Millisecond, "the dial that started the client must mark it started")
+	require.Eventually(t, func() bool { return len(notifier.calls()) == 1 },
+		5*time.Second, 10*time.Millisecond, "readiness must report the service connected")
+	require.Never(t, func() bool { return len(notifier.calls()) > 1 },
+		200*time.Millisecond, 10*time.Millisecond, "readiness must run once, from the dial that started the client")
+	calls := notifier.calls()
+	assert.Equal(t, types.ServiceID("svc-tcp"), calls[0].serviceID, "the L4 service must be reported")
+	assert.True(t, calls[0].connected, "the service must be reported connected")
+}
+
+// TestNetBird_RunClientStartup_SkipsReadinessWhenStartedElsewhere covers a request or dial
+// that started the client before the background startup got the lock. That caller ran
+// readiness already, so the background startup must not run it a second time.
+func TestNetBird_RunClientStartup_SkipsReadinessWhenStartedElsewhere(t *testing.T) {
+	notifier := &mockStatusNotifier{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, notifier, &mockMgmtClient{})
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+	nb.clientStart = func(context.Context, *embed.Client) error { return embed.ErrClientAlreadyStarted }
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+	client, ok := nb.GetClient(accountID)
+	require.True(t, ok, "the account must have a client")
+
+	nb.runClientStartup(accountID, client)
+
+	assert.Empty(t, notifier.calls(), "readiness belongs to the caller whose Start started the client")
+}
+
+// TestNetBird_DialContext_ReadinessSkipsReplacedEntry covers an entry replaced while the
+// request-driven readiness waited for the account lifecycle lock. Readiness belongs to the
+// client that was started, so it must not mark the replacement started or report it.
+func TestNetBird_DialContext_ReadinessSkipsReplacedEntry(t *testing.T) {
+	notifier := &mockStatusNotifier{}
+	nb := NewNetBird(context.Background(), "test-proxy", "invalid.test", ClientConfig{
+		MgmtAddr: "http://invalid.test:9999",
+	}, nil, notifier, &mockMgmtClient{})
+	nb.startClient = func(types.AccountID, *embed.Client) {}
+	nb.clientStart = func(context.Context, *embed.Client) error { return nil }
+	nb.clientDial = func(context.Context, *embed.Client, string, string) (net.Conn, error) {
+		return nil, errors.New("dial recorded")
+	}
+
+	accountID := types.AccountID("account-1")
+	require.NoError(t, nb.AddPeer(context.Background(), accountID, L4ServiceKey("svc-tcp"), "token-1", types.ServiceID("svc-tcp")))
+
+	// Hold the lifecycle lock, as a RemovePeer/AddPeer pair would, so readiness has to wait.
+	lifecycle := nb.accountLifecycle(accountID)
+	lifecycle.Lock()
+	_, _ = nb.DialContext(context.Background(), accountID, "tcp", "10.0.0.1:22")
+
+	nb.clientsMux.Lock()
+	old := nb.clients[accountID]
+	replacement := &clientEntry{client: old.client, services: old.services}
+	nb.clients[accountID] = replacement
+	nb.clientsMux.Unlock()
+	lifecycle.Unlock()
+
+	require.Never(t, func() bool {
+		nb.clientsMux.RLock()
+		defer nb.clientsMux.RUnlock()
+		return replacement.started || len(notifier.calls()) > 0
+	}, 300*time.Millisecond, 10*time.Millisecond, "readiness must not run for a replaced entry")
 }

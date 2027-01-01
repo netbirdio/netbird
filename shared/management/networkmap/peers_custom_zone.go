@@ -18,8 +18,11 @@ const peersZoneRecordTTL = 300
 // PeersCustomZone builds the peers DNS zone from twin peer rows. It is the
 // single source of the zone-record logic; Account.GetPeersCustomZone delegates
 // here via twins.
-func PeersCustomZone(ctx context.Context, accountID string, dnsDomain string, peers map[string]*nmdata.Peer, ipv6AllowedPeers map[string]struct{}) nmdata.CustomZone {
+func (nmd *NetworkMapData) PeersCustomZone(ctx context.Context, accountID string, dnsDomain string) nmdata.CustomZone {
 	var merr *multierror.Error
+
+	peers := nmd.Peers
+	ipv6AllowedPeers := nmd.IPv6AllowedPeersFromData()
 
 	if dnsDomain == "" {
 		log.WithContext(ctx).Error("no dns domain is set, returning empty zone")
@@ -108,4 +111,28 @@ func PeersCustomZone(ctx context.Context, accountID string, dnsDomain string, pe
 	}()
 
 	return customZone
+}
+
+func (nmd *NetworkMapData) IPv6AllowedPeersFromData() map[string]struct{} {
+	result := make(map[string]struct{})
+	// An account with no IPv6-enabled group runs no overlay at all, so the
+	// embedded-proxy carve-out below has nothing to reach and stays shut.
+	if nmd.AccountSettings == nil || len(nmd.AccountSettings.IPv6EnabledGroups) == 0 {
+		return result
+	}
+	for _, groupID := range nmd.AccountSettings.IPv6EnabledGroups {
+		group := nmd.Groups[groupID]
+		if group == nil {
+			continue
+		}
+		for _, peerID := range group.Peers {
+			result[peerID] = struct{}{}
+		}
+	}
+	for id, p := range nmd.Peers {
+		if p != nil && p.ProxyMeta.Embedded {
+			result[id] = struct{}{}
+		}
+	}
+	return result
 }

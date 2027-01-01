@@ -2,12 +2,16 @@ package bind
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pion/transport/v3"
 	"github.com/pion/transport/v3/stdnet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,6 +19,7 @@ import (
 	"golang.org/x/net/ipv6"
 
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
+	"github.com/netbirdio/netbird/client/iface/wgbackend"
 )
 
 func TestICEBind_CreatesReceiverForBothIPv4AndIPv6(t *testing.T) {
@@ -166,6 +171,14 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 
 	const packetsPerFamily = 500
 
+	// Each sender may run at most inFlight datagrams ahead of its reader. Unpaced, the
+	// burst overflows the peer's socket buffer on slow runners (FreeBSD under QEMU) and
+	// the loss trips the delivery threshold below.
+	const inFlight = 16
+	ipv4Window := newSendWindow()
+	ipv6Window := newSendWindow()
+	readersDone := make(chan struct{})
+
 	ipv4Received := make(chan string, packetsPerFamily)
 	ipv6Received := make(chan string, packetsPerFamily)
 
@@ -181,6 +194,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 			if err != nil {
 				return
 			}
+			ipv4Window.received(buf[:n])
 			ipv4Received <- string(buf[:n])
 		}
 	}()
@@ -194,6 +208,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 			if err != nil {
 				return
 			}
+			ipv6Window.received(buf[:n])
 			ipv6Received <- string(buf[:n])
 		}
 	}()
@@ -203,6 +218,9 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 		defer wg.Done()
 		<-startGate
 		for i := 0; i < packetsPerFamily; i++ {
+			if !ipv4Window.waitFor(i, inFlight, readersDone) {
+				return
+			}
 			_, _ = dualStack.WriteTo([]byte(fmt.Sprintf("v4-%04d", i)), ipv4Peer.LocalAddr())
 		}
 	}()
@@ -212,6 +230,9 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 		defer wg.Done()
 		<-startGate
 		for i := 0; i < packetsPerFamily; i++ {
+			if !ipv6Window.waitFor(i, inFlight, readersDone) {
+				return
+			}
 			_, _ = dualStack.WriteTo([]byte(fmt.Sprintf("v6-%04d", i)), ipv6Peer.LocalAddr())
 		}
 	}()
@@ -219,6 +240,7 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 	close(startGate)
 
 	time.AfterFunc(5*time.Second, func() {
+		close(readersDone)
 		_ = ipv4Peer.SetReadDeadline(time.Now())
 		_ = ipv6Peer.SetReadDeadline(time.Now())
 	})
@@ -245,6 +267,50 @@ func TestICEBind_HandlesConcurrentMixedTraffic(t *testing.T) {
 	minDelivered := packetsPerFamily * 80 / 100
 	assert.GreaterOrEqual(t, ipv4Count, minDelivered, "IPv4 delivery below threshold")
 	assert.GreaterOrEqual(t, ipv6Count, minDelivered, "IPv6 delivery below threshold")
+}
+
+// sendWindow paces a sender against the highest sequence number its reader has seen,
+// so a lost datagram does not hold the sender back once later ones arrive.
+type sendWindow struct {
+	highest atomic.Int64
+	notify  chan struct{}
+}
+
+func newSendWindow() *sendWindow {
+	w := &sendWindow{notify: make(chan struct{}, 1)}
+	w.highest.Store(-1)
+	return w
+}
+
+// received records the sequence number of a "xx-NNNN" payload and wakes the sender.
+func (w *sendWindow) received(payload []byte) {
+	if len(payload) < 4 {
+		return
+	}
+	seq, err := strconv.Atoi(string(payload[3:]))
+	if err != nil {
+		return
+	}
+	if int64(seq) > w.highest.Load() {
+		w.highest.Store(int64(seq))
+	}
+	select {
+	case w.notify <- struct{}{}:
+	default:
+	}
+}
+
+// waitFor blocks until seq is at most ahead datagrams past the highest one received.
+// It returns false when done closes first.
+func (w *sendWindow) waitFor(seq, ahead int, done <-chan struct{}) bool {
+	for int64(seq)-w.highest.Load() > int64(ahead) {
+		select {
+		case <-w.notify:
+		case <-done:
+			return false
+		}
+	}
+	return true
 }
 
 func TestICEBind_DetectsAddressFamilyFromConnection(t *testing.T) {
@@ -325,4 +391,87 @@ func listenUDP(t *testing.T, network, addr string) *net.UDPConn {
 	conn, err := net.ListenUDP(network, udpAddr)
 	require.NoError(t, err)
 	return conn
+}
+
+type countingNet struct {
+	transport.Net
+	calls  atomic.Int64
+	ifaces []*transport.Interface
+	before func()
+}
+
+func (n *countingNet) Interfaces() ([]*transport.Interface, error) {
+	n.calls.Add(1)
+	if n.before != nil {
+		n.before()
+	}
+	return n.ifaces, nil
+}
+
+func TestICEBind_OpenDoesNotDiscoverInterfaces(t *testing.T) {
+	n := newCountingNet()
+	iceBind := NewICEBind(n, testAddress(), 1280)
+
+	for i := 0; i < 2; i++ {
+		_, port, err := iceBind.Open(0)
+		require.NoError(t, err)
+		require.NotZero(t, port, "the bind listens on a port")
+		assert.Equal(t, int64(0), n.calls.Load(), "opening the bind must not enumerate interfaces, attempt %d", i+1)
+		require.NoError(t, iceBind.Close())
+	}
+
+	_, _, err := iceBind.Open(0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = iceBind.Close() })
+
+	mux, err := iceBind.GetICEMux()
+	require.NoError(t, err)
+	assert.NotEmpty(t, mux.SingleSocketUDPMux.GetListenAddresses(), "listen addresses come from the discovered interfaces")
+	assert.Equal(t, int64(1), n.calls.Load(), "interfaces are discovered when the listen addresses are asked for")
+}
+
+func TestICEBind_DeviceUpDoesNotWaitOnInterfaceDiscovery(t *testing.T) {
+	tunDev, _, err := wgbackend.CreateNetTUN([]netip.Addr{netip.MustParseAddr("100.64.0.1")}, nil, 1280)
+	require.NoError(t, err)
+
+	var dev *wgbackend.Device
+	n := newCountingNet()
+	n.before = func() {
+		_ = dev.IpcGetOperation(io.Discard)
+	}
+	iceBind := NewICEBind(n, testAddress(), 1280)
+	dev = wgbackend.NewDevice(tunDev, iceBind, wgbackend.NewLogger(wgbackend.LogLevelSilent, ""))
+
+	upDone := make(chan error, 1)
+	go func() {
+		upDone <- dev.Up()
+	}()
+
+	select {
+	case err := <-upDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("device Up did not return: interface discovery ran under the device lock and waited on the device itself")
+	}
+	t.Cleanup(dev.Close)
+
+	assert.Equal(t, int64(0), n.calls.Load(), "bringing the device up must not enumerate interfaces")
+
+	mux, err := iceBind.GetICEMux()
+	require.NoError(t, err)
+	assert.NotEmpty(t, mux.SingleSocketUDPMux.GetListenAddresses(), "discovery that talks to the device succeeds once the device is up")
+	assert.Equal(t, int64(1), n.calls.Load(), "interfaces are discovered outside the device lock")
+}
+
+func newCountingNet() *countingNet {
+	ifc := transport.NewInterface(net.Interface{Index: 1, MTU: 1500, Name: "eth0", Flags: net.FlagUp | net.FlagMulticast})
+	ifc.AddAddress(&net.IPNet{IP: net.IPv4(192, 168, 1, 10), Mask: net.CIDRMask(24, 32)})
+	return &countingNet{ifaces: []*transport.Interface{ifc}}
+}
+
+func testAddress() wgaddr.Address {
+	return wgaddr.Address{
+		IP:      netip.MustParseAddr("100.64.0.1"),
+		Network: netip.MustParsePrefix("100.64.0.0/10"),
+	}
 }
