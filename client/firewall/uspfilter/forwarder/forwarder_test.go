@@ -2,6 +2,7 @@ package forwarder
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"runtime"
 	"testing"
@@ -253,6 +254,13 @@ func TestHandleUDP_DialError(t *testing.T) {
 	unreachable := netip.MustParseAddr("fe80::1")
 	if runtime.GOOS == "windows" {
 		unreachable = netip.MustParseAddr("240.0.0.1")
+	}
+	// macOS gives a zoneless link-local destination the zone of the primary interface when that
+	// interface has an IPv6 default route, so the dial succeeds and handleUDP goes on to create an
+	// endpoint from the stub request below, which has no stack.
+	if conn, err := net.Dial("udp", net.JoinHostPort(unreachable.String(), "53")); err == nil {
+		_ = conn.Close()
+		t.Skipf("this host can connect to %s, the dial error path cannot be reached", unreachable)
 	}
 	remote := netip.MustParseAddr("10.0.0.2")
 
