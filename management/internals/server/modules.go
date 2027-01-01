@@ -53,8 +53,9 @@ func (s *BaseServer) GeoLocationManager() geolocation.Geolocation {
 		}
 		geo, err := open(context.Background(), s.Config.Datadir, !s.disableGeoliteUpdate)
 		if err != nil {
-			log.Fatalf("could not initialize geolocation service: %v. Add the databases to %s (https://docs.netbird.io/selfhosted/maintenance/geo-support), "+
-				"or set %s=true to start without geolocation", err, s.Config.Datadir, geolocationDisabledKey)
+			log.Fatalf("load geolocation databases from %s: %v. Allow access to pkgs.netbird.io or add the databases to this directory "+
+				"(see https://docs.netbird.io/selfhosted/maintenance/geo-support), or set %s=true to start without geolocation",
+				s.Config.Datadir, err, geolocationDisabledKey)
 		}
 
 		log.Infof("geolocation service has been initialized from %s", s.Config.Datadir)
