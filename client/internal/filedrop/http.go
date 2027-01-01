@@ -169,6 +169,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrStorage):
 		writeError(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, ErrNoDestination):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}

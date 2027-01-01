@@ -385,8 +385,7 @@ func (m *Manager) Accept(id OfferID) error {
 	}
 
 	if offer.State == StateCompleted {
-		m.OnCompleted(offer)
-		return nil
+		return m.OnCompleted(offer)
 	}
 
 	m.history.SetProgress(id, 0)
@@ -574,7 +573,9 @@ func (m *Manager) OnOffer(offer Offer) {
 		m.emit(EventOffer, transfer)
 	}
 	if offer.Decision == DecisionAccepted && offer.State == StateCompleted {
-		m.OnCompleted(offer)
+		if err := m.OnCompleted(offer); err != nil {
+			log.Errorf("file drop receive %s: %v", offer.ID, err)
+		}
 	}
 }
 
@@ -585,22 +586,21 @@ func (m *Manager) OnProgress(offer Offer) {
 }
 
 // OnCompleted implements Notifier.
-func (m *Manager) OnCompleted(offer Offer) {
+func (m *Manager) OnCompleted(offer Offer) error {
 	m.mu.Lock()
 	server := m.server
 	m.mu.Unlock()
 	if server == nil {
-		return
+		return nil
 	}
 
 	transfer, ok := m.history.Get(offer.ID)
 	if !ok || transfer.State == StateCompleted {
-		return
+		return nil
 	}
 
 	delivered, err := server.Spool().Deliver(offer, m.policy.DestinationDir())
 	if err != nil {
-		log.Errorf("failed to deliver file drop payloads: %v", err)
 		// Nothing will ask for these payloads again, and a sink that cannot
 		// address them by path has no sweep of its own to fall back on.
 		server.Spool().Remove(offer.ID)
@@ -615,7 +615,7 @@ func (m *Manager) OnCompleted(offer Offer) {
 			m.history.Upsert(transfer)
 		}
 		m.emit(EventFailed, m.transferOf(offer.ID))
-		return
+		return fmt.Errorf("deliver payloads: %w", err)
 	}
 
 	transfer.State = StateCompleted
@@ -624,6 +624,7 @@ func (m *Manager) OnCompleted(offer Offer) {
 	transfer.Error = ""
 	m.history.Upsert(transfer)
 	m.emit(EventCompleted, transfer)
+	return nil
 }
 
 // OnFailed implements Notifier.

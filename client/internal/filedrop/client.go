@@ -177,6 +177,10 @@ func (c *Client) postOffer(ctx context.Context, base string, manifest Manifest) 
 	case http.StatusCreated, http.StatusAccepted:
 	case http.StatusForbidden:
 		return "", DecisionPending, ErrRefused
+	case http.StatusServiceUnavailable:
+		return "", DecisionPending, ErrNoDestination
+	case http.StatusInternalServerError:
+		return "", DecisionPending, ErrDelivery
 	case http.StatusBadRequest:
 		return "", DecisionPending, fmt.Errorf("%w: %s", ErrInvalidOffer, statusError(resp))
 	default:
@@ -282,8 +286,7 @@ func (c *Client) uploadFile(ctx context.Context, base string, id OfferID, index 
 			// A refusal and a vanished offer are answers, not transport
 			// hiccups: the receiver has withdrawn, and retrying only keeps
 			// pushing bytes at someone who said no.
-			if errors.Is(err, ErrNotAccepted) || errors.Is(err, ErrOfferNotFound) || errors.Is(err, ErrInvalidOffer) ||
-				errors.Is(err, ErrSourceUnavailable) {
+			if finalUploadError(err) {
 				return err
 			}
 			lastErr = err
@@ -294,6 +297,15 @@ func (c *Client) uploadFile(ctx context.Context, base string, id OfferID, index 
 	}
 
 	return lastErr
+}
+
+func finalUploadError(err error) bool {
+	for _, final := range []error{ErrNotAccepted, ErrOfferNotFound, ErrInvalidOffer, ErrSourceUnavailable, ErrDelivery} {
+		if errors.Is(err, final) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) putFile(ctx context.Context, base string, id OfferID, index int, p Payload, offset int64, report func(int64)) error {
@@ -347,6 +359,8 @@ func (c *Client) putFile(ctx context.Context, base string, id OfferID, index int
 		return ErrNotAccepted
 	case http.StatusNotFound:
 		return ErrOfferNotFound
+	case http.StatusInternalServerError:
+		return ErrDelivery
 	case http.StatusBadRequest, http.StatusLengthRequired:
 		return fmt.Errorf("%w: %s", ErrInvalidOffer, statusError(resp))
 	default:

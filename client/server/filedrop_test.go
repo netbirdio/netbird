@@ -2,9 +2,15 @@ package server
 
 import (
 	"context"
+	"io"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,4 +105,116 @@ func TestFileDropSetSettingsAppliesModeAndDestinationTogether(t *testing.T) {
 
 	assert.Equal(t, filedrop.ModeAsk, mgr.Policy().Get().Mode)
 	assert.Equal(t, dest, mgr.Policy().DestinationDir())
+}
+
+type fileDropTestResolver struct{}
+
+func (fileDropTestResolver) ResolvePeer(netip.Addr) (filedrop.PeerKey, string, bool) {
+	return "laptop-key", "laptop", true
+}
+
+func sendTestFile(t *testing.T, sender *filedrop.Manager, content string) filedrop.Transfer {
+	t.Helper()
+
+	id, err := sender.Send("nas-key", "nas", netip.AddrFrom4([4]byte{100, 64, 0, 9}), filedrop.Outgoing{
+		Files: []filedrop.Payload{{
+			Meta: filedrop.FileMeta{Path: "backup.tar", Size: int64(len(content))},
+			Open: func(offset int64) (io.ReadCloser, error) {
+				return io.NopCloser(strings.NewReader(content[offset:])), nil
+			},
+		}},
+	})
+	require.NoError(t, err)
+
+	var settled filedrop.Transfer
+	require.Eventually(t, func() bool {
+		for _, tr := range sender.Transfers() {
+			if tr.ID != id {
+				continue
+			}
+			switch tr.State {
+			case filedrop.StateCompleted, filedrop.StateFailed, filedrop.StateDeclined,
+				filedrop.StateExpired, filedrop.StateCancelled:
+				settled = tr
+				return true
+			}
+		}
+		return false
+	}, 15*time.Second, 20*time.Millisecond, "the outgoing transfer must settle")
+	return settled
+}
+
+// A headless daemon has nobody to take a default destination from: the profile
+// names no user, and the caller is either absent (daemon start) or root.
+func TestFileDropHeadlessReceiveWithoutADestination(t *testing.T) {
+	t.Run("daemon start without a caller", func(t *testing.T) {
+		headlessReceiveWithoutADestination(t, false)
+	})
+	t.Run("root caller", func(t *testing.T) {
+		if os.Geteuid() != 0 {
+			t.Skip("needs root")
+		}
+		headlessReceiveWithoutADestination(t, true)
+	})
+}
+
+func headlessReceiveWithoutADestination(t *testing.T, withCaller bool) {
+	t.Helper()
+
+	s := fileDropTestServer(t)
+	ctx := context.Background()
+	if withCaller {
+		ctx = callerContext(t)
+	}
+
+	receiver, err := s.fileDropManager(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := receiver.Close(); err != nil {
+			t.Logf("close receiver: %v", err)
+		}
+	})
+
+	// What "netbird drop settings --mode auto" sends when --dest is not given.
+	_, err = s.FileDropSetSettings(ctx, &proto.FileDropSetSettingsRequest{
+		Mode: proto.FileDropMode(filedrop.ModeAutoAccept),
+	})
+	require.NoError(t, err)
+	require.Empty(t, receiver.DestinationDir(), "the headless profile must not get a default destination")
+
+	loopback := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)
+	require.NoError(t, receiver.StartReceiver(context.Background(), loopback, nil, fileDropTestResolver{}, nil))
+	receiverAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(receiver.ReceiverPort())))
+
+	sender, err := filedrop.NewManager(filedrop.ManagerConfig{Profile: "laptop", DataDir: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := sender.Close(); err != nil {
+			t.Logf("close sender: %v", err)
+		}
+	})
+	sender.SetTunnel(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, receiverAddr)
+	}, "laptop")
+
+	content := strings.Repeat("backup ", 1000)
+
+	refused := sendTestFile(t, sender, content)
+	assert.Equal(t, filedrop.StateFailed, refused.State,
+		"the sender must not be told the file arrived when the receiver cannot save it")
+	assert.Contains(t, refused.Error, filedrop.ErrNoDestination.Error(), "the sender must be told why")
+	assert.Zero(t, refused.Transferred, "nothing must be uploaded to a receiver that cannot save it")
+	assert.Empty(t, receiver.Transfers(), "the refused offer must leave no transfer on the receiver")
+
+	// Once a destination is set the same send goes through.
+	dest := t.TempDir()
+	require.NoError(t, receiver.SetDestinationDir(dest))
+
+	delivered := sendTestFile(t, sender, content)
+	require.Equal(t, filedrop.StateCompleted, delivered.State, "the send must succeed once a destination is set")
+
+	got, err := os.ReadFile(filepath.Join(dest, "backup.tar"))
+	require.NoError(t, err, "the file must be in the destination")
+	assert.Equal(t, content, string(got), "the delivered file must match what was sent")
 }

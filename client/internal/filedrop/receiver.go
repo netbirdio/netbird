@@ -29,6 +29,8 @@ type receiver struct {
 	offers      *OfferStore
 	spool       Sink
 	spoolMaxAge time.Duration
+
+	needsDestination bool
 }
 
 func newReceiver(cfg ServerConfig, spool Sink, maxAge time.Duration) *receiver {
@@ -61,6 +63,11 @@ func (r *receiver) submitOffer(sender senderIdentity, req OfferRequest) (Offer, 
 		return Offer{}, ErrRefused
 	}
 
+	if r.lacksDestination(req.Manifest) {
+		log.Warn("file drop offer refused: no destination folder is configured")
+		return Offer{}, ErrNoDestination
+	}
+
 	if r.offers.LiveCount(sender.key) >= MaxSenderOffers {
 		return Offer{}, fmt.Errorf("%w: %d offers already open", ErrRefused, MaxSenderOffers)
 	}
@@ -86,10 +93,16 @@ func (r *receiver) submitOffer(sender senderIdentity, req OfferRequest) (Offer, 
 
 	if offer.Decision == DecisionAccepted {
 		if completed, done := r.offers.Complete(offer.ID); done {
-			r.notifyCompleted(completed)
+			if err := r.notifyCompleted(completed); err != nil {
+				return Offer{}, err
+			}
 		}
 	}
 	return offer, nil
+}
+
+func (r *receiver) lacksDestination(m Manifest) bool {
+	return r.needsDestination && m.FileCount() > 0 && r.policy.DestinationDir() == ""
 }
 
 func (r *receiver) awaitDecision(ctx context.Context, sender senderIdentity, id OfferID) (Offer, error) {
@@ -213,8 +226,7 @@ func (r *receiver) stage(sender senderIdentity, offer Offer, base int64, req upl
 func (r *receiver) complete(offer Offer) error {
 	completed, ok := r.offers.Complete(offer.ID)
 	if ok {
-		r.notifyCompleted(completed)
-		return nil
+		return r.notifyCompleted(completed)
 	}
 
 	err := fmt.Errorf("%w: received bytes do not match the announced size", ErrInvalidOffer)
@@ -271,10 +283,16 @@ func (r *receiver) notifyProgress(offer Offer) {
 	}
 }
 
-func (r *receiver) notifyCompleted(offer Offer) {
-	if r.notifier != nil {
-		r.notifier.OnCompleted(offer)
+func (r *receiver) notifyCompleted(offer Offer) error {
+	if r.notifier == nil {
+		return nil
 	}
+	if err := r.notifier.OnCompleted(offer); err != nil {
+		log.Errorf("file drop receive %s: %v", offer.ID, err)
+		r.offers.Remove(offer.ID)
+		return ErrDelivery
+	}
+	return nil
 }
 
 func (r *receiver) notifyFailed(offer Offer, err error) {

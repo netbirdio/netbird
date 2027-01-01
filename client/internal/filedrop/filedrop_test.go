@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -61,10 +62,11 @@ func (n *recordingNotifier) OnProgress(Offer) {
 	n.progress++
 }
 
-func (n *recordingNotifier) OnCompleted(o Offer) {
+func (n *recordingNotifier) OnCompleted(o Offer) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.completed = append(n.completed, o)
+	return nil
 }
 
 func (n *recordingNotifier) OnFailed(o Offer, _ error) {
@@ -90,7 +92,7 @@ func startTestServer(t *testing.T, mode Mode, resolver PeerResolver) (*Server, *
 	t.Helper()
 
 	policy := NewPolicyStore(testProfile)
-	require.NoError(t, policy.Set(Policy{Mode: mode}))
+	require.NoError(t, policy.Set(Policy{Mode: mode, DestinationDir: t.TempDir()}))
 
 	notifier := &recordingNotifier{}
 	srv, err := NewServer(ServerConfig{
@@ -1078,4 +1080,107 @@ func TestSendFailsWhenNothingListensOnTheWellKnownPort(t *testing.T) {
 	require.NoError(t, err)
 
 	waitForState(t, mgr, id, StateFailed)
+}
+
+// receiverManager builds a manager with a running receiver on loopback and
+// returns it with the address the receiver is bound to.
+func receiverManager(t *testing.T, policy Policy) (*Manager, string) {
+	t.Helper()
+
+	mgr, err := NewManager(ManagerConfig{Profile: testProfile, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, mgr.Close())
+	})
+	require.NoError(t, mgr.Policy().Set(policy))
+
+	loopback := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), 0)
+	resolver := staticResolver{key: PeerKey("sender-key"), name: "sender"}
+	require.NoError(t, mgr.StartReceiver(context.Background(), loopback, nil, resolver, nil))
+
+	return mgr, net.JoinHostPort("127.0.0.1", strconv.Itoa(int(mgr.ReceiverPort())))
+}
+
+func TestFileOfferIsRefusedWithoutADestination(t *testing.T) {
+	for _, mode := range []Mode{ModeAsk, ModeAutoAccept} {
+		t.Run(mode.String(), func(t *testing.T) {
+			policy := NewPolicyStore(testProfile)
+			require.NoError(t, policy.Set(Policy{Mode: mode}))
+
+			notifier := &recordingNotifier{}
+			srv, err := NewServer(ServerConfig{
+				SpoolDir: t.TempDir(),
+				Policy:   policy,
+				Resolver: staticResolver{key: testPeer},
+				Notifier: notifier,
+			})
+			require.NoError(t, err)
+
+			_, err = srv.recv.submitOffer(senderIdentity{key: testPeer}, OfferRequest{Manifest: fileManifest("a.bin", 10)})
+			require.ErrorIs(t, err, ErrNoDestination, "a file nobody can save must be refused before it is uploaded")
+
+			offers, _, _, _ := notifier.snapshot()
+			assert.Empty(t, offers, "the user must not be asked about an offer that cannot be saved")
+			assert.Empty(t, srv.Offers().List(), "a refused offer must not stay in the store")
+
+			// A text is kept inline and needs no folder.
+			_, err = srv.recv.submitOffer(senderIdentity{key: testPeer}, OfferRequest{
+				Manifest: Manifest{Kind: KindText, Text: TextContent{Content: "hello"}},
+			})
+			assert.NoError(t, err, "a text offer must not depend on the destination")
+		})
+	}
+}
+
+func TestSenderLearnsTheReceiverHasNoDestination(t *testing.T) {
+	receiver, addr := receiverManager(t, Policy{Mode: ModeAutoAccept})
+	sender := senderManager(t, addr, Port)
+
+	payload := filePayload(t, "backup.tar", []byte("backup"))
+	id, err := sender.Send(testPeer, "receiver", netip.AddrFrom4([4]byte{100, 64, 0, 9}), Outgoing{Files: []Payload{payload}})
+	require.NoError(t, err)
+
+	waitForState(t, sender, id, StateFailed)
+
+	sent, _ := sender.history.Get(id)
+	assert.Contains(t, sent.Error, ErrNoDestination.Error(), "the sender must be told why the receiver refused")
+	assert.Zero(t, sent.Transferred, "nothing must be uploaded to a receiver that cannot save it")
+	assert.Empty(t, receiver.Transfers(), "the refused offer must leave no transfer on the receiver")
+}
+
+func TestSenderLearnsTheDeliveryFailed(t *testing.T) {
+	// The destination sits below a regular file, so it passes as configured but
+	// cannot be created when the payload is delivered.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
+
+	receiver, addr := receiverManager(t, Policy{Mode: ModeAutoAccept, DestinationDir: filepath.Join(blocker, "inbox")})
+	sender := senderManager(t, addr, Port)
+
+	payload := filePayload(t, "backup.tar", []byte("backup"))
+	id, err := sender.Send(testPeer, "receiver", netip.AddrFrom4([4]byte{100, 64, 0, 9}), Outgoing{Files: []Payload{payload}})
+	require.NoError(t, err)
+
+	waitForState(t, sender, id, StateFailed)
+
+	sent, _ := sender.history.Get(id)
+	assert.Contains(t, sent.Error, ErrDelivery.Error(), "the sender must be told the files were not saved")
+
+	received := receiver.Transfers()
+	require.Len(t, received, 1, "the receiver must have recorded the transfer")
+	assert.Equal(t, StateFailed, received[0].State, "the receiver must record the failed delivery")
+}
+
+func TestTextArrivesWithoutADestination(t *testing.T) {
+	receiver, addr := receiverManager(t, Policy{Mode: ModeAutoAccept})
+	sender := senderManager(t, addr, Port)
+
+	id, err := sender.Send(testPeer, "receiver", netip.AddrFrom4([4]byte{100, 64, 0, 9}), Outgoing{Text: "hello"})
+	require.NoError(t, err)
+
+	waitForState(t, sender, id, StateCompleted)
+
+	received := receiver.Transfers()
+	require.Len(t, received, 1, "the receiver must have recorded the text")
+	assert.Equal(t, StateCompleted, received[0].State, "a text must arrive without a destination folder")
 }

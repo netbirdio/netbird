@@ -31,7 +31,7 @@ type PeerResolver interface {
 type Notifier interface {
 	OnOffer(offer Offer)
 	OnProgress(offer Offer)
-	OnCompleted(offer Offer)
+	OnCompleted(offer Offer) error
 	OnFailed(offer Offer, err error)
 	OnWithdrawn(offer Offer)
 }
@@ -93,7 +93,9 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		maxAge = defaultSpoolMaxAge
 	}
 
-	return &Server{recv: newReceiver(cfg, spool, maxAge)}, nil
+	recv := newReceiver(cfg, spool, maxAge)
+	recv.needsDestination = cfg.Sink == nil
+	return &Server{recv: recv}, nil
 }
 
 // SetListenControl installs a raw-socket hook applied to host listeners.

@@ -100,6 +100,8 @@ var (
 	ErrUnknownPeer   = errors.New("unknown peer")
 	ErrInvalidOffer  = errors.New("invalid offer")
 	ErrUploadBusy    = errors.New("another upload of this offer is in progress")
+	ErrNoDestination = errors.New("receiver has no folder to save files to")
+	ErrDelivery      = errors.New("receiver could not save the files")
 
 	ErrSourceUnavailable = errors.New("source file unavailable")
 )

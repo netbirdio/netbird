@@ -412,7 +412,11 @@ func dropPeerNames(ctx context.Context, client proto.DaemonServiceClient) map[st
 func writeDropSettings(out io.Writer, settings *proto.FileDropGetSettingsResponse, names map[string]string) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(w, "Mode:\t%s\n", dropModeNames[settings.GetMode()])
-	fmt.Fprintf(w, "Destination:\t%s\n", settings.GetDestinationDir())
+	dest := settings.GetDestinationDir()
+	if dest == "" {
+		dest = "not set, incoming files are refused until one is set with --dest"
+	}
+	fmt.Fprintf(w, "Destination:\t%s\n", dest)
 
 	rules := settings.GetPeerRules()
 	if len(rules) == 0 {
