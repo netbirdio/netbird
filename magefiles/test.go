@@ -8,7 +8,7 @@ import (
 	"github.com/magefile/mage/sh"
 )
 
-var defaultcli = []string{"test", "-tags=integration", "-timeout=20m"}
+var defaultcli = []string{"test", "-tags=integration,testcontainers", "-timeout=20m"}
 
 type Integrationtest mg.Namespace
 

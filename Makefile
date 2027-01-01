@@ -29,7 +29,7 @@ setup-hooks:
 # Host-safe unit tests: excludes the privileged-tagged tests (root / system-mutating).
 # Runs as a normal user with no sudo and leaves host networking untouched.
 test-unit:
-	@go test -tags devcert -timeout 10m ./...
+	@go test -tags devcert,testcontainers -timeout 10m ./...
 
 # Privileged suite: runs the `privileged`-tagged tests inside a --privileged
 # --cap-add=NET_ADMIN container via the ory/dockertest harness. Requires Docker.
