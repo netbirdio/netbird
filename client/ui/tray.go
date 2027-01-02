@@ -113,10 +113,12 @@ type Tray struct {
 	// Profile-switch reconnects are handled separately by
 	// DaemonFeed.statusStreamLoop.
 	pendingConnectLogin bool
-	// signInChecked records that the first daemon snapshot after the app
-	// started was checked for the open-login-at-sign-in policy. Guarded by
-	// statusMu.
+	// signInChecked records that a daemon snapshot after the app started was
+	// checked for the open-login-at-sign-in policy. Guarded by statusMu.
 	signInChecked bool
+	// signInIdleSince is when the daemon first reported idle after the app
+	// started. Guarded by statusMu.
+	signInIdleSince time.Time
 	// signInLogin starts the login at sign-in, which both loginAtSignIn and
 	// openOwnProfileAtSignIn can ask for, at most once.
 	signInLogin sync.Once

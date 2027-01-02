@@ -20,6 +20,14 @@ const (
 	// was there before.
 	signInProfileAttempts   = 10
 	signInProfileRetryDelay = 3 * time.Second
+
+	// signInReconnectWait is how long the login of a profile that existed
+	// before leaves the daemon to reconnect it, as it does for a returning
+	// user. That would cancel a login in progress.
+	signInReconnectWait = 30 * time.Second
+	// signInIdleWindow is how long an idle daemon can still turn out to need a
+	// login at sign-in.
+	signInIdleWindow = time.Minute
 )
 
 // openOwnProfileAtSignIn gives a user of a shared device a profile of their own
@@ -47,7 +55,27 @@ func (t *Tray) openOwnProfileAtSignIn(ctx context.Context) {
 		return
 	}
 	log.Debugf("login at sign-in: selected profile %s", id)
+	if !login.created {
+		// loginAtSignIn takes over once the reconnect reports that a login is
+		// needed.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(signInReconnectWait):
+		}
+		if status := t.currentStatus(); strings.EqualFold(status, services.StatusConnected) ||
+			strings.EqualFold(status, services.StatusConnecting) {
+			log.Debugf("login at sign-in: the daemon is %s, not starting a login", status)
+			return
+		}
+	}
 	t.startLoginAtSignIn()
+}
+
+func (t *Tray) currentStatus() string {
+	t.statusMu.Lock()
+	defer t.statusMu.Unlock()
+	return t.lastStatus
 }
 
 // startLoginAtSignIn starts the SSO login, unless the sign-in started one
@@ -78,6 +106,8 @@ type signInLogin struct {
 	retryDelay time.Duration
 	// requested is the profile the last switch asked for.
 	requested string
+	// created is set when the profile was made for this sign-in.
+	created bool
 }
 
 // selectProfile makes the profile to log in to the active one, creating it if
@@ -121,6 +151,7 @@ func (l *signInLogin) trySelect(ctx context.Context, username string) (string, e
 		if err != nil {
 			return "", fmt.Errorf("create a profile: %w", err)
 		}
+		l.created = true
 	}
 	if id == "" {
 		return "", nil

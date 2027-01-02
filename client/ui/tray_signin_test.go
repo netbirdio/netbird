@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +21,20 @@ func TestNeedsLoginStatus(t *testing.T) {
 	// management being unreachable, cannot be fixed by opening the SSO login.
 	assert.False(t, needsLoginStatus(services.StatusLoginFailed), "login failed")
 	assert.False(t, needsLoginStatus(services.StatusConnected), "connected")
+}
+
+func TestSignInDecided(t *testing.T) {
+	start := time.Now()
+	for _, status := range []string{services.StatusNeedsLogin, services.StatusSessionExpired, services.StatusConnected} {
+		assert.True(t, (&Tray{}).signInDecided(status, start), status)
+	}
+
+	tray := &Tray{}
+	assert.False(t, tray.signInDecided(services.StatusIdle, start), "the daemon may still reconnect the profile")
+	assert.False(t, tray.signInDecided(services.StatusConnecting, start.Add(10*time.Second)), "connecting")
+	assert.True(t, tray.signInDecided(services.StatusNeedsLogin, start.Add(15*time.Second)), "the reconnect needs a login")
+	assert.False(t, tray.signInDecided(services.StatusIdle, start.Add(30*time.Second)), "still early")
+	assert.True(t, tray.signInDecided(services.StatusIdle, start.Add(signInIdleWindow)), "a user who stays disconnected is left alone")
 }
 
 func TestSignInProfile(t *testing.T) {
@@ -109,6 +124,7 @@ func TestSignInLoginSelectsAProfile(t *testing.T) {
 			assert.Equal(t, tt.want, id, "the profile to log in to")
 			assert.Equal(t, tt.wantActive, tt.daemon.active)
 			assert.Equal(t, tt.wantAdded, tt.daemon.added, "a retry must not create another profile")
+			assert.Equal(t, tt.wantAdded > 0, login.created)
 		})
 	}
 }

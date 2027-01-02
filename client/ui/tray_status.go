@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -34,11 +35,8 @@ func (t *Tray) applyStatus(st services.Status) {
 		!strings.EqualFold(t.lastStatus, services.StatusSessionExpired)
 
 	triggerLogin := t.consumePendingConnectLogin(st.Status)
-	// Connecting has not decided whether a login is needed, so it keeps the
-	// sign-in check pending.
-	firstSnapshot := !t.signInChecked && !services.IsDaemonOutage(st.Status) &&
-		!strings.EqualFold(st.Status, services.StatusConnecting)
-	if firstSnapshot {
+	checkSignIn := !t.signInChecked && t.signInDecided(st.Status, time.Now())
+	if checkSignIn {
 		t.signInChecked = true
 	}
 
@@ -55,7 +53,7 @@ func (t *Tray) applyStatus(st services.Status) {
 
 	if triggerLogin {
 		t.app.Event.Emit(services.EventTriggerLogin)
-	} else if firstSnapshot {
+	} else if checkSignIn {
 		go t.loginAtSignIn(st.Status)
 	}
 
@@ -107,6 +105,23 @@ func (t *Tray) consumePendingConnectLogin(status string) bool {
 		t.pendingConnectLogin = false
 	}
 	return false
+}
+
+// signInDecided reports whether the status tells if the user who signed in needs
+// a login. Connecting does not, and neither does idle at first: with session
+// isolation the daemon reconnects the profile of a returning user a while after
+// the app started, and only then finds out. Must hold statusMu.
+func (t *Tray) signInDecided(status string, now time.Time) bool {
+	if services.IsDaemonOutage(status) || strings.EqualFold(status, services.StatusConnecting) {
+		return false
+	}
+	if !strings.EqualFold(status, services.StatusIdle) {
+		return true
+	}
+	if t.signInIdleSince.IsZero() {
+		t.signInIdleSince = now
+	}
+	return now.Sub(t.signInIdleSince) >= signInIdleWindow
 }
 
 // loginAtSignIn starts the SSO login once after the app starts, which is at
