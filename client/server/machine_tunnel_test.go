@@ -141,10 +141,10 @@ func TestMachineTunnelFollowsThePolicy(t *testing.T) {
 // values one by one.
 func TestMachineTunnelOutlastsAPolicyBeingApplied(t *testing.T) {
 	s, _, policy := machineServer(t)
-	s.machine.settleDelay = time.Hour
 	s.machine.reconcile()
 	run := s.machine.run
 	require.NotNil(t, run)
+	s.machine.settleDelay = time.Hour
 
 	policy.values = map[string]any{}
 	s.machine.reconcile()
@@ -417,6 +417,7 @@ func TestMachineTunnelRefusesPlaintextManagement(t *testing.T) {
 	policy.values[mdm.KeyManagementURL] = "http://vpn.example.com:80"
 	s.machine.reconcile()
 	assert.Nil(t, s.machine.run, "the setup key must not travel without TLS")
+	assert.False(t, s.isolation.modeNow().machineTunnel, "profiles are not held back for a tunnel that cannot start")
 }
 
 // A profile that waits for a login keeps counting as running after its
@@ -438,4 +439,45 @@ func TestStrictModeDoesNotRestrictTheMachineTunnel(t *testing.T) {
 	s.isolation.tick(ctx)
 	assert.Empty(t, filter.applied)
 	assert.Positive(t, filter.removed)
+}
+
+// The installation and the policy can arrive together on a new device.
+func TestMachineTunnelWaitsForTheFirstPolicyOfANewDevice(t *testing.T) {
+	s, _, _ := machineServer(t)
+	s.machine.settleDelay = time.Hour
+	s.machine.reconcile()
+	require.Nil(t, s.machine.run, "the values may still be arriving")
+	s.machine.pendingSince = time.Now().Add(-s.machine.settleDelay)
+	s.machine.reconcile()
+	require.NotNil(t, s.machine.run)
+	s.machine.close()
+
+	s.machine = newMachineTunnel(s)
+	s.machine.settleDelay = time.Hour
+	s.machine.connectFn = func(ctx context.Context) error {
+		<-ctx.Done()
+		return nil
+	}
+	s.machine.reconcile()
+	assert.NotNil(t, s.machine.run, "a known device connects right after a restart")
+}
+
+// A profile that did not start must not count as running, or nothing would
+// connect it again.
+func TestFailedPolicyRestartLeavesTheProfileDown(t *testing.T) {
+	s, _, _ := machineServer(t)
+	release := make(chan struct{})
+	s.machine.stopTimeout = 10 * time.Millisecond
+	s.machine.connectFn = func(context.Context) error {
+		<-release
+		return nil
+	}
+	s.machine.reconcile()
+	defer close(release)
+
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	s.clientRunning = true
+	require.ErrorIs(t, s.restartEngineForMDMLocked(), errMachineTunnelBusy)
+	assert.False(t, s.clientRunning)
 }

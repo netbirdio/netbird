@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -107,16 +108,19 @@ func (r *machineRun) finished() bool {
 	}
 }
 
-// machineSetupKey returns the setup key of the machine peer. It needs the
-// Management URL in the same policy, as the key must not reach another server.
+// machineSetupKey returns the setup key of the machine peer and whether it may be
+// used. It needs the Management URL in the same policy, as the key must not
+// reach another server, and with TLS, as it is sent before anyone is signed in,
+// on whatever network the device is on.
 func machineSetupKey(policy *mdm.Policy) (string, bool) {
 	key, _ := policy.GetString(mdm.KeyMachineSetupKey)
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return "", false
 	}
-	url, _ := policy.GetString(mdm.KeyManagementURL)
-	return key, strings.TrimSpace(url) != ""
+	raw, _ := policy.GetString(mdm.KeyManagementURL)
+	managementURL, err := url.Parse(strings.TrimSpace(raw))
+	return key, err == nil && managementURL.Scheme == "https" && managementURL.Host != ""
 }
 
 // reconcile starts or stops the machine connection to match the policy and the
@@ -150,13 +154,19 @@ func (m *machineTunnel) reconcile() {
 
 	setupKey, wanted := machineSetupKey(policy)
 	policyChanged := m.policy == nil || !policy.Equal(m.policy)
-	if policyChanged && m.policy != nil && !m.settledLocked(policy) {
+	// The first policy of a daemon start is usually an old one, and waiting
+	// would delay the logon screen. On a new device it may still be arriving.
+	settle := m.policy != nil || (wanted && !profilemanager.MachineIdentityExists())
+	if policyChanged && settle && !m.settledLocked(policy) {
 		return
 	}
 	if !wanted || policyChanged {
 		if err := m.stopLocked("the policy changed"); err != nil {
 			log.Errorf("machine tunnel: %v", err)
 			return
+		}
+		if policyChanged && setupKey != "" && !wanted {
+			log.Errorf("machine tunnel: not connecting: the policy sets %s without an https %s", mdm.KeyMachineSetupKey, mdm.KeyManagementURL)
 		}
 		m.policy = policy
 		m.retryAt = time.Time{}
@@ -225,11 +235,6 @@ func (m *machineTunnel) startLocked(policy *mdm.Policy, setupKey string) error {
 	}
 	if !config.ManagementURLPinnedByMDM() {
 		return fmt.Errorf("the policy does not set a usable %s", mdm.KeyManagementURL)
-	}
-	// The setup key is sent before anyone is signed in, on whatever network the
-	// device is on.
-	if config.ManagementURL.Scheme != "https" {
-		return fmt.Errorf("the policy sets a %s without TLS, which would expose the setup key", mdm.KeyManagementURL)
 	}
 	if err := profilemanager.DiscardForeignMachineState(); err != nil {
 		return fmt.Errorf("check the state file: %w", err)

@@ -9,8 +9,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// checkMachineFile reports an error unless f belongs to a privileged account
-// and grants access to nobody else. Every user can create the directory of the
+// checkMachineFile reports errForeignFile unless f belongs to a privileged
+// account and grants access to nobody else, and any other error when it cannot
+// tell. Every user can create the directory of the
 // daemon before it is installed, and an ACL they protected on a file in it
 // outlasts the one the daemon puts on the directory.
 func checkMachineFile(f *os.File) error {
@@ -29,7 +30,7 @@ func checkMachineFile(f *os.File) error {
 		return fmt.Errorf("read owner: %w", err)
 	}
 	if !slices.ContainsFunc(trusted, owner.Equals) {
-		return fmt.Errorf("owned by %s", owner)
+		return fmt.Errorf("%w: owned by %s", errForeignFile, owner)
 	}
 
 	dacl, _, err := sd.DACL()
@@ -37,7 +38,7 @@ func checkMachineFile(f *os.File) error {
 		return fmt.Errorf("read DACL: %w", err)
 	}
 	if dacl == nil {
-		return fmt.Errorf("no DACL, so everyone has access")
+		return fmt.Errorf("%w: no DACL, so everyone has access", errForeignFile)
 	}
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
@@ -48,12 +49,12 @@ func checkMachineFile(f *os.File) error {
 			continue
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			return fmt.Errorf("ACE %d has unexpected type %d", i, ace.Header.AceType)
+			return fmt.Errorf("%w: ACE %d has unexpected type %d", errForeignFile, i, ace.Header.AceType)
 		}
 		//nolint:gosec // SidStart is the first uint32 of the variable-length SID that follows the ACE header.
 		trustee := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		if !slices.ContainsFunc(trusted, trustee.Equals) {
-			return fmt.Errorf("grants access to %s", trustee)
+			return fmt.Errorf("%w: grants access to %s", errForeignFile, trustee)
 		}
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -20,9 +21,13 @@ const (
 	machineStateFile    = "machine.state.json"
 )
 
-// machineIdentity is everything the machine peer keeps on disk. Its settings
-// are not stored: they come from the defaults and the MDM policy on every
-// load, so the file cannot be used to change what the machine connection does.
+// errForeignFile marks a file that someone other than the daemon may have
+// written or can access.
+var errForeignFile = errors.New("not only the daemon's")
+
+// machineIdentity is everything the machine peer keeps on disk: who it is, not
+// what its connection does. The settings come from the defaults and the MDM
+// policy on every load.
 type machineIdentity struct {
 	PrivateKey string
 	SSHKey     string
@@ -34,6 +39,12 @@ type machineIdentity struct {
 // leaves the machine connection alone.
 func MachineStatePath() string {
 	return filepath.Join(DefaultConfigPathDir, machineStateFile)
+}
+
+// MachineIdentityExists reports whether the machine peer was created before.
+func MachineIdentityExists() bool {
+	_, err := os.Lstat(filepath.Join(DefaultConfigPathDir, machineIdentityFile))
+	return err == nil
 }
 
 // LoadMachineConfig returns the config of the machine peer under policy,
@@ -107,8 +118,12 @@ func readMachineIdentity(path string) (machineIdentity, error) {
 
 // readMachineFile reads a file only the daemon may have written. It removes one
 // that others own or can access and reports os.ErrNotExist for it, also when
-// they shut the daemon out of it.
+// they shut the daemon out of it or put a directory or a link in its place. A
+// file whose access rights cannot be read is kept and reported as an error.
 func readMachineFile(path string) ([]byte, error) {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return nil, removeForeignFile(path, fmt.Errorf("not a regular file: %s", info.Mode().Type()))
+	}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrPermission) {
 		return nil, removeForeignFile(path, err)
@@ -116,34 +131,38 @@ func readMachineFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, foreign, err := readIfOwn(f)
+	data, err := readIfOwn(f)
 	if closeErr := f.Close(); closeErr != nil {
 		log.Debugf("close %s: %v", path, closeErr)
 	}
-	if foreign != nil {
-		return nil, removeForeignFile(path, foreign)
+	if errors.Is(err, errForeignFile) {
+		return nil, removeForeignFile(path, err)
 	}
 	return data, err
 }
 
-// readIfOwn reads f unless it is foreign, for the reason it then returns.
-func readIfOwn(f *os.File) (data []byte, foreign, err error) {
-	if foreign := checkMachineFile(f); foreign != nil {
-		return nil, foreign, nil
+// readIfOwn reads f unless it is foreign, which it reports as errForeignFile.
+func readIfOwn(f *os.File) ([]byte, error) {
+	if err := checkMachineFile(f); err != nil {
+		return nil, err
 	}
-	data, err = io.ReadAll(f)
-	return data, nil, err
+	return io.ReadAll(f)
 }
 
-// removeForeignFile removes path and returns os.ErrNotExist once it is gone.
+// removeForeignFile removes path and returns os.ErrNotExist once it is gone. A
+// directory with content is moved aside: deleting the content could follow a
+// link its owner swaps in meanwhile.
 func removeForeignFile(path string, reason error) error {
-	log.Warnf("removing %s, which is not only the daemon's: %v", path, reason)
+	log.Warnf("removing %s: %v", path, reason)
 	// Takes the directory back too, which allows removing any file in it.
 	if err := util.EnforcePermission(path); err != nil {
 		return fmt.Errorf("take over the directory of %s: %w", path, err)
 	}
 	if err := os.Remove(path); err != nil {
-		return err
+		aside := fmt.Sprintf("%s.foreign-%d", path, time.Now().UnixNano())
+		if renameErr := os.Rename(path, aside); renameErr != nil {
+			return errors.Join(err, renameErr)
+		}
 	}
 	return os.ErrNotExist
 }
