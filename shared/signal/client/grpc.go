@@ -271,10 +271,15 @@ func (c *GrpcClient) Close() error {
 // stops presenting one, as Management does when it issues no auth token. When a token appears or
 // is withdrawn the stream reconnects, since Signal records at registration whether the peer
 // authenticated: a legacy registration leaves the peer ID open to legacy callers, and an
-// authenticated one refuses the peer's own legacy calls.
+// authenticated one refuses the peer's own legacy calls. A rotated token renews the open stream.
 func (c *GrpcClient) UpdateAuthToken(token []byte) {
-	if !c.auth.update(token) {
+	switch c.auth.update(token) {
+	case tokenUnchanged:
 		return
+	case tokenRotated:
+		c.renewStreamToken()
+		return
+	case tokenAppearedOrWithdrawn:
 	}
 	c.mux.Lock()
 	cancel := c.cancelStream
@@ -283,6 +288,32 @@ func (c *GrpcClient) UpdateAuthToken(token []byte) {
 		log.Infof("auth token issued or withdrawn, reconnecting the Signal stream")
 		cancel()
 	}
+}
+
+// renewStreamToken writes a probe with the current credentials on the message stream,
+// so Signal extends the stream past the token it registered with. Without one, or
+// when the renewal is lost, Signal closes the stream at that token's expiry and the
+// client reconnects with the current token.
+func (c *GrpcClient) renewStreamToken() {
+	stream := c.currentMessageStream()
+	if stream == nil {
+		return
+	}
+	creds, err := c.auth.probeCredentials(time.Now())
+	if err != nil || creds == nil {
+		log.Debugf("no signal credentials to renew the stream with: %v", err)
+		return
+	}
+	msg, err := c.selfProbe(creds)
+	if err != nil {
+		log.Debugf("failed to build the signal token renewal probe: %v", err)
+		return
+	}
+	go func() {
+		if err := writeWithin(c.ctx, stream, msg, c.streamWriteTimeout); err != nil {
+			log.Debugf("failed to renew the signal stream token: %v", err)
+		}
+	}()
 }
 
 func (c *GrpcClient) setMessageStream(stream *registeredStream) {
@@ -409,6 +440,10 @@ func (c *GrpcClient) Receive(ctx context.Context, msgHandler func(msg *proto.Mes
 		if stream.version >= 1 {
 			c.setMessageStream(stream)
 			defer c.setMessageStream(nil)
+			// A rotation during the registration found no stream to renew.
+			if c.auth.rotatedSince(stream.creds) {
+				c.renewStreamToken()
+			}
 		}
 		c.notifyStreamConnected()
 
@@ -510,6 +545,8 @@ type registeredStream struct {
 	version int
 	// cancel ends the stream, which aborts a write held by flow control.
 	cancel context.CancelFunc
+	// creds are the credentials the stream registered with.
+	creds map[string][]byte
 }
 
 func (c *GrpcClient) setStream(stream *registeredStream) {
@@ -546,25 +583,24 @@ func (c *GrpcClient) connect(ctx context.Context, cancel context.CancelFunc, key
 	if period, ok := c.askedPeriod(); ok {
 		md.Set(alignedhb.MetadataKey, alignedhb.MetadataValue(period))
 	}
-	authPairs, err := c.auth.metadataPairs(time.Now())
+	// The credentials travel in the registration probe, not in the metadata: Signal
+	// reads them from there, and gRPC metadata is sent only once per stream.
+	creds, err := c.auth.probeCredentials(time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("auth credentials: %w", err)
-	}
-	for i := 0; i < len(authPairs); i += 2 {
-		md.Append(authPairs[i], authPairs[i+1])
 	}
 	metaCtx := metadata.NewOutgoingContext(ctx, md)
 	raw, err := c.realClient.ConnectStream(metaCtx, grpc.WaitForReady(true))
 	if err != nil {
 		return nil, err
 	}
-	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw, cancel: cancel}
+	stream := &registeredStream{SignalExchange_ConnectStreamClient: raw, cancel: cancel, creds: creds}
 	c.setStream(stream)
 	// Proxies such as AWS ALB withhold gRPC response headers until the first
 	// message. A probe written on the stream waits there until Signal has
 	// registered the peer and echoes it, which releases the header. The write
 	// runs apart because flow control can hold it until the stream is cancelled.
-	go c.sendRegistrationProbe(ctx, stream)
+	go c.sendRegistrationProbe(ctx, stream, creds)
 	header, err := awaitRegistration(stream, c.registrationTimeout, cancel)
 	if err != nil {
 		return nil, err
@@ -589,15 +625,21 @@ func signalStreamVersion(header metadata.MD) int {
 	return version
 }
 
-// selfProbe builds the self-addressed heartbeat Signal echoes back on the stream.
-func (c *GrpcClient) selfProbe() (*proto.EncryptedMessage, error) {
+// selfProbe builds the self-addressed heartbeat Signal echoes back on the stream,
+// carrying the peer auth credentials creds when set.
+func (c *GrpcClient) selfProbe(creds map[string][]byte) (*proto.EncryptedMessage, error) {
 	self := c.key.PublicKey().String()
-	return c.encryptMessage(&proto.Message{Key: self, RemoteKey: self, Body: &proto.Body{Type: proto.Body_HEARTBEAT}})
+	msg, err := c.encryptMessage(&proto.Message{Key: self, RemoteKey: self, Body: &proto.Body{Type: proto.Body_HEARTBEAT}})
+	if err != nil {
+		return nil, err
+	}
+	msg.PeerAuth = creds
+	return msg, nil
 }
 
-// sendRegistrationProbe writes a self-addressed heartbeat on stream.
-func (c *GrpcClient) sendRegistrationProbe(ctx context.Context, stream *registeredStream) {
-	msg, err := c.selfProbe()
+// sendRegistrationProbe writes a self-addressed heartbeat carrying creds on stream.
+func (c *GrpcClient) sendRegistrationProbe(ctx context.Context, stream *registeredStream, creds map[string][]byte) {
+	msg, err := c.selfProbe(creds)
 	if err == nil {
 		err = stream.write(msg)
 	}
@@ -1033,7 +1075,7 @@ func (c *GrpcClient) sendReceiveProbe(ctx context.Context) error {
 // waits on watchdogWg.
 func (c *GrpcClient) streamReceiveProbe(stream *registeredStream) receiveProbe {
 	return func(ctx context.Context) error {
-		msg, err := c.selfProbe()
+		msg, err := c.selfProbe(nil)
 		if err != nil {
 			return err
 		}
