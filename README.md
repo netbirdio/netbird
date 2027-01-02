@@ -1,7 +1,10 @@
 
 <div align="center">
   <p align="center">
-    <img width="234" src="docs/media/logo-full.png" alt="NetBird logo"/>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://netbird.io/media/press/netbird-logo-on-dark.png"/>
+      <img width="260" src="https://netbird.io/media/press/netbird-logo-on-light.png" alt="NetBird logo"/>
+    </picture>
   </p>
   <p align="center">
     <a href="https://sonarcloud.io/dashboard?id=netbirdio_netbird">
