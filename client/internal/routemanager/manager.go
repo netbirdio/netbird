@@ -375,20 +375,12 @@ func (m *DefaultManager) updateSystemRoutes(newRoutes route.HAMap) error {
 
 	var merr *multierror.Error
 
-	// Begin batch mode to avoid calling applyHostConfig() after each DNS handler operation
-	batchStarted := false
+	// Begin batch mode to avoid calling applyHostConfig() after each DNS handler
+	// operation. The batch ends even on error: handlers that succeeded stay
+	// registered and need the host DNS config.
 	if m.dnsServer != nil {
 		m.dnsServer.BeginBatch()
-		batchStarted = true
-		defer func() {
-			if merr != nil {
-				// On error, cancel batch to discard partial DNS state
-				m.dnsServer.CancelBatch()
-			} else {
-				// On success, apply accumulated DNS changes
-				m.dnsServer.EndBatch()
-			}
-		}()
+		defer m.dnsServer.EndBatch()
 	}
 
 	// Each AddVPNRoute/RemoveVPNRoute below announces the whole prefix set to the
@@ -427,7 +419,6 @@ func (m *DefaultManager) updateSystemRoutes(newRoutes route.HAMap) error {
 		m.activeRoutes[id] = handler
 	}
 
-	_ = batchStarted // Mark as used
 	return nberrors.FormatErrorOrNil(merr)
 }
 
