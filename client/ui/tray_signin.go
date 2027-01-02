@@ -68,6 +68,9 @@ func (t *Tray) openOwnProfileAtSignIn(ctx context.Context) {
 			log.Debugf("login at sign-in: the daemon is %s, not starting a login", status)
 			return
 		}
+		if !login.stillSelected(ctx, id) {
+			return
+		}
 	}
 	t.startLoginAtSignIn()
 }
@@ -130,6 +133,21 @@ func (l *signInLogin) selectProfile(ctx context.Context, username string) (strin
 		case <-time.After(l.retryDelay):
 		}
 	}
+}
+
+// stillSelected reports whether id is still the active profile. The login goes
+// to the active one, and the user can have picked another meanwhile.
+func (l *signInLogin) stillSelected(ctx context.Context, id string) bool {
+	active, err := l.profiles.GetActive(ctx)
+	if err != nil {
+		log.Debugf("login at sign-in: get active profile: %v", err)
+		return false
+	}
+	if active.ID != id {
+		log.Debugf("login at sign-in: profile %s is active instead of %s, not starting a login", active.ID, id)
+		return false
+	}
+	return true
 }
 
 func (l *signInLogin) trySelect(ctx context.Context, username string) (string, error) {

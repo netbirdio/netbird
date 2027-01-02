@@ -125,8 +125,22 @@ func TestSignInLoginSelectsAProfile(t *testing.T) {
 			assert.Equal(t, tt.wantActive, tt.daemon.active)
 			assert.Equal(t, tt.wantAdded, tt.daemon.added, "a retry must not create another profile")
 			assert.Equal(t, tt.wantAdded > 0, login.created)
+			if login.created {
+				assert.Equal(t, "alice", tt.daemon.own[0].Name, "named after the account")
+			}
 		})
 	}
+}
+
+func TestSignInLoginStillSelected(t *testing.T) {
+	daemon := fakeDaemon{active: "other", own: []services.Profile{{ID: "mine"}}}
+	login := signInLogin{profiles: &daemon, switcher: &daemon}
+	id, err := login.selectProfile(context.Background(), `CORP\alice`)
+	require.NoError(t, err)
+	assert.True(t, login.stillSelected(context.Background(), id))
+
+	daemon.active = "other"
+	assert.False(t, login.stillSelected(context.Background(), id), "the user picked another profile")
 }
 
 func TestSignInLoginGivesUp(t *testing.T) {
