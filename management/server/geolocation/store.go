@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -36,6 +37,8 @@ type GeoNames struct {
 func (*GeoNames) TableName() string {
 	return "geonames"
 }
+
+var storeID atomic.Uint64
 
 // SqliteStore represents a location storage backed by a Sqlite DB.
 type SqliteStore struct {
@@ -126,7 +129,8 @@ func connectDB(ctx context.Context, filePath string) (*gorm.DB, error) {
 		return nil, err
 	}
 
-	storeStr := "file::memory:?cache=shared"
+	// A name of its own, because the next databases are opened before the old ones are closed.
+	storeStr := fmt.Sprintf("file:geonames-%d?mode=memory&cache=shared", storeID.Add(1))
 	if runtime.GOOS == "windows" {
 		storeStr = "file::memory:"
 	}
@@ -138,12 +142,14 @@ func connectDB(ctx context.Context, filePath string) (*gorm.DB, error) {
 		return nil, err
 	}
 
-	if err := setupInMemoryDBFromFile(db, filePath); err != nil {
-		return nil, err
-	}
-
 	sql, err := db.DB()
 	if err != nil {
+		return nil, err
+	}
+	if err := setupInMemoryDBFromFile(db, filePath); err != nil {
+		if closeErr := sql.Close(); closeErr != nil {
+			log.WithContext(ctx).Debugf("failed to close the in-memory geonames db: %v", closeErr)
+		}
 		return nil, err
 	}
 	conns := runtime.NumCPU()
