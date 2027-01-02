@@ -67,6 +67,8 @@ const (
 	geonamesdbPattern = "geonames_*.db"
 )
 
+// NewGeolocation opens the databases in dataDir and downloads the ones that are missing. With
+// autoUpdate, it also downloads newer ones, and fails when it can't.
 func NewGeolocation(ctx context.Context, dataDir string, autoUpdate bool) (Geolocation, error) {
 	mmdbGlobPattern := filepath.Join(dataDir, mmdbPattern)
 	mmdbFile, err := getDatabaseFilename(ctx, geoLiteCityTarGZURL, mmdbGlobPattern, autoUpdate)
@@ -96,6 +98,9 @@ func NewGeolocation(ctx context.Context, dataDir string, autoUpdate bool) (Geolo
 
 	locationDB, err := NewSqliteStore(ctx, dataDir, geonamesDbFile)
 	if err != nil {
+		if closeErr := db.Close(); closeErr != nil {
+			log.WithContext(ctx).Debugf("failed to close %s: %v", mmdbPath, closeErr)
+		}
 		return nil, err
 	}
 
@@ -205,6 +210,11 @@ func fileExists(filePath string) (bool, error) {
 		return false, fmt.Errorf("%v does not exist", filePath)
 	}
 	return false, err
+}
+
+func hasDatabases(dataDir string) bool {
+	return len(getExistingDatabases(filepath.Join(dataDir, mmdbPattern))) > 0 &&
+		len(getExistingDatabases(filepath.Join(dataDir, geonamesdbPattern))) > 0
 }
 
 func getExistingDatabases(pattern string) []string {

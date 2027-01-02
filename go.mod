@@ -72,7 +72,7 @@ require (
 	github.com/mitchellh/hashstructure/v2 v2.0.2
 	github.com/moby/moby/api v1.54.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/netbirdio/dex v0.244.1-0.20261021152327-0319b501f1a6
+	github.com/netbirdio/dex v0.244.1-0.20270102062915-3d1c95848989
 	github.com/netbirdio/dex/api/v2 v2.0.0-20261021115841-9f3e6d4c2ce3
 	github.com/netbirdio/go-nat v0.0.0-20260821095157-6b2c8c5c74e8
 	github.com/netbirdio/ice/v4 v4.0.0-20261218195931-49dc4c8eb4fa

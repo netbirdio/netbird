@@ -29,6 +29,7 @@ type AppMetrics struct {
 	SendInflight     metric.Int64UpDownCounter
 
 	StreamMessagesDropped metric.Int64Counter
+	StreamTokenEvents     metric.Int64Counter
 	AlignedStreams        metric.Int64UpDownCounter
 }
 
@@ -163,6 +164,13 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 		return nil, err
 	}
 
+	streamTokenEvents, err := meter.Int64Counter(p+"stream_token_events_total",
+		metric.WithDescription("Total number of peer auth token renewals, rejected renewals and expiries on peer streams, by event"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	alignedStreams, err := meter.Int64UpDownCounter(p+"aligned_streams",
 		metric.WithDescription("Number of active streams with the aligned heartbeat"),
 	)
@@ -194,6 +202,7 @@ func NewAppMetrics(meter metric.Meter, prefix ...string) (*AppMetrics, error) {
 		SendInflight:     sendInflight,
 
 		StreamMessagesDropped: streamMessagesDropped,
+		StreamTokenEvents:     streamTokenEvents,
 		AlignedStreams:        alignedStreams,
 	}, nil
 }

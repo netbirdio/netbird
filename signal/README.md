@@ -106,6 +106,11 @@ The Signal Server exposes the following metrics in Prometheus format:
 - **message_forward_latency_milliseconds**: A Histogram metric that measures the
   latency of message forwarding between
   peers in milliseconds.
+- **stream_token_events_total**: A Counter metric that counts peer auth token
+  events on peer streams. Possible labels:
+  - `event`: `renewed` (a probe renewed the token), `renewal_rejected` (a probe
+    carried a token that did not verify) or `expired` (the stream ended at its
+    token's expiry).
 - **tls_certificate_not_after_seconds**: A Gauge metric with the expiry time, in
   Unix seconds, of the certificate loaded from `--cert-file`. It follows renewals,
   so alert when it gets close to the current time. Not exported with Let's Encrypt.
