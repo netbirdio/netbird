@@ -143,8 +143,7 @@ func (t *Tray) loginAtSignIn(status string) {
 		log.Debugf("login at sign-in: the daemon no longer needs a login")
 		return
 	}
-	log.Infof("login at sign-in: profile needs a login, starting SSO (policy %s)", mdm.KeyOpenLoginAtSignIn)
-	t.app.Event.Emit(services.EventTriggerLogin)
+	t.startLoginAtSignIn()
 }
 
 // activeIsOwn reports whether the active profile is one of the user's own. An

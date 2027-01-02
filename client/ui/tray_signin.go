@@ -46,8 +46,17 @@ func (t *Tray) openOwnProfileAtSignIn(ctx context.Context) {
 	if id == "" {
 		return
 	}
-	log.Infof("login at sign-in: starting SSO for profile %s (policy %s)", id, mdm.KeyOpenLoginAtSignIn)
-	t.app.Event.Emit(services.EventTriggerLogin)
+	log.Debugf("login at sign-in: selected profile %s", id)
+	t.startLoginAtSignIn()
+}
+
+// startLoginAtSignIn starts the SSO login, unless the sign-in started one
+// already.
+func (t *Tray) startLoginAtSignIn() {
+	t.signInLogin.Do(func() {
+		log.Infof("login at sign-in: profile needs a login, starting SSO (policy %s)", mdm.KeyOpenLoginAtSignIn)
+		t.app.Event.Emit(services.EventTriggerLogin)
+	})
 }
 
 // profileStore is the part of services.Profiles the login at sign-in uses.

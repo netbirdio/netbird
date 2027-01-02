@@ -117,6 +117,9 @@ type Tray struct {
 	// started was checked for the open-login-at-sign-in policy. Guarded by
 	// statusMu.
 	signInChecked bool
+	// signInLogin starts the login at sign-in, which both loginAtSignIn and
+	// openOwnProfileAtSignIn can ask for, at most once.
+	signInLogin sync.Once
 
 	// sessionMu guards the cached SSO deadline used by the session row.
 	// Independent of statusMu so the 30s ticker reader and the Status-push
