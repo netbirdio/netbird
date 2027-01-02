@@ -3,9 +3,12 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/netbirdio/netbird/client/ui/services"
 )
@@ -47,4 +50,75 @@ func TestSignInProfile(t *testing.T) {
 func TestAccountName(t *testing.T) {
 	assert.Equal(t, "alice", accountName(`CORP\alice`))
 	assert.Equal(t, "alice", accountName("alice"))
+}
+
+// fakeDaemon holds the profiles of one user. refuse is how many switches it
+// refuses, and lost makes it switch and report an error anyway.
+type fakeDaemon struct {
+	own      []services.Profile
+	active   string
+	refuse   int
+	lost     bool
+	added    int
+	switches int
+}
+
+func (d *fakeDaemon) List(context.Context, string) ([]services.Profile, error) { return d.own, nil }
+
+func (d *fakeDaemon) GetActive(context.Context) (services.ActiveProfile, error) {
+	return services.ActiveProfile{ID: d.active}, nil
+}
+
+func (d *fakeDaemon) Add(_ context.Context, p services.ProfileRef) (string, error) {
+	d.added++
+	d.own = append(d.own, services.Profile{ID: "new", Name: p.ProfileName})
+	return "new", nil
+}
+
+func (d *fakeDaemon) SwitchActiveNoConnect(_ context.Context, p services.ProfileRef) error {
+	d.switches++
+	if d.switches <= d.refuse {
+		return errors.New("another user's session is running")
+	}
+	d.active = p.ProfileName
+	if d.lost {
+		return errors.New("the connection to the daemon was lost")
+	}
+	return nil
+}
+
+func TestSignInLoginSelectsAProfile(t *testing.T) {
+	tests := []struct {
+		name       string
+		daemon     fakeDaemon
+		want       string
+		wantActive string
+		wantAdded  int
+	}{
+		{name: "no profile yet", daemon: fakeDaemon{active: "other"}, want: "new", wantActive: "new", wantAdded: 1},
+		{name: "previous user still disconnecting", daemon: fakeDaemon{active: "other", refuse: 3}, want: "new", wantActive: "new", wantAdded: 1},
+		{name: "switched although it reported an error", daemon: fakeDaemon{active: "other", lost: true}, want: "new", wantActive: "new", wantAdded: 1},
+		{name: "created before, never used", daemon: fakeDaemon{active: "other", own: []services.Profile{{ID: "mine"}}}, want: "mine", wantActive: "mine"},
+		{name: "used before", daemon: fakeDaemon{active: "other", own: []services.Profile{{ID: "mine", Email: "a@example.com"}}}, wantActive: "other"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			login := signInLogin{profiles: &tt.daemon, switcher: &tt.daemon}
+			id, err := login.selectProfile(context.Background(), `CORP\alice`)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, id, "the profile to log in to")
+			assert.Equal(t, tt.wantActive, tt.daemon.active)
+			assert.Equal(t, tt.wantAdded, tt.daemon.added, "a retry must not create another profile")
+		})
+	}
+}
+
+func TestSignInLoginGivesUp(t *testing.T) {
+	daemon := fakeDaemon{active: "other", refuse: signInProfileAttempts}
+	login := signInLogin{profiles: &daemon, switcher: &daemon}
+	id, err := login.selectProfile(context.Background(), `CORP\alice`)
+	assert.Error(t, err)
+	assert.Empty(t, id, "no login without a selected profile")
+	assert.Equal(t, signInProfileAttempts, daemon.switches)
+	assert.Equal(t, "other", daemon.active)
 }

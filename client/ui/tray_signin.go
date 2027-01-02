@@ -37,44 +37,78 @@ func (t *Tray) openOwnProfileAtSignIn(ctx context.Context) {
 		return
 	}
 
-	// Started over each time: the user may have picked a profile meanwhile.
-	for attempt := 1; ; attempt++ {
-		var id string
-		if id, err = t.selectOwnProfile(ctx, username); err == nil {
-			if id != "" {
-				log.Infof("login at sign-in: starting SSO for profile %s (policy %s)", id, mdm.KeyOpenLoginAtSignIn)
-				t.app.Event.Emit(services.EventTriggerLogin)
-			}
-			return
-		}
-		if attempt == signInProfileAttempts {
-			break
-		}
-		log.Debugf("login at sign-in: trying again in %s: %v", signInProfileRetryDelay, err)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(signInProfileRetryDelay):
-		}
+	login := signInLogin{profiles: t.svc.Profiles, switcher: t.svc.ProfileSwitcher, retryDelay: signInProfileRetryDelay}
+	id, err := login.selectProfile(ctx, username)
+	if err != nil {
+		log.Warnf("login at sign-in: no profile selected: %v", err)
+		return
 	}
-	log.Warnf("login at sign-in: no profile selected after %d attempts: %v", signInProfileAttempts, err)
+	if id == "" {
+		return
+	}
+	log.Infof("login at sign-in: starting SSO for profile %s (policy %s)", id, mdm.KeyOpenLoginAtSignIn)
+	t.app.Event.Emit(services.EventTriggerLogin)
 }
 
-// selectOwnProfile makes the profile to log in to the active one, creating it
-// if the user has none, and returns its ID. It returns an empty ID when there is
-// none to log in to.
-func (t *Tray) selectOwnProfile(ctx context.Context, username string) (string, error) {
-	profiles, err := t.svc.Profiles.List(ctx, username)
+// profileStore is the part of services.Profiles the login at sign-in uses.
+type profileStore interface {
+	List(ctx context.Context, username string) ([]services.Profile, error)
+	GetActive(ctx context.Context) (services.ActiveProfile, error)
+	Add(ctx context.Context, p services.ProfileRef) (string, error)
+}
+
+// profileSelector is the part of services.ProfileSwitcher it uses.
+type profileSelector interface {
+	SwitchActiveNoConnect(ctx context.Context, p services.ProfileRef) error
+}
+
+// signInLogin selects the profile to log in to at sign-in.
+type signInLogin struct {
+	profiles   profileStore
+	switcher   profileSelector
+	retryDelay time.Duration
+	// requested is the profile the last switch asked for.
+	requested string
+}
+
+// selectProfile makes the profile to log in to the active one, creating it if
+// the user has none, and returns its ID. It returns an empty ID when there is
+// none to log in to. Every attempt starts over, as the user may have picked a
+// profile meanwhile.
+func (l *signInLogin) selectProfile(ctx context.Context, username string) (string, error) {
+	for attempt := 1; ; attempt++ {
+		id, err := l.trySelect(ctx, username)
+		if err == nil {
+			return id, nil
+		}
+		if attempt == signInProfileAttempts {
+			return "", fmt.Errorf("gave up after %d attempts: %w", attempt, err)
+		}
+		log.Debugf("login at sign-in: trying again in %s: %v", l.retryDelay, err)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(l.retryDelay):
+		}
+	}
+}
+
+func (l *signInLogin) trySelect(ctx context.Context, username string) (string, error) {
+	profiles, err := l.profiles.List(ctx, username)
 	if err != nil {
 		return "", fmt.Errorf("list profiles: %w", err)
 	}
-	active, err := t.svc.Profiles.GetActive(ctx)
+	active, err := l.profiles.GetActive(ctx)
 	if err != nil {
 		return "", fmt.Errorf("get active profile: %w", err)
 	}
+	// The daemon can have switched although the request reported an error.
+	if l.requested != "" && active.ID == l.requested {
+		return l.requested, nil
+	}
 	id, create := signInProfile(profiles, active.ID)
 	if create {
-		id, err = t.svc.Profiles.Add(ctx, services.ProfileRef{ProfileName: accountName(username), Username: username})
+		id, err = l.profiles.Add(ctx, services.ProfileRef{ProfileName: accountName(username), Username: username})
 		if err != nil {
 			return "", fmt.Errorf("create a profile: %w", err)
 		}
@@ -85,7 +119,8 @@ func (t *Tray) selectOwnProfile(ctx context.Context, username string) (string, e
 	// Not connected here: the login does that once it succeeded. The daemon
 	// refuses the switch while another user's connection is up, so this never
 	// takes one down.
-	if err := t.svc.ProfileSwitcher.SwitchActiveNoConnect(ctx, services.ProfileRef{ProfileName: id, Username: username}); err != nil {
+	l.requested = id
+	if err := l.switcher.SwitchActiveNoConnect(ctx, services.ProfileRef{ProfileName: id, Username: username}); err != nil {
 		return "", fmt.Errorf("select profile %s: %w", id, err)
 	}
 	return id, nil
