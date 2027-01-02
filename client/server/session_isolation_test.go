@@ -153,7 +153,7 @@ func TestIsolationSubject(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, isolationSubject(tc.config, tc.strict), "subject for %q", tc.name)
+			assert.Equal(t, tc.want, isolationSubject(tc.config, isolationMode{strict: tc.strict}), "subject for %q", tc.name)
 		})
 	}
 }

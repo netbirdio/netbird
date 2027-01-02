@@ -327,6 +327,9 @@ message StatusResponse{
   google.protobuf.Timestamp sessionExpiresAt = 4;
   optional bool clientRoutesDisabled = 5;
   RunningConfig runningConfig = 6;
+  // Whether the device is connected with its own peer because no profile is.
+  // The access it gives is what the administrator granted to the device.
+  bool machineTunnelConnected = 7;
 }
 
 message RunningConfig {

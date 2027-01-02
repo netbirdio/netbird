@@ -169,7 +169,12 @@ func (s *Server) restartEngineForMDMLocked() error {
 	ctx, cancel := context.WithCancel(s.rootCtx)
 	s.actCancel = cancel
 	log.Info("MDM restart: spawning connectWithRetryRuns with re-resolved config")
-	s.spawnConnection(ctx, config, activeProf)
+	if err := s.spawnConnection(ctx, config, activeProf); err != nil {
+		cancel()
+		s.clientRunning = false
+		internal.CtxGetState(s.rootCtx).Set(internal.StatusIdle)
+		return err
+	}
 	s.publishConfigChangedEvent(proto.MetadataSourceMDM)
 	return nil
 }

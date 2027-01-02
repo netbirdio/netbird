@@ -207,6 +207,10 @@ export const MainConnectionStatusSwitch = () => {
         }
     };
     const show = connState === ConnectionState.Connected;
+    const limitedAccess =
+        connState === ConnectionState.Disconnected &&
+        !unreachable &&
+        !!status?.machineTunnelConnected;
     const fqdn = status?.local.fqdn || "";
     const ip = status?.local.ip || "";
     const ipv6 = status?.local.ipv6 || "";
@@ -235,7 +239,10 @@ export const MainConnectionStatusSwitch = () => {
                 onCheckedChange={handleSwitch}
                 disabled={(isTransitioning && !canForceCancel) || unreachable}
                 aria-label={t("connect.toggle.label")}
-                aria-describedby={"nb-connection-status"}
+                aria-describedby={cn(
+                    "nb-connection-status",
+                    limitedAccess && "nb-limited-access-hint",
+                )}
                 aria-busy={isTransitioning}
                 className={cn(unreachable && "opacity-80", isTransitioning && "animate-pulse")}
             />
@@ -249,8 +256,22 @@ export const MainConnectionStatusSwitch = () => {
                         "wails-no-draggable mb-1 text-sm font-medium tracking-wide text-nb-gray-200 transition-colors duration-300 select-none"
                     }
                 >
-                    {t(STATUS_KEY[connState])}
+                    {t(limitedAccess ? "connect.status.limitedAccess" : STATUS_KEY[connState])}
                 </p>
+                {limitedAccess && (
+                    <p
+                        id={"nb-limited-access-hint"}
+                        className={
+                            "wails-no-draggable max-w-[290px] text-center text-xs text-nb-gray-300 select-none"
+                        }
+                    >
+                        {t(
+                            needsLogin
+                                ? "connect.limitedAccess.loginHint"
+                                : "connect.limitedAccess.connectHint",
+                        )}
+                    </p>
+                )}
                 <CopyToClipboard
                     message={fqdn}
                     variant={"bright"}

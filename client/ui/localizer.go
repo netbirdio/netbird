@@ -108,9 +108,14 @@ func (l *Localizer) Close() {
 }
 
 // StatusLabel maps a daemon status string to its tray label; unrecognised
-// statuses pass through verbatim.
-func (l *Localizer) StatusLabel(status string) string {
+// statuses pass through verbatim. limitedAccess is set while the device is
+// connected with its own peer instead of the user's.
+func (l *Localizer) StatusLabel(status string, limitedAccess bool) string {
 	switch {
+	case limitedAccess && strings.EqualFold(status, services.StatusIdle):
+		return l.T("tray.status.limitedAccess")
+	case limitedAccess && (strings.EqualFold(status, services.StatusNeedsLogin) || strings.EqualFold(status, services.StatusSessionExpired)):
+		return l.T("tray.status.limitedAccessLogin")
 	case status == "", strings.EqualFold(status, services.StatusIdle):
 		return l.T("tray.status.disconnected")
 	case strings.EqualFold(status, services.StatusDaemonUnavailable):

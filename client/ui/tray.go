@@ -96,9 +96,11 @@ type Tray struct {
 	// statusMu guards the daemon-status core mirrored on the tray. One mutex
 	// covers these fields because applyStatus writes them together on every
 	// Status push and the menu painters read them.
-	statusMu          sync.Mutex
-	connected         bool
-	lastStatus        string
+	statusMu   sync.Mutex
+	connected  bool
+	lastStatus string
+	// limitedAccess mirrors Status.MachineTunnelConnected.
+	limitedAccess     bool
 	lastDaemonVersion string
 	// lastNetworksRevision is the daemon's routed-networks revision; a bump (or
 	// a connect/disconnect transition) gates the refreshExitNodes re-fetch so
@@ -350,6 +352,7 @@ func (t *Tray) relayoutMenu() {
 	t.statusMu.Lock()
 	connected := t.connected
 	lastStatus := t.lastStatus
+	limitedAccess := t.limitedAccess
 	daemonVersion := t.lastDaemonVersion
 	t.statusMu.Unlock()
 
@@ -367,7 +370,7 @@ func (t *Tray) relayoutMenu() {
 	connecting := strings.EqualFold(lastStatus, services.StatusConnecting)
 
 	if t.statusItem != nil && lastStatus != "" {
-		t.statusItem.SetLabel(t.loc.StatusLabel(lastStatus))
+		t.statusItem.SetLabel(t.loc.StatusLabel(lastStatus, limitedAccess))
 		t.statusItem.SetEnabled(statusRowEnabled())
 		t.applyStatusIndicator(lastStatus)
 	}
