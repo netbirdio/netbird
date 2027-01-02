@@ -111,8 +111,11 @@ func (s *Server) enrollWithSetupKey(ctx context.Context, cfg *profilemanager.Con
 	}
 	defer authClient.Close()
 
-	err, _ = authClient.Login(ctx, setupKey, "")
-	return err
+	if err, _ = authClient.Login(ctx, setupKey, ""); err != nil {
+		return err
+	}
+	s.noteEnrollment(cfg, authClient.Registered())
+	return nil
 }
 
 // isTransientEnrollError reports whether an enrollment failed before

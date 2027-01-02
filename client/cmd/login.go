@@ -359,7 +359,7 @@ func doForegroundLogin(ctx context.Context, cmd *cobra.Command, setupKey string,
 	}
 	nbnet.Init()
 
-	err = foregroundLogin(ctx, cmd, config, setupKey, activeProf.ID)
+	err = foregroundLogin(ctx, cmd, config, configFilePath, setupKey, activeProf.ID)
 	if err != nil {
 		return fmt.Errorf("foreground login failed: %v", err)
 	}
@@ -387,7 +387,7 @@ func handleSSOLogin(ctx context.Context, cmd *cobra.Command, loginResp *proto.Lo
 	return nil
 }
 
-func foregroundLogin(ctx context.Context, cmd *cobra.Command, config *profilemanager.Config, setupKey string, profileID profilemanager.ID) error {
+func foregroundLogin(ctx context.Context, cmd *cobra.Command, config *profilemanager.Config, configPath, setupKey string, profileID profilemanager.ID) error {
 	authClient, err := auth.NewAuth(ctx, config.PrivateKey, config.ManagementURL, config)
 	if err != nil {
 		return fmt.Errorf("failed to create auth client: %v", err)
@@ -411,6 +411,12 @@ func foregroundLogin(ctx context.Context, cmd *cobra.Command, config *profileman
 	err, _ = authClient.Login(ctx, setupKey, jwtToken)
 	if err != nil {
 		return fmt.Errorf("login failed: %v", err)
+	}
+
+	if kind := authClient.Registered(); kind != profilemanager.RegistrationUnknown {
+		if _, err := profilemanager.UpdateConfig(profilemanager.ConfigInput{ConfigPath: configPath, Registration: &kind}); err != nil {
+			log.Warnf("failed to record registration of profile %s: %v", profileID, err)
+		}
 	}
 
 	return nil

@@ -10,6 +10,7 @@ import (
 	gstatus "google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	"github.com/netbirdio/netbird/client/internal"
 	"github.com/netbirdio/netbird/client/mdm"
 	"github.com/netbirdio/netbird/client/proto"
 )
@@ -156,13 +157,19 @@ func (s *Server) restartEngineForMDMLocked() error {
 	s.statusRecorder.UpdateRosenpass(config.RosenpassEnabled, config.RosenpassPermissive)
 	s.statusRecorder.UpdateMLKEM(config.MLKEMInEffect())
 
+	// The active profile may not be the one that was connected, and its owner
+	// may not be at the machine.
+	if s.isolation != nil && s.isolation.blockAutoconnect(config, activeProf.ID) {
+		s.clientRunning = false
+		internal.CtxGetState(s.rootCtx).Set(internal.StatusIdle)
+		s.publishConfigChangedEvent(proto.MetadataSourceMDM)
+		return nil
+	}
+
 	ctx, cancel := context.WithCancel(s.rootCtx)
 	s.actCancel = cancel
-	s.clientRunning = true
-	s.clientRunningChan = make(chan struct{})
-	s.clientGiveUpChan = make(chan struct{})
 	log.Info("MDM restart: spawning connectWithRetryRuns with re-resolved config")
-	go s.connectWithRetryRuns(ctx, config, s.statusRecorder, s.clientRunningChan, s.clientGiveUpChan)
+	s.spawnConnection(ctx, config, activeProf)
 	s.publishConfigChangedEvent(proto.MetadataSourceMDM)
 	return nil
 }

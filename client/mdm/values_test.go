@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,6 +209,26 @@ func TestUnreadableMLKEMStrictEnforcesOn(t *testing.T) {
 func TestUnreadableMLKEMEnabledLeavesSettingToUser(t *testing.T) {
 	policy := NewPolicy(map[string]any{KeyMLKEMEnabled: "yes please"})
 	assert.False(t, policy.HasKey(KeyMLKEMEnabled), "an unreadable %s must not stay managed", KeyMLKEMEnabled)
+}
+
+func TestUnreadableStrictSessionIsolationEnforcesOn(t *testing.T) {
+	policy := NewPolicy(map[string]any{KeyStrictSessionIsolation: "strictly"})
+	got, ok := policy.GetBool(KeyStrictSessionIsolation)
+	require.True(t, ok, "an unreadable %s must stay managed", KeyStrictSessionIsolation)
+	assert.True(t, got, "an unreadable %s must be enforced on", KeyStrictSessionIsolation)
+}
+
+func TestLoaderLogsEnrolledOnlyOnChange(t *testing.T) {
+	hook := logtest.NewGlobal()
+	t.Cleanup(hook.Reset)
+	l := NewLoader(nil)
+
+	l.logEnrolled(map[string]any{KeyBlockInbound: true})
+	l.logEnrolled(map[string]any{KeyBlockInbound: true})
+	assert.Len(t, hook.AllEntries(), 1, "an unchanged key set is logged once")
+
+	l.logEnrolled(map[string]any{KeyBlockInbound: true, KeyDisableDNS: true})
+	assert.Len(t, hook.AllEntries(), 2, "a changed key set is logged again")
 }
 
 func TestSetupKeyIsRedactedInLog(t *testing.T) {

@@ -113,6 +113,10 @@ type Tray struct {
 	// Profile-switch reconnects are handled separately by
 	// DaemonFeed.statusStreamLoop.
 	pendingConnectLogin bool
+	// signInChecked records that the first daemon snapshot after the app
+	// started was checked for the open-login-at-sign-in policy. Guarded by
+	// statusMu.
+	signInChecked bool
 
 	// sessionMu guards the cached SSO deadline used by the session row.
 	// Independent of statusMu so the 30s ticker reader and the Status-push
