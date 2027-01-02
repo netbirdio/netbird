@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/Microsoft/go-winio"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
@@ -20,6 +21,7 @@ func TestMachineFilesOfOthersAreReplaced(t *testing.T) {
 	plant := map[string]func(t *testing.T, path string){
 		"readable by users":    func(t *testing.T, path string) { setDACL(t, path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)") },
 		"closed to the daemon": func(t *testing.T, path string) { setDACL(t, path, "D:P(A;;FA;;;BU)(D;;FA;;;SY)(D;;FA;;;BA)") },
+		"owned by users":       setUsersAsOwner,
 		"read-only and not ours": func(t *testing.T, path string) {
 			require.NoError(t, os.Chmod(path, 0o400))
 			setDACL(t, path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)")
@@ -58,6 +60,20 @@ func TestForeignMachineStateIsDiscarded(t *testing.T) {
 	setDACL(t, MachineStatePath(), "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)")
 	require.NoError(t, DiscardForeignMachineState())
 	assert.NoFileExists(t, MachineStatePath())
+}
+
+// setUsersAsOwner leaves the access rights alone, so only the owner is foreign.
+func setUsersAsOwner(t *testing.T, path string) {
+	t.Helper()
+	users, err := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
+	require.NoError(t, err)
+	const restorePrivilege = "SeRestorePrivilege"
+	err = winio.RunWithPrivilege(restorePrivilege, func() error {
+		return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, users, nil, nil, nil)
+	})
+	if err != nil {
+		t.Skipf("giving a file to another account needs %s: %v", restorePrivilege, err)
+	}
 }
 
 func setDACL(t *testing.T, path, sddl string) {

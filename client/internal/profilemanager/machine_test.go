@@ -68,9 +68,34 @@ func TestMachineConfigReplacesACorruptIdentity(t *testing.T) {
 	assert.Equal(t, config.PrivateKey, stored.PrivateKey)
 }
 
-func TestMachineConfigReportsAnUnreadableIdentity(t *testing.T) {
-	path := machineTestDir(t)
-	require.NoError(t, os.Mkdir(path, 0o700))
-	_, err := LoadMachineConfig(mdm.NewPolicy(nil))
-	assert.Error(t, err, "a new identity must not replace one that may still be there")
+// Every user can put something else in place of the file before NetBird is
+// installed.
+func TestMachineConfigReplacesWhatIsNotAFile(t *testing.T) {
+	t.Run("directory", func(t *testing.T) {
+		path := machineTestDir(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(path, "content"), 0o700))
+		_, err := LoadMachineConfig(mdm.NewPolicy(nil))
+		require.NoError(t, err)
+		assertRegularFile(t, path)
+	})
+	t.Run("link", func(t *testing.T) {
+		path := machineTestDir(t)
+		target := filepath.Join(t.TempDir(), "target.json")
+		require.NoError(t, os.WriteFile(target, []byte(`{"PrivateKey":"planted"}`), 0o600))
+		if err := os.Symlink(target, path); err != nil {
+			t.Skipf("create a link: %v", err)
+		}
+		config, err := LoadMachineConfig(mdm.NewPolicy(nil))
+		require.NoError(t, err)
+		assert.NotEqual(t, "planted", config.PrivateKey)
+		assertRegularFile(t, path)
+		assert.FileExists(t, target, "the link is removed, not what it points to")
+	})
+}
+
+func assertRegularFile(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular(), "%s", info.Mode())
 }

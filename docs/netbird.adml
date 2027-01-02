@@ -133,7 +133,7 @@
       <string id="KeepConnectedOnQuit_Name">Keep connected when the app quits</string>
       <string id="KeepConnectedOnQuit_Help">When enabled, quitting the NetBird desktop app leaves the connection up. Disabled disconnects on quit. The user cannot change it in the app.</string>
       <string id="StrictSessionIsolation_Name">Strict session isolation</string>
-      <string id="StrictSessionIsolation_Help">Windows only, for shared devices. When enabled, only the Windows account that owns the connected profile and the system service accounts can use the NetBird interface, and the connection goes down when that user leaves the console or signs out.</string>
+      <string id="StrictSessionIsolation_Help">Windows only, for shared devices. When enabled, only the Windows account that owns the connected profile and the system service accounts can use the NetBird interface, and the connection goes down when that user leaves the console or signs out. Does not apply to the machine tunnel, which every local user can use.</string>
       <string id="OpenLoginAtSignIn_Name">Open the login at Windows sign-in</string>
       <string id="OpenLoginAtSignIn_Help">Windows only. When enabled, the NetBird desktop app opens the SSO login when a user signs in to Windows and their profile needs a login.</string>
       <string id="DefaultLanguage_Name">Default app language</string>
