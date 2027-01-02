@@ -23,6 +23,8 @@ import (
 	"github.com/netbirdio/netbird/shared/peerauth"
 
 	"github.com/netbirdio/netbird/encryption"
+	"github.com/netbirdio/netbird/encryption/certwatch"
+	alignedka "github.com/netbirdio/netbird/shared/alignedhb/keepalive"
 	"github.com/netbirdio/netbird/shared/signal/proto"
 	"github.com/netbirdio/netbird/signal/server"
 	"github.com/netbirdio/netbird/util"
@@ -45,6 +47,8 @@ const (
 	// h2cMaxReadFrameSize lowers the advertised HTTP/2 max frame size from Go's
 	// 1 MiB default to 16 KiB. Go-based proxies size their per-stream buffer from it.
 	h2cMaxReadFrameSize = 16 << 10
+	// certExpiryMetric is the NotAfter time of the certificate loaded from --cert-file.
+	certExpiryMetric = "tls_certificate_not_after_seconds"
 )
 
 var (
@@ -111,7 +115,7 @@ var (
 
 			startPprof()
 
-			opts, certManager, tlsConfig, err := getTLSConfigurations()
+			opts, certManager, tlsConfig, certWatcher, err := getTLSConfigurations()
 			if err != nil {
 				return err
 			}
@@ -119,6 +123,14 @@ var (
 			metricsServer, err := metrics.NewServer(metricsPort, "")
 			if err != nil {
 				return fmt.Errorf("setup metrics: %v", err)
+			}
+
+			if certWatcher != nil {
+				stopCertWatcher, err := startCertWatcher(cmd.Context(), certWatcher, metricsServer.Meter)
+				if err != nil {
+					return err
+				}
+				defer stopCertWatcher()
 			}
 
 			opts = append(opts, signalKaep, signalKasp, grpc.StatsHandler(otelgrpc.NewServerHandler()))
@@ -199,22 +211,10 @@ var (
 			SetupCloseHandler()
 
 			stopCode := <-stopCh
-			if certListener != nil {
-				_ = certListener.Close()
-				log.Infof("stopped LetsEncrypt challenge server")
-			}
-			if grpcListener != nil {
-				_ = grpcListener.Close()
-				log.Infof("stopped gRPC server")
-			}
-			if httpListener != nil {
-				_ = httpListener.Close()
-				log.Infof("stopped HTTP server")
-			}
-			if compatListener != nil {
-				_ = compatListener.Close()
-				log.Infof("stopped gRPC backward compatibility server")
-			}
+			closeListener(certListener, "LetsEncrypt challenge server")
+			closeListener(grpcListener, "gRPC server")
+			closeListener(httpListener, "HTTP server")
+			closeListener(compatListener, "gRPC backward compatibility server")
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
 			defer cancel()
@@ -232,6 +232,15 @@ var (
 		},
 	}
 )
+
+// closeListener closes l, if it was started, and logs that the server named name stopped.
+func closeListener(l net.Listener, name string) {
+	if l == nil {
+		return
+	}
+	_ = l.Close()
+	log.Infof("stopped %s", name)
+}
 
 func peerAuthConfig() (server.PeerAuthConfig, error) {
 	cfg := server.PeerAuthConfig{Hostnames: peerAuthHostnames, Required: peerAuthRequired, CheckTime: peerAuthCheckTime}
@@ -258,42 +267,70 @@ func startPprof() {
 	}
 }
 
-func getTLSConfigurations() ([]grpc.ServerOption, *autocert.Manager, *tls.Config, error) {
+// getTLSConfigurations returns the gRPC credentials and the TLS config for the listeners. With
+// --cert-file and --cert-key it also returns the watcher that serves the certificate; the
+// caller runs it so renewed files are picked up without a restart.
+func getTLSConfigurations() ([]grpc.ServerOption, *autocert.Manager, *tls.Config, *certwatch.Watcher, error) {
 	var (
 		err         error
 		certManager *autocert.Manager
+		certWatcher *certwatch.Watcher
 		tlsConfig   *tls.Config
 	)
 
 	if signalLetsencryptDomain == "" && signalCertFile == "" && signalCertKey == "" {
 		log.Infof("running without TLS")
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 
 	if signalLetsencryptDomain != "" {
 		certManager, err = encryption.CreateCertManager(signalLetsencryptDataDir, signalLetsencryptDomain)
 		if err != nil {
-			return nil, certManager, nil, err
+			return nil, certManager, nil, nil, err
 		}
 		tlsConfig = certManager.TLSConfig()
 		log.Infof("setting up TLS with LetsEncrypt.")
 	} else {
 		if signalCertFile == "" || signalCertKey == "" {
 			log.Errorf("both cert-file and cert-key must be provided when not using LetsEncrypt")
-			return nil, certManager, nil, errors.New("both cert-file and cert-key must be provided when not using LetsEncrypt")
+			return nil, certManager, nil, nil, errors.New("both cert-file and cert-key must be provided when not using LetsEncrypt")
 		}
 
-		tlsConfig, err = loadTLSConfig(signalCertFile, signalCertKey)
+		tlsConfig, certWatcher, err = encryption.LoadTLSConfig(signalCertFile, signalCertKey)
 		if err != nil {
 			log.Errorf("cannot load TLS credentials: %v", err)
-			return nil, certManager, nil, err
+			return nil, certManager, nil, nil, err
 		}
 		log.Infof("setting up TLS with custom certificates.")
 	}
 
 	transportCredentials := credentials.NewTLS(tlsConfig)
 
-	return []grpc.ServerOption{grpc.Creds(transportCredentials)}, certManager, tlsConfig, err
+	return []grpc.ServerOption{grpc.Creds(transportCredentials)}, certManager, tlsConfig, certWatcher, err
+}
+
+// startCertWatcher reloads the certificate files until the returned stop function is called,
+// and exports the served certificate's expiry on meter.
+func startCertWatcher(ctx context.Context, certWatcher *certwatch.Watcher, meter metric.Meter) (func(), error) {
+	registration, err := certWatcher.RegisterExpiryGauge(meter, certExpiryMetric)
+	if err != nil {
+		return nil, fmt.Errorf("register certificate expiry metric: %w", err)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		certWatcher.Watch(ctx)
+	}()
+
+	return func() {
+		cancel()
+		<-done
+		if err := registration.Unregister(); err != nil {
+			log.Debugf("unregister certificate expiry metric: %v", err)
+		}
+	}, nil
 }
 
 func startServerWithCertManager(certManager *autocert.Manager, grpcRootHandler http.Handler) (net.Listener, error) {
@@ -344,6 +381,8 @@ func serveHTTP(httpListener net.Listener, handler http.Handler) {
 		h1s := &http.Server{
 			//nolint:staticcheck // h2c also handles the HTTP/1 Upgrade mechanism, which http.Server's UnencryptedHTTP2 does not
 			Handler: h2c.NewHandler(handler, &http2.Server{MaxReadFrameSize: h2cMaxReadFrameSize}),
+			// Aligned heartbeat streams tune the TCP keepalive of their connection.
+			ConnContext: alignedka.ConnContext,
 		}
 		err := h1s.Serve(httpListener)
 		// Closing the listener on shutdown is not a failure.
@@ -365,25 +404,6 @@ func serveGRPC(grpcServer *grpc.Server, port int) (net.Listener, error) {
 		}
 	}()
 	return listener, nil
-}
-
-func loadTLSConfig(certFile string, certKey string) (*tls.Config, error) {
-	// Load server's certificate and private key
-	serverCert, err := tls.LoadX509KeyPair(certFile, certKey)
-	if err != nil {
-		return nil, err
-	}
-
-	// NewDefaultAppMetrics the credentials and return it
-	config := &tls.Config{
-		Certificates: []tls.Certificate{serverCert},
-		ClientAuth:   tls.NoClientCert,
-		NextProtos: []string{
-			"h2", "http/1.1", // enable HTTP/2
-		},
-	}
-
-	return config, nil
 }
 
 func init() {

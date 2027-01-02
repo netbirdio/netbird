@@ -172,9 +172,19 @@ The InfluxDB backend limits in-memory sample storage to prevent unbounded growth
 | `CONFIG_METRICS_SERVER_URL` | *(empty — disables /config)* | `server_url` in the remote config JSON (the URL clients push metrics to) |
 | `CONFIG_VERSION_SINCE` | `0.0.0` | Minimum client version to push metrics |
 | `CONFIG_VERSION_UNTIL` | `99.99.99` | Maximum client version to push metrics |
+| `CONFIG_LAST_MINOR_VERSIONS` | *(empty, disabled)* | Collect only from the last N minor versions, counted from the latest release |
+| `CONFIG_LATEST_VERSION_URL` | `https://pkgs.netbird.io/releases/latest/version` | Where the latest release version is fetched from |
 | `CONFIG_PERIOD_MINUTES` | `5` | Push interval in minutes |
 
 The ingest server serves a remote config JSON at `GET /config` when `CONFIG_METRICS_SERVER_URL` is set. Clients can use `NB_METRICS_CONFIG_URL=http://<ingest>/config` to fetch it.
+
+With `CONFIG_LAST_MINOR_VERSIONS=3` and `0.85.2` as the latest release, the served `version-since` is `0.83.0`, so `0.85.x`, `0.84.x` and `0.83.x` push. Once `0.86.0` is released, the floor moves to `0.84.0` and `0.83.x` stops pushing. Builds newer than the latest release, such as release candidates, keep pushing.
+
+- The latest version is fetched at startup and then every hour. Clients cache the config for 30 minutes, so the window moves with that delay.
+- The stricter lower bound wins: the served `version-since` is the higher of `CONFIG_VERSION_SINCE` and the window floor. `CONFIG_VERSION_UNTIL` is served unchanged.
+- If a fetch fails, the last known version stays in effect. Until the first fetch succeeds, only `CONFIG_VERSION_SINCE` and `CONFIG_VERSION_UNTIL` apply.
+- The window does not cross a major version: with `1.0.x` as the latest release the floor is `1.0.0`.
+- The filter is applied by the clients. The ingest server does not drop pushes from versions outside the range.
 
 ### Configuration Precedence
 

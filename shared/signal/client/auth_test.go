@@ -534,8 +534,9 @@ func TestClient_RotatedTokenRenewsTheOpenStream(t *testing.T) {
 		"Signal must confirm the stream version")
 	client.UpdateAuthToken(issue(time.Now().Add(time.Hour)))
 
-	// Wait on the clock, not on a fixed sleep: the first token must be past its expiry.
-	require.Eventually(t, func() bool { return time.Now().After(firstExpiry.Add(time.Second)) }, 10*time.Second, 50*time.Millisecond)
+	// Wait on the clock, not on a fixed sleep: past the first token's expiry plus the
+	// first retry backoff, so a stream Signal closed at that expiry has reconnected.
+	require.Eventually(t, func() bool { return time.Now().After(firstExpiry.Add(3 * time.Second)) }, 10*time.Second, 50*time.Millisecond)
 	recorder.mu.Lock()
 	streams := recorder.streams
 	recorder.mu.Unlock()
@@ -601,8 +602,9 @@ func TestClient_TokenRotatedDuringRegistrationRenewsTheStream(t *testing.T) {
 
 	require.Eventually(t, func() bool { return client.currentMessageStream() != nil }, 5*time.Second, 10*time.Millisecond,
 		"Signal must confirm the stream version")
-	// Wait on the clock, not on a fixed sleep: the first token must be past its expiry.
-	require.Eventually(t, func() bool { return time.Now().After(firstExpiry.Add(time.Second)) }, 10*time.Second, 50*time.Millisecond)
+	// Wait on the clock, not on a fixed sleep: past the first token's expiry plus the
+	// first retry backoff, so a stream Signal closed at that expiry has reconnected.
+	require.Eventually(t, func() bool { return time.Now().After(firstExpiry.Add(3 * time.Second)) }, 10*time.Second, 50*time.Millisecond)
 	recorder.mu.Lock()
 	streams := recorder.streams
 	recorder.mu.Unlock()

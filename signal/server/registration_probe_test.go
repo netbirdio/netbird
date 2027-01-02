@@ -40,9 +40,9 @@ func startProbeTestSignal(t *testing.T) proto.SignalExchangeClient {
 	return proto.NewSignalExchangeClient(conn)
 }
 
-// connectPeer opens a registered stream for id, announcing the stream version when
-// probe is set.
-func connectPeer(t *testing.T, client proto.SignalExchangeClient, id string, probe bool) proto.SignalExchange_ConnectStreamClient {
+// connectProbePeer opens a registered stream for id, announcing the stream version
+// when probe is set.
+func connectProbePeer(t *testing.T, client proto.SignalExchangeClient, id string, probe bool) proto.SignalExchange_ConnectStreamClient {
 	t.Helper()
 
 	md := metadata.Pairs(proto.HeaderId, id)
@@ -157,7 +157,7 @@ func (s *scriptedStream) Send(msg *proto.EncryptedMessage) error {
 func TestConnectStreamWithoutProbeIgnoresStreamWrites(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, peerA, false)
+	stream := connectProbePeer(t, client, peerA, false)
 
 	require.NoError(t, stream.Send(&proto.EncryptedMessage{Key: peerA, RemoteKey: peerA, Body: []byte("probe")}))
 	sendMarker(t, client, peerA)
@@ -169,7 +169,7 @@ func TestConnectStreamWithoutProbeIgnoresStreamWrites(t *testing.T) {
 func TestConnectStreamSurvivesClientCloseSend(t *testing.T) {
 	peerA := testPeerKey(t)
 	client := startProbeTestSignal(t)
-	stream := connectPeer(t, client, peerA, true)
+	stream := connectProbePeer(t, client, peerA, true)
 
 	require.NoError(t, stream.CloseSend())
 	sendMarker(t, client, peerA)

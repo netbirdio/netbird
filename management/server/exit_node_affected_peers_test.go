@@ -21,7 +21,7 @@ const affectedExitNodeID = "exit-node-1"
 // by peer1 (enabled) and peer2 (disabled), and a policy giving group0 access to it.
 func setupExitNodeAffectedPeers(t *testing.T) (*DefaultAccountManager, store.Store, string, []string, []string, *types.Policy) {
 	t.Helper()
-	manager, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	manager, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	cs, ok := s.(interface{ Conn() *db.Conn })

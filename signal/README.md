@@ -111,6 +111,9 @@ The Signal Server exposes the following metrics in Prometheus format:
   - `event`: `renewed` (a probe renewed the token), `renewal_rejected` (a probe
     carried a token that did not verify) or `expired` (the stream ended at its
     token's expiry).
+- **tls_certificate_not_after_seconds**: A Gauge metric with the expiry time, in
+  Unix seconds, of the certificate loaded from `--cert-file`. It follows renewals,
+  so alert when it gets close to the current time. Not exported with Let's Encrypt.
 
 ### Endpoint
 

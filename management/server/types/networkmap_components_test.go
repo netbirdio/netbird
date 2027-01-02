@@ -28,7 +28,7 @@ func networkMapFromComponents(t *testing.T, account *types.Account, peerID strin
 	return account.GetPeerNetworkMapFromComponents(
 		context.Background(),
 		peerID,
-		account.GetPeersCustomZone(context.Background(), "netbird.io"),
+		"netbird.io",
 		nil,
 		validatedPeers,
 		account.GetResourcePoliciesMap(),
@@ -245,7 +245,7 @@ func TestNetworkMapComponents_SkipRouteFirewallRules(t *testing.T) {
 	components := account.GetPeerNetworkMapComponents(
 		ctx,
 		"peer-router-1",
-		account.GetPeersCustomZone(ctx, "netbird.io"),
+		"netbird.io",
 		nil,
 		validated,
 		account.GetResourcePoliciesMap(),

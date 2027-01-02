@@ -607,25 +607,6 @@ func TwinAccountSettings(s *Settings) *nmdata.AccountSettingsInfo {
 	}
 }
 
-func fromTwinCustomZone(z nmdata.CustomZone) nbdns.CustomZone {
-	records := make([]nbdns.SimpleRecord, 0, len(z.Records))
-	for _, r := range z.Records {
-		records = append(records, nbdns.SimpleRecord{
-			Name:  r.Name,
-			Type:  r.Type,
-			Class: r.Class,
-			TTL:   r.TTL,
-			RData: r.RData,
-		})
-	}
-	return nbdns.CustomZone{
-		Domain:               z.Domain,
-		Records:              records,
-		SearchDomainDisabled: z.SearchDomainDisabled,
-		NonAuthoritative:     z.NonAuthoritative,
-	}
-}
-
 // TwinCustomZone converts a real DNS custom zone to its slim nmdata twin.
 // Exported for the network-map controller's DB-store path, which feeds real
 // zones into the twin-based components calculation.

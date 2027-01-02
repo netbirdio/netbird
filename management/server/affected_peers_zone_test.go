@@ -36,7 +36,7 @@ func createAffectedZone(t *testing.T, s store.Store, accountID, domain string, e
 }
 
 func TestCollectGroupChange_ZoneLinked(t *testing.T) {
-	_, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	createAffectedZone(t, s, accountID, affectedZoneDomain, true, true, []string{groupIDs[0]})
@@ -49,7 +49,7 @@ func TestCollectGroupChange_ZoneLinked(t *testing.T) {
 }
 
 func TestCollectGroupChange_UnshippedZoneNotLinked(t *testing.T) {
-	_, s, accountID, _, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, _, groupIDs := setupAffectedPeersTest(t)
 	ctx := context.Background()
 
 	// Disabled zone and zone without records are never shipped by the network map.
@@ -61,7 +61,7 @@ func TestCollectGroupChange_UnshippedZoneNotLinked(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_ZoneGroupMembershipChange(t *testing.T) {
-	_, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 
 	createAffectedZone(t, s, accountID, affectedZoneDomain, true, true, []string{groupIDs[0]})
 
@@ -77,7 +77,7 @@ func TestResolveAffectedPeers_ZoneGroupMembershipChange(t *testing.T) {
 }
 
 func TestResolveAffectedPeers_ZoneDistributionChange(t *testing.T) {
-	_, s, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
+	_, s, _, accountID, peerIDs, groupIDs := setupAffectedPeersTest(t)
 
 	// Zone create/update/delete passes old and new distribution groups.
 	change := affectedpeers.Change{DistributionGroupIDs: []string{groupIDs[0], groupIDs[2]}}
@@ -90,37 +90,41 @@ func TestResolveAffectedPeers_ZoneDistributionChange(t *testing.T) {
 // to a group referenced only by a zone pushes the zone to the new member and leaves
 // unrelated peers alone.
 func TestAffectedPeers_ZoneGroupUpdate_NewMemberReceivesZone(t *testing.T) {
-	manager, updateManager, account, peer1, peer2, peer3 := setupNetworkMapTest(t)
-	ctx := context.Background()
-	accountID := account.Id
+	runPeerUpdateTest(t, func(t *testing.T) {
+		manager, updateManager, account, peer1, peer2, peer3 := setupNetworkMapTest(t)
+		ctx := context.Background()
+		accountID := account.Id
 
-	policies, err := manager.Store.GetAccountPolicies(ctx, store.LockingStrengthNone, accountID)
-	require.NoError(t, err)
-	for _, p := range policies {
-		require.NoError(t, manager.Store.DeletePolicy(ctx, accountID, p.ID))
-	}
+		policies, err := manager.Store.GetAccountPolicies(ctx, store.LockingStrengthNone, accountID)
+		require.NoError(t, err)
+		for _, p := range policies {
+			require.NoError(t, manager.Store.DeletePolicy(ctx, accountID, p.ID))
+		}
 
-	zoneGroup := &types.Group{ID: "zone-grp", Name: "ZoneGroup", Peers: []string{peer1.ID}}
-	require.NoError(t, manager.CreateGroup(ctx, accountID, userID, zoneGroup))
+		zoneGroup := &types.Group{ID: "zone-grp", Name: "ZoneGroup", Peers: []string{peer1.ID}}
+		require.NoError(t, manager.CreateGroup(ctx, accountID, userID, zoneGroup))
 
-	createAffectedZone(t, manager.Store, accountID, affectedZoneDomain, true, true, []string{zoneGroup.ID})
+		createAffectedZone(t, manager.Store, accountID, affectedZoneDomain, true, true, []string{zoneGroup.ID})
 
-	updMsg1 := updateManager.CreateChannel(ctx, peer1.ID)
-	updMsg2 := updateManager.CreateChannel(ctx, peer2.ID)
-	updMsg3 := updateManager.CreateChannel(ctx, peer3.ID)
-	t.Cleanup(func() {
-		updateManager.CloseChannel(ctx, peer1.ID)
-		updateManager.CloseChannel(ctx, peer2.ID)
-		updateManager.CloseChannel(ctx, peer3.ID)
+		updMsg1 := updateManager.CreateChannel(ctx, peer1.ID)
+		updMsg2 := updateManager.CreateChannel(ctx, peer2.ID)
+		updMsg3 := updateManager.CreateChannel(ctx, peer3.ID)
+		t.Cleanup(func() {
+			updateManager.CloseChannel(ctx, peer1.ID)
+			updateManager.CloseChannel(ctx, peer2.ID)
+			updateManager.CloseChannel(ctx, peer3.ID)
+		})
+
+		settleAffectedUpdates(updMsg1, updMsg2, updMsg3)
+
+		zoneGroup.Peers = []string{peer1.ID, peer2.ID}
+		require.NoError(t, manager.UpdateGroup(ctx, accountID, userID, zoneGroup))
+
+		peerShouldReceiveUpdate(t, updMsg1)
+		msg := receivePeerUpdate(t, updMsg2)
+		assert.True(t, syncHasCustomZone(msg, affectedZoneDomain+"."), "new zone group member should receive the zone")
+		peerShouldNotReceiveUpdate(t, updMsg3)
 	})
-
-	zoneGroup.Peers = []string{peer1.ID, peer2.ID}
-	require.NoError(t, manager.UpdateGroup(ctx, accountID, userID, zoneGroup))
-
-	peerShouldReceiveUpdate(t, updMsg1)
-	msg := receivePeerUpdate(t, updMsg2)
-	assert.True(t, syncHasCustomZone(msg, affectedZoneDomain+"."), "new zone group member should receive the zone")
-	peerShouldNotReceiveUpdate(t, updMsg3)
 }
 
 func receivePeerUpdate(t *testing.T, ch <-chan *network_map.UpdateMessage) *network_map.UpdateMessage {

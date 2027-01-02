@@ -7,7 +7,10 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/netbirdio/netbird/management/internals/modules/exitnodes"
-	nbcontext "github.com/netbirdio/netbird/management/server/context"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/modules"
+	"github.com/netbirdio/netbird/management/internals/modules/permissions/operations"
+	"github.com/netbirdio/netbird/shared/auth"
 	"github.com/netbirdio/netbird/shared/management/http/api"
 	"github.com/netbirdio/netbird/shared/management/http/util"
 	"github.com/netbirdio/netbird/shared/management/status"
@@ -18,25 +21,19 @@ type handler struct {
 }
 
 // RegisterEndpoints registers the exit node API endpoints on router.
-func RegisterEndpoints(router *mux.Router, manager exitnodes.Manager) {
+func RegisterEndpoints(router *mux.Router, manager exitnodes.Manager, permissionsManager permissions.Manager) {
 	h := &handler{
 		manager: manager,
 	}
 
-	router.HandleFunc("/exit-nodes", h.getAllExitNodes).Methods("GET", "OPTIONS")
-	router.HandleFunc("/exit-nodes", h.createExitNode).Methods("POST", "OPTIONS")
-	router.HandleFunc("/exit-nodes/{exitNodeId}", h.getExitNode).Methods("GET", "OPTIONS")
-	router.HandleFunc("/exit-nodes/{exitNodeId}", h.updateExitNode).Methods("PUT", "OPTIONS")
-	router.HandleFunc("/exit-nodes/{exitNodeId}", h.deleteExitNode).Methods("DELETE", "OPTIONS")
+	router.HandleFunc("/exit-nodes", permissionsManager.WithPermission(modules.Routes, operations.Read, h.getAllExitNodes)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/exit-nodes", permissionsManager.WithPermission(modules.Routes, operations.Create, h.createExitNode)).Methods("POST", "OPTIONS")
+	router.HandleFunc("/exit-nodes/{exitNodeId}", permissionsManager.WithPermission(modules.Routes, operations.Read, h.getExitNode)).Methods("GET", "OPTIONS")
+	router.HandleFunc("/exit-nodes/{exitNodeId}", permissionsManager.WithPermission(modules.Routes, operations.Update, h.updateExitNode)).Methods("PUT", "OPTIONS")
+	router.HandleFunc("/exit-nodes/{exitNodeId}", permissionsManager.WithPermission(modules.Routes, operations.Delete, h.deleteExitNode)).Methods("DELETE", "OPTIONS")
 }
 
-func (h *handler) getAllExitNodes(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getAllExitNodes(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	nodes, err := h.manager.GetAllExitNodes(r.Context(), userAuth.AccountId, userAuth.UserId)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
@@ -46,13 +43,7 @@ func (h *handler) getAllExitNodes(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, toAPIResponses(nodes))
 }
 
-func (h *handler) createExitNode(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) createExitNode(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	var req api.PostApiExitNodesJSONRequestBody
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		util.WriteErrorResponse("couldn't parse JSON request", http.StatusBadRequest, w)
@@ -71,13 +62,7 @@ func (h *handler) createExitNode(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, created.ToAPIResponse())
 }
 
-func (h *handler) getExitNode(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) getExitNode(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	exitNodeID, ok := exitNodeIDFromRequest(w, r)
 	if !ok {
 		return
@@ -92,13 +77,7 @@ func (h *handler) getExitNode(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, node.ToAPIResponse())
 }
 
-func (h *handler) updateExitNode(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) updateExitNode(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	exitNodeID, ok := exitNodeIDFromRequest(w, r)
 	if !ok {
 		return
@@ -123,13 +102,7 @@ func (h *handler) updateExitNode(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, updated.ToAPIResponse())
 }
 
-func (h *handler) deleteExitNode(w http.ResponseWriter, r *http.Request) {
-	userAuth, err := nbcontext.GetUserAuthFromContext(r.Context())
-	if err != nil {
-		util.WriteError(r.Context(), err, w)
-		return
-	}
-
+func (h *handler) deleteExitNode(w http.ResponseWriter, r *http.Request, userAuth *auth.UserAuth) {
 	exitNodeID, ok := exitNodeIDFromRequest(w, r)
 	if !ok {
 		return

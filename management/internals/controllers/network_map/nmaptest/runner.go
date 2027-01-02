@@ -180,7 +180,7 @@ func RunCase(t *testing.T, c Case) {
 		dnsDomain = nmData.AccountSettings.DNSDomain
 	}
 
-	zone := networkmap.PeersCustomZone(ctx, c.AccountID, dnsDomain, nmData.Peers, controller.IPv6AllowedPeersFromData(nmData))
+	zone := nmData.PeersCustomZone(ctx, c.AccountID, dnsDomain)
 	dnsFwdPort := controller.ComputeForwarderPortFromData(nmData.Peers, network_map.DnsForwarderPortMinVersion)
 
 	for _, mode := range c.Modes {
