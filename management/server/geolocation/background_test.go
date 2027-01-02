@@ -91,6 +91,20 @@ func TestBackground_UsesExistingDatabasesMeanwhile(t *testing.T) {
 	assert.Equal(t, []string{filepath.Join(dir, "GeoLite2-City_"+geolocationtest.Date+".mmdb")}, getExistingDatabases(filepath.Join(dir, mmdbPattern)))
 }
 
+// Looking all peers up again is expensive, so a restart without newer databases must not do it.
+func TestBackground_KeepsNewestDatabases(t *testing.T) {
+	geolocationtest.NewDownload(t, mmdbPath).Release()
+	dir := t.TempDir()
+	downloaded, err := NewGeolocation(context.Background(), dir, true)
+	require.NoError(t, err)
+	require.NoError(t, downloaded.Stop())
+
+	geo := NewBackgroundGeolocation(context.Background(), dir, true)
+	t.Cleanup(func() { assert.NoError(t, geo.Stop()) })
+	geo.load(func(context.Context) { t.Error("the databases didn't change") })
+	assert.Equal(t, "SE", lookupCountry(t, geo))
+}
+
 func TestBackground_StopCancelsDownload(t *testing.T) {
 	download := geolocationtest.NewDownload(t, mmdbPath)
 	geo := NewBackgroundGeolocation(context.Background(), t.TempDir(), true)

@@ -56,7 +56,7 @@ func (b *Background) Available() bool {
 }
 
 // Start downloads the databases in the background when they are missing or can be updated, and
-// retries until it succeeds. Then it calls loaded.
+// retries until it succeeds. Then it calls loaded, unless the open databases are the newest.
 func (b *Background) Start(loaded func(ctx context.Context)) {
 	if b.Available() && !b.autoUpdate {
 		return
@@ -89,11 +89,12 @@ func (b *Background) load(loaded func(ctx context.Context)) {
 	}
 }
 
-// use replaces the open databases and returns true. After Stop it closes geo instead.
+// use replaces the open databases and returns true. When they come from the same files, or
+// after Stop, it closes geo instead.
 func (b *Background) use(geo Geolocation) bool {
 	b.mu.Lock()
-	unused, stopped := b.current, b.stopped
-	if stopped {
+	unused, keep := b.current, b.stopped || sameFiles(b.current, geo)
+	if keep {
 		unused = geo
 	} else {
 		b.current = geo
@@ -105,7 +106,16 @@ func (b *Background) use(geo Geolocation) bool {
 			log.WithContext(b.ctx).Warnf("failed to close geolocation databases: %v", err)
 		}
 	}
-	return !stopped
+	return !keep
+}
+
+func sameFiles(a, b Geolocation) bool {
+	first, ok := a.(*geolocationImpl)
+	if !ok {
+		return false
+	}
+	second, ok := b.(*geolocationImpl)
+	return ok && first.mmdbPath == second.mmdbPath && first.locationDB.filePath == second.locationDB.filePath
 }
 
 // Lookup returns an empty record, which means an unknown location, without databases. An error

@@ -48,8 +48,8 @@ const (
 	defaultGeolocationDownloadTimeout = 120 * time.Second
 )
 
-// isGeolocationAsyncByEnv reports whether the server starts without waiting for the
-// geolocation databases.
+// isGeolocationAsyncByEnv reports whether a server that has no geolocation databases starts
+// without waiting for them.
 func isGeolocationAsyncByEnv() bool {
 	val := os.Getenv(envGeolocationAsyncDownload)
 	if val == "" {
@@ -63,7 +63,7 @@ func isGeolocationAsyncByEnv() bool {
 	return async
 }
 
-// geolocationDownloadTimeoutByEnv returns how long the server start waits for the
+// geolocationDownloadTimeoutByEnv returns how long the server start waits for missing
 // geolocation databases.
 func geolocationDownloadTimeoutByEnv() time.Duration {
 	val := os.Getenv(envGeolocationDownloadTimeout)
@@ -86,7 +86,13 @@ func (s *BaseServer) GeoLocationManager() geolocation.Geolocation {
 	}
 
 	return Create(s, func() geolocation.Geolocation {
-		if !isGeolocationAsyncByEnv() {
+		geo := geolocation.NewBackgroundGeolocation(context.Background(), s.Config.Datadir, !s.disableGeoliteUpdate)
+		switch {
+		case geo.Available():
+			log.Infof("geolocation service has been initialized from %s", s.Config.Datadir)
+		case isGeolocationAsyncByEnv():
+			log.Warnf("no geolocation databases in %s yet, location checks refuse peers until they are downloaded", s.Config.Datadir)
+		default:
 			timeout := geolocationDownloadTimeoutByEnv()
 			ctx, cancel := context.WithTimeoutCause(context.Background(), timeout, fmt.Errorf("download not finished within %s", timeout))
 			defer cancel()
@@ -100,10 +106,6 @@ func (s *BaseServer) GeoLocationManager() geolocation.Geolocation {
 			return geo
 		}
 
-		geo := geolocation.NewBackgroundGeolocation(context.Background(), s.Config.Datadir, !s.disableGeoliteUpdate)
-		if !geo.Available() {
-			log.Warnf("no geolocation databases in %s yet, location checks refuse peers until they are downloaded", s.Config.Datadir)
-		}
 		s.AfterInit(func(s *BaseServer) {
 			locations := peerLocations{store: s.Store(), accountManager: s.AccountManager(), geo: geo, secondDelay: secondRefreshDelay}
 			geo.Start(locations.refresh)

@@ -49,7 +49,6 @@ func newLocationTest(t *testing.T, dataDir string) *locationTest {
 	t.Setenv(nbcache.RedisStoreEnvVar, "")
 	t.Setenv("NB_IDP_CACHE_REDIS_ADDRESS", "")
 	t.Setenv(geolocationDisabledKey, "")
-	t.Setenv(envGeolocationAsyncDownload, "true")
 	delay := secondRefreshDelay
 	secondRefreshDelay = 3 * time.Second
 	t.Cleanup(func() { secondRefreshDelay = delay })
@@ -170,6 +169,7 @@ func (l *locationTest) reaching(target *nbpeer.Peer) []string {
 // TestAsyncDownload_LocationChecks covers a server that starts without databases. Nobody may
 // pass a location check until they arrive, whatever the store says from before.
 func TestAsyncDownload_LocationChecks(t *testing.T) {
+	t.Setenv(envGeolocationAsyncDownload, "true")
 	download := geolocationtest.NewDownload(t, geoTestdata+"GeoLite2-City_20240305.mmdb")
 	l := newLocationTest(t, t.TempDir())
 
@@ -208,9 +208,10 @@ func TestAsyncDownload_LocationChecks(t *testing.T) {
 	assert.Equal(t, inSweden, l.reaching(l.notBritain), "a private address stays unknown")
 }
 
-// TestAsyncDownload_ExistingDatabases covers a server that has older databases. It uses them
-// at once, and looks connected peers up again in the newer ones.
-func TestAsyncDownload_ExistingDatabases(t *testing.T) {
+// TestExistingDatabases_UpdateInBackground covers a server that has older databases. Without
+// any setting it uses them at once, and looks connected peers up again in the newer ones.
+func TestExistingDatabases_UpdateInBackground(t *testing.T) {
+	t.Setenv(envGeolocationAsyncDownload, "")
 	dataDir := t.TempDir()
 	for _, file := range []string{"GeoLite2-City_20240305.mmdb", "geonames_20240305.db"} {
 		require.NoError(t, util.CopyFileContents(geoTestdata+file, filepath.Join(dataDir, file)))
