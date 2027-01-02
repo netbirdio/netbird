@@ -2140,6 +2140,50 @@ func TestLocalResolver_MixedRecordTypes(t *testing.T) {
 		assert.Equal(t, "10.0.0.1", a.A.String(), "Should use specific A, not follow wildcard CNAME")
 	})
 
+	t.Run("specific A with wildcard CNAME - AAAA and HTTPS queries return NODATA", func(t *testing.T) {
+		resolver := NewResolver()
+
+		resolver.Update([]nbdns.CustomZone{{
+			Domain: "example.com.",
+			Records: []nbdns.SimpleRecord{
+				{Name: "*.example.com.", Type: int(dns.TypeCNAME), Class: nbdns.DefaultClass, TTL: 300, RData: "target.example.com."},
+				{Name: "specific.example.com.", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.1"},
+				{Name: "target.example.com.", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
+			},
+		}})
+
+		for _, qtype := range []uint16{dns.TypeAAAA, dns.TypeHTTPS} {
+			msg := new(dns.Msg).SetQuestion("specific.example.com.", qtype)
+			var resp *dns.Msg
+			resolver.ServeDNS(&test.MockResponseWriter{WriteMsgFunc: func(m *dns.Msg) error { resp = m; return nil }}, msg)
+
+			require.NotNil(t, resp)
+			// RFC 4592 section 2.2.1: specific.example.com exists, so the wildcard CNAME must not match.
+			assert.Equal(t, dns.RcodeSuccess, resp.Rcode, "Should return NODATA for %s", dns.TypeToString[qtype])
+			assert.Len(t, resp.Answer, 0, "Wildcard CNAME must not answer %s for an existing name", dns.TypeToString[qtype])
+		}
+	})
+
+	t.Run("wildcard CNAME target with only A - AAAA query on the target returns NODATA", func(t *testing.T) {
+		resolver := NewResolver()
+
+		resolver.Update([]nbdns.CustomZone{{
+			Domain: "example.com.",
+			Records: []nbdns.SimpleRecord{
+				{Name: "*.example.com.", Type: int(dns.TypeCNAME), Class: nbdns.DefaultClass, TTL: 300, RData: "target.example.com."},
+				{Name: "target.example.com.", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "10.0.0.2"},
+			},
+		}})
+
+		msg := new(dns.Msg).SetQuestion("target.example.com.", dns.TypeAAAA)
+		var resp *dns.Msg
+		resolver.ServeDNS(&test.MockResponseWriter{WriteMsgFunc: func(m *dns.Msg) error { resp = m; return nil }}, msg)
+
+		require.NotNil(t, resp)
+		assert.Equal(t, dns.RcodeSuccess, resp.Rcode)
+		assert.Len(t, resp.Answer, 0, "Should not return a self-referential CNAME for the wildcard target")
+	})
+
 	t.Run("specific AAAA with wildcard CNAME - AAAA query uses specific AAAA", func(t *testing.T) {
 		resolver := NewResolver()
 
