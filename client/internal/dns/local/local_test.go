@@ -2789,3 +2789,34 @@ func TestLocalResolver_FilterDisconnectedPeerAnswers(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalResolver_TXTRecord(t *testing.T) {
+	const value = `heritage=external-dns,external-dns/owner="default"`
+
+	resolver := NewResolver()
+	resolver.Update([]nbdns.CustomZone{{
+		Domain: "example.com.",
+		Records: []nbdns.SimpleRecord{
+			{Name: "www.example.com.", Type: int(dns.TypeA), Class: nbdns.DefaultClass, TTL: 300, RData: "192.168.1.1"},
+			{Name: "www.example.com.", Type: int(dns.TypeTXT), Class: nbdns.DefaultClass, TTL: 300, RData: nbdns.QuoteTXT(value)},
+		},
+	}})
+
+	msg := new(dns.Msg).SetQuestion("www.example.com.", dns.TypeTXT)
+	var resp *dns.Msg
+	resolver.ServeDNS(&test.MockResponseWriter{WriteMsgFunc: func(m *dns.Msg) error { resp = m; return nil }}, msg)
+
+	require.NotNil(t, resp)
+	require.Equal(t, dns.RcodeSuccess, resp.Rcode)
+	require.Len(t, resp.Answer, 1, "only the TXT record should answer a TXT query")
+
+	// Round-trip through the wire so the client sees what a real stub resolver would.
+	packed, err := resp.Pack()
+	require.NoError(t, err)
+	wire := new(dns.Msg)
+	require.NoError(t, wire.Unpack(packed))
+	txt, ok := wire.Answer[0].(*dns.TXT)
+	require.True(t, ok, "answer should be TXT, got %T", wire.Answer[0])
+	// miekg/dns keeps presentation escapes in Txt, hence the backslashes.
+	assert.Equal(t, []string{`heritage=external-dns,external-dns/owner=\"default\"`}, txt.Txt, "TXT value on the wire")
+}
