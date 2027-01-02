@@ -937,6 +937,80 @@ func Test_SyncRejectsPeerExpiredWhileConnecting(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond)
 }
 
+type updateOnConnectController struct {
+	peerliveness.Controller
+	am     *DefaultAccountManager
+	once   sync.Once
+	serial uint64
+	err    error
+}
+
+func (c *updateOnConnectController) Connect(ctx context.Context, accountID, peerID string, session int64) (bool, error) {
+	updated, err := c.Controller.Connect(ctx, accountID, peerID, session)
+	if err != nil {
+		return updated, err
+	}
+
+	c.once.Do(func() {
+		if c.err = c.am.Store.IncrementNetworkSerial(ctx, accountID); c.err != nil {
+			return
+		}
+		network, getErr := c.am.Store.GetAccountNetwork(ctx, nbstore.LockingStrengthNone, accountID)
+		if getErr != nil {
+			c.err = getErr
+			return
+		}
+		c.serial = network.CurrentSerial()
+		c.err = c.am.networkMapController.UpdateAffectedPeers(ctx, accountID, []string{peerID}, types.UpdateReason{Resource: types.UpdateResourcePolicy, Operation: types.UpdateOperationDelete})
+	})
+	return updated, err
+}
+
+func Test_SyncDeliversChangeMadeWhileConnecting(t *testing.T) {
+	mgmtServer, am, mgmtAddr, cleanup, err := startManagementForTest(t, "testdata/store_with_expired_peers.sql", &config.Config{
+		Datadir: t.TempDir(),
+	})
+	defer cleanup()
+	require.NoError(t, err)
+	defer mgmtServer.Stop()
+
+	client, clientConn, err := createRawClient(mgmtAddr)
+	require.NoError(t, err)
+	defer clientConn.Close()
+
+	key, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+	_, err = loginPeerWithValidSetupKey(key, client)
+	require.NoError(t, err)
+
+	serverKey, err := getServerKey(client)
+	require.NoError(t, err)
+
+	decorated := &updateOnConnectController{Controller: am.peerLiveness, am: am}
+	am.peerLiveness = decorated
+
+	message, err := encryption.EncryptMessage(*serverKey, key, &mgmtProto.SyncRequest{Meta: &mgmtProto.PeerSystemMeta{}})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	sync, err := client.Sync(ctx, &mgmtProto.EncryptedMessage{
+		WgPubKey: key.PublicKey().String(),
+		Body:     message,
+	})
+	require.NoError(t, err)
+
+	resp := &mgmtProto.EncryptedMessage{}
+	require.NoError(t, sync.RecvMsg(resp))
+	syncResp := &mgmtProto.SyncResponse{}
+	require.NoError(t, encryption.DecryptMessage(*serverKey, key, resp.Body, syncResp))
+
+	require.NoError(t, decorated.err)
+	require.NotZero(t, decorated.serial)
+	require.GreaterOrEqual(t, syncResp.GetNetworkMap().GetSerial(), decorated.serial, "the change made while connecting must reach the peer")
+}
+
 type settingsCountingStore struct {
 	nbstore.Store
 	reads atomic.Int32

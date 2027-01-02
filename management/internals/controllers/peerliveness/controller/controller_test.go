@@ -455,7 +455,7 @@ func TestController_FailedDisconnectIsRetriedUntilApplied(t *testing.T) {
 
 		c.registryMu.Lock()
 		assert.NotContains(t, c.registry, "peer", "a failed disconnect must not leave a registry entry to be re-registered")
-		assert.Equal(t, map[string]pendingEnd{"peer": {connection: connection{accountID: "acc", session: 5}}}, c.pending)
+		assert.Equal(t, map[string]map[int64]pendingEnd{"peer": {5: {connection: connection{accountID: "acc", session: 5}}}}, c.pending)
 		c.registryMu.Unlock()
 
 		time.Sleep(nbpeer.InstanceHeartbeatInterval + time.Second)
@@ -518,6 +518,45 @@ func TestController_FailedDisconnectOfSupersededSessionIsNotQueued(t *testing.T)
 
 	assert.Equal(t, connection{accountID: "acc", session: 7}, c.registry["peer"])
 	assert.Empty(t, c.pending)
+}
+
+func TestController_FailedEndsOfDifferentSessionsAreAllRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, st, _ := newController(t)
+		noStaleInstances(st)
+		st.EXPECT().HeartbeatInstance(gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
+		require.NoError(t, c.Start(context.Background()))
+		ctx := context.Background()
+
+		st.EXPECT().ConnectPeer(gomock.Any(), "acc", "peer", gomock.Any(), int64(5)).Return(true, nil)
+		_, err := c.Connect(ctx, "acc", "peer", 5)
+		require.NoError(t, err)
+
+		st.EXPECT().ConnectPeer(gomock.Any(), "acc", "peer", gomock.Any(), int64(6)).Return(false, errors.New("boom"))
+		_, err = c.Connect(ctx, "acc", "peer", 6)
+		require.Error(t, err)
+
+		st.EXPECT().ReleasePeerConnection(gomock.Any(), "acc", "peer", int64(7)).Return(false, errors.New("boom"))
+		require.Error(t, c.ReleaseConnection(ctx, "acc", "peer", 7))
+
+		st.EXPECT().DisconnectPeer(gomock.Any(), "acc", "peer", int64(5)).Return(false, errors.New("boom"))
+		_, err = c.Disconnect(ctx, "acc", "peer", 5)
+		require.Error(t, err)
+
+		st.EXPECT().DisconnectPeer(gomock.Any(), "acc", "peer", int64(5)).Return(false, nil)
+		st.EXPECT().DisconnectPeer(gomock.Any(), "acc", "peer", int64(6)).Return(false, nil)
+		st.EXPECT().ReleasePeerConnection(gomock.Any(), "acc", "peer", int64(7)).Return(true, nil)
+
+		time.Sleep(nbpeer.InstanceHeartbeatInterval + time.Second)
+		synctest.Wait()
+
+		c.registryMu.Lock()
+		assert.Empty(t, c.pending)
+		c.registryMu.Unlock()
+
+		st.EXPECT().ReleaseInstance(gomock.Any(), gomock.Any()).Return(nil)
+		require.NoError(t, c.Release(context.Background()))
+	})
 }
 
 func TestController_ConnectAndForgetDropPendingRelease(t *testing.T) {
@@ -600,7 +639,7 @@ func TestController_FailedReleaseConnectionIsRetried(t *testing.T) {
 
 		c.registryMu.Lock()
 		assert.NotContains(t, c.registry, "peer", "a failed release must not leave a registry entry to be re-registered")
-		assert.Equal(t, map[string]pendingEnd{"peer": {connection: connection{accountID: "acc", session: 5}, release: true}}, c.pending)
+		assert.Equal(t, map[string]map[int64]pendingEnd{"peer": {5: {connection: connection{accountID: "acc", session: 5}, release: true}}}, c.pending)
 		c.registryMu.Unlock()
 
 		time.Sleep(nbpeer.InstanceHeartbeatInterval + time.Second)

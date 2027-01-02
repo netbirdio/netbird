@@ -294,6 +294,59 @@ func TestUpdateDebouncer_IntermediateUpdatesDropped(t *testing.T) {
 	}
 }
 
+func TestUpdateDebouncer_OlderNetworkMapDoesNotReplaceNewer(t *testing.T) {
+	tests := []struct {
+		name   string
+		update func(serial uint64) *proto.SyncResponse
+	}{
+		{
+			name: "network map",
+			update: func(serial uint64) *proto.SyncResponse {
+				return &proto.SyncResponse{NetworkMap: &proto.NetworkMap{Serial: serial}}
+			},
+		},
+		{
+			name: "components envelope",
+			update: func(serial uint64) *proto.SyncResponse {
+				return &proto.SyncResponse{NetworkMapEnvelope: &proto.NetworkMapEnvelope{
+					Payload: &proto.NetworkMapEnvelope_Full{
+						Full: &proto.NetworkMapComponentsFull{Serial: serial},
+					},
+				}}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			debouncer := NewUpdateDebouncer(50 * time.Millisecond)
+			defer debouncer.Stop()
+
+			newMessage := func(serial uint64) *network_map.UpdateMessage {
+				return &network_map.UpdateMessage{
+					Update:      tt.update(serial),
+					MessageType: network_map.MessageTypeNetworkMap,
+				}
+			}
+
+			newer := newMessage(3)
+			debouncer.ProcessUpdate(newMessage(1))
+			debouncer.ProcessUpdate(newer)
+			debouncer.ProcessUpdate(newMessage(2))
+
+			<-debouncer.TimerChannel()
+			pendingUpdates := debouncer.GetPendingUpdates()
+
+			if len(pendingUpdates) != 1 {
+				t.Fatalf("Should get exactly 1 pending update, got %d", len(pendingUpdates))
+			}
+			if pendingUpdates[0] != newer {
+				t.Error("Expected the newer network map (serial 3) to stay pending")
+			}
+		})
+	}
+}
+
 func TestUpdateDebouncer_TrueQuietPeriodResetsToImmediateMode(t *testing.T) {
 	debouncer := NewUpdateDebouncer(30 * time.Millisecond)
 	defer debouncer.Stop()
