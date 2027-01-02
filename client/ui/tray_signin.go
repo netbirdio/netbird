@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -15,7 +16,8 @@ import (
 
 const (
 	// signInProfileAttempts and signInProfileRetryDelay cover a daemon that is
-	// still starting when the user signs in.
+	// still starting when the user signs in, or still disconnecting the user who
+	// was there before.
 	signInProfileAttempts   = 10
 	signInProfileRetryDelay = 3 * time.Second
 )
@@ -35,56 +37,58 @@ func (t *Tray) openOwnProfileAtSignIn(ctx context.Context) {
 		return
 	}
 
-	profiles, active, err := t.profilesOnceReady(ctx, username)
+	// Started over each time: the user may have picked a profile meanwhile.
+	for attempt := 1; ; attempt++ {
+		var id string
+		if id, err = t.selectOwnProfile(ctx, username); err == nil {
+			if id != "" {
+				log.Infof("login at sign-in: starting SSO for profile %s (policy %s)", id, mdm.KeyOpenLoginAtSignIn)
+				t.app.Event.Emit(services.EventTriggerLogin)
+			}
+			return
+		}
+		if attempt == signInProfileAttempts {
+			break
+		}
+		log.Debugf("login at sign-in: trying again in %s: %v", signInProfileRetryDelay, err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(signInProfileRetryDelay):
+		}
+	}
+	log.Warnf("login at sign-in: no profile selected after %d attempts: %v", signInProfileAttempts, err)
+}
+
+// selectOwnProfile makes the profile to log in to the active one, creating it
+// if the user has none, and returns its ID. It returns an empty ID when there is
+// none to log in to.
+func (t *Tray) selectOwnProfile(ctx context.Context, username string) (string, error) {
+	profiles, err := t.svc.Profiles.List(ctx, username)
 	if err != nil {
-		log.Warnf("login at sign-in: read profiles: %v", err)
-		return
+		return "", fmt.Errorf("list profiles: %w", err)
+	}
+	active, err := t.svc.Profiles.GetActive(ctx)
+	if err != nil {
+		return "", fmt.Errorf("get active profile: %w", err)
 	}
 	id, create := signInProfile(profiles, active.ID)
 	if create {
 		id, err = t.svc.Profiles.Add(ctx, services.ProfileRef{ProfileName: accountName(username), Username: username})
 		if err != nil {
-			log.Warnf("login at sign-in: create a profile: %v", err)
-			return
+			return "", fmt.Errorf("create a profile: %w", err)
 		}
 	}
 	if id == "" {
-		return
+		return "", nil
 	}
-
-	// Not connected here: the login does that once it succeeded, and until then
-	// the device keeps the connection it has.
+	// Not connected here: the login does that once it succeeded. The daemon
+	// refuses the switch while another user's connection is up, so this never
+	// takes one down.
 	if err := t.svc.ProfileSwitcher.SwitchActiveNoConnect(ctx, services.ProfileRef{ProfileName: id, Username: username}); err != nil {
-		log.Warnf("login at sign-in: select profile %s: %v", id, err)
-		return
+		return "", fmt.Errorf("select profile %s: %w", id, err)
 	}
-	log.Infof("login at sign-in: starting SSO for profile %s (policy %s)", id, mdm.KeyOpenLoginAtSignIn)
-	t.app.Event.Emit(services.EventTriggerLogin)
-}
-
-// profilesOnceReady returns the user's profiles and the active one, waiting for
-// the daemon to answer.
-func (t *Tray) profilesOnceReady(ctx context.Context, username string) ([]services.Profile, services.ActiveProfile, error) {
-	var err error
-	for attempt := 0; attempt < signInProfileAttempts; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return nil, services.ActiveProfile{}, ctx.Err()
-			case <-time.After(signInProfileRetryDelay):
-			}
-		}
-		var profiles []services.Profile
-		if profiles, err = t.svc.Profiles.List(ctx, username); err != nil {
-			continue
-		}
-		var active services.ActiveProfile
-		if active, err = t.svc.Profiles.GetActive(ctx); err != nil {
-			continue
-		}
-		return profiles, active, nil
-	}
-	return nil, services.ActiveProfile{}, err
+	return id, nil
 }
 
 // signInProfile picks the profile to log in to while someone else's profile is
