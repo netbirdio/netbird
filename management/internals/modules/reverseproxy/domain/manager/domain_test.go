@@ -64,6 +64,84 @@ func TestExtractClusterFromFreeDomain(t *testing.T) {
 	}
 }
 
+func TestExtractClusterFromFreeDomain_NestedClusters(t *testing.T) {
+	// The allow list order comes from an unordered DISTINCT query, so the
+	// result must not depend on whether the parent or the child comes first.
+	orders := map[string][]string{
+		"parent first": {"example.com", "staging.example.com"},
+		"child first":  {"staging.example.com", "example.com"},
+	}
+
+	tests := []struct {
+		name    string
+		domain  string
+		wantOK  bool
+		wantVal string
+	}{
+		{
+			name:    "service under child cluster picks child",
+			domain:  "app.staging.example.com",
+			wantOK:  true,
+			wantVal: "staging.example.com",
+		},
+		{
+			name:    "deep service under child cluster picks child",
+			domain:  "a.b.staging.example.com",
+			wantOK:  true,
+			wantVal: "staging.example.com",
+		},
+		{
+			name:    "service under parent cluster picks parent",
+			domain:  "app.example.com",
+			wantOK:  true,
+			wantVal: "example.com",
+		},
+		{
+			name:    "exact child cluster domain picks child",
+			domain:  "staging.example.com",
+			wantOK:  true,
+			wantVal: "staging.example.com",
+		},
+		{
+			name:    "exact parent cluster domain picks parent",
+			domain:  "example.com",
+			wantOK:  true,
+			wantVal: "example.com",
+		},
+		{
+			name:   "sibling sharing a string suffix does not match",
+			domain: "otherexample.com",
+			wantOK: false,
+		},
+		{
+			name:   "service under sibling sharing a string suffix does not match",
+			domain: "app.otherexample.com",
+			wantOK: false,
+		},
+		{
+			name:   "unrelated domain does not match",
+			domain: "app.example.org",
+			wantOK: false,
+		},
+	}
+
+	for orderName, clusters := range orders {
+		for _, tc := range tests {
+			t.Run(orderName+"/"+tc.name, func(t *testing.T) {
+				cluster, ok := ExtractClusterFromFreeDomain(tc.domain, clusters)
+				assert.Equal(t, tc.wantOK, ok, "match reported for %s", tc.domain)
+				assert.Equal(t, tc.wantVal, cluster, "cluster derived for %s", tc.domain)
+			})
+		}
+	}
+}
+
+func TestExtractClusterFromFreeDomain_NoClusters(t *testing.T) {
+	cluster, ok := ExtractClusterFromFreeDomain("app.example.com", nil)
+	assert.False(t, ok, "no cluster should match an empty allow list")
+	assert.Empty(t, cluster, "no cluster should be returned for an empty allow list")
+}
+
 func TestExtractClusterFromCustomDomains(t *testing.T) {
 	customDomains := []*domain.Domain{
 		{Domain: "example.com", TargetCluster: "eu1.proxy.netbird.io", Validated: true},
