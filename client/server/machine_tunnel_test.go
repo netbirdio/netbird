@@ -392,6 +392,7 @@ func TestStatusReportsMachineTunnel(t *testing.T) {
 	assert.True(t, reported(), "went down")
 	assert.False(t, connected())
 
+	s.machine.close()
 	s.machine = nil
 	assert.False(t, connected(), "a daemon without a machine connection")
 }
