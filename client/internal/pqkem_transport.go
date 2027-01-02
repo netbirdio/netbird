@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -16,6 +17,15 @@ import (
 // almost always free, so it need not be announced (peers assume it). A peer only
 // announces Body.mlkemPort when a collision forced it onto a different port.
 const DefaultPort = 51833
+
+// bindRetryTimeout bounds how long newPQTransport waits for a transiently unbindable
+// overlay address (on Windows a freshly created Wintun interface can take several
+// seconds before the overlay IP is bindable). bindRetryInterval is the delay between
+// attempts.
+const (
+	bindRetryTimeout  = 20 * time.Second
+	bindRetryInterval = 500 * time.Millisecond
+)
 
 // pqTransport is the ML-KEM data-path transport: a dumb UDP socket bound on the WG
 // overlay IP. It implements pqkem.Transport — the manager owns the remoteID<->endpoint
@@ -57,10 +67,26 @@ func newPQTransport(overlayIP netip.Addr, ns *wgbackend.NetstackNet) (*pqTranspo
 		}
 		return conn, nil
 	}
-	conn, err := listen(DefaultPort)
+	// On Windows the overlay address can be transiently unbindable right after the
+	// interface is created (the Wintun interface is still settling). Retry until the
+	// address is bindable instead of disabling the ML-KEM exchange for the session.
+	// Only retry when the address is already assigned to a local interface; an address
+	// that does not exist on the host will not become bindable.
+	addrLocal := hasLocalAddr(overlayIP)
+	deadline := time.Now().Add(bindRetryTimeout)
+	listenRetry := func(port uint16) (net.PacketConn, error) {
+		for {
+			conn, err := listen(port)
+			if err == nil || !addrLocal || !isAddrNotAvailable(err) || time.Now().After(deadline) {
+				return conn, err
+			}
+			time.Sleep(bindRetryInterval)
+		}
+	}
+	conn, err := listenRetry(DefaultPort)
 	if err != nil {
 		log.Debugf("pqkem: default port %d unavailable on %s (%v), using an ephemeral port", DefaultPort, overlayIP, err)
-		conn, err = listen(0)
+		conn, err = listenRetry(0)
 		if err != nil {
 			return nil, fmt.Errorf("bind pqkem udp on overlay %s: %w", overlayIP, err)
 		}
@@ -71,6 +97,24 @@ func newPQTransport(overlayIP netip.Addr, ns *wgbackend.NetstackNet) (*pqTranspo
 		return nil, fmt.Errorf("pqkem transport bound to a non-UDP address %s", conn.LocalAddr())
 	}
 	return &pqTransport{conn: conn, port: local.Port}, nil
+}
+
+// hasLocalAddr reports whether ip is assigned to one of the host's interfaces.
+func hasLocalAddr(ip netip.Addr) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(n.IP); ok && addr.Unmap() == ip {
+			return true
+		}
+	}
+	return false
 }
 
 // Send implements pqkem.Transport.
