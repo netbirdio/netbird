@@ -45,3 +45,13 @@ func TestShutdownState_V6CreateFailure(t *testing.T) {
 		assert.NoError(t, state.v6CreateFailure(cause), "nothing to remove, so the IPv4 cleanup carries on")
 	})
 }
+
+// Older versions could save a state without an interface, and every later start then panicked.
+func TestShutdownState_CleanupWithoutInterface(t *testing.T) {
+	state := &ShutdownState{
+		ACLEntries: aclEntries{chainInput: {ruleSpec{"-i", "wt-fo", "-j", "DROP"}}},
+	}
+	assert.NotPanics(t, func() {
+		assert.NoError(t, state.Cleanup(), "the state must count as cleaned up so it is deleted")
+	})
+}

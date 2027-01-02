@@ -3,8 +3,10 @@
 package iptables
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,11 +14,13 @@ import (
 
 	"github.com/coreos/go-iptables/iptables"
 	"github.com/lrh3321/ipset-go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	fw "github.com/netbirdio/netbird/client/firewall/manager"
 	"github.com/netbirdio/netbird/client/iface"
 	"github.com/netbirdio/netbird/client/iface/wgaddr"
+	"github.com/netbirdio/netbird/client/internal/statemanager"
 	nbnet "github.com/netbirdio/netbird/client/net"
 	"github.com/netbirdio/netbird/shared/management/domain"
 )
@@ -666,6 +670,59 @@ func checkTableRuleSpecs(t *testing.T, ipv4Client *iptables.IPTables, table, cha
 	require.NoError(t, err, "failed to check rule")
 	require.Falsef(t, !exists && mustExists, "rule '%v' does not exist", rulespec)
 	require.Falsef(t, exists && !mustExists, "rule '%v' exist", rulespec)
+}
+
+// Close deletes the saved state. Whatever reaches the manager afterwards must not save a new one:
+// it would have no interface, and the cleanup on the next start needs it.
+func TestIptablesNoStateAfterClose(t *testing.T) {
+	ipv4Client, err := iptables.NewWithProtocol(iptables.ProtocolIPv4)
+	require.NoError(t, err)
+
+	closedManager := func(t *testing.T) (*Manager, *statemanager.Manager) {
+		t.Helper()
+		sm := statemanager.New(filepath.Join(t.TempDir(), "state.json"))
+		manager, err := Create(ifaceMock, iface.DefaultMTU)
+		require.NoError(t, err)
+		require.NoError(t, manager.Init(sm))
+		require.NoError(t, manager.Close(sm))
+		return manager, sm
+	}
+	assertNoSavedState := func(t *testing.T, sm *statemanager.Manager) {
+		t.Helper()
+		require.NoError(t, sm.PersistState(context.Background()))
+		names, err := sm.GetSavedStateNames()
+		require.NoError(t, err)
+		assert.NotContains(t, names, (&ShutdownState{}).Name(), "no state may be saved after Close")
+	}
+
+	t.Run("rule update", func(t *testing.T) {
+		manager, sm := closedManager(t)
+
+		require.NoError(t, manager.RemoveNatRule(fw.RouterPair{
+			ID:          "late",
+			Source:      fw.Network{Prefix: netip.MustParsePrefix("10.20.0.0/24")},
+			Destination: fw.Network{Prefix: netip.MustParsePrefix("10.30.0.0/24")},
+		}))
+
+		assertNoSavedState(t, sm)
+	})
+
+	// The daemon and the client run loop can both stop the engine, so Close can run twice.
+	t.Run("failed second close", func(t *testing.T) {
+		manager, sm := closedManager(t)
+
+		// A chain that is still referenced cannot be deleted, so the second Close fails.
+		reference := []string{"-s", "192.0.2.1/32", "-j", chainRTNAT}
+		require.NoError(t, ipv4Client.NewChain(tableNat, chainRTNAT))
+		t.Cleanup(func() {
+			assert.NoError(t, ipv4Client.DeleteIfExists(tableNat, chainPostrouting, reference...))
+			assert.NoError(t, ipv4Client.ClearAndDeleteChain(tableNat, chainRTNAT))
+		})
+		require.NoError(t, ipv4Client.Append(tableNat, chainPostrouting, reference...))
+		require.Error(t, manager.Close(sm), "the second Close must fail for this test")
+
+		assertNoSavedState(t, sm)
+	})
 }
 
 func TestIptablesCreatePerformance(t *testing.T) {
