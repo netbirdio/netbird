@@ -1585,6 +1585,44 @@ func TestProtect_TunnelPeerFastPath_TakesPathWithInboundMarker(t *testing.T) {
 		"a successful tunnel-peer validation must forward to the next handler")
 }
 
+// An account may use any network range for its overlay, so the roster lookup
+// decides whether a source is a peer, not a static private/CGNAT range check.
+func TestProtect_TunnelPeerFastPath_CustomAccountRange(t *testing.T) {
+	cases := []struct {
+		name string
+		addr string
+		want bool
+	}{
+		{"public-range overlay", "11.0.0.5:5000", true},
+		{"100.0/16 outside CGNAT", "100.0.0.5:5000", true},
+		{"172.32 outside RFC1918", "172.32.0.5:5000", true},
+		{"loopback stays refused", "127.0.0.1:5000", false},
+		{"link-local stays refused", "169.254.1.5:5000", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			validator := &stubTunnelValidator{
+				resp: &proto.ValidateTunnelPeerResponse{Valid: true, SessionToken: "tok", UserId: "user-1"},
+			}
+			mw := NewMiddleware(log.StandardLogger(), validator, nil)
+			kp := generateTestKeyPair(t)
+			scheme := &stubScheme{method: auth.MethodPIN, promptID: "pin"}
+			require.NoError(t, mw.AddDomain("example.com", []Scheme{scheme}, kp.PublicKey, time.Hour, "", "", nil, false, nil))
+			handler := mw.Protect(newPassthroughHandler())
+
+			lookup := TunnelLookupFunc(func(_ netip.Addr) (PeerIdentity, bool) {
+				return PeerIdentity{}, true
+			})
+			req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+			req.RemoteAddr = tc.addr
+			req = req.WithContext(WithTunnelLookup(req.Context(), lookup))
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+
+			assert.Equal(t, tc.want, validator.called, "tunnel-peer validation for source %s", tc.addr)
+		})
+	}
+}
+
 func TestStripSessionTokenParam(t *testing.T) {
 	cases := []struct {
 		name string

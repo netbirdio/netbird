@@ -361,9 +361,8 @@ func (mw *Middleware) checkIPRestrictions(w http.ResponseWriter, r *http.Request
 	var verdict restrict.Verdict
 	if types.IsOverlayOrigin(r.Context()) {
 		// Geo/CrowdSec checks don't apply over the WireGuard overlay:
-		// the source address is always inside the NetBird CGNAT range,
-		// which is never in a GeoIP database or a CrowdSec decision
-		// list. Enforcing them here would either no-op (best case) or
+		// the source address is an overlay address, which is never in a
+		// GeoIP database or a CrowdSec decision list. Enforcing them here would either no-op (best case) or
 		// fail-closed when the geo database is missing.
 		verdict = config.IPRestrictions.CheckCIDR(clientIP)
 	} else {
@@ -576,21 +575,20 @@ func (mw *Middleware) forwardWithSessionCookie(w http.ResponseWriter, r *http.Re
 }
 
 // forwardWithTunnelPeer is the OIDC fast-path for requests originating on the
-// netbird mesh. When the source IP belongs to a private/CGNAT range the proxy
+// netbird mesh. When the source IP is in the account's peer roster the proxy
 // asks management to resolve it to a peer/user and to gate by the service's
 // distribution_groups. On success the proxy installs the freshly minted JWT
 // as a session cookie, sets UserID + Method=oidc on the captured data, and
 // forwards directly — operators see the same access-log shape as if the user
-// had completed an OIDC redirect. Any failure (private-range mismatch,
+// had completed an OIDC redirect. Any failure (source not in the roster,
 // management unreachable, peer unknown, user not in group) returns false so
 // the caller falls back to the existing OIDC scheme dispatch.
 //
 // The fast-path is gated on TunnelLookupFromContext(r.Context()) being
 // present — that context value is attached only by the per-account
 // inbound (overlay) listener. The host listener never sets it, so a
-// public client whose source IP happens to fall inside an RFC1918 / ULA
-// / CGNAT range can't impersonate a mesh peer by colliding with a
-// tunnel-IP. Once we know the request arrived over WireGuard the
+// public client whose source IP happens to equal a peer's tunnel IP
+// can't impersonate a mesh peer. Once we know the request arrived over WireGuard the
 // per-account peerstore lookup is consulted: a miss denies fast (no
 // management round-trip), a hit gates the cached ValidateTunnelPeer RPC
 // that mints the session JWT.
@@ -612,7 +610,7 @@ func (mw *Middleware) tryTunnelPeer(w http.ResponseWriter, r *http.Request, host
 
 	// Anti-spoof: only honour the tunnel-peer fast-path on requests that
 	// were stamped by an overlay listener. Without that marker an
-	// attacker could send a request from a colliding RFC1918 / CGNAT
+	// attacker could send a request from a colliding tunnel-IP
 	// source on the public listener and bypass operator auth.
 	lookup := TunnelLookupFromContext(r.Context())
 	if lookup == nil {
@@ -661,23 +659,12 @@ func (mw *Middleware) validateTunnelPeer(ctx context.Context, req *proto.Validat
 	return mw.sessionValidator.ValidateTunnelPeer(ctx, req)
 }
 
-// cgnatPrefix covers RFC 6598 100.64.0.0/10, the CGNAT block NetBird
-// allocates tunnel addresses from by default. IsPrivate() doesn't include
-// it, so we check it explicitly.
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
-
-// isTunnelSourceIP reports whether ip falls within an address range typical
-// of NetBird tunnels: RFC1918 private space, IPv6 ULA, or CGNAT 100.64/10
-// (NetBird's default range). Loopback and link-local are excluded — the
-// fast-path is meant for peer-to-peer mesh traffic, not localhost.
+// isTunnelSourceIP reports whether ip can be a tunnel source. An account can
+// pick any overlay range, so the per-account roster lookup decides membership;
+// this only drops addresses that are never a peer: invalid, loopback,
+// link-local and unspecified.
 func isTunnelSourceIP(ip netip.Addr) bool {
-	if !ip.IsValid() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-		return false
-	}
-	if ip.IsPrivate() {
-		return true
-	}
-	return cgnatPrefix.Contains(ip)
+	return ip.IsValid() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified()
 }
 
 // forwardWithHeaderAuth authenticates a request carrying one of the service's
