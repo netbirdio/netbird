@@ -202,7 +202,8 @@ func (p *StunTurnProbe) probeSTUN(ctx context.Context, uri *stun.URI) (addr stri
 		}
 	}()
 
-	net := stdnet.NewNet(ctx, nil, nil)
+	// Fixed stun/v3 releases take a transport/v4 Net; stdnet.Net stays on v3 for the ICE fork.
+	net := stdnet.NewNetV4(ctx)
 
 	client, err := stun.DialURI(uri, &stun.DialConfig{
 		Net: net,
