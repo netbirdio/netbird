@@ -21,11 +21,22 @@ import (
 // registration the MDM setup key just made.
 var errMDMEnrolled = errors.New("peer enrolled with the MDM setup key")
 
-// mdmEnrollment tracks the setup-key enrollment of one connectWithRetryRuns
-// run. A refused key is not tried again until the run restarts, which a
-// policy change does, so an exhausted key cannot drive a login loop.
+// mdmEnrollment tracks the setup-key enrollment of one connection run. A
+// refused key is not tried again until the run restarts, which a policy change
+// does, so an exhausted key cannot drive a login loop. The machine tunnel also
+// restarts by itself, after machineTunnelRefusedDelay.
 type mdmEnrollment struct {
 	settled bool
+	// machineKey is the setup key of the machine peer. Empty for a profile,
+	// which enrolls with the setup key of the policy its config carries.
+	machineKey string
+}
+
+func (e *mdmEnrollment) setupKey(cfg *profilemanager.Config) (string, bool) {
+	if e.machineKey != "" {
+		return e.machineKey, true
+	}
+	return mdmSetupKey(cfg)
 }
 
 // mdmSetupKey returns the setup key of the MDM policy cfg was resolved
@@ -70,7 +81,7 @@ func (s *Server) awaitingMDMEnrollment() bool {
 // Management refused the peer: enroll with the MDM setup key when there is
 // one, otherwise stop retrying and wait for a login.
 func (s *Server) afterPermissionDenied(ctx context.Context, cfg *profilemanager.Config, e *mdmEnrollment, denied error) error {
-	setupKey, ok := mdmSetupKey(cfg)
+	setupKey, ok := e.setupKey(cfg)
 	if !ok || e.settled {
 		log.Debugf("run client connection exited with PermissionDenied, waiting for login")
 		return backoff.Permanent(denied)

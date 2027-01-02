@@ -77,6 +77,8 @@ type ConnectClient struct {
 	// inMemoryState keeps the state manager off disk, for clients that change
 	// nothing on the host that a later run would have to restore.
 	inMemoryState bool
+	// statePath overrides the state file of the active profile.
+	statePath string
 
 	// netMgr gates every reconnection loop on OS-reported network
 	// availability and sweeps connections on network change.
@@ -96,6 +98,12 @@ type ConnectClientOption func(*ConnectClient)
 // file, so the client neither reads nor writes another installation's state.
 func WithInMemoryState() ConnectClientOption {
 	return func(c *ConnectClient) { c.inMemoryState = true }
+}
+
+// WithStatePath keeps client state in path instead of the state file of the
+// active profile, for a connection that does not belong to a profile.
+func WithStatePath(path string) ConnectClientOption {
+	return func(c *ConnectClient) { c.statePath = path }
 }
 
 // WithNetEvents injects the OS network event handling.
@@ -315,6 +323,9 @@ func (c *ConnectClient) run(mobileDependency MobileDependency, runningChan chan 
 			}
 		}
 		path = mobileDependency.StateFilePath
+		stateManager = statemanager.New(path)
+	case c.statePath != "":
+		path = c.statePath
 		stateManager = statemanager.New(path)
 	default:
 		sm := profilemanager.NewServiceManager("")

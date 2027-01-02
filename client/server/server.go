@@ -176,6 +176,10 @@ type Server struct {
 	// isolation keeps a user's profile from serving another Windows user. Nil
 	// when isolation is off or not supported.
 	isolation *sessionIsolation
+	// machine connects the device itself while no profile is connected. Nil
+	// where session isolation is off, as it relies on it to take a user's
+	// profile down when they sign out.
+	machine *machineTunnel
 	// running describes the profile the connection was last started with.
 	// s.config and the active profile can move on while that connection
 	// stays up. Guarded by s.mutex.
@@ -335,8 +339,10 @@ func (s *Server) Start() error {
 	}
 	if !s.sessionIsolationStarted {
 		s.sessionIsolationStarted = true
+		s.restoreMachineTunnelState()
 		s.isolation = newSessionIsolation(s)
 		if s.isolation != nil {
+			s.machine = newMachineTunnel(s)
 			s.isolation.start(s.rootCtx)
 		}
 	}
@@ -422,19 +428,28 @@ func (s *Server) Start() error {
 		return nil
 	}
 
-	s.spawnConnection(ctx, config, activeProf)
+	if err := s.spawnConnection(ctx, config, activeProf); err != nil {
+		return err
+	}
 	s.publishConfigChangedEvent(proto.MetadataSourceStartup)
 	return nil
 }
 
 // spawnConnection starts the connection for the active profile and records
-// what it was started with. The caller holds s.mutex.
-func (s *Server) spawnConnection(ctx context.Context, config *profilemanager.Config, activeProf *profilemanager.ActiveProfileState) {
+// what it was started with. It replaces the machine connection and fails when
+// that one does not let go of the interface. The caller holds s.mutex.
+func (s *Server) spawnConnection(ctx context.Context, config *profilemanager.Config, activeProf *profilemanager.ActiveProfileState) error {
+	if s.machine != nil {
+		if err := s.machine.stopLocked("a profile is connecting"); err != nil {
+			return err
+		}
+	}
 	s.running = s.newRunningProfile(config, activeProf)
 	s.clientRunning = true
 	s.clientRunningChan = make(chan struct{})
 	s.clientGiveUpChan = make(chan struct{})
 	go s.connectWithRetryRuns(ctx, config, s.statusRecorder, s.clientRunningChan, s.clientGiveUpChan)
+	return nil
 }
 
 // connectWithRetryRuns runs the client connection with a backoff strategy where we retry the operation as additional
@@ -1531,7 +1546,10 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 	s.statusRecorder.UpdateMLKEM(s.config.MLKEMInEffect())
 	s.localMetrics.Reconcile(s.config.LocalMetricsEnabled, s.config.LocalMetricsAddress)
 
-	s.spawnConnection(ctx, s.config, activeProf)
+	if err := s.spawnConnection(ctx, s.config, activeProf); err != nil {
+		s.mutex.Unlock()
+		return nil, gstatus.Error(codes.Unavailable, err.Error())
+	}
 	s.publishConfigChangedEvent(proto.MetadataSourceUpRPC)
 
 	s.mutex.Unlock()

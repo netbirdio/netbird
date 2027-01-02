@@ -61,6 +61,19 @@
       </elements>
     </policy>
 
+    <policy name="MachineSetupKey"
+            class="Machine"
+            displayName="$(string.MachineSetupKey_Name)"
+            explainText="$(string.MachineSetupKey_Help)"
+            key="Software\Policies\NetBird"
+            presentation="$(presentation.MachineSetupKey_Pres)">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <elements>
+        <text id="MachineSetupKey_Text" valueName="MachineSetupKey" />
+      </elements>
+    </policy>
+
     <!-- ============================================================ -->
     <!-- SETTINGS: engine / runtime / connection behavior              -->
     <!-- ============================================================ -->
@@ -527,6 +540,30 @@
             explainText="$(string.KeepConnectedOnQuit_Help)"
             key="Software\Policies\NetBird"
             valueName="KeepConnectedOnQuit">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+
+    <policy name="StrictSessionIsolation"
+            class="Machine"
+            displayName="$(string.StrictSessionIsolation_Name)"
+            explainText="$(string.StrictSessionIsolation_Help)"
+            key="Software\Policies\NetBird"
+            valueName="StrictSessionIsolation">
+      <parentCategory ref="NetBird" />
+      <supportedOn ref="SUPPORTED_NetBird_All" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+
+    <policy name="OpenLoginAtSignIn"
+            class="Machine"
+            displayName="$(string.OpenLoginAtSignIn_Name)"
+            explainText="$(string.OpenLoginAtSignIn_Help)"
+            key="Software\Policies\NetBird"
+            valueName="OpenLoginAtSignIn">
       <parentCategory ref="NetBird" />
       <supportedOn ref="SUPPORTED_NetBird_All" />
       <enabledValue><decimal value="1" /></enabledValue>
