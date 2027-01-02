@@ -164,8 +164,9 @@ const (
 	KeyStrictSessionIsolation = "strictSessionIsolation"
 
 	// KeyOpenLoginAtSignIn makes the desktop app start the SSO login when a
-	// user signs in to Windows and their profile needs a login. Read by the
-	// app itself; the daemon ignores it.
+	// user signs in to Windows and their profile needs a login, and creates a
+	// profile for a user who has none. Read by the app itself; the daemon
+	// ignores it.
 	KeyOpenLoginAtSignIn = "openLoginAtSignIn"
 
 	// Default preferences of the desktop app: applied when the key appears or

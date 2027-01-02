@@ -113,10 +113,15 @@ type Tray struct {
 	// Profile-switch reconnects are handled separately by
 	// DaemonFeed.statusStreamLoop.
 	pendingConnectLogin bool
-	// signInChecked records that the first daemon snapshot after the app
-	// started was checked for the open-login-at-sign-in policy. Guarded by
-	// statusMu.
+	// signInChecked records that a daemon snapshot after the app started was
+	// checked for the open-login-at-sign-in policy. Guarded by statusMu.
 	signInChecked bool
+	// signInIdleSince is when the daemon first reported idle after the app
+	// started. Guarded by statusMu.
+	signInIdleSince time.Time
+	// signInLogin starts the login at sign-in, which both loginAtSignIn and
+	// openOwnProfileAtSignIn can ask for, at most once.
+	signInLogin sync.Once
 
 	// sessionMu guards the cached SSO deadline used by the session row.
 	// Independent of statusMu so the 30s ticker reader and the Status-push
@@ -232,6 +237,7 @@ func NewTray(app *application.App, window *application.WebviewWindow, svc TraySe
 		go t.loadProfiles()
 		go t.refreshRestrictions()
 		go t.runSessionExpiryTicker()
+		go t.openOwnProfileAtSignIn(context.Background())
 		// Category registration must run after the notifications service
 		// Startup populates appName/registry path on Windows; before app.Run()
 		// the category lookup silently falls back to a plain notification.
