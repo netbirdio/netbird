@@ -3,6 +3,7 @@ package statemanager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -19,6 +20,34 @@ const (
 	errStateNotRegistered = "state %s not registered"
 	errLoadStateFile      = "load state file: %w"
 )
+
+// ErrStateRetained marks the error a CleanableState's Cleanup returns when part
+// of the state is still in use and must not be cleaned up yet. The manager
+// keeps the state as Cleanup left it and persists it with the next save.
+// PerformCleanup does not report it; CleanupStateByName returns it, so a caller
+// that asked for that one state can tell it was kept. Build one with Retained.
+var ErrStateRetained = errors.New("state kept")
+
+// retainedError is a Retained error: it matches ErrStateRetained and reads as
+// the reason the state was kept.
+type retainedError struct {
+	reason string
+}
+
+// Retained returns an error for Cleanup to report that the state was kept,
+// with reason saying why, for example "its owner, process 42, is still
+// running".
+func Retained(reason string) error {
+	return &retainedError{reason: reason}
+}
+
+func (e *retainedError) Error() string {
+	return "kept because " + e.reason
+}
+
+func (e *retainedError) Is(target error) bool {
+	return target == ErrStateRetained
+}
 
 // State interface defines the methods that all state types must implement
 type State interface {
@@ -202,6 +231,7 @@ func (m *Manager) DeleteStateByName(stateName string) error {
 	if _, exists := rawStates[stateName]; !exists {
 		return fmt.Errorf("state %s not found", stateName)
 	}
+	m.keepSavedStates(rawStates)
 
 	// Mark state as deleted by setting it to nil and marking it dirty
 	m.states[stateName] = nil
@@ -387,9 +417,18 @@ func (m *Manager) cleanupSingleState(name string, rawState json.RawMessage) erro
 
 	// Perform cleanup
 	log.Infof("cleaning up state %s", name)
-	if err := cleanableState.Cleanup(); err != nil {
-		// On cleanup error, preserve the state
+	err = cleanableState.Cleanup()
+	if errors.Is(err, ErrStateRetained) {
+		log.Debugf("state %s: %v", name, err)
 		m.states[name] = loadedState
+		m.dirty[name] = struct{}{}
+		return err
+	}
+	if err != nil {
+		// On cleanup error, preserve the state. A cleanup can fail part way
+		// and leave a reduced state behind, so it is written back too.
+		m.states[name] = loadedState
+		m.dirty[name] = struct{}{}
 		return fmt.Errorf("cleanup state: %w", err)
 	}
 
@@ -397,6 +436,23 @@ func (m *Manager) cleanupSingleState(name string, rawState json.RawMessage) erro
 	m.states[name] = nil
 	m.dirty[name] = struct{}{}
 	return nil
+}
+
+// keepSavedStates fills every entry of m.states that holds no state with the
+// one saved in rawStates, so a save after acting on a single state writes the
+// others back as they were instead of as null. An entry marked dirty already
+// has a change waiting, a deletion included, and is left alone. The caller
+// must hold the mutex.
+func (m *Manager) keepSavedStates(rawStates map[string]json.RawMessage) {
+	for name, raw := range rawStates {
+		if m.states[name] != nil {
+			continue
+		}
+		if _, dirty := m.dirty[name]; dirty {
+			continue
+		}
+		m.states[name] = &RawState{data: raw}
+	}
 }
 
 // CleanupStateByName loads and cleans up a specific state by name if it implements CleanableState.
@@ -428,8 +484,13 @@ func (m *Manager) CleanupStateByName(name string) error {
 	if !exists {
 		return nil
 	}
+	m.keepSavedStates(rawStates)
 
-	if err := m.cleanupSingleState(name, rawState); err != nil {
+	err = m.cleanupSingleState(name, rawState)
+	if errors.Is(err, ErrStateRetained) {
+		return err
+	}
+	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
@@ -455,11 +516,14 @@ func (m *Manager) PerformCleanup() error {
 		return nil
 	}
 
+	m.keepSavedStates(rawStates)
+
 	var merr *multierror.Error
 
 	// Process each state in the file
 	for name, rawState := range rawStates {
-		if err := m.cleanupSingleState(name, rawState); err != nil {
+		err := m.cleanupSingleState(name, rawState)
+		if err != nil && !errors.Is(err, ErrStateRetained) {
 			merr = multierror.Append(merr, fmt.Errorf("%s: %w", name, err))
 		}
 	}

@@ -3,12 +3,17 @@
 package server
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // The start time is what tells a recorded process apart from whatever later
@@ -30,7 +35,7 @@ func TestProcessStartTimeIsStable(t *testing.T) {
 
 // A comm containing spaces and parentheses must not shift the field offsets,
 // which is why parsing starts from the last ')' rather than splitting the line.
-func TestProcessStartTimeToleratesOddCommName(t *testing.T) {
+func TestProcStatParsersTolerateOddCommName(t *testing.T) {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("no procfs")
 	}
@@ -39,18 +44,36 @@ func TestProcessStartTimeToleratesOddCommName(t *testing.T) {
 		t.Skip("no shell")
 	}
 
-	// argv[0] becomes the comm, truncated to 15 chars by the kernel.
-	cmd := exec.Command(sh, "-c", "sleep 30")
-	cmd.Args[0] = "a (b) c"
+	// The kernel takes the comm from the name of the file executed, so run the
+	// shell through a link with the awkward name.
+	link := filepath.Join(t.TempDir(), "a (b) c")
+	require.NoError(t, os.Symlink(sh, link))
+	// The trailing command keeps the shell from replacing itself with sleep,
+	// which would take the odd comm with it.
+	cmd := exec.Command(link, "-c", "sleep 30; :")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
+		// The whole group, so the shell's sleep goes too.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_, _ = cmd.Process.Wait()
 	})
+	pid := cmd.Process.Pid
 
-	got, err := processStartTime(cmd.Process.Pid)
+	comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
 	require.NoError(t, err)
-	assert.NotZero(t, got)
+	require.Equal(t, "a (b) c", strings.TrimSpace(string(comm)), "the test process must carry the odd comm")
+
+	start, err := processStartTime(pid)
+	require.NoError(t, err)
+	assert.NotZero(t, start, "start time")
+
+	pgrp, sid, err := processGroupAndSession(pid)
+	require.NoError(t, err)
+	ourSid, err := unix.Getsid(0)
+	require.NoError(t, err)
+	assert.Equal(t, pid, pgrp, "the child leads its own process group")
+	assert.Equal(t, ourSid, sid, "the child stays in our session")
 }
 
 // A PID that never existed must not be reported as ours, and neither must a

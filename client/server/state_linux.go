@@ -22,4 +22,8 @@ func registerStates(mgr *statemanager.Manager) {
 	// Virtual VNC sessions leave an X server and a desktop behind if the daemon
 	// dies without stopping them.
 	mgr.RegisterState(&vncserver.ShutdownState{})
+	// Per-session VNC agents keep the desktop's screen and input grants if
+	// the daemon dies without stopping them. Registered whether or not VNC is
+	// enabled, so a daemon restarted with VNC off still stops them.
+	mgr.RegisterState(&vncserver.AgentState{})
 }

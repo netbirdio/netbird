@@ -28,6 +28,10 @@ type sessionProcess struct {
 	// StartTime is field 22 of /proc/<pid>/stat, in clock ticks since boot.
 	StartTime uint64 `json:"startTime,omitempty"`
 	UID       uint32 `json:"uid,omitempty"`
+	// SID is the session the process belonged to when it was started, field 6
+	// of /proc/<pid>/stat. Zero on records written before it was recorded, and
+	// for a session led from outside this pid namespace.
+	SID int `json:"sid,omitempty"`
 	// Command is the base name of the process's argv[0] when it was started.
 	// Matching on it recognises whatever the launcher ran, including a desktop
 	// picked from xsessions or the xterm fallback, which a fixed list of
@@ -120,6 +124,11 @@ func describeProcess(pid int) sessionProcess {
 		proc.UID = uid
 	} else {
 		log.Debugf("read uid for pid %d: %v", pid, err)
+	}
+	if _, sid, err := processGroupAndSession(pid); err == nil {
+		proc.SID = sid
+	} else {
+		log.Debugf("read session for pid %d: %v", pid, err)
 	}
 	if cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil {
 		proc.Command = commandName(cmdline)
@@ -217,6 +226,34 @@ func processStartTime(pid int) (uint64, error) {
 		return 0, fmt.Errorf("/proc/%d/stat has only %d fields after the executable name", pid, len(fields))
 	}
 	return strconv.ParseUint(fields[startTimeOffset], 10, 64)
+}
+
+// processGroupAndSession reads fields 5 and 6 of /proc/<pid>/stat, the process
+// group and session ids. Parsed from the last ')' like processStartTime.
+func processGroupAndSession(pid int) (int, int, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, 0, err
+	}
+	closeParen := bytes.LastIndexByte(raw, ')')
+	if closeParen < 0 {
+		return 0, 0, fmt.Errorf("malformed /proc/%d/stat", pid)
+	}
+	// State is field 3, the first entry after the executable name.
+	fields := strings.Fields(string(raw[closeParen+1:]))
+	const pgrpOffset, sessionOffset = 2, 3
+	if len(fields) <= sessionOffset {
+		return 0, 0, fmt.Errorf("/proc/%d/stat has only %d fields after the executable name", pid, len(fields))
+	}
+	pgrp, err := strconv.Atoi(fields[pgrpOffset])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse process group: %w", err)
+	}
+	sid, err := strconv.Atoi(fields[sessionOffset])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse session: %w", err)
+	}
+	return pgrp, sid, nil
 }
 
 // processUID reads the real UID that owns a process.

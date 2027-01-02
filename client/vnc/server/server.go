@@ -102,6 +102,48 @@ type cursorPositionSource interface {
 	CursorPos() (x, y int, err error)
 }
 
+// capturePreparer is implemented by capturers that set up capture for each
+// connection before it is served, such as a desktop portal session opened only
+// when a viewer connects.
+type capturePreparer interface {
+	PrepareCapture() error
+}
+
+// captureEnder is implemented by capturers whose capture can end for good.
+// Connections served from such a capture are closed when it does.
+type captureEnder interface {
+	CaptureEnded() <-chan struct{}
+}
+
+// closeOnCaptureEnd closes conn once capturer's capture ends. The returned
+// function stops watching.
+func closeOnCaptureEnd(conn net.Conn, capturer ScreenCapturer, connLog *log.Entry) (stop func()) {
+	e, ok := capturer.(captureEnder)
+	if !ok {
+		return func() {}
+	}
+	ended := e.CaptureEnded()
+	stopped := make(chan struct{})
+	go func() {
+		select {
+		case <-ended:
+			connLog.Info("VNC connection closed: screen capture ended")
+			if err := conn.Close(); err != nil {
+				connLog.Debugf("close connection: %v", err)
+			}
+		case <-stopped:
+		}
+	}()
+	return func() { close(stopped) }
+}
+
+// prepareCanceler is implemented by capture preparers whose PrepareCapture can
+// wait a long time, so Stop can end the wait instead of the handler drain
+// timing out on it.
+type prepareCanceler interface {
+	CancelPrepare()
+}
+
 // errServerStopped is returned by Start on a Server that has been stopped.
 var errServerStopped = errors.New("VNC server was stopped and cannot be restarted; build a new one")
 
@@ -221,6 +263,9 @@ type Server struct {
 	// onVirtualProcesses forwards live virtual-session process records to the
 	// daemon for crash recovery; nil when nothing is listening.
 	onVirtualProcesses func(*ShutdownState)
+	// onAgentState forwards the live per-session agent records to the daemon
+	// for crash recovery; nil when nothing is listening.
+	onAgentState func(*AgentState)
 	// serviceAgentMu guards the shared per-session agent manager below, which
 	// every service-mode accept loop resolves through; see Server.serviceAgent.
 	// Its own mutex rather than mu: Stop holds mu while tearing it down.
@@ -369,6 +414,12 @@ type Config struct {
 	// through the state manager so a crash does not leave an orphaned X server
 	// and desktop running for the life of the host.
 	OnVirtualProcesses func(*ShutdownState)
+
+	// OnAgentState, when set, is called with the current per-session agent
+	// records whenever an agent starts or stops. The daemon persists them
+	// through the state manager so a crash does not leave an agent holding the
+	// desktop's screen and input grants until the user logs out.
+	OnAgentState func(*AgentState)
 }
 
 // Approver decouples the VNC server from the approval broker. A non-nil
@@ -436,6 +487,7 @@ func New(cfg Config) *Server {
 		sessionConns:       make(map[uint64]net.Conn),
 		onSessionsChanged:  cfg.OnSessionsChanged,
 		onVirtualProcesses: cfg.OnVirtualProcesses,
+		onAgentState:       cfg.OnAgentState,
 		acceptedConns:      make(map[net.Conn]struct{}),
 		connAuth:           make(map[net.Conn]connAuthInfo),
 		connSem:            make(chan struct{}, maxConcurrentVNCConns),
@@ -936,6 +988,9 @@ func (s *Server) Stop() error {
 	// session does is release the modifiers and buttons the client left held:
 	// closing the injector first would drop those and leave the host with a
 	// stuck Shift or mouse button.
+	if c, ok := s.capturer.(prepareCanceler); ok {
+		c.CancelPrepare()
+	}
 	s.awaitHandlers(drained)
 
 	// After the drain, not before: a service-mode handler holds the agent
@@ -1020,6 +1075,9 @@ func (s *Server) acceptLoop(ln net.Listener) {
 		go func(c net.Conn) {
 			defer s.endHandler()
 			defer s.releaseConnSlot()
+			if s.serveThroughWaylandAgent(c) {
+				return
+			}
 			defer s.untrackConn(c)
 			s.handleConnection(c)
 		}(conn)
@@ -1171,17 +1229,36 @@ func (s *Server) handleConnection(conn net.Conn) {
 		connLog.Info("VNC connection approved by user")
 	}
 
+	if !s.serveInProcess(conn, header, connLog, sessionUserID, decision.ViewOnly || grant.viewOnly, true) {
+		return
+	}
+	connLog.Infof("VNC connection closed (%dms)", time.Since(start).Milliseconds())
+}
+
+// serveInProcess runs an authorized and approved connection against a
+// capturer and injector in this process: the attached display, or the virtual
+// session the header asks for. meter wraps conn for session metrics, which a
+// caller that already meters the connection turns off. It returns false when
+// the connection was rejected, after reporting why.
+func (s *Server) serveInProcess(conn net.Conn, header *connectionHeader, connLog *log.Entry, sessionUserID string, viewOnly, meter bool) bool {
 	capturer, injector, sessionCleanup, ok := s.acquireSessionResources(conn, header, &connLog)
 	if !ok {
 		connLog.Warn("VNC connection rejected: capturer/injector unavailable")
-		return
+		return false
 	}
 	defer sessionCleanup()
 
+	if p, ok := capturer.(capturePreparer); ok {
+		if err := p.PrepareCapture(); err != nil {
+			rejectConnection(conn, codeMessage(RejectCodeCapturerError, fmt.Sprintf("screen capturer: %v", err)))
+			connLog.Warnf("VNC connection rejected: prepare capture: %v", err)
+			return false
+		}
+	}
 	if err := s.validateCapturer(capturer); err != nil {
 		rejectConnection(conn, codeMessage(RejectCodeCapturerError, fmt.Sprintf("screen capturer: %v", err)))
 		connLog.Warnf("VNC connection rejected: capturer not ready: %v", err)
-		return
+		return false
 	}
 
 	// Validate framebuffer dimensions BEFORE registering the active
@@ -1192,7 +1269,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 	if w <= 0 || h <= 0 || w > maxFramebufferDim || h > maxFramebufferDim {
 		rejectConnection(conn, codeMessage(RejectCodeCapturerError, fmt.Sprintf("framebuffer dimensions out of range: %dx%d", w, h)))
 		connLog.Warnf("VNC connection rejected: framebuffer %dx%d outside [1, %d]", w, h, maxFramebufferDim)
-		return
+		return false
 	}
 
 	var initiator string
@@ -1215,7 +1292,9 @@ func (s *Server) handleConnection(conn net.Conn) {
 		injector = f.ForSession()
 	}
 
-	conn = newMetricsConn(conn, s.sessionRecorder)
+	if meter {
+		conn = newMetricsConn(conn, s.sessionRecorder)
+	}
 	sess := &session{
 		conn:     conn,
 		capturer: capturer,
@@ -1223,10 +1302,29 @@ func (s *Server) handleConnection(conn net.Conn) {
 		serverW:  w,
 		serverH:  h,
 		log:      connLog,
-		viewOnly: decision.ViewOnly || grant.viewOnly,
+		viewOnly: viewOnly || !injectorAcceptsInput(injector, connLog),
 	}
+	defer closeOnCaptureEnd(conn, capturer, connLog)()
 	sess.serve()
-	connLog.Infof("VNC connection closed (%dms)", time.Since(start).Milliseconds())
+	return true
+}
+
+// inputGate is implemented by injectors whose input can be refused by the
+// desktop, such as a portal session the user shared without remote control.
+type inputGate interface {
+	InputAllowed() bool
+}
+
+// injectorAcceptsInput reports whether input sent to injector can take
+// effect. A session whose input cannot is served view-only, so the client
+// shows it as such instead of sending input that is dropped.
+func injectorAcceptsInput(injector InputInjector, connLog *log.Entry) bool {
+	g, ok := injector.(inputGate)
+	if !ok || g.InputAllowed() {
+		return true
+	}
+	connLog.Info("serving view-only: the desktop did not grant remote input")
+	return false
 }
 
 // codeMessage formats a stable reject code with a human-readable message.

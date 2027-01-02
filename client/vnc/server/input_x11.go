@@ -5,8 +5,7 @@ package server
 import (
 	"fmt"
 	"os"
-	"os/exec"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,17 +31,42 @@ type X11InputInjector struct {
 	// it was first made.
 	cookieHex string
 	// lastLiveCheck paces the liveness probe in ensureConnLocked.
-	lastLiveCheck     time.Time
-	keysymMap         map[uint32]byte
-	lastButtons       uint16
-	clipboardTool     string
-	clipboardToolName string
-	// authFile points xclip/xsel at the per-session Xauthority via XAUTHORITY env.
-	authFile string
+	lastLiveCheck time.Time
+	keysymMap     map[uint32]byte
+	// locs, shiftKeys, level3Keys and shortcutKeys describe the keymap for
+	// typing characters with the modifiers the host layout needs.
+	locs         map[uint32]keyLoc
+	shiftKeys    []byte
+	level3Keys   []byte
+	shortcutKeys []byte
+	// down holds the keys down on the host, viewerHeld the ones the viewer
+	// holds, and chars the characters pressed through the host layout.
+	down       map[byte]bool
+	viewerHeld map[byte]bool
+	chars      map[uint32]x11CharPress
+	// keysymsPerKeycode is the width of the server's keymap rows, which a
+	// dynamic binding has to match.
+	keysymsPerKeycode int
+	// dyn binds spare keycodes to keysyms the server's keymap lacks.
+	dyn *dynamicKeys
+	// pressed records the keycode each keysym went down as, so its release
+	// reaches that key even when the keymap changed in between.
+	pressed map[uint32]byte
+	// keymapStale is set once another client changed the server's keymap.
+	keymapStale bool
+	// send and capsState stand in for the server in tests when set.
+	send        func(keycode byte, down bool)
+	capsState   func() bool
+	lastButtons uint16
+	// clipboard owns and reads the CLIPBOARD selection on a connection of its
+	// own, so its event loop never sees the XTest connection's traffic.
+	clipboard *x11Clipboard
 }
 
 // NewX11InputInjector connects to the X11 display and initializes XTest.
-// Empty cookieHex/authFile fall back to XAUTHORITY env lookup.
+// An empty cookieHex falls back to XAUTHORITY env lookup. authFile is the
+// file backing cookieHex; every connection authenticates with the cookie
+// itself, so it is not read.
 func NewX11InputInjector(display, cookieHex, authFile string) (*X11InputInjector, error) {
 	// Only probe for a display when the caller named none: detection writes
 	// DISPLAY and XAUTHORITY into this process's environment, which has no
@@ -66,11 +90,13 @@ func NewX11InputInjector(display, cookieHex, authFile string) (*X11InputInjector
 		screen:        &screen,
 		display:       display,
 		cookieHex:     cookieHex,
-		authFile:      authFile,
 		lastLiveCheck: time.Now(),
+		down:          make(map[byte]bool),
+		clipboard: newX11Clipboard(func() (*xgb.Conn, error) {
+			return dialX11(display, cookieHex)
+		}),
 	}
 	inj.cacheKeyboardMapping()
-	inj.resolveClipboardTool()
 
 	log.Infof("X11 input injector ready (display=%s)", display)
 	return inj, nil
@@ -85,15 +111,9 @@ const x11InjectorLiveCheck = 2 * time.Second
 // dialX11Input opens an X connection for input injection and initialises XTest
 // on it, returning the first screen.
 func dialX11Input(display, cookieHex string) (*xgb.Conn, xproto.ScreenInfo, error) {
-	var conn *xgb.Conn
-	var err error
-	if cookieHex != "" {
-		conn, err = dialXUnixWithCookie(display, cookieHex)
-	} else {
-		conn, err = xgb.NewConnDisplay(display)
-	}
+	conn, err := dialX11(display, cookieHex)
 	if err != nil {
-		return nil, xproto.ScreenInfo{}, fmt.Errorf("connect to X11 display %s: %w", display, err)
+		return nil, xproto.ScreenInfo{}, err
 	}
 
 	if err := xtest.Init(conn); err != nil {
@@ -107,6 +127,22 @@ func dialX11Input(display, cookieHex string) (*xgb.Conn, xproto.ScreenInfo, erro
 		return nil, xproto.ScreenInfo{}, fmt.Errorf("no X11 screens")
 	}
 	return conn, setup.Roots[0], nil
+}
+
+// dialX11 opens an X connection to display, authenticating with cookieHex when
+// set and through XAUTHORITY otherwise.
+func dialX11(display, cookieHex string) (*xgb.Conn, error) {
+	var conn *xgb.Conn
+	var err error
+	if cookieHex != "" {
+		conn, err = dialXUnixWithCookie(display, cookieHex)
+	} else {
+		conn, err = xgb.NewConnDisplay(display)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("connect to X11 display %s: %w", display, err)
+	}
+	return conn, nil
 }
 
 // ensureConnLocked probes the X connection at most once per
@@ -145,16 +181,162 @@ func (x *X11InputInjector) InjectKey(keysym uint32, down bool) {
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
 	x.ensureConnLocked()
+	x.refreshKeymapLocked()
 	x.injectKeyLocked(keysym, down)
 }
 
 // injectKeyLocked is InjectKey with inputMu already held.
 func (x *X11InputInjector) injectKeyLocked(keysym uint32, down bool) {
-	keycode := x.keysymToKeycode(keysym)
+	if down && x.pressChar(keysym) {
+		return
+	}
+	if !down && x.releaseChar(keysym) {
+		return
+	}
+	keycode := x.rawKeycodeLocked(keysym, down)
 	if keycode == 0 {
 		return
 	}
-	x.fakeKeyEvent(keycode, down)
+	x.viewerKeyLocked(keycode, down)
+}
+
+// rawKeycodeLocked returns the keycode for a press or release of keysym sent as
+// it is, keeping the press so its release goes to the same key.
+func (x *X11InputInjector) rawKeycodeLocked(keysym uint32, down bool) byte {
+	if !down {
+		if keycode, ok := x.pressed[keysym]; ok {
+			delete(x.pressed, keysym)
+			return keycode
+		}
+		return x.heldKeycodeLocked(keysym)
+	}
+	keycode := x.keycodeForLocked(keysym)
+	if keycode != 0 {
+		if x.pressed == nil {
+			x.pressed = make(map[uint32]byte)
+		}
+		x.pressed[keysym] = keycode
+	}
+	return keycode
+}
+
+// viewerKeyLocked presses or releases a key the viewer holds.
+func (x *X11InputInjector) viewerKeyLocked(keycode byte, down bool) {
+	if x.viewerHeld == nil {
+		x.viewerHeld = make(map[byte]bool)
+	}
+	if down {
+		x.viewerHeld[keycode] = true
+	} else {
+		delete(x.viewerHeld, keycode)
+	}
+	x.fakeKey(keycode, down)
+}
+
+// ReleaseAllInput releases every key down on the host through this injector and
+// forgets the presses behind them.
+func (x *X11InputInjector) ReleaseAllInput() {
+	x.inputMu.Lock()
+	defer x.inputMu.Unlock()
+	for keycode := range x.down {
+		x.fakeKey(keycode, false)
+	}
+	x.viewerHeld, x.chars, x.pressed = nil, nil, nil
+}
+
+// heldKeycodeLocked returns the keycode a release of keysym goes to: the one
+// the keymap has for it, or the spare keycode bound to it. Caller holds inputMu.
+func (x *X11InputInjector) heldKeycodeLocked(keysym uint32) byte {
+	if keycode := x.keysymToKeycode(keysym); keycode != 0 {
+		return keycode
+	}
+	keycode, _ := x.dyn.lookup(keysym)
+	return keycode
+}
+
+// keycodeForLocked returns the keycode that types keysym. A keysym the server's
+// keymap lacks, such as a character of another layout, is bound to a spare
+// keycode first, so the character is typed whatever the host layout is. The
+// binding stays until the keycode is recycled for another keysym: a client
+// reads the keymap when it sees the change, and undoing it right after the
+// press could leave the client looking the key up in the old map. Returns 0
+// when the keysym cannot be typed. Caller holds inputMu.
+func (x *X11InputInjector) keycodeForLocked(keysym uint32) byte {
+	if keycode := x.keysymToKeycode(keysym); keycode != 0 {
+		return keycode
+	}
+	return x.bindSpareLocked(keysym)
+}
+
+// bindSpareLocked returns a spare keycode bound to the character keysym,
+// binding one when none is yet, or 0. Caller holds inputMu.
+func (x *X11InputInjector) bindSpareLocked(keysym uint32) byte {
+	if !typeableKeysym(keysym) {
+		return 0
+	}
+	if keycode, ok := x.dyn.lookup(keysym); ok {
+		return keycode
+	}
+	keycode, ok := x.dyn.assign(keysym)
+	if !ok {
+		log.Debugf("X11 input: no spare keycode to type keysym %#x", keysym)
+		return 0
+	}
+	row := make([]xproto.Keysym, x.keysymsPerKeycode)
+	for i := range row {
+		row[i] = xproto.Keysym(keysym)
+	}
+	// Events already queued predate this change, so none of them is its notice.
+	x.drainEventsLocked(0)
+	cookie := xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(keycode), byte(x.keysymsPerKeycode), row)
+	if err := cookie.Check(); err != nil {
+		log.Debugf("X11 input: bind keycode %d to keysym %#x: %v", keycode, keysym, err)
+		x.dyn.unbind(keycode)
+		return 0
+	}
+	x.drainEventsLocked(keycode)
+	return keycode
+}
+
+// drainEventsLocked consumes the events queued on the injector's connection and
+// notes a keymap change made by another client. own is the keycode the injector
+// has just bound, or 0, whose one notification is expected. Caller holds inputMu.
+func (x *X11InputInjector) drainEventsLocked(own byte) {
+	if x.conn == nil {
+		return
+	}
+	for {
+		ev, err := x.conn.PollForEvent()
+		if ev == nil && err == nil {
+			return
+		}
+		m, ok := ev.(xproto.MappingNotifyEvent)
+		switch {
+		case !ok:
+		case isOwnMappingNotify(m, own):
+			own = 0
+		case m.Request != xproto.MappingPointer:
+			x.keymapStale = true
+		}
+	}
+}
+
+// isOwnMappingNotify reports whether m is the notification for binding the
+// keycode own.
+func isOwnMappingNotify(m xproto.MappingNotifyEvent, own byte) bool {
+	return own != 0 && m.Request == xproto.MappingKeyboard && m.Count == 1 && byte(m.FirstKeycode) == own
+}
+
+// refreshKeymapLocked re-reads the keymap when another client changed it, as a
+// desktop does when it applies a layout. Held keys stay recorded. Caller holds
+// inputMu.
+func (x *X11InputInjector) refreshKeymapLocked() {
+	x.drainEventsLocked(0)
+	if !x.keymapStale {
+		return
+	}
+	x.keymapStale = false
+	x.loadKeyboardMapping()
 }
 
 // InjectKeyScancode injects using the QEMU scancode by translating to a
@@ -167,13 +349,14 @@ func (x *X11InputInjector) InjectKeyScancode(scancode, keysym uint32, down bool)
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
 	x.ensureConnLocked()
+	x.refreshKeymapLocked()
 
 	linuxKey := qemuScancodeToLinuxKey(scancode)
 	if linuxKey == 0 {
 		x.injectKeyLocked(keysym, down)
 		return
 	}
-	x.fakeKeyEvent(byte(linuxKey+xkbKeycodeOffset), down)
+	x.viewerKeyLocked(byte(linuxKey+xkbKeycodeOffset), down)
 }
 
 // xkbKeycodeOffset is the per-server constant offset between Linux KEY_*
@@ -184,6 +367,10 @@ const xkbKeycodeOffset = 8
 
 // fakeKeyEvent sends an XTest FakeInput for a press or release.
 func (x *X11InputInjector) fakeKeyEvent(keycode byte, down bool) {
+	if x.send != nil {
+		x.send(keycode, down)
+		return
+	}
 	var eventType byte
 	if down {
 		eventType = xproto.KeyPress
@@ -253,9 +440,18 @@ func (x *X11InputInjector) InjectPointer(buttonMask uint16, px, py, serverW, ser
 	x.lastButtons = buttonMask
 }
 
-// cacheKeyboardMapping fetches the X11 keyboard mapping once and stores it
-// as a keysym-to-keycode map, avoiding a round-trip per keystroke.
+// cacheKeyboardMapping reads the keymap of a newly connected server, dropping
+// what was recorded for a previous one.
 func (x *X11InputInjector) cacheKeyboardMapping() {
+	x.down = make(map[byte]bool)
+	x.viewerHeld, x.chars, x.pressed, x.dyn = nil, nil, nil, nil
+	x.keymapStale = false
+	x.loadKeyboardMapping()
+}
+
+// loadKeyboardMapping fetches the X11 keyboard mapping and stores it, avoiding
+// a round-trip per keystroke.
+func (x *X11InputInjector) loadKeyboardMapping() {
 	setup := xproto.Setup(x.conn)
 	minKeycode := setup.MinKeycode
 	maxKeycode := setup.MaxKeycode
@@ -264,49 +460,57 @@ func (x *X11InputInjector) cacheKeyboardMapping() {
 		byte(maxKeycode-minKeycode+1)).Reply()
 	if err != nil {
 		log.Debugf("cache keyboard mapping: %v", err)
-		x.keysymMap = make(map[uint32]byte)
+		if x.dyn == nil {
+			x.keysymMap = make(map[uint32]byte)
+			x.dyn = newDynamicKeys(nil)
+		}
 		return
 	}
 
-	m := make(map[uint32]byte, int(maxKeycode-minKeycode+1)*int(reply.KeysymsPerKeycode))
-	keysymsPerKeycode := int(reply.KeysymsPerKeycode)
-	for i := int(minKeycode); i <= int(maxKeycode); i++ {
-		offset := (i - int(minKeycode)) * keysymsPerKeycode
-		for j := 0; j < keysymsPerKeycode; j++ {
-			ks := uint32(reply.Keysyms[offset+j])
-			if ks != 0 {
-				if _, exists := m[ks]; !exists {
-					m[ks] = byte(i)
-				}
-			}
+	keysyms := make([]uint32, len(reply.Keysyms))
+	for i, ks := range reply.Keysyms {
+		keysyms[i] = uint32(ks)
+	}
+	x.applyKeyboardMapping(byte(minKeycode), int(reply.KeysymsPerKeycode), keysyms)
+}
+
+// applyKeyboardMapping rebuilds the lookup tables from per keysyms for each
+// keycode from minKeycode on.
+func (x *X11InputInjector) applyKeyboardMapping(minKeycode byte, per int, keysyms []uint32) {
+	if per <= 0 {
+		return
+	}
+	keysyms = slices.Clone(keysyms)
+	x.dyn = rebindDynamicKeys(x.dyn, minKeycode, per, keysyms)
+
+	m := make(map[uint32]byte, len(keysyms))
+	for i, ks := range keysyms {
+		if ks == 0 {
+			continue
+		}
+		ks = normalizeKeysym(ks)
+		if _, exists := m[ks]; !exists {
+			m[ks] = byte(int(minKeycode) + i/per)
 		}
 	}
 	x.keysymMap = m
+	x.keysymsPerKeycode = per
+	x.locs = keyLocations(minKeycode, per, keysyms)
+	x.shiftKeys = x.modKeycodes(0xffe1, 0xffe2)
+	x.level3Keys = x.modKeycodes(0xfe03, 0xff7e)
+	x.shortcutKeys = x.modKeycodes(0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffe7, 0xffe8, 0xffeb, 0xffec)
 }
 
 // keysymToKeycode looks up a cached keysym-to-keycode mapping.
 // Returns 0 if the keysym is not mapped.
 func (x *X11InputInjector) keysymToKeycode(keysym uint32) byte {
-	return x.keysymMap[keysym]
+	return x.keysymMap[normalizeKeysym(keysym)]
 }
 
-// SetClipboard sets the X11 clipboard using xclip or xsel.
+// SetClipboard takes ownership of the X11 CLIPBOARD selection and serves text
+// to clients that paste from it.
 func (x *X11InputInjector) SetClipboard(text string) {
-	if x.clipboardTool == "" {
-		return
-	}
-
-	var cmd *exec.Cmd
-	if x.clipboardToolName == "xclip" {
-		cmd = exec.Command(x.clipboardTool, "-selection", "clipboard")
-	} else {
-		cmd = exec.Command(x.clipboardTool, "--clipboard", "--input")
-	}
-	cmd.Env = x.clipboardEnv()
-	cmd.Stdin = strings.NewReader(text)
-	if err := cmd.Run(); err != nil {
-		log.Debugf("set clipboard via %s: %v", x.clipboardToolName, err)
-	}
+	x.clipboard.Set(text)
 }
 
 // TypeText synthesizes the given text as keystrokes via XTest. Used in
@@ -315,9 +519,8 @@ func (x *X11InputInjector) SetClipboard(text string) {
 // XSelection, or a kiosk app), so stuffing the X clipboard and relying on
 // Ctrl+V would not reach the input.
 //
-// Limitation: only ASCII printable characters are typed. Non-ASCII runes
-// are skipped: a paste workflow for them needs Wayland-aware text input
-// or layout introspection that this path does not implement.
+// A character the host layout lacks is typed through a spare keycode bound to
+// it, as InjectKey does.
 func (x *X11InputInjector) TypeText(text string) {
 	x.inputMu.Lock()
 	x.ensureConnLocked()
@@ -338,38 +541,69 @@ func (x *X11InputInjector) TypeText(text string) {
 			break
 		}
 		count++
-		keysym, shift, ok := keysymForASCIIRune(r)
-		if !ok {
-			continue
+		if keysym, ok := typedKeysym(r); ok {
+			x.typeKeysym(keysym)
 		}
-		x.typeRune(keysym, shift)
 	}
 }
 
-// typeRune emits one rune, framed by Shift-down/up when the keysym needs it. It
-// takes inputMu itself, per rune rather than for the whole string: the framing
-// has to be atomic, but a long paste must not hold another session's pointer
-// off for the length of it.
-func (x *X11InputInjector) typeRune(keysym uint32, shift bool) {
+// typedKeysym returns the keysym that types r in pasted text. It reports false
+// for a control character other than a line end or a tab.
+func typedKeysym(r rune) (uint32, bool) {
+	switch r {
+	case '\n', '\r', '\t':
+		keysym, _, ok := keysymForASCIIRune(r)
+		return keysym, ok
+	}
+	if !isValidRune(r) {
+		return 0, false
+	}
+	return normalizeKeysym(unicodeKeysym(r)), true
+}
+
+// typeKeysym taps one keysym of pasted text with the modifiers the host layout
+// needs for it, lifting the others for the tap. It takes inputMu itself, per
+// rune rather than for the whole string: the framing has to be atomic, but a
+// long paste must not hold another session's pointer off for the length of it.
+func (x *X11InputInjector) typeKeysym(keysym uint32) {
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
+	x.refreshKeymapLocked()
 
-	keycode := x.keysymToKeycode(keysym)
-	if keycode == 0 {
+	loc := x.typedKeyLocked(keysym)
+	if loc.code == 0 {
 		return
 	}
-	var shiftCode byte
-	if shift {
-		shiftCode = x.keysymToKeycode(0xffe1) // Shift_L
-		if shiftCode != 0 {
-			xtest.FakeInput(x.conn, xproto.KeyPress, shiftCode, 0, x.root, 0, 0, 0)
-		}
+	lift, press := planKeyMods(loc.need, x.heldMods())
+	lifted := x.downKeysOf(lift)
+	for _, c := range lifted {
+		x.fakeKey(c, false)
 	}
-	xtest.FakeInput(x.conn, xproto.KeyPress, keycode, 0, x.root, 0, 0, 0)
-	xtest.FakeInput(x.conn, xproto.KeyRelease, keycode, 0, x.root, 0, 0, 0)
-	if shift && shiftCode != 0 {
-		xtest.FakeInput(x.conn, xproto.KeyRelease, shiftCode, 0, x.root, 0, 0, 0)
+	pressed := x.pressModsLocked(press)
+	x.fakeKey(loc.code, true)
+	x.fakeKey(loc.code, false)
+	for i := len(pressed) - 1; i >= 0; i-- {
+		x.fakeKey(pressed[i], false)
 	}
+	for _, c := range lifted {
+		x.fakeKey(c, true)
+	}
+}
+
+// typedKeyLocked returns the key and modifiers that type keysym: the host
+// layout's when it has them, else a spare keycode bound to the character. The
+// code is 0 when keysym cannot be typed. Caller holds inputMu.
+func (x *X11InputInjector) typedKeyLocked(keysym uint32) keyLoc {
+	if loc, ok := x.locs[keysym]; ok && x.hasModKeys(loc.need) {
+		return loc
+	}
+	if keycode, ok := x.dyn.lookup(keysym); ok {
+		return keyLoc{code: keycode}
+	}
+	if keycode := x.bindSpareLocked(keysym); keycode != 0 {
+		return keyLoc{code: keycode}
+	}
+	return keyLoc{code: x.keysymToKeycode(keysym)}
 }
 
 // xLockMask is the core-protocol modifier bit for Lock, which is Caps Lock on
@@ -388,6 +622,16 @@ func (x *X11InputInjector) clearCapsLockLocked() bool {
 	return x.toggleCapsLockLocked()
 }
 
+// capsLockOn reports whether the server has Caps Lock engaged. Caller must hold
+// inputMu.
+func (x *X11InputInjector) capsLockOn() bool {
+	if x.capsState != nil {
+		return x.capsState()
+	}
+	reply, err := xproto.QueryPointer(x.conn, x.root).Reply()
+	return err == nil && reply.Mask&xLockMask != 0
+}
+
 // toggleCapsLockLocked presses and releases Caps Lock, reporting whether the
 // keymap has one to press. Caller must hold inputMu.
 func (x *X11InputInjector) toggleCapsLockLocked() bool {
@@ -400,59 +644,23 @@ func (x *X11InputInjector) toggleCapsLockLocked() bool {
 	return true
 }
 
-func (x *X11InputInjector) resolveClipboardTool() {
-	for _, name := range []string{"xclip", "xsel"} {
-		path, err := exec.LookPath(name)
-		if err == nil {
-			x.clipboardTool = path
-			x.clipboardToolName = name
-			log.Debugf("clipboard tool resolved to %s", path)
-			return
-		}
-	}
-	log.Debugf("no clipboard tool (xclip/xsel) found, clipboard sync disabled")
-}
-
-// GetClipboard reads the X11 clipboard using xclip or xsel.
+// GetClipboard returns the text of the X11 CLIPBOARD selection, or "" when it
+// is empty or its owner offers no text.
 func (x *X11InputInjector) GetClipboard() string {
-	if x.clipboardTool == "" {
-		return ""
-	}
-
-	var cmd *exec.Cmd
-	if x.clipboardToolName == "xclip" {
-		cmd = exec.Command(x.clipboardTool, "-selection", "clipboard", "-o")
-	} else {
-		cmd = exec.Command(x.clipboardTool, "--clipboard", "--output")
-	}
-	cmd.Env = x.clipboardEnv()
-	out, err := cmd.Output()
-	if err != nil {
-		// Exit status 1 just means there is no STRING selection set yet,
-		// which is the steady state on a fresh Xvfb session, logging it
-		// every clipboard poll (2s) floods the trace stream.
-		return ""
-	}
-	return string(out)
-}
-
-func (x *X11InputInjector) clipboardEnv() []string {
-	env := []string{envDisplay + "=" + x.display}
-	switch {
-	case x.authFile != "":
-		env = append(env, envXAuthority+"="+x.authFile)
-	default:
-		if auth := os.Getenv(envXAuthority); auth != "" {
-			env = append(env, envXAuthority+"="+auth)
-		}
-	}
-	return env
+	return x.clipboard.Get()
 }
 
 // Close releases X11 resources.
 func (x *X11InputInjector) Close() {
+	x.clipboard.Close()
+	x.inputMu.Lock()
+	defer x.inputMu.Unlock()
+	x.releaseDynamicKeysLocked()
 	x.conn.Close()
 }
 
-var _ InputInjector = (*X11InputInjector)(nil)
+var (
+	_ InputInjector     = (*X11InputInjector)(nil)
+	_ heldInputReleaser = (*X11InputInjector)(nil)
+)
 var _ ScreenCapturer = (*X11Poller)(nil)

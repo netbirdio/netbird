@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=NetBird VNC Agent
+Comment=Remote screen sharing for NetBird
+Exec=/usr/bin/netbird vnc-agent
+NoDisplay=true
+Terminal=false

@@ -63,6 +63,9 @@ type session struct {
 	conn     net.Conn
 	capturer ScreenCapturer
 	injector InputInjector
+	// altGr folds a Windows viewer's Control_L and Alt_R pair into AltGr. Only
+	// the message loop touches it.
+	altGr altGrFilter
 	// serverW and serverH are the current framebuffer dimensions. The
 	// encoder goroutine updates them on resize while the message loop reads
 	// them for pointer scaling, so both accesses are guarded by encMu.
@@ -173,10 +176,16 @@ type session struct {
 
 	// pointerMu guards the cached last cursor position used by
 	// releaseStickyInput so the disconnect-time button-release event
-	// targets the cursor's current spot instead of warping to (0, 0).
-	pointerMu    sync.Mutex
-	lastPointerX int
-	lastPointerY int
+	// targets the cursor's current spot instead of warping to (0, 0), and
+	// by the encoder to tell the viewer's pointer moves from the host's.
+	pointerMu     sync.Mutex
+	lastPointerX  int
+	lastPointerY  int
+	lastPointerAt time.Time
+
+	// hostCursorDrawn records whether the encoder last drew the host cursor
+	// because the host user moved it. Only the encoder goroutine uses it.
+	hostCursorDrawn bool
 }
 
 type fbRequest struct {
@@ -614,7 +623,9 @@ func (s *session) handleKeyEvent() error {
 	}
 	down := data[0] == 1
 	keysym := binary.BigEndian.Uint32(data[3:7])
-	s.injector.InjectKey(keysym, down)
+	for _, ev := range s.altGr.filter(time.Now(), keysym, down) {
+		s.injector.InjectKey(ev.keysym, ev.down)
+	}
 	return nil
 }
 
@@ -670,6 +681,7 @@ func (s *session) handlePointerEvent() error {
 	s.pointerMu.Lock()
 	s.lastPointerX = x
 	s.lastPointerY = y
+	s.lastPointerAt = time.Now()
 	s.pointerMu.Unlock()
 	s.encMu.RLock()
 	w, h := s.serverW, s.serverH
@@ -694,6 +706,13 @@ var stickyModifierKeysyms = [...]uint32{
 	0xffe5, // Caps_Lock (release if user dropped mid-press)
 }
 
+// heldInputReleaser is implemented by injectors that track what a client
+// holds and can release all of it, including keys they pressed on the
+// client's behalf.
+type heldInputReleaser interface {
+	ReleaseAllInput()
+}
+
 // releaseStickyInput synthesizes key-up for modifier keysyms and a
 // zero-button PointerEvent so the host doesn't end up with stuck input
 // when the client disconnects mid-press. Mouse coordinates are reused
@@ -702,8 +721,12 @@ func (s *session) releaseStickyInput() {
 	if s.viewOnly {
 		return
 	}
-	for _, ks := range stickyModifierKeysyms {
-		s.injector.InjectKey(ks, false)
+	if r, ok := s.injector.(heldInputReleaser); ok {
+		r.ReleaseAllInput()
+	} else {
+		for _, ks := range stickyModifierKeysyms {
+			s.injector.InjectKey(ks, false)
+		}
 	}
 	s.pointerMu.Lock()
 	x, y := s.lastPointerX, s.lastPointerY

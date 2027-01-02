@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"unicode/utf16"
 	"unsafe"
 
 	log "github.com/sirupsen/logrus"
@@ -13,10 +14,19 @@ import (
 )
 
 var (
-	procOpenEventW = kernel32.NewProc("OpenEventW")
-	procSendInput  = user32.NewProc("SendInput")
-	procVkKeyScanA = user32.NewProc("VkKeyScanA")
+	procOpenEventW  = kernel32.NewProc("OpenEventW")
+	procSendInput   = user32.NewProc("SendInput")
+	procVkKeyScanA  = user32.NewProc("VkKeyScanA")
+	procGetKeyState = user32.NewProc("GetKeyState")
 )
+
+const vkCapital = 0x14
+
+// capsLockOn reports whether the host has Caps Lock toggled on.
+func capsLockOn() bool {
+	r, _, _ := procGetKeyState.Call(vkCapital)
+	return r&1 != 0
+}
 
 const eventModifyState = 0x0002
 
@@ -116,6 +126,7 @@ type inputCmd struct {
 	isScancode  bool
 	isClipboard bool
 	isType      bool
+	isRelease   bool
 	keysym      uint32
 	scancode    uint32
 	down        bool
@@ -138,6 +149,15 @@ type windowsInputState struct {
 	prevButtonMask uint16
 	ctrlDown       bool
 	altDown        bool
+	shiftDown      bool
+	// shiftL and shiftR say which Shift keys the viewer holds, so a Shift that
+	// was lifted for a character comes back as the side that is still held.
+	shiftL, shiftR bool
+	// chars records the character keys held, so a release goes to the key the
+	// press used and undoes the modifiers changed for it.
+	chars map[uint32]charPress
+	// held records the other keys sent down, so a disconnect can lift them.
+	held map[winKey]bool
 
 	// queueMu guards the enqueue-side bookkeeping, written on the caller's
 	// goroutine. lastQueuedButtonMask is the most recent buttonMask submitted
@@ -269,6 +289,8 @@ func (w *WindowsInputInjector) dispatch(cmd inputCmd) {
 	}
 
 	switch {
+	case cmd.isRelease:
+		cmd.st.releaseAll()
 	case cmd.isClipboard:
 		w.doSetClipboard(cmd.clipText)
 	case cmd.isType:
@@ -294,6 +316,15 @@ func (w *WindowsInputInjector) InjectKey(keysym uint32, down bool) {
 
 func (w *WindowsInputInjector) injectKey(st *windowsInputState, keysym uint32, down bool) {
 	w.enqueueReliable(inputCmd{isKey: true, keysym: keysym, down: down, st: st})
+}
+
+// ReleaseAllInput lifts every key held by callers without a session view.
+func (w *WindowsInputInjector) ReleaseAllInput() {
+	w.releaseAllInput(w.st)
+}
+
+func (w *WindowsInputInjector) releaseAllInput(st *windowsInputState) {
+	w.enqueueReliable(inputCmd{isRelease: true, st: st})
 }
 
 // InjectKeyScancode queues a raw-scancode key event. PC AT Set 1 maps
@@ -343,6 +374,8 @@ func (w *WindowsInputInjector) injectPointer(st *windowsInputState, buttonMask u
 // modifier state for the SAS Ctrl+Alt+Del shortcut.
 func (st *windowsInputState) doInjectKeyScancode(scancode, keysym uint32, down bool) {
 	switch keysym {
+	case 0xffe1, 0xffe2:
+		st.setShift(keysym, down)
 	case 0xffe3, 0xffe4:
 		st.ctrlDown = down
 	case 0xffe9, 0xffea:
@@ -352,18 +385,20 @@ func (st *windowsInputState) doInjectKeyScancode(scancode, keysym uint32, down b
 		signalSAS()
 		return
 	}
-	flags := uint32(keyeventfScanCode)
-	if !down {
-		flags |= keyeventfKeyUp
+	if down {
+		st.endModified(keysym)
 	}
+	flags := uint32(keyeventfScanCode)
 	if qemuScancodeIsExtended(scancode) {
 		flags |= keyeventfExtendedKey
 	}
-	sendKeyInput(0, qemuScancodeLowByte(scancode), flags)
+	st.sendHeld(winKey{scan: qemuScancodeLowByte(scancode), flags: flags}, down)
 }
 
 func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 	switch keysym {
+	case 0xffe1, 0xffe2:
+		st.setShift(keysym, down)
 	case 0xffe3, 0xffe4:
 		st.ctrlDown = down
 	case 0xffe9, 0xffea:
@@ -374,19 +409,215 @@ func (st *windowsInputState) doInjectKey(keysym uint32, down bool) {
 		signalSAS()
 		return
 	}
+	if down {
+		st.endModified(keysym)
+	}
 
+	if keysym >= 0x20 && keysym <= 0x7e && st.injectChar(keysym, down) {
+		return
+	}
 	vk, _, extended := keysym2VK(keysym)
 	if vk == 0 {
+		st.typeKeysymUnicode(keysym, down)
 		return
 	}
 	var flags uint32
-	if !down {
-		flags |= keyeventfKeyUp
-	}
 	if extended {
 		flags |= keyeventfExtendedKey
 	}
-	sendKeyInput(vk, 0, flags)
+	st.sendHeld(winKey{vk: vk, flags: flags}, down)
+}
+
+// sendHeld presses or releases a key and records whether it is down.
+func (st *windowsInputState) sendHeld(k winKey, down bool) {
+	st.held = trackKey(st.held, k, down)
+	flags := k.flags
+	if !down {
+		flags |= keyeventfKeyUp
+	}
+	sendKeyInput(k.vk, k.scan, flags)
+}
+
+// endModified releases the held characters that changed modifiers, so those do
+// not apply to the key of keysym about to go down. That includes a modifier: a
+// later release of the character must not send up the one the viewer presses now.
+func (st *windowsInputState) endModified(keysym uint32) {
+	for _, press := range endModifiedPresses(st.chars, keysym) {
+		st.liftPress(press)
+	}
+}
+
+// liftPress releases a character's key and undoes the modifiers changed for it.
+func (st *windowsInputState) liftPress(press charPress) {
+	sendKeyInput(press.vk, 0, keyeventfKeyUp)
+	for _, m := range press.after {
+		st.restoreModifier(m)
+	}
+}
+
+// releaseAll lifts every key this client holds.
+func (st *windowsInputState) releaseAll() {
+	for _, press := range st.chars {
+		if !press.ended {
+			st.liftPress(press)
+		}
+	}
+	st.chars = nil
+	for k := range st.held {
+		st.sendHeld(k, false)
+	}
+	for _, ks := range stickyModifierKeysyms {
+		st.doInjectKey(ks, false)
+	}
+}
+
+// setShift records which Shift keys the viewer holds.
+func (st *windowsInputState) setShift(keysym uint32, down bool) {
+	if keysym == 0xffe1 {
+		st.shiftL = down
+	} else {
+		st.shiftR = down
+	}
+	st.shiftDown = st.shiftL || st.shiftR
+}
+
+// heldModifiers returns the viewer's held Shift, Ctrl and Alt as vkMod bits.
+func (st *windowsInputState) heldModifiers() byte {
+	var held byte
+	if st.shiftDown {
+		held |= vkModShift
+	}
+	if st.ctrlDown {
+		held |= vkModCtrl
+	}
+	if st.altDown {
+		held |= vkModAlt
+	}
+	return held
+}
+
+// injectChar presses or releases the key that types a printable ASCII
+// character on the host's active layout, with the modifiers that layout needs
+// for it instead of the ones the viewer holds for its own layout. It reports
+// false when the layout has no key for the character, or for a release with no
+// press behind it, and the caller handles the keysym itself.
+func (st *windowsInputState) injectChar(keysym uint32, down bool) bool {
+	// Space keeps the viewer's modifiers: Shift+Space is a shortcut of its own.
+	if keysym == ' ' {
+		return false
+	}
+	if !down {
+		return st.releaseChar(keysym)
+	}
+	if press, held := st.chars[keysym]; held && !press.ended {
+		if !press.dead {
+			sendKeyInput(press.vk, 0, 0)
+		}
+		return true
+	}
+	r, _, _ := procVkKeyScanA.Call(uintptr(keysym))
+	if int16(r) == -1 {
+		return false
+	}
+	vk, need := uint16(r&0xff), byte(r>>8)&(vkModShift|vkModCtrl|vkModAlt)
+	// VkKeyScanA lists the Shift state with Caps Lock off, and Caps Lock
+	// inverts it for letters, except in a shortcut where Shift must not appear.
+	if need&(vkModCtrl|vkModAlt) == 0 && st.heldModifiers()&(vkModCtrl|vkModAlt) == 0 &&
+		capsInvertsShift(keysym, capsLockOn(), nil) {
+		need ^= vkModShift
+	}
+	before, after := planModifiers(need, st.heldModifiers())
+	for _, m := range before {
+		sendModifier(m)
+	}
+	sendKeyInput(vk, 0, 0)
+	// With Ctrl or Alt held the key is part of a shortcut and no dead key
+	// is involved.
+	dead := st.heldModifiers()&(vkModCtrl|vkModAlt) == 0 && isDeadKey(vk, need)
+	if dead {
+		// A viewer types the character itself, not an accent waiting for the
+		// next letter, so a space settles the dead key into its own character.
+		sendKeyInput(vkSpace, 0, 0)
+		sendKeyInput(vkSpace, 0, keyeventfKeyUp)
+	}
+	if st.chars == nil {
+		st.chars = make(map[uint32]charPress)
+	}
+	st.chars[keysym] = charPress{vk: vk, after: after, dead: dead}
+	return true
+}
+
+// releaseChar ends a press made by injectChar. A viewer can release a
+// character under another keysym than it pressed it with, such as 'A' pressed
+// under Shift and 'a' released once Shift is up, so a release falls back to
+// the press of the same virtual key.
+func (st *windowsInputState) releaseChar(keysym uint32) bool {
+	press, ok := st.chars[keysym]
+	if ok {
+		delete(st.chars, keysym)
+	} else if r, _, _ := procVkKeyScanA.Call(uintptr(keysym)); int16(r) != -1 {
+		for sym, p := range st.chars {
+			if p.vk == uint16(r&0xff) && !p.ended {
+				press, ok = p, true
+				delete(st.chars, sym)
+				break
+			}
+		}
+	}
+	if !ok {
+		return false
+	}
+	if !press.ended {
+		st.liftPress(press)
+	}
+	return true
+}
+
+// restoreModifier sends the event that puts back a modifier lifted for a
+// character, as long as the viewer still holds it, and as the side it holds.
+// A release is always sent.
+func (st *windowsInputState) restoreModifier(m modKey) {
+	if m.down && (m.vk == vkLShift || m.vk == vkRShift) {
+		switch {
+		case st.shiftL:
+			sendModifier(modKey{vkLShift, true})
+		case st.shiftR:
+			sendModifier(modKey{vkRShift, true})
+		}
+		return
+	}
+	sendModifier(m)
+}
+
+func sendModifier(m modKey) {
+	var flags uint32
+	if !m.down {
+		flags = keyeventfKeyUp
+	}
+	sendKeyInput(m.vk, 0, flags)
+}
+
+// typeKeysymUnicode types the character of a keysym the active layout has no
+// key for, as Unicode input, so it arrives whatever the host layout is. A
+// keysym that names no character, such as a function key, is ignored. The
+// character goes in on the press; the release has nothing to lift.
+func (st *windowsInputState) typeKeysymUnicode(keysym uint32, down bool) {
+	if !down {
+		return
+	}
+	r, ok := keysymRune(keysym)
+	if !ok {
+		return
+	}
+	// A character outside the basic plane is a surrogate pair, and the pair
+	// has to go in before either half is released.
+	units := utf16.Encode([]rune{r})
+	for _, c := range units {
+		sendKeyInput(0, c, keyeventfUnicode)
+	}
+	for _, c := range units {
+		sendKeyInput(0, c, keyeventfUnicode|keyeventfKeyUp)
+	}
 }
 
 // signalSAS signals the SAS named event. A listener in Session 0
@@ -499,6 +730,12 @@ func keysym2VK(keysym uint32) (vk uint16, scan uint16, extended bool) {
 		return
 	}
 
+	if keysym >= 0xff7f && keysym <= 0xffb9 {
+		if vk, extended = keypadVK(keysym); vk != 0 {
+			return
+		}
+	}
+
 	switch keysym {
 	case 0xff08:
 		vk = 0x08 // Backspace
@@ -510,7 +747,7 @@ func keysym2VK(keysym uint32) (vk uint16, scan uint16, extended bool) {
 		vk = 0x1b // Escape
 	case 0xff63:
 		vk, extended = 0x2d, true // Insert
-	case 0xff9f, 0xffff:
+	case 0xffff:
 		vk, extended = 0x2e, true // Delete
 	case 0xff50:
 		vk, extended = 0x24, true // Home
@@ -548,6 +785,65 @@ func keysym2VK(keysym uint32) (vk uint16, scan uint16, extended bool) {
 		vk = 0x91 // ScrollLock
 	}
 	return
+}
+
+// keypadVK maps the numeric keypad keysyms to virtual keys. Viewers send
+// KP_0..KP_9 while Num Lock is on and the KP_ navigation keysyms while it is
+// off. The navigation keys are not extended, which is what tells them apart
+// from the dedicated cursor block. KP_Equal stays unmapped: Windows has no
+// virtual key for a keypad '=' outside NEC layouts.
+func keypadVK(keysym uint32) (vk uint16, extended bool) {
+	if keysym >= 0xffb0 && keysym <= 0xffb9 {
+		return uint16(0x60 + keysym - 0xffb0), false // VK_NUMPAD0..9
+	}
+	if keysym >= 0xff91 && keysym <= 0xff94 {
+		return uint16(0x70 + keysym - 0xff91), false // KP_F1..KP_F4 -> VK_F1..VK_F4
+	}
+	switch keysym {
+	case 0xff7f:
+		return 0x90, true // Num_Lock
+	case 0xff80:
+		return 0x20, false // KP_Space
+	case 0xff89:
+		return 0x09, false // KP_Tab
+	case 0xff8d:
+		return 0x0d, true // KP_Enter
+	case 0xff95:
+		return 0x24, false // KP_Home
+	case 0xff96:
+		return 0x25, false // KP_Left
+	case 0xff97:
+		return 0x26, false // KP_Up
+	case 0xff98:
+		return 0x27, false // KP_Right
+	case 0xff99:
+		return 0x28, false // KP_Down
+	case 0xff9a:
+		return 0x21, false // KP_Prior
+	case 0xff9b:
+		return 0x22, false // KP_Next
+	case 0xff9c:
+		return 0x23, false // KP_End
+	case 0xff9d:
+		return 0x0c, false // KP_Begin -> VK_CLEAR
+	case 0xff9e:
+		return 0x2d, false // KP_Insert
+	case 0xff9f:
+		return 0x2e, false // KP_Delete
+	case 0xffaa:
+		return 0x6a, false // KP_Multiply
+	case 0xffab:
+		return 0x6b, false // KP_Add
+	case 0xffac:
+		return 0x6c, false // KP_Separator
+	case 0xffad:
+		return 0x6d, false // KP_Subtract
+	case 0xffae:
+		return 0x6e, false // KP_Decimal
+	case 0xffaf:
+		return 0x6f, true // KP_Divide
+	}
+	return 0, false
 }
 
 var (
@@ -727,6 +1023,9 @@ func (s *windowsSessionInjector) InjectPointer(buttonMask uint16, x, y, serverW,
 	s.w.injectPointer(s.st, buttonMask, x, y, serverW, serverH)
 }
 
+// ReleaseAllInput lifts every key this session holds.
+func (s *windowsSessionInjector) ReleaseAllInput() { s.w.releaseAllInput(s.st) }
+
 // SetClipboard sets the shared clipboard; there is only one per desktop.
 func (s *windowsSessionInjector) SetClipboard(text string) { s.w.SetClipboard(text) }
 
@@ -737,4 +1036,8 @@ func (s *windowsSessionInjector) GetClipboard() string { return s.w.GetClipboard
 // state, so it needs no per-session view.
 func (s *windowsSessionInjector) TypeText(text string) { s.w.TypeText(text) }
 
-var _ InputInjector = (*windowsSessionInjector)(nil)
+var (
+	_ InputInjector     = (*windowsSessionInjector)(nil)
+	_ heldInputReleaser = (*windowsSessionInjector)(nil)
+	_ heldInputReleaser = (*WindowsInputInjector)(nil)
+)

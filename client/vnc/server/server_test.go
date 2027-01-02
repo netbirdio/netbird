@@ -745,3 +745,36 @@ func TestAcceptRetryable(t *testing.T) {
 		})
 	}
 }
+
+// endingCapturer is a testCapturer whose capture can end for good.
+type endingCapturer struct {
+	testCapturer
+	ended chan struct{}
+}
+
+func (c *endingCapturer) CaptureEnded() <-chan struct{} { return c.ended }
+
+// A viewer must not be left on the last picture of a capture that has ended.
+func TestConnectionClosesWhenCaptureEnds(t *testing.T) {
+	capturer := &endingCapturer{ended: make(chan struct{})}
+	srv := New(Config{Capturer: capturer, Injector: &StubInputInjector{}, DisableAuth: true})
+	client, conn := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.serveInProcess(conn, &connectionHeader{mode: ModeAttach}, log.NewEntry(log.StandardLogger()), "", false, false)
+	}()
+
+	var version [12]byte
+	_, err := io.ReadFull(client, version[:])
+	require.NoError(t, err, "the session must be running")
+	close(capturer.ended)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connection outlived the capture")
+	}
+}
