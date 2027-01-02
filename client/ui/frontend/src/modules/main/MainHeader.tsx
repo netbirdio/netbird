@@ -1,10 +1,11 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
     ArrowUpCircleIcon,
     Check,
     MoreVertical,
     PanelsRightBottom,
+    PinIcon,
     RectangleVertical,
     Settings,
     type LucideIcon,
@@ -19,6 +20,7 @@ import {
     DropdownMenuTrigger,
 } from "@/components/DropdownMenu";
 import { IconButton } from "@/components/buttons/IconButton";
+import { Tooltip } from "@/components/Tooltip";
 import { ProfileDropdown } from "@/modules/profiles/ProfileDropdown";
 import { useClientVersion } from "@/contexts/ClientVersionContext";
 import { cn } from "@/lib/cn";
@@ -38,6 +40,40 @@ export const MainHeader = () => {
     const { mdm, features } = useRestrictions();
     const dir = useDirection();
     const pinSettingsRight = isMacOS();
+    const [pinned, setPinned] = useState(false);
+
+    useEffect(() => {
+        WindowManager.MainPinned()
+            .then(setPinned)
+            .catch((err: unknown) => console.error("read window pin failed", err));
+    }, []);
+
+    const togglePin = () => {
+        const next = !pinned;
+        setPinned(next);
+        WindowManager.SetMainPinned(next).catch((err: unknown) => {
+            console.error("set window pin failed", err);
+            setPinned(!next);
+        });
+    };
+
+    const pinLabel = t(pinned ? "header.pin.on" : "header.pin.off");
+    const pinSlot = (
+        <Tooltip content={pinLabel}>
+            <IconButton
+                icon={PinIcon}
+                iconSize={15}
+                aria-label={pinLabel}
+                aria-pressed={pinned}
+                onClick={togglePin}
+                className={cn(
+                    "select-none hover:bg-nb-gray-800 dark:hover:bg-nb-gray-900",
+                    pinned && "text-netbird hover:text-netbird",
+                )}
+                iconClassName={cn(!pinned && "text-nb-gray-200", pinned && "fill-current")}
+            />
+        </Tooltip>
+    );
 
     const openSettings = useCallback(() => {
         setMenuOpen(false);
@@ -176,10 +212,11 @@ export const MainHeader = () => {
             </div>
             <div
                 className={cn(
-                    "absolute top-1/2 -translate-y-1/2",
+                    "absolute top-1/2 flex -translate-y-1/2 items-center",
                     pinSettingsRight ? "right-[1.3rem]" : "inset-e-[1.3rem]",
                 )}
             >
+                {pinSlot}
                 {settingsSlot}
             </div>
         </header>

@@ -2,9 +2,10 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState, type ReactNod
 import { useTranslation } from "react-i18next";
 import * as ScrollArea from "@radix-ui/react-scroll-area";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
-import { ChevronRightIcon, MonitorSmartphoneIcon } from "lucide-react";
+import { ChevronRightIcon, MonitorSmartphoneIcon, SendIcon } from "lucide-react";
 import type { PeerStatus } from "@bindings/services/models.js";
 import { cn } from "@/lib/cn";
+import { EVENT_PEER_DROP_FAILED, type PeerDropFailure } from "@/lib/filedrop";
 import { reconcileOrder } from "@/lib/sorting";
 import { CopyToClipboard } from "@/components/CopyToClipboard";
 import { SearchInput } from "@/components/inputs/SearchInput";
@@ -20,7 +21,7 @@ import { PeerFilters, type StatusFilter } from "./PeerFilters";
 
 const isOnline = (connStatus: string) => connStatus === "Connected";
 
-const dotClass = (connStatus: string): string => {
+export const dotClass = (connStatus: string): string => {
     switch (connStatus) {
         case "Connected":
             return "bg-green-500 dark:bg-green-400";
@@ -164,6 +165,8 @@ export const Peers = () => {
     );
 };
 
+const DROP_FAILURE_VISIBLE_MS = 4000;
+
 const ListTopSpacer = () => <div className={"h-2"} />;
 
 type PeersListProps = {
@@ -176,6 +179,19 @@ const PeersList = ({ data, scrollParent }: PeersListProps) => {
     const dir = useDirection();
     const virtuosoRef = useRef<VirtuosoHandle>(null);
     const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+    const [dropFailure, setDropFailure] = useState<PeerDropFailure | null>(null);
+
+    useEffect(() => {
+        const onFailure = (e: Event) => setDropFailure((e as CustomEvent<PeerDropFailure>).detail);
+        window.addEventListener(EVENT_PEER_DROP_FAILED, onFailure);
+        return () => window.removeEventListener(EVENT_PEER_DROP_FAILED, onFailure);
+    }, []);
+
+    useEffect(() => {
+        if (!dropFailure) return;
+        const timer = window.setTimeout(() => setDropFailure(null), DROP_FAILURE_VISIBLE_MS);
+        return () => window.clearTimeout(timer);
+    }, [dropFailure]);
 
     const focusRow = (index: number) => {
         if (index < 0 || index >= data.length) return;
@@ -228,9 +244,14 @@ const PeersList = ({ data, scrollParent }: PeersListProps) => {
     };
 
     const ctx = useMemo<PeerRowContext>(
-        () => ({ onKeyDown: handleRowKeyDown, onSelect: setSelected, setRowRef }),
+        () => ({
+            onKeyDown: handleRowKeyDown,
+            onSelect: setSelected,
+            setRowRef,
+            dropFailure,
+        }),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [data, setSelected, dir],
+        [data, setSelected, dir, dropFailure],
     );
 
     return (
@@ -251,6 +272,7 @@ type PeerRowContext = {
     onKeyDown: (e: KeyboardEvent<Element>, index: number) => void;
     onSelect: (peer: PeerStatus) => void;
     setRowRef: (pubKey: string, el: HTMLButtonElement | null) => void;
+    dropFailure: PeerDropFailure | null;
 };
 
 const renderPeerRow = (index: number, peer: PeerStatus, ctx: PeerRowContext): ReactNode => (
@@ -260,6 +282,7 @@ const renderPeerRow = (index: number, peer: PeerStatus, ctx: PeerRowContext): Re
         onKeyDown={ctx.onKeyDown}
         onSelect={ctx.onSelect}
         setRowRef={ctx.setRowRef}
+        dropError={ctx.dropFailure?.peerKey === peer.pubKey ? ctx.dropFailure.message : null}
     />
 );
 
@@ -269,9 +292,10 @@ type PeerRowProps = {
     onKeyDown: (e: KeyboardEvent<Element>, index: number) => void;
     onSelect: (peer: PeerStatus) => void;
     setRowRef: (pubKey: string, el: HTMLButtonElement | null) => void;
+    dropError: string | null;
 };
 
-const PeerRow = ({ peer, index, onKeyDown, onSelect, setRowRef }: PeerRowProps) => {
+const PeerRow = ({ peer, index, onKeyDown, onSelect, setRowRef, dropError }: PeerRowProps) => {
     const { t } = useTranslation();
     const isConnected = peer.connStatus === "Connected";
     const peerName = shortenDns(peer.fqdn) || peer.ip;
@@ -279,12 +303,37 @@ const PeerRow = ({ peer, index, onKeyDown, onSelect, setRowRef }: PeerRowProps) 
     const handleKey = (e: KeyboardEvent<Element>) => onKeyDown(e, index);
     return (
         <div
+            {...(peer.ip !== "" && { "data-file-drop-target": "", "data-peer-key": peer.pubKey })}
             className={cn(
                 "group relative flex min-w-0 items-start gap-2.5 py-3 ps-6 pe-4",
                 "transition-colors hover:bg-nb-gray-900/40",
                 "wails-no-draggable",
             )}
         >
+            <div
+                className={cn(
+                    "pointer-events-none absolute inset-x-2 inset-y-0.5 z-10",
+                    "hidden items-center justify-center gap-2 rounded-lg",
+                    "group-[.file-drop-target-active]:flex",
+                    "border border-netbird bg-nb-gray-940/90 text-netbird",
+                )}
+            >
+                <SendIcon size={14} aria-hidden={"true"} />
+                <span className={"text-sm"}>{t("peers.dropToSend")}</span>
+            </div>
+            {dropError && (
+                <div
+                    role={"alert"}
+                    className={cn(
+                        "pointer-events-none absolute inset-x-2 inset-y-0.5 z-10",
+                        "flex items-center justify-center rounded-lg px-3",
+                        "border border-red-400/60 bg-nb-gray-940/90 text-red-400",
+                        "group-[.file-drop-target-active]:hidden",
+                    )}
+                >
+                    <span className={"truncate text-sm"}>{dropError}</span>
+                </div>
+            )}
             <button
                 type={"button"}
                 tabIndex={0}

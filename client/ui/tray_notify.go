@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strings"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
@@ -39,6 +40,31 @@ func safeSendNotification(send sendFn, what string, opts notifications.Notificat
 		return err
 	}
 	return nil
+}
+
+// registerNotificationResponses installs the single Wails notification-response
+// callback and fans it out per category; a second OnNotificationResponse call
+// would silently replace the first, so every category must branch here.
+func (t *Tray) registerNotificationResponses() {
+	if t.svc.Notifier == nil {
+		return
+	}
+	t.svc.Notifier.OnNotificationResponse(func(result notifications.NotificationResult) {
+		if result.Error != nil {
+			log.Debugf("notification response error: %v", result.Error)
+			return
+		}
+		switch result.Response.CategoryID {
+		case notifyCategorySessionWarning:
+			t.handleSessionWarningResponse(result.Response)
+		case notifyCategoryFileDropOffer:
+			t.handleFileDropResponse(result.Response)
+		default:
+			if strings.HasPrefix(result.Response.ID, notifyIDFileDropPrefix) {
+				t.openFiles()
+			}
+		}
+	})
 }
 
 // notifyIfDaemonOutdated probes the daemon once and fires an OS toast when it

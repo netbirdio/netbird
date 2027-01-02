@@ -269,6 +269,7 @@ type WindowManager struct {
 	lastGeneration uint64
 	headlessMain   bool
 	headlessTimer  *time.Timer
+	mainPinned     atomic.Bool
 	// recenterOnShow is set only on the minimal-WM/XEmbed path, where the WM neither centers nor
 	// restores position; nil on full desktops so re-centering can't fight a user-moved window.
 	recenterOnShow func() bool
@@ -734,6 +735,17 @@ func (s *WindowManager) MainWindow() *application.WebviewWindow {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.mainWindow
+}
+
+func (s *WindowManager) SetMainPinned(pinned bool) {
+	s.mainPinned.Store(pinned)
+	if w := s.MainWindow(); w != nil {
+		w.SetAlwaysOnTop(pinned)
+	}
+}
+
+func (s *WindowManager) MainPinned() bool {
+	return s.mainPinned.Load()
 }
 
 func (s *WindowManager) ensureMain(startURL string, op windowOp) {

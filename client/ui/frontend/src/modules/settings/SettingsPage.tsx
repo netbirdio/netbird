@@ -12,6 +12,7 @@ import { SettingsGeneral } from "@/modules/settings/SettingsGeneral.tsx";
 import { SettingsNetwork, networkTabHasControls } from "@/modules/settings/SettingsNetwork.tsx";
 import { SettingsSecurity, securityTabHasControls } from "@/modules/settings/SettingsSecurity.tsx";
 import { ProfilesTab } from "@/modules/profiles/ProfilesTab.tsx";
+import { SettingsFileSharing } from "@/modules/settings/SettingsFileSharing.tsx";
 import { SettingsSSH, sshTabHasControls } from "@/modules/settings/SettingsSSH.tsx";
 import { SettingsVNC } from "@/modules/settings/SettingsVNC.tsx";
 import { SettingsAdvanced } from "@/modules/settings/SettingsAdvanced.tsx";
@@ -26,6 +27,7 @@ const enum Tab {
     General = "general",
     Network = "network",
     Security = "security",
+    FileSharing = "fileSharing",
     Profiles = "profiles",
     SSH = "ssh",
     VNC = "vnc",
@@ -50,6 +52,7 @@ const TAB_CONTENT: Record<Tab, ReactNode> = {
     [Tab.General]: <SettingsGeneral />,
     [Tab.Network]: <SettingsNetwork />,
     [Tab.Security]: <SettingsSecurity />,
+    [Tab.FileSharing]: <SettingsFileSharing />,
     [Tab.Profiles]: <ProfilesTab />,
     [Tab.SSH]: <SettingsSSH />,
     [Tab.VNC]: <SettingsVNC />,
@@ -77,6 +80,7 @@ export const SettingsPage = () => {
             [Tab.General]: true,
             [Tab.Network]: editable && networkTabHasControls(mdm),
             [Tab.Security]: editable && securityTabHasControls(mdm),
+            [Tab.FileSharing]: true,
             [Tab.Profiles]: !features.disableProfiles,
             [Tab.SSH]: (mdm.allowServerSSH ?? editable) && sshTabHasControls(mdm),
             [Tab.VNC]: mdm.allowServerVNC ?? editable,

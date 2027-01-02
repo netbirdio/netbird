@@ -128,6 +128,14 @@ var methodPolicies = map[string]MethodPolicy{
 	servicePath + "DeleteState":                {Level: AuthzLevelSessionHolder, Audit: true, Action: "deleting stored state"},
 	servicePath + "TracePacket":                {Level: AuthzLevelSessionHolder, Action: "tracing a packet"},
 	servicePath + "TriggerUpdate":              {Level: AuthzLevelSessionHolder, Audit: true, Action: "starting an update"},
+	servicePath + "FileDropSend":               {Level: AuthzLevelSessionHolder, Audit: true, Action: "sending a file"},
+	servicePath + "FileDropDecide":             {Level: AuthzLevelSessionHolder, Audit: true, Action: "answering a file offer"},
+	servicePath + "FileDropCancel":             {Level: AuthzLevelSessionHolder, Action: "cancelling a file transfer"},
+	servicePath + "FileDropListTransfers":      {Level: AuthzLevelSessionHolder, Action: "listing file transfers"},
+	servicePath + "FileDropDeleteTransfer":     {Level: AuthzLevelSessionHolder, Action: "deleting a file transfer"},
+	servicePath + "FileDropGetSettings":        {Level: AuthzLevelSessionHolder, Action: "reading file drop settings"},
+	servicePath + "FileDropSetSettings":        {Level: AuthzLevelSessionHolder, Audit: true, Action: "changing file drop settings"},
+	servicePath + "FileDropSetPeerRule":        {Level: AuthzLevelSessionHolder, Audit: true, Action: "changing a file drop peer rule"},
 
 	// Root or administrator only.
 	servicePath + "ClaimProfile": {
