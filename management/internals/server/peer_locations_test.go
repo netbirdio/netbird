@@ -15,8 +15,10 @@ import (
 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
 	nbcache "github.com/netbirdio/netbird/management/server/cache"
 	"github.com/netbirdio/netbird/management/server/geolocation/geolocationtest"
+	"github.com/netbirdio/netbird/management/server/integrations/extra_settings"
 	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/posture"
+	"github.com/netbirdio/netbird/management/server/settings"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/telemetry"
 	"github.com/netbirdio/netbird/management/server/types"
@@ -42,6 +44,15 @@ type locationTest struct {
 	sources   *types.Group
 
 	onlySweden, notBritain *nbpeer.Peer
+}
+
+// defaultExtraSettings makes the tests independent of the integrations module they are built with.
+type defaultExtraSettings struct {
+	extra_settings.Manager
+}
+
+func (defaultExtraSettings) GetExtraSettings(context.Context, string) (*types.ExtraSettings, error) {
+	return &types.ExtraSettings{}, nil
 }
 
 func newLocationTest(t *testing.T, dataDir string) *locationTest {
@@ -72,6 +83,7 @@ func newLocationTest(t *testing.T, dataDir string) *locationTest {
 	metrics, err := telemetry.NewAppMetricsWithMeter(ctx, noop.NewMeterProvider().Meter(""))
 	require.NoError(t, err)
 	Inject[telemetry.AppMetrics](s, metrics)
+	Inject(s, settings.NewManager(s.Store(), s.UsersManager(), defaultExtraSettings{}, settings.IdpConfig{}))
 	require.NoError(t, s.Start(ctx), "the server should start without waiting for the download")
 	t.Cleanup(func() { assert.NoError(t, s.Stop()) })
 
