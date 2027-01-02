@@ -183,7 +183,7 @@ func (c *WGUSPConfigurer) AddAllowedIP(peerKey string, allowedIP netip.Prefix) e
 		return nil
 	}
 
-	peer.AddAllowedIP(normalizePrefix(allowedIP))
+	peer.AddAllowedIP(NormalizePrefix(allowedIP))
 	return nil
 }
 
@@ -203,7 +203,7 @@ func (c *WGUSPConfigurer) RemoveAllowedIP(peerKey string, allowedIP netip.Prefix
 		return ErrPeerNotFound
 	}
 
-	if !peer.RemoveAllowedIP(normalizePrefix(allowedIP)) {
+	if !peer.RemoveAllowedIP(NormalizePrefix(allowedIP)) {
 		return ErrAllowedIPNotFound
 	}
 	return nil

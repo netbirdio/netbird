@@ -138,7 +138,7 @@ func (s *allowedIPStore) reset() {
 func (s *allowedIPStore) mergeLocked(k wgtypes.Key, prefixes []netip.Prefix) {
 	merged := s.peers[k]
 	for _, prefix := range prefixes {
-		prefix = normalizePrefix(prefix)
+		prefix = NormalizePrefix(prefix)
 		s.claimLocked(k, prefix)
 		if !slices.Contains(merged, prefix) {
 			merged = append(merged, prefix)
