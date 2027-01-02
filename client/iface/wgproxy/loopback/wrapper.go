@@ -17,6 +17,7 @@ import (
 
 	"github.com/netbirdio/netbird/client/iface/bufsize"
 	"github.com/netbirdio/netbird/client/iface/wgproxy/listener"
+	"github.com/netbirdio/netbird/client/iface/wgproxy/rawsocket"
 )
 
 var (
@@ -42,6 +43,10 @@ type PacketHeaders struct {
 }
 
 func NewPacketHeaders(localWGListenPort int, endpoint *net.UDPAddr) (*PacketHeaders, error) {
+	return newPacketHeaders(localWGListenPort, endpoint, localHostNetIPv6)
+}
+
+func newPacketHeaders(localWGListenPort int, endpoint *net.UDPAddr, dstIPv6 net.IP) (*PacketHeaders, error) {
 	var ipH gopacket.SerializableLayer
 	var networkLayer gopacket.NetworkLayer
 	var localHostAddr net.IP
@@ -64,7 +69,7 @@ func NewPacketHeaders(localWGListenPort int, endpoint *net.UDPAddr) (*PacketHead
 	} else {
 		// IPv6 path
 		ipv6 := &layers.IPv6{
-			DstIP:      localHostNetIPv6,
+			DstIP:      dstIPv6,
 			SrcIP:      endpoint.IP,
 			Version:    6,
 			HopLimit:   64,
@@ -203,7 +208,20 @@ func (p *ProxyWrapper) RedirectAs(endpoint *net.UDPAddr) {
 		return
 	}
 
-	header, err := NewPacketHeaders(p.proxy.localWGListenPort, endpoint)
+	// IPv4 keeps the loopback destination: the kernel clears a learned source that
+	// arrived on another interface than the route uses. Consider addressing IPv4
+	// the same way as IPv6, so it does not depend on that check.
+	dstIPv6 := localHostNetIPv6
+	if endpoint.IP.To4() == nil {
+		localIP, err := rawsocket.LocalIPv6For(endpoint)
+		if err != nil {
+			log.Errorf("failed to resolve the local address of the redirected endpoint: %v", err)
+			return
+		}
+		dstIPv6 = localIP
+	}
+
+	header, err := newPacketHeaders(p.proxy.localWGListenPort, endpoint, dstIPv6)
 	if err != nil {
 		log.Errorf("failed to create packet headers: %s", err)
 		return
