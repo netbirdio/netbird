@@ -48,11 +48,34 @@ cleanInstall() {
     /usr/bin/netbird service start
 }
 
+# Reinstalling the unit enables it, so the state the admin chose before the upgrade
+# (disabled, stopped, masked) is captured first and put back afterwards.
 upgrade() {
     printf "\033[32m Post Install of an upgrade\033[0m\n"
     restrict_env_file
     ensure_rt_tables_dir
+
+    was_enabled="True"
+    was_active="True"
     if [ "${use_systemctl}" = "True" ]; then
+      unit_state=$(systemctl is-enabled netbird 2> /dev/null || true)
+      case "${unit_state}" in
+        "masked" | "masked-runtime")
+          printf "\033[32m Service is masked, leaving it untouched\033[0m\n"
+          return 0
+          ;;
+        "disabled")
+          was_enabled="False"
+          ;;
+        *)
+          ;;
+      esac
+      # Only an explicit inactive state skips the start: a unit that is starting, failed,
+      # or whose state could not be queried is started as before.
+      if [ "$(systemctl is-active netbird 2> /dev/null || true)" = "inactive" ]; then
+        was_active="False"
+      fi
+
       printf "\033[32m Stopping the service\033[0m\n"
       systemctl stop netbird 2> /dev/null || true
     fi
@@ -62,9 +85,24 @@ upgrade() {
     fi
     # will trow an error until everyone upgrade
     /usr/bin/netbird service uninstall 2> /dev/null || true
-    /usr/bin/netbird service install
+    # The previous state is restored even when the install fails, so a failed upgrade
+    # does not leave a running service stopped; the failure is still reported.
+    install_rc=0
+    /usr/bin/netbird service install || install_rc=$?
     restore_selinux_contexts
-    /usr/bin/netbird service start
+
+    if [ "${use_systemctl}" = "True" ] && [ "${was_enabled}" = "False" ]; then
+      printf "\033[32m Service was disabled before the upgrade, keeping it disabled\033[0m\n"
+      systemctl disable netbird 2> /dev/null || true
+    fi
+    start_rc=0
+    if [ "${was_active}" = "True" ]; then
+      /usr/bin/netbird service start || start_rc=$?
+    fi
+    if [ "${install_rc}" -ne 0 ]; then
+      return "${install_rc}"
+    fi
+    return "${start_rc}"
 }
 
 # Check if this is a clean install or an upgrade
