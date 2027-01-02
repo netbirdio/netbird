@@ -73,6 +73,27 @@ func TestLazyPortalCloseCancelsAPendingOpen(t *testing.T) {
 	require.Error(t, c.PrepareCapture(), "a closed backend must not open again")
 }
 
+// Display selection goes to the open session; without one it fails rather
+// than offering a picker for a desktop nobody can see yet.
+func TestLazyPortalDisplaySelectionNeedsASession(t *testing.T) {
+	l := newLazyPortal(func(context.Context) (*PortalCapturer, *PortalInjector, error) {
+		return nil, nil, errors.New("not opened in this test")
+	})
+	c, i := &LazyPortalCapturer{portal: l}, &LazyPortalInjector{portal: l}
+	t.Cleanup(c.Close)
+
+	_, _, err := c.Displays()
+	assert.ErrorIs(t, err, errNoPortalSession, "no display list before a session opens")
+	_, err = c.ViewDisplay(1)
+	assert.ErrorIs(t, err, errNoPortalSession, "no view before a session opens")
+	assert.NotPanics(t, func() { i.InjectPointerOnDisplay(1, 10, 10, 100, 100, Display{ID: 1}) },
+		"pointer input without a session is dropped")
+	per, ok := i.ForSession().(displayPointerInjector)
+	require.True(t, ok, "a viewer's injector must take pointer events for a display")
+	assert.NotPanics(t, func() { per.InjectPointerOnDisplay(1, 10, 10, 100, 100, Display{ID: 1}) },
+		"a viewer's pointer input without a session is dropped")
+}
+
 // blockingOpen returns an opener that blocks until release is closed and then
 // fails, and counts its calls.
 func blockingOpen(opens *atomic.Int32, started, release chan struct{}) func(context.Context) (*PortalCapturer, *PortalInjector, error) {

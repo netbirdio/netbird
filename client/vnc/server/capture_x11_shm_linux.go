@@ -13,7 +13,7 @@ import (
 )
 
 func (c *X11Capturer) initSHM() error {
-	if err := shm.Init(c.conn); err != nil {
+	if err := initXExtension(c.conn, "MIT-SHM", shm.Init); err != nil {
 		return fmt.Errorf("init SHM extension: %w", err)
 	}
 
@@ -92,7 +92,7 @@ func (c *X11Capturer) captureSHMInto(dst *image.RGBA) error {
 
 func (c *X11Capturer) fillSHM() error {
 	cookie := shm.GetImage(c.conn, xproto.Drawable(c.screen.Root),
-		0, 0, uint16(c.w), uint16(c.h), 0xFFFFFFFF,
+		int16(c.ox), int16(c.oy), uint16(c.w), uint16(c.h), 0xFFFFFFFF,
 		xproto.ImageFormatZPixmap, shm.Seg(c.shmSeg), 0)
 	if _, err := cookie.Reply(); err != nil {
 		return fmt.Errorf("SHM GetImage: %w", err)

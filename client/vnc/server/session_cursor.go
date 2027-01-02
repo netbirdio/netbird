@@ -45,9 +45,9 @@ func (s *session) pendingCursorRect(pf clientPixelFormat) []byte {
 			supported, failed, composite)
 		return nil
 	}
-	src, ok := s.capturer.(cursorSource)
+	src, ok := s.frameSource().(cursorSource)
 	if !ok {
-		s.logCursorSkip("no-source", "no cursor rect: capturer %T reports no cursor source", s.capturer)
+		s.logCursorSkip("no-source", "no cursor rect: capturer %T reports no cursor source", s.frameSource())
 		return nil
 	}
 	img, hotX, hotY, serial, err := src.Cursor()

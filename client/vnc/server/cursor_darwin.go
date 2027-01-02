@@ -175,10 +175,13 @@ func (c *CGCapturer) CursorPos() (int, int, error) {
 	defer cfRelease(ev)
 	pt := cgEventGetLocation(ev)
 
-	if c.logicalW <= 0 || c.logicalH <= 0 {
-		return int(pt.X), int(pt.Y), nil
-	}
-	return int(pt.X) * c.w / c.logicalW, int(pt.Y) * c.h / c.logicalH, nil
+	// The location is global; the framebuffer starts at this display's
+	// origin, read again on each call because the display can be moved in
+	// the arrangement while its capturer stays open.
+	b := cgDisplayBounds(c.displayID)
+	d := Display{X: int(b.X), Y: int(b.Y), Width: c.logicalW, Height: c.logicalH}
+	x, y := mapDesktopToFrame(int(pt.X), int(pt.Y), c.w, c.h, d)
+	return x, y, nil
 }
 
 // Cursor on MacPoller forwards to the lazy CGCapturer. ensureCapturerLocked
@@ -187,18 +190,20 @@ func (c *CGCapturer) CursorPos() (int, int, error) {
 func (p *MacPoller) Cursor() (*image.RGBA, int, int, uint64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.ensureCapturerLocked(); err != nil {
+	c, err := p.capturerLocked(p.mainLocked())
+	if err != nil {
 		return nil, 0, 0, 0, err
 	}
-	return p.capturer.Cursor()
+	return c.Cursor()
 }
 
 // CursorPos forwards to the lazy CGCapturer.
 func (p *MacPoller) CursorPos() (int, int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if err := p.ensureCapturerLocked(); err != nil {
+	c, err := p.capturerLocked(p.mainLocked())
+	if err != nil {
 		return 0, 0, err
 	}
-	return p.capturer.CursorPos()
+	return c.CursorPos()
 }

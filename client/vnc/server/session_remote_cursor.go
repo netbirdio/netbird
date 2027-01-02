@@ -52,11 +52,11 @@ func (s *session) maybeCompositeCursor(img *image.RGBA) {
 	if !always && s.viewOnly {
 		return
 	}
-	src, ok := s.capturer.(cursorSource)
+	src, ok := s.frameSource().(cursorSource)
 	if !ok {
 		return
 	}
-	pos, ok := s.capturer.(cursorPositionSource)
+	pos, ok := s.frameSource().(cursorPositionSource)
 	if !ok {
 		return
 	}

@@ -57,6 +57,14 @@ const (
 	// reserved for future arguments (so the message is fixed-size).
 	clientNetbirdShowRemoteCursor = 251
 
+	// clientNetbirdSelectDisplay asks the server to show another display to
+	// the sending client. Other clients of the same desktop keep theirs.
+	// Wire format: 1-byte msgType + 3 padding bytes + 4-byte big-endian
+	// display ID taken from the display list (see
+	// pseudoEncNetbirdDisplayList). Clients only send it after receiving a
+	// display list, so servers without the feature never see it.
+	clientNetbirdSelectDisplay = 252
+
 	// Server message types.
 	serverFramebufferUpdate = 0
 	serverCutText           = 3
@@ -78,6 +86,25 @@ const (
 	pseudoEncDesktopName          = -307
 	pseudoEncExtendedDesktopSize  = -308
 	pseudoEncExtendedMouseButtons = -316
+
+	// pseudoEncNetbirdDisplayList is a NetBird pseudo-encoding. A client
+	// lists it in SetEncodings to opt in; the server then sends the display
+	// list as a FramebufferUpdate rect with x, y, w, h all zero and this
+	// encoding, right after SetEncodings, after every display switch and
+	// after a framebuffer resize. Only sent when there are two or more
+	// displays. Body, all integers big-endian:
+	//
+	//	u32 selected display ID
+	//	u16 number of displays N
+	//	u16 reserved (0)
+	//	N times:
+	//	  u32 display ID
+	//	  i32 x, i32 y (origin in the platform desktop space)
+	//	  u16 width, u16 height
+	//	  u8  flags (bit 0: primary)
+	//	  u8  name length (n)
+	//	  n bytes of UTF-8 name
+	pseudoEncNetbirdDisplayList = -0x4E424400
 
 	// Quality/Compression level pseudo-encodings. The client picks one
 	// value from each range to tune JPEG quality and zlib effort. 0 is

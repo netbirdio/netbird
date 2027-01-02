@@ -9,6 +9,7 @@ import (
 
 	"github.com/kirides/go-d3d/d3d11"
 	"github.com/kirides/go-d3d/outputduplication"
+	log "github.com/sirupsen/logrus"
 )
 
 // dxgiCapturer captures the desktop using DXGI Desktop Duplication.
@@ -32,31 +33,37 @@ type dxgiCapturer struct {
 	gotFrame bool
 }
 
-func newDXGICapturer() (*dxgiCapturer, error) {
-	device, deviceCtx, err := d3d11.NewD3D11Device()
+// newDXGICapturer duplicates the output driving the GDI display device.
+// An empty device duplicates the first output of the first hardware
+// adapter.
+func newDXGICapturer(device string) (*dxgiCapturer, error) {
+	dev, deviceCtx, idx, err := dxgiDeviceFor(device)
 	if err != nil {
-		return nil, fmt.Errorf("create D3D11 device: %w", err)
+		return nil, err
 	}
 
-	dup, err := outputduplication.NewIDXGIOutputDuplication(device, deviceCtx, 0)
+	dup, err := outputduplication.NewIDXGIOutputDuplication(dev, deviceCtx, idx)
 	if err != nil {
-		device.Release()
+		dev.Release()
 		deviceCtx.Release()
 		return nil, fmt.Errorf("create output duplication: %w", err)
 	}
 
-	w, h := screenSize()
-	if w == 0 || h == 0 {
+	w, h, err := dxgiOutputSize(dup, device)
+	if err == nil && (w == 0 || h == 0) {
+		err = errors.New("screen dimensions are zero")
+	}
+	if err != nil {
 		dup.Release()
-		device.Release()
+		dev.Release()
 		deviceCtx.Release()
-		return nil, fmt.Errorf("screen dimensions are zero")
+		return nil, err
 	}
 
 	rect := image.Rect(0, 0, w, h)
 	c := &dxgiCapturer{
 		dup:    dup,
-		device: device,
+		device: dev,
 		ctx:    deviceCtx,
 		img:    image.NewRGBA(rect),
 		out:    [2]*image.RGBA{image.NewRGBA(rect), image.NewRGBA(rect)},
@@ -113,6 +120,8 @@ func (c *dxgiCapturer) capture() (*image.RGBA, error) {
 	return out, nil
 }
 
+func (c *dxgiCapturer) size() (int, int) { return c.width, c.height }
+
 func (c *dxgiCapturer) close() {
 	if c.dup != nil {
 		c.dup.Release()
@@ -126,4 +135,53 @@ func (c *dxgiCapturer) close() {
 		c.device.Release()
 		c.device = nil
 	}
+}
+
+// dxgiDeviceFor creates a D3D11 device on the adapter driving the GDI
+// display device and returns the output's index on it.
+func dxgiDeviceFor(device string) (*d3d11.ID3D11Device, *d3d11.ID3D11DeviceContext, uint, error) {
+	if device == "" {
+		desc, err := defaultDXGIOutputDesc()
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		if err := checkUnrotated(desc); err != nil {
+			return nil, nil, 0, err
+		}
+		dev, deviceCtx, err := d3d11.NewD3D11Device()
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("create D3D11 device: %w", err)
+		}
+		return dev, deviceCtx, 0, nil
+	}
+	adapter, idx, desc, err := findDXGIOutput(device)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer adapter.Release()
+	if err := checkUnrotated(desc); err != nil {
+		return nil, nil, 0, err
+	}
+	dev, deviceCtx, err := newD3D11DeviceOn(adapter)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("create D3D11 device: %w", err)
+	}
+	return dev, deviceCtx, idx, nil
+}
+
+// dxgiOutputSize returns the size of the duplicated output's desktop
+// area, which is the size of the frames it hands out. When the output cannot
+// be described, the primary monitor's size stands in for the default output
+// (empty device), and any other output fails so GDI captures it instead.
+func dxgiOutputSize(dup *outputduplication.OutputDuplicator, device string) (int, int, error) {
+	bounds, err := dup.GetBounds()
+	if err == nil && !bounds.Empty() {
+		return bounds.Dx(), bounds.Dy(), nil
+	}
+	if device != "" {
+		return 0, 0, fmt.Errorf("bounds of output %s unavailable: %v", device, err)
+	}
+	log.Debugf("DXGI output bounds unavailable, using primary monitor size: %v", err)
+	w, h := screenSize()
+	return w, h, nil
 }

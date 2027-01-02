@@ -125,7 +125,9 @@ func switchToInputDesktop() (bool, string) {
 // gdiCapturer captures the desktop screen using GDI BitBlt.
 // GDI objects (DC, DIBSection) are allocated once and reused across frames.
 type gdiCapturer struct {
-	mu     sync.Mutex
+	mu sync.Mutex
+	// ox/oy is the captured monitor's origin in virtual-screen coordinates.
+	ox, oy int
 	width  int
 	height int
 
@@ -139,12 +141,12 @@ type gdiCapturer struct {
 	prevBmp uintptr
 }
 
-func newGDICapturer() (*gdiCapturer, error) {
-	w, h := screenSize()
-	if w == 0 || h == 0 {
+// newGDICapturer captures the virtual-screen rectangle r, one monitor.
+func newGDICapturer(r image.Rectangle) (*gdiCapturer, error) {
+	if r.Empty() {
 		return nil, fmt.Errorf("screen dimensions are zero")
 	}
-	c := &gdiCapturer{width: w, height: h}
+	c := &gdiCapturer{ox: r.Min.X, oy: r.Min.Y, width: r.Dx(), height: r.Dy()}
 	if err := c.allocGDI(); err != nil {
 		return nil, err
 	}
@@ -198,6 +200,8 @@ func (c *gdiCapturer) allocGDI() error {
 
 func (c *gdiCapturer) close() { c.freeGDI() }
 
+func (c *gdiCapturer) size() (int, int) { return c.width, c.height }
+
 // freeGDI releases pre-allocated GDI resources.
 func (c *gdiCapturer) freeGDI() {
 	if c.memDC != 0 && c.prevBmp != 0 {
@@ -235,7 +239,7 @@ func (c *gdiCapturer) capture() (*image.RGBA, error) {
 	// surfaces. Without it BitBlt reads the backing-store DIB which is
 	// often empty (all-black) on RDP and headless sessions.
 	ret, _, _ := procBitBlt.Call(c.memDC, 0, 0, uintptr(c.width), uintptr(c.height),
-		screenDC, 0, 0, srccopy|captureBlt)
+		screenDC, uintptr(c.ox), uintptr(c.oy), srccopy|captureBlt)
 	if ret == 0 {
 		return nil, fmt.Errorf("BitBlt returned 0")
 	}
@@ -272,15 +276,34 @@ type DesktopCapturer struct {
 
 	// reqCh carries capture requests from sessions to the OS-locked worker.
 	reqCh chan captureReq
+	// ctrlCh carries display list and selection calls to the worker, which
+	// owns the selection and enumerates monitors on the input desktop.
+	ctrlCh chan ctrlReq
 	// wake is signaled when a client connects and the worker should resume.
 	wake chan struct{}
 	// done is closed when Close is called, terminating the worker.
 	done chan struct{}
 
-	// cursorState holds the latest cursor sprite sampled by the worker.
-	// The worker calls GetCursorInfo every capture and decodes a new
-	// sprite only when the HCURSOR changes.
+	// cursorState holds the latest cursor sprite sampled by the worker, with
+	// its position in virtual-screen coordinates. The worker calls
+	// GetCursorInfo every capture and decodes a new sprite only when the
+	// HCURSOR changes.
 	cursorState cursorState
+
+	// views counts the open views of each monitor; the worker closes the
+	// capturer of a monitor nobody views. monitors holds the geometry and
+	// frame size of each monitor with an open capturer, and primary the
+	// primary monitor's ID. Guarded by mu.
+	views    map[DisplayID]int
+	monitors map[DisplayID]monitorFrame
+	primary  DisplayID
+}
+
+// monitorFrame is a monitor's place on the virtual screen and the size of the
+// frames its capturer hands out.
+type monitorFrame struct {
+	disp Display
+	w, h int
 }
 
 // captureReq is a single capture request awaiting a reply. Reply channel is
@@ -292,6 +315,10 @@ type captureReq struct {
 	// is what keeps a session from reading one that a later capture has
 	// already started overwriting.
 	into *image.RGBA
+	// display is the monitor to capture. primary asks for the primary
+	// monitor instead, whatever its ID.
+	display DisplayID
+	primary bool
 }
 
 type captureReply struct {
@@ -299,12 +326,23 @@ type captureReply struct {
 	err error
 }
 
+// ctrlReq runs fn on the worker goroutine and closes done afterwards.
+type ctrlReq struct {
+	fn   func(*captureWorker)
+	done chan struct{}
+}
+
+// ctrlTimeout bounds how long a display call waits for the worker to take
+// it. The worker only serves requests while a client is connected.
+const ctrlTimeout = 5 * time.Second
+
 // NewDesktopCapturer creates an on-demand capturer for the active desktop.
 func NewDesktopCapturer() *DesktopCapturer {
 	c := &DesktopCapturer{
-		wake:  make(chan struct{}, 1),
-		done:  make(chan struct{}),
-		reqCh: make(chan captureReq),
+		wake:   make(chan struct{}, 1),
+		done:   make(chan struct{}),
+		reqCh:  make(chan captureReq),
+		ctrlCh: make(chan ctrlReq),
 	}
 	go c.worker()
 	return c
@@ -319,9 +357,20 @@ func (c *DesktopCapturer) ClientConnect() {
 	}
 }
 
-// ClientDisconnect decrements the active client count.
+// ClientDisconnect decrements the active client count. The last disconnect
+// wakes the worker so it closes the capturers right away.
 func (c *DesktopCapturer) ClientDisconnect() {
-	c.clients.Add(-1)
+	if c.clients.Add(-1) <= 0 {
+		c.kick()
+	}
+}
+
+// kick wakes the worker without blocking.
+func (c *DesktopCapturer) kick() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
 }
 
 // Close stops the capture loop and releases resources.
@@ -380,7 +429,7 @@ func (c *DesktopCapturer) Capture() (*image.RGBA, error) {
 
 	reply := make(chan captureReply, 1)
 	select {
-	case c.reqCh <- captureReq{reply: reply}:
+	case c.reqCh <- captureReq{reply: reply, primary: true}:
 	case <-c.done:
 		return nil, fmt.Errorf("capturer closed")
 	}
@@ -409,15 +458,188 @@ func (c *DesktopCapturer) Capture() (*image.RGBA, error) {
 // sessions asking at the same moment, and copying from it would read the same
 // recycled buffer this is avoiding.
 func (c *DesktopCapturer) CaptureInto(dst *image.RGBA) error {
+	return c.captureInto(captureReq{into: dst, primary: true})
+}
+
+// captureInto sends req to the worker and waits for the reply.
+func (c *DesktopCapturer) captureInto(req captureReq) error {
 	reply := make(chan captureReply, 1)
+	req.reply = reply
 	select {
-	case c.reqCh <- captureReq{reply: reply, into: dst}:
+	case c.reqCh <- req:
 	case <-c.done:
 		return fmt.Errorf("capturer closed")
 	}
 	select {
 	case r := <-reply:
 		return r.err
+	case <-c.done:
+		return fmt.Errorf("capturer closed")
+	}
+}
+
+// Displays reports the monitors of the input desktop and the primary one,
+// which a new viewer starts on.
+func (c *DesktopCapturer) Displays() ([]Display, DisplayID, error) {
+	var (
+		displays []Display
+		primary  DisplayID
+		err      error
+	)
+	if rerr := c.runOnWorker(func(w *captureWorker) {
+		displays, primary, err = w.displays()
+	}); rerr != nil {
+		return nil, 0, rerr
+	}
+	return displays, primary, err
+}
+
+// ViewDisplay returns a view of the monitor with the given ID. Views of one
+// monitor share its capturer, which closes once nobody views it. While a
+// client is connected the capturer is opened here, so a monitor that cannot
+// be captured fails the call.
+func (c *DesktopCapturer) ViewDisplay(id DisplayID) (displayView, error) {
+	displays, _, err := c.Displays()
+	if err != nil {
+		return nil, err
+	}
+	d, ok := findDisplay(displays, id)
+	if !ok {
+		return nil, errUnknownDisplay
+	}
+	c.mu.Lock()
+	if c.views == nil {
+		c.views = make(map[DisplayID]int)
+	}
+	c.views[id]++
+	c.mu.Unlock()
+	v := &windowsView{c: c, id: id, disp: d}
+	// The worker serves captures only while a client is connected.
+	if c.clients.Load() <= 0 {
+		return v, nil
+	}
+	if err := c.captureInto(captureReq{display: id}); err != nil && !errors.Is(err, errFrameNotReady) {
+		v.Release()
+		return nil, fmt.Errorf("open display %d: %w", id, err)
+	}
+	return v, nil
+}
+
+// viewedLocked reports whether a view of monitor id is open. Caller holds
+// c.mu.
+func (c *DesktopCapturer) viewedLocked(id DisplayID) bool {
+	return c.views[id] > 0
+}
+
+// windowsView is one session's view of a single monitor.
+type windowsView struct {
+	c  *DesktopCapturer
+	id DisplayID
+	// disp is the monitor's geometry when the view opened, used until its
+	// capturer reports the current one.
+	disp     Display
+	released bool
+}
+
+// frame returns the monitor's geometry and frame size, capturing once to
+// open its capturer when none is open yet.
+func (v *windowsView) frame() monitorFrame {
+	v.c.mu.Lock()
+	f, ok := v.c.monitors[v.id]
+	v.c.mu.Unlock()
+	if ok {
+		return f
+	}
+	if v.c.clients.Load() > 0 {
+		_ = v.c.captureInto(captureReq{display: v.id, into: nil})
+		v.c.mu.Lock()
+		f, ok = v.c.monitors[v.id]
+		v.c.mu.Unlock()
+		if ok {
+			return f
+		}
+	}
+	return monitorFrame{disp: v.disp, w: v.disp.Width, h: v.disp.Height}
+}
+
+// Width returns the width of the view's frames.
+func (v *windowsView) Width() int { return v.frame().w }
+
+// Height returns the height of the view's frames.
+func (v *windowsView) Height() int { return v.frame().h }
+
+// Capture returns a fresh frame of the view's monitor.
+func (v *windowsView) Capture() (*image.RGBA, error) {
+	reply := make(chan captureReply, 1)
+	select {
+	case v.c.reqCh <- captureReq{reply: reply, display: v.id}:
+	case <-v.c.done:
+		return nil, fmt.Errorf("capturer closed")
+	}
+	select {
+	case r := <-reply:
+		return r.img, r.err
+	case <-v.c.done:
+		return nil, fmt.Errorf("capturer closed")
+	}
+}
+
+// CaptureInto fills dst with a fresh frame of the view's monitor.
+func (v *windowsView) CaptureInto(dst *image.RGBA) error {
+	return v.c.captureInto(captureReq{into: dst, display: v.id})
+}
+
+// Cursor returns the cursor sprite: it does not depend on the monitor.
+func (v *windowsView) Cursor() (*image.RGBA, int, int, uint64, error) {
+	return v.c.Cursor()
+}
+
+// CursorPos returns the cursor position in the view's frame.
+func (v *windowsView) CursorPos() (int, int, error) {
+	return v.c.cursorPosOn(v.frame())
+}
+
+// DisplayID reports the monitor the view shows.
+func (v *windowsView) DisplayID() DisplayID { return v.id }
+
+// Release drops the view's claim on its monitor's capturer. The last view
+// of a monitor wakes the worker, which closes the capturer unless a new view
+// claimed it in the meantime.
+func (v *windowsView) Release() {
+	v.c.mu.Lock()
+	if v.released {
+		v.c.mu.Unlock()
+		return
+	}
+	v.released = true
+	if v.c.views[v.id] > 0 {
+		v.c.views[v.id]--
+	}
+	last := v.c.views[v.id] == 0
+	v.c.mu.Unlock()
+	if last {
+		v.c.kick()
+	}
+}
+
+// runOnWorker runs fn on the OS-locked worker goroutine and waits for it.
+// Only the hand-off is bounded by ctrlTimeout: once the worker took fn it
+// runs to completion, writing the caller's results, so the wait for it ends
+// only when fn returns or the capturer closes.
+func (c *DesktopCapturer) runOnWorker(fn func(*captureWorker)) error {
+	req := ctrlReq{fn: fn, done: make(chan struct{})}
+	timer := time.NewTimer(ctrlTimeout)
+	defer timer.Stop()
+	select {
+	case c.ctrlCh <- req:
+	case <-c.done:
+		return fmt.Errorf("capturer closed")
+	case <-timer.C:
+		return fmt.Errorf("capture worker not serving requests")
+	}
+	select {
+	case <-req.done:
+		return nil
 	case <-c.done:
 		return fmt.Errorf("capturer closed")
 	}
@@ -449,7 +671,7 @@ func (c *DesktopCapturer) worker() {
 	}
 
 	w := &captureWorker{c: c}
-	defer w.closeCapturer()
+	defer w.closeAll()
 
 	for {
 		if !c.waitForClient() {
@@ -458,7 +680,7 @@ func (c *DesktopCapturer) worker() {
 		// Drop the capturer when all clients have disconnected so we don't
 		// hold the DXGI duplication or GDI DC on an idle peer.
 		if c.clients.Load() <= 0 {
-			w.closeCapturer()
+			w.closeAll()
 			continue
 		}
 		if !w.handleNextRequest() {
@@ -471,6 +693,8 @@ func (c *DesktopCapturer) worker() {
 // GDI implementations both satisfy it.
 type frameCapturer interface {
 	capture() (*image.RGBA, error)
+	// size returns the frame size the capturer hands out.
+	size() (int, int)
 	close()
 }
 
@@ -483,11 +707,14 @@ var errFrameNotReady = errors.New("no frame captured yet")
 // struct so the request/desktop/init logic can live on small methods and the
 // outer worker() stays a thin loop.
 type captureWorker struct {
-	c             *DesktopCapturer
-	cap           frameCapturer
-	desktopFails  int
-	lastDesktop   string
-	nextInitRetry time.Time
+	c *DesktopCapturer
+	// caps holds the open capturer of each monitor someone captures from.
+	caps         map[DisplayID]*monitorCapturer
+	desktopFails int
+	lastDesktop  string
+	// nextInitRetry is the earliest time a monitor's capturer may be
+	// opened again after a failure.
+	nextInitRetry map[DisplayID]time.Time
 	cursor        cursorSampler
 	// lastBackend records the last capturer kind that came out of
 	// createCapturer ("dxgi" or "gdi"); used to demote repeat "using X"
@@ -497,6 +724,13 @@ type captureWorker struct {
 	// fallback warning; suppresses repeat warns when DXGI keeps failing
 	// the same way across desktop changes (login -> lock -> login).
 	lastDXGIErr string
+}
+
+// monitorCapturer is an open capturer and the monitor it shows, in
+// virtual-screen coordinates.
+type monitorCapturer struct {
+	fc   frameCapturer
+	disp Display
 }
 
 // handleNextRequest waits for either shutdown or a capture request and runs
@@ -509,26 +743,91 @@ func (w *captureWorker) handleNextRequest() bool {
 	case req := <-w.c.reqCh:
 		w.serveRequest(req)
 		return true
+	case req := <-w.c.ctrlCh:
+		req.fn(w)
+		close(req.done)
+		return true
+	case <-w.c.wake:
+		// A view was released or the last client left.
+		w.closeAllUnviewed()
+		return true
 	}
 }
 
-func (w *captureWorker) serveRequest(req captureReq) {
-	fc, err := w.prepCapturer()
+// displays lists the monitors of the input desktop and the primary one. A
+// monitor that is gone or moved has its capturer closed, so the next capture
+// opens one for the monitor's current rectangle.
+func (w *captureWorker) displays() ([]Display, DisplayID, error) {
+	if err := w.refreshDesktop(); err != nil {
+		return nil, 0, err
+	}
+	displays, _, err := windowsMonitors()
 	if err != nil {
-		req.reply <- captureReply{err: err}
+		return nil, 0, err
+	}
+	if len(displays) == 0 {
+		return nil, 0, errors.New("no monitors")
+	}
+	w.closeChanged(displays)
+	d, _ := pickDisplay(displays, DisplayAll)
+	return displays, d.ID, nil
+}
+
+// closeChanged closes the capturers of monitors missing from displays or
+// listed with other geometry than they were opened with.
+func (w *captureWorker) closeChanged(displays []Display) {
+	for id, mc := range w.caps {
+		if d, ok := findDisplay(displays, id); ok && d == mc.disp {
+			continue
+		}
+		log.Debugf("closing capturer of display %d: the monitor is gone or changed", id)
+		w.closeCapturer(id)
+	}
+}
+
+// resolveDisplay finds the monitor a request asks for and its GDI device
+// name. A request for the primary monitor without a monitor list falls back
+// to the primary monitor at the virtual-screen origin and an empty device
+// name.
+func (w *captureWorker) resolveDisplay(req captureReq) (Display, string, error) {
+	displays, devices, err := windowsMonitors()
+	if err != nil || len(displays) == 0 {
+		if !req.primary {
+			return Display{}, "", fmt.Errorf("monitor list unavailable: %w", err)
+		}
+		log.Debugf("monitor list unavailable, capturing the primary monitor: %v", err)
+		sw, sh := screenSize()
+		return Display{Width: sw, Height: sh, Primary: true}, "", nil
+	}
+	if req.primary {
+		d, _ := pickDisplay(displays, DisplayAll)
+		return d, devices[d.ID], nil
+	}
+	d, ok := findDisplay(displays, req.display)
+	if !ok {
+		return Display{}, "", fmt.Errorf("display %d is gone", req.display)
+	}
+	return d, devices[d.ID], nil
+}
+
+func (w *captureWorker) serveRequest(req captureReq) {
+	mc, err := w.prepCapturer(req)
+	if err != nil {
+		w.reply(req, captureReply{err: err})
 		return
 	}
-	img, err := fc.capture()
+	defer w.closeUnviewed(mc.disp.ID)
+	img, err := mc.fc.capture()
 	if errors.Is(err, errFrameNotReady) {
 		log.Tracef("capture: %v", err)
-		req.reply <- captureReply{err: err}
+		w.reply(req, captureReply{err: err})
 		return
 	}
 	if err != nil {
-		log.Debugf("capture: %v", err)
-		w.closeCapturer()
-		w.nextInitRetry = time.Now().Add(100 * time.Millisecond)
-		req.reply <- captureReply{err: err}
+		log.Debugf("capture display %d: %v", mc.disp.ID, err)
+		w.closeCapturer(mc.disp.ID)
+		w.setRetry(mc.disp.ID, 100*time.Millisecond)
+		w.reply(req, captureReply{err: err})
 		return
 	}
 	if snap, err := w.cursor.sample(); err != nil {
@@ -539,47 +838,117 @@ func (w *captureWorker) serveRequest(req captureReq) {
 
 	if req.into != nil {
 		if req.into.Rect != img.Rect {
-			req.reply <- captureReply{err: fmt.Errorf("dst size mismatch: dst=%v capturer=%v", req.into.Rect, img.Rect)}
+			w.reply(req, captureReply{err: fmt.Errorf("dst size mismatch: dst=%v capturer=%v", req.into.Rect, img.Rect)})
 			return
 		}
 		copy(req.into.Pix, img.Pix)
-		req.reply <- captureReply{img: req.into}
+		w.reply(req, captureReply{img: req.into})
 		return
 	}
 
-	req.reply <- captureReply{img: img}
+	w.reply(req, captureReply{img: img})
+}
+
+// reply answers req when it carries a reply channel.
+func (w *captureWorker) reply(req captureReq, r captureReply) {
+	if req.reply != nil {
+		req.reply <- r
+	}
 }
 
 // prepCapturer switches to the input desktop, handles desktop-change
-// teardown, and creates the underlying capturer on demand. Backoff state is
-// tracked across calls via w.nextInitRetry.
-func (w *captureWorker) prepCapturer() (frameCapturer, error) {
+// teardown, and opens the requested monitor's capturer on demand. Backoff
+// state is tracked per monitor in w.nextInitRetry.
+func (w *captureWorker) prepCapturer(req captureReq) (*monitorCapturer, error) {
 	if err := w.refreshDesktop(); err != nil {
 		return nil, err
 	}
-	if w.cap != nil {
-		return w.cap, nil
+	if !req.primary {
+		if mc := w.caps[req.display]; mc != nil {
+			return mc, nil
+		}
 	}
-	if time.Now().Before(w.nextInitRetry) {
-		return nil, fmt.Errorf("capturer init backing off")
-	}
-	fc, err := w.createCapturer()
+	d, device, err := w.resolveDisplay(req)
 	if err != nil {
-		w.nextInitRetry = time.Now().Add(500 * time.Millisecond)
 		return nil, err
 	}
-	w.cap = fc
-	sw, sh := screenSize()
-	w.c.mu.Lock()
-	sizeChanged := w.c.w != sw || w.c.h != sh
-	w.c.w, w.c.h = sw, sh
-	w.c.mu.Unlock()
-	if sizeChanged {
-		log.Infof("screen capturer ready: %dx%d", sw, sh)
-	} else {
-		log.Debugf("screen capturer ready: %dx%d", sw, sh)
+	if mc := w.caps[d.ID]; mc != nil {
+		return mc, nil
 	}
-	return w.cap, nil
+	if time.Now().Before(w.nextInitRetry[d.ID]) {
+		return nil, fmt.Errorf("capturer init backing off")
+	}
+	fc, err := w.createCapturer(d, device)
+	if err != nil {
+		w.setRetry(d.ID, 500*time.Millisecond)
+		return nil, err
+	}
+	mc := &monitorCapturer{fc: fc, disp: d}
+	if w.caps == nil {
+		w.caps = make(map[DisplayID]*monitorCapturer)
+	}
+	w.caps[d.ID] = mc
+	w.publishFrame(mc)
+	return mc, nil
+}
+
+// publishFrame records an opened monitor's geometry and frame size for the
+// views and the capturer's own Width and Height.
+func (w *captureWorker) publishFrame(mc *monitorCapturer) {
+	d := mc.disp
+	sw, sh := mc.fc.size()
+	w.c.mu.Lock()
+	prev, had := w.c.monitors[d.ID]
+	if w.c.monitors == nil {
+		w.c.monitors = make(map[DisplayID]monitorFrame)
+	}
+	w.c.monitors[d.ID] = monitorFrame{disp: d, w: sw, h: sh}
+	if d.Primary || d.ID == DisplayAll {
+		w.c.primary = d.ID
+		w.c.w, w.c.h = sw, sh
+	}
+	w.c.mu.Unlock()
+	if !had || prev.w != sw || prev.h != sh {
+		log.Infof("screen capturer ready: %dx%d, display %d (%s)", sw, sh, d.ID, d.Name)
+	} else {
+		log.Debugf("screen capturer ready: %dx%d, display %d (%s)", sw, sh, d.ID, d.Name)
+	}
+}
+
+// setRetry holds off reopening monitor id's capturer for d.
+func (w *captureWorker) setRetry(id DisplayID, d time.Duration) {
+	if w.nextInitRetry == nil {
+		w.nextInitRetry = make(map[DisplayID]time.Time)
+	}
+	w.nextInitRetry[id] = time.Now().Add(d)
+}
+
+// closeUnviewed closes the capturers of monitors nobody views, except keep,
+// the one just captured.
+func (w *captureWorker) closeUnviewed(keep DisplayID) {
+	w.closeUnviewedIf(func(id DisplayID) bool { return id != keep })
+}
+
+// closeAllUnviewed closes the capturers of every monitor nobody views.
+func (w *captureWorker) closeAllUnviewed() {
+	w.closeUnviewedIf(func(DisplayID) bool { return true })
+}
+
+// closeUnviewedIf closes the capturers of monitors nobody views for which
+// eligible reports true.
+func (w *captureWorker) closeUnviewedIf(eligible func(DisplayID) bool) {
+	w.c.mu.Lock()
+	var unviewed []DisplayID
+	for id := range w.caps {
+		if eligible(id) && !w.c.viewedLocked(id) {
+			unviewed = append(unviewed, id)
+		}
+	}
+	w.c.mu.Unlock()
+	for _, id := range unviewed {
+		log.Debugf("closing capturer of display %d: nobody views it", id)
+		w.closeCapturer(id)
+	}
 }
 
 // refreshDesktop tracks the active input desktop. When it changes (lock
@@ -601,13 +970,15 @@ func (w *captureWorker) refreshDesktop() error {
 	if desk != w.lastDesktop {
 		log.Infof("desktop changed: %q -> %q", w.lastDesktop, desk)
 		w.lastDesktop = desk
-		w.closeCapturer()
+		w.closeAll()
 	}
 	return nil
 }
 
-func (w *captureWorker) createCapturer() (frameCapturer, error) {
-	dc, err := newDXGICapturer()
+// createCapturer opens a capturer for monitor d, driven by the GDI display
+// device, preferring DXGI and falling back to GDI.
+func (w *captureWorker) createCapturer(d Display, device string) (frameCapturer, error) {
+	dc, err := newDXGICapturer(device)
 	if err == nil {
 		if w.lastBackend != "dxgi" {
 			log.Info("using DXGI Desktop Duplication for capture")
@@ -625,7 +996,7 @@ func (w *captureWorker) createCapturer() (frameCapturer, error) {
 	} else {
 		log.Debugf("DXGI Desktop Duplication still unavailable, falling back to slower GDI BitBlt: %v", err)
 	}
-	gc, err := newGDICapturer()
+	gc, err := newGDICapturer(image.Rect(d.X, d.Y, d.X+d.Width, d.Y+d.Height))
 	if err != nil {
 		return nil, err
 	}
@@ -638,14 +1009,32 @@ func (w *captureWorker) createCapturer() (frameCapturer, error) {
 	return gc, nil
 }
 
-func (w *captureWorker) closeCapturer() {
-	if w.cap != nil {
-		w.cap.close()
-		w.cap = nil
+// closeCapturer closes monitor id's capturer and forgets its frame size.
+func (w *captureWorker) closeCapturer(id DisplayID) {
+	mc := w.caps[id]
+	if mc == nil {
+		return
+	}
+	mc.fc.close()
+	delete(w.caps, id)
+	w.c.mu.Lock()
+	delete(w.c.monitors, id)
+	w.c.mu.Unlock()
+}
+
+// closeAll closes every open capturer.
+func (w *captureWorker) closeAll() {
+	for id := range w.caps {
+		w.closeCapturer(id)
 	}
 }
 
 var (
-	_ ScreenCapturer = (*DesktopCapturer)(nil)
-	_ captureIntoer  = (*DesktopCapturer)(nil)
+	_ ScreenCapturer       = (*DesktopCapturer)(nil)
+	_ captureIntoer        = (*DesktopCapturer)(nil)
+	_ displaySelector      = (*DesktopCapturer)(nil)
+	_ displayView          = (*windowsView)(nil)
+	_ captureIntoer        = (*windowsView)(nil)
+	_ cursorSource         = (*windowsView)(nil)
+	_ cursorPositionSource = (*windowsView)(nil)
 )

@@ -31,13 +31,13 @@ func TestParseStartResults(t *testing.T) {
 	assert.Equal(t, uint32(3), got.devices)
 	assert.True(t, got.clipboardEnabled)
 	assert.Equal(t, "tok-1", got.restoreToken)
-	assert.Equal(t, Stream{NodeID: 57, Width: 1280, Height: 800}, got.stream)
+	assert.Equal(t, Stream{NodeID: 57, Width: 1280, Height: 800}, got.streams[0])
 }
 
 func TestParseStartResultsWithoutSize(t *testing.T) {
 	got, err := parseStartResults(startResponse([][]any{{uint32(9), map[string]dbus.Variant{}}}))
 	require.NoError(t, err)
-	assert.Equal(t, Stream{NodeID: 9}, got.stream)
+	assert.Equal(t, Stream{NodeID: 9}, got.streams[0])
 }
 
 func TestParseStartResultsRejectsMalformed(t *testing.T) {
@@ -47,6 +47,7 @@ func TestParseStartResultsRejectsMalformed(t *testing.T) {
 		"wrong stream type": startResponse("nope"),
 		"short stream":      startResponse([][]any{{uint32(1)}}),
 		"node id not uint":  startResponse([][]any{{"x", map[string]dbus.Variant{}}}),
+		"bad second stream": startResponse([][]any{{uint32(1), map[string]dbus.Variant{}}, {uint32(2)}}),
 		"devices not uint":  {"devices": dbus.MakeVariant("3"), "streams": dbus.MakeVariant([][]any{{uint32(1), map[string]dbus.Variant{}}})},
 	}
 	for name, res := range tests {
@@ -124,15 +125,21 @@ func TestTokensAreUnique(t *testing.T) {
 // TestParseStartResultsFromWire decodes a Start response the way godbus
 // delivers it off the bus, where the (ii) size struct arrives as []any.
 func TestParseStartResultsFromWire(t *testing.T) {
-	type size struct{ W, H int32 }
+	type pair struct{ A, B int32 }
 	type stream struct {
 		Node  uint32
 		Props map[string]dbus.Variant
 	}
 	res := map[string]dbus.Variant{
-		"streams": dbus.MakeVariant([]stream{{Node: 57, Props: map[string]dbus.Variant{
-			"size": dbus.MakeVariant(size{W: 1280, H: 800}),
-		}}}),
+		"streams": dbus.MakeVariant([]stream{
+			{Node: 57, Props: map[string]dbus.Variant{
+				"size": dbus.MakeVariant(pair{A: 1280, B: 800}),
+			}},
+			{Node: 58, Props: map[string]dbus.Variant{
+				"size":     dbus.MakeVariant(pair{A: 1920, B: 1080}),
+				"position": dbus.MakeVariant(pair{A: 1280, B: -100}),
+			}},
+		}),
 	}
 	msg := &dbus.Message{
 		Type: dbus.TypeSignal,
@@ -153,5 +160,9 @@ func TestParseStartResultsFromWire(t *testing.T) {
 
 	r, err := parseStartResults(got)
 	require.NoError(t, err)
-	assert.Equal(t, Stream{NodeID: 57, Width: 1280, Height: 800}, r.stream, "size read from the wire form")
+	want := []Stream{
+		{NodeID: 57, Width: 1280, Height: 800},
+		{NodeID: 58, X: 1280, Y: -100, Width: 1920, Height: 1080},
+	}
+	assert.Equal(t, want, r.streams, "every stream with size and position read from the wire form")
 }

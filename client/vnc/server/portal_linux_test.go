@@ -24,23 +24,33 @@ func init() {
 }
 
 type fakePortal struct {
-	stream  portal.Stream
-	devices uint32
-	motions [][2]float64
-	buttons [][2]int32
-	scrolls []int32
-	codes   [][2]int32
-	syms    [][2]int32
+	stream    portal.Stream
+	streams   []portal.Stream
+	motionErr error
+	devices   uint32
+	motions   [][2]float64
+	nodes     []uint32
+	buttons   [][2]int32
+	scrolls   []int32
+	codes     [][2]int32
+	syms      [][2]int32
 	// layoutKeysyms makes the fake take printable ASCII keysyms, as a
 	// compositor that resolves them through its layout does.
 	layoutKeysyms bool
 }
 
 func (f *fakePortal) Stream() portal.Stream { return f.stream }
-func (f *fakePortal) Devices() uint32       { return f.devices }
-func (f *fakePortal) PointerMotionAbsolute(x, y float64) error {
+func (f *fakePortal) Streams() []portal.Stream {
+	if f.streams != nil {
+		return f.streams
+	}
+	return []portal.Stream{f.stream}
+}
+func (f *fakePortal) Devices() uint32 { return f.devices }
+func (f *fakePortal) PointerMotionAbsoluteOn(node uint32, x, y float64) error {
 	f.motions = append(f.motions, [2]float64{x, y})
-	return nil
+	f.nodes = append(f.nodes, node)
+	return f.motionErr
 }
 func (f *fakePortal) PointerButton(b int32, down bool) error {
 	f.buttons = append(f.buttons, [2]int32{b, btoi(down)})
@@ -62,6 +72,13 @@ func (f *fakePortal) KeySym(s int32, down bool) error {
 }
 func (f *fakePortal) SetClipboard(string) error { return nil }
 func (f *fakePortal) Clipboard() string         { return "" }
+
+// newTestPortalCapturer returns a capturer with one stream and no portal
+// session or PipeWire stream behind it.
+func newTestPortalCapturer() (*PortalCapturer, *portalStream) {
+	ps := newPortalStream(1)
+	return &PortalCapturer{first: 1, streams: map[uint32]*portalStream{1: ps}}, ps
+}
 
 func btoi(b bool) int32 {
 	if b {
@@ -160,14 +177,14 @@ func TestPortalInjectPointerIgnoresEmptyServerSize(t *testing.T) {
 }
 
 func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
-	c := &PortalCapturer{ready: make(chan struct{})}
+	c, ps := newTestPortalCapturer()
 	sprite := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	px := []byte{0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff}
 	frame := func(cur *pipewire.Cursor) pipewire.Frame {
 		return pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatBGRx, Data: px[:4], Cursor: cur}
 	}
 
-	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 10, Y: 20, HotX: 1, HotY: 1, Sprite: sprite}))
+	ps.onFrame(frame(&pipewire.Cursor{ID: 3, X: 10, Y: 20, HotX: 1, HotY: 1, Sprite: sprite}))
 	img, hx, hy, serial, err := c.Cursor()
 	require.NoError(t, err)
 	assert.Same(t, sprite, img)
@@ -179,7 +196,7 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 
 	// The pointer moves without a new bitmap: position follows, sprite stays.
 	// Mutter zeroes the hotspot in such position-only reports.
-	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40}))
+	ps.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40}))
 	img, hx, hy, _, err = c.Cursor()
 	require.NoError(t, err)
 	assert.Same(t, sprite, img, "a report without a bitmap keeps the shape already held")
@@ -189,7 +206,7 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 
 	// A new bitmap with the same id is a new shape: KWin keeps id 1 for all.
 	resize := image.NewRGBA(image.Rect(0, 0, 3, 3))
-	c.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40, Sprite: resize}))
+	ps.onFrame(frame(&pipewire.Cursor{ID: 3, X: 30, Y: 40, Sprite: resize}))
 	img, _, _, serial, _ = c.Cursor()
 	assert.Same(t, resize, img)
 	assert.NotEqual(t, first, serial, "a new bitmap must change the serial so the client gets the shape")
@@ -197,20 +214,20 @@ func TestPortalCapturerReportsTheCursorSeparately(t *testing.T) {
 	assert.Equal(t, [2]int{30, 40}, [2]int{x, y})
 
 	// No cursor in the frame: the pointer is hidden, so it is not drawn in.
-	c.onFrame(frame(nil))
+	ps.onFrame(frame(nil))
 	img, _, _, _, err = c.Cursor()
 	require.NoError(t, err, "a hidden pointer is not an error: errors latch the source as failed")
 	assert.Nil(t, img)
 }
 
 func TestPortalCapturerCursorOnlyFrameKeepsThePicture(t *testing.T) {
-	c := &PortalCapturer{ready: make(chan struct{})}
-	c.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
-	c.onFrame(pipewire.Frame{Cursor: &pipewire.Cursor{ID: 1, X: 9, Y: 8}})
+	c, ps := newTestPortalCapturer()
+	ps.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
+	ps.onFrame(pipewire.Frame{Cursor: &pipewire.Cursor{ID: 1, X: 9, Y: 8}})
 
 	// Read the kept frame directly: Capture would watch a stream this capturer
 	// does not have.
-	assert.Equal(t, []byte{1, 2, 3, 0xff}, c.rgba, "a cursor-only frame must not touch the picture")
+	assert.Equal(t, []byte{1, 2, 3, 0xff}, ps.rgba, "a cursor-only frame must not touch the picture")
 	x, y, _ := c.CursorPos()
 	assert.Equal(t, [2]int{9, 8}, [2]int{x, y}, "a cursor-only frame moves the pointer")
 }
@@ -219,8 +236,8 @@ func TestPortalCapturerCursorOnlyFrameKeepsThePicture(t *testing.T) {
 // read the picture without watching the stream: this capturer has no stream,
 // so any watch would dereference it.
 func TestPortalCapturerCaptureAfterFirstFrameDoesNotWatchTheStream(t *testing.T) {
-	c := &PortalCapturer{ready: make(chan struct{})}
-	c.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
+	c, ps := newTestPortalCapturer()
+	ps.onFrame(pipewire.Frame{Width: 1, Height: 1, Stride: 4, Format: pipewire.FormatRGBx, Data: []byte{1, 2, 3, 0}})
 
 	for range 100 {
 		img, err := c.Capture()

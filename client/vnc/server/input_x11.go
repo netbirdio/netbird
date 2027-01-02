@@ -116,7 +116,7 @@ func dialX11Input(display, cookieHex string) (*xgb.Conn, xproto.ScreenInfo, erro
 		return nil, xproto.ScreenInfo{}, err
 	}
 
-	if err := xtest.Init(conn); err != nil {
+	if err := initXExtension(conn, "XTEST", xtest.Init); err != nil {
 		conn.Close()
 		return nil, xproto.ScreenInfo{}, fmt.Errorf("init XTest extension: %w", err)
 	}
@@ -380,8 +380,16 @@ func (x *X11InputInjector) fakeKeyEvent(keycode byte, down bool) {
 	xtest.FakeInput(x.conn, eventType, keycode, 0, x.root, 0, 0, 0)
 }
 
-// InjectPointer simulates mouse movement and button events.
+// InjectPointer simulates mouse movement and button events, scaling the
+// framebuffer position over the whole root window.
 func (x *X11InputInjector) InjectPointer(buttonMask uint16, px, py, serverW, serverH int) {
+	x.InjectPointerOnDisplay(buttonMask, px, py, serverW, serverH, Display{})
+}
+
+// InjectPointerOnDisplay simulates mouse movement and button events for a
+// framebuffer showing display d, in root window coordinates. A d without a
+// size means the whole root window.
+func (x *X11InputInjector) InjectPointerOnDisplay(buttonMask uint16, px, py, serverW, serverH int, d Display) {
 	if serverW == 0 || serverH == 0 {
 		return
 	}
@@ -392,11 +400,10 @@ func (x *X11InputInjector) InjectPointer(buttonMask uint16, px, py, serverW, ser
 	defer x.inputMu.Unlock()
 	x.ensureConnLocked()
 
-	// Scale to actual screen coordinates.
-	screenW := int(x.screen.WidthInPixels)
-	screenH := int(x.screen.HeightInPixels)
-	absX := px * screenW / serverW
-	absY := py * screenH / serverH
+	if d.Width <= 0 || d.Height <= 0 {
+		d = Display{Width: int(x.screen.WidthInPixels), Height: int(x.screen.HeightInPixels)}
+	}
+	absX, absY := mapPointerToDisplay(px, py, serverW, serverH, d)
 
 	// Move pointer.
 	xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root, int16(absX), int16(absY), 0)
@@ -660,7 +667,8 @@ func (x *X11InputInjector) Close() {
 }
 
 var (
-	_ InputInjector     = (*X11InputInjector)(nil)
-	_ heldInputReleaser = (*X11InputInjector)(nil)
+	_ InputInjector          = (*X11InputInjector)(nil)
+	_ displayPointerInjector = (*X11InputInjector)(nil)
+	_ heldInputReleaser      = (*X11InputInjector)(nil)
 )
 var _ ScreenCapturer = (*X11Poller)(nil)
