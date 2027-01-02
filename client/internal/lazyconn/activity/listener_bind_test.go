@@ -287,3 +287,20 @@ func TestManager_BindMode_MultiplePeers(t *testing.T) {
 	assert.True(t, receivedPeers[cfg1.PeerConnID], "Peer1 activity should be received")
 	assert.True(t, receivedPeers[cfg2.PeerConnID], "Peer2 activity should be received")
 }
+
+func TestBindListener_QueuedActivitySurvivesClose(t *testing.T) {
+	endpoints := newMockEndpointManager()
+	cfg := lazyconn.PeerConfig{
+		PublicKey:  "testPeer1",
+		AllowedIPs: []netip.Prefix{netip.MustParsePrefix("100.64.0.2/32")},
+		Log:        log.WithField("peer", "testPeer1"),
+	}
+	l, err := NewBindListener(&MockWGIfaceBind{endpointMgr: endpoints}, endpoints, cfg)
+	require.NoError(t, err)
+
+	conn := endpoints.GetEndpoint(l.fakeIP)
+	_, err = conn.Write([]byte{1})
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	require.Equal(t, ResultTraffic, l.ReadPackets())
+}
