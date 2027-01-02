@@ -41,8 +41,9 @@ func newTOTPLimiter() *totpLimiter {
 }
 
 // take counts an attempt before its code is checked, so that parallel requests can't exceed
-// the limit. When no attempt is left, it returns how long the user has to wait.
-func (l *totpLimiter) take(user totpUser) (time.Duration, bool) {
+// the limit. It returns the attempts that are left after this one. When there was none to
+// take, it returns how long the user has to wait.
+func (l *totpLimiter) take(user totpUser) (left int, wait time.Duration, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -55,10 +56,10 @@ func (l *totpLimiter) take(user totpUser) (time.Duration, bool) {
 
 	entry := l.attempts[user]
 	if entry.count >= maxTOTPAttempts {
-		return entry.expires.Sub(now), false
+		return 0, entry.expires.Sub(now), false
 	}
 	l.attempts[user] = totpAttempts{count: entry.count + 1, expires: now.Add(totpRetryAfter)}
-	return 0, true
+	return maxTOTPAttempts - entry.count - 1, 0, true
 }
 
 func (l *totpLimiter) reset(user totpUser) {
@@ -88,7 +89,8 @@ func (p *Provider) limitTOTPAttempts(next http.Handler) http.Handler {
 		}
 
 		user := totpUser{userID: authReq.Claims.UserID, connectorID: authReq.ConnectorID}
-		if wait, ok := p.totpLimiter.take(user); !ok {
+		left, wait, ok := p.totpLimiter.take(user)
+		if !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 			http.Error(w, "Too many invalid codes. Wait 15 minutes and try again.", http.StatusTooManyRequests)
 			return
@@ -99,6 +101,11 @@ func (p *Provider) limitTOTPAttempts(next http.Handler) http.Handler {
 		// Dex shows the page again after an invalid code and redirects after a valid one.
 		if recorder.status == http.StatusSeeOther {
 			p.totpLimiter.reset(user)
+			return
+		}
+		if left == 0 {
+			p.logger.WarnContext(r.Context(), "too many invalid one-time codes, user has to wait",
+				"user_id", user.userID, "connector_id", user.connectorID, "wait", totpRetryAfter)
 		}
 	})
 }

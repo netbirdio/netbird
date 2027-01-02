@@ -1,6 +1,7 @@
 package dex
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
@@ -8,6 +9,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -224,22 +226,47 @@ func TestOnlyCheckedTOTPCodesCount(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, signIn.enter(t, invalidTOTPCode).status, "the count stays")
 }
 
+func TestBlockedTOTPUserIsLoggedOnce(t *testing.T) {
+	provider, server := newTOTPTestServer(t)
+	userID := createTOTPUser(t, provider, "user@example.com")
+	var logs bytes.Buffer
+	provider.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	signIn := startTOTPSignIn(t, server, "user@example.com")
+
+	// A valid code in time leaves nothing to report.
+	for range maxTOTPAttempts - 1 {
+		require.Equal(t, http.StatusUnauthorized, signIn.enter(t, invalidTOTPCode).status)
+	}
+	require.Equal(t, http.StatusSeeOther, signIn.enter(t, currentTOTPCode(t, provider, userID)).status)
+	assert.Empty(t, logs.String(), "the last attempt was valid")
+
+	signIn = startTOTPSignIn(t, server, "user@example.com")
+	for range maxTOTPAttempts {
+		require.Equal(t, http.StatusUnauthorized, signIn.enter(t, invalidTOTPCode).status)
+	}
+	require.Equal(t, http.StatusTooManyRequests, signIn.enter(t, invalidTOTPCode).status)
+	server.Close()
+
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), "refused codes don't add warnings: %s", logs.String())
+	assert.Contains(t, logs.String(), "user_id="+userID, "the warning names the user")
+}
+
 func TestTOTPLimiterExpires(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		limiter := newTOTPLimiter()
 		user := totpUser{userID: "user", connectorID: LocalConnectorID}
 		for range maxTOTPAttempts {
-			_, ok := limiter.take(user)
+			_, _, ok := limiter.take(user)
 			require.True(t, ok)
 		}
 
 		time.Sleep(totpRetryAfter - time.Minute)
-		wait, ok := limiter.take(user)
+		_, wait, ok := limiter.take(user)
 		require.False(t, ok)
 		assert.Equal(t, time.Minute, wait, "refused attempts don't extend the wait")
 
 		time.Sleep(time.Minute)
-		_, ok = limiter.take(user)
+		_, _, ok = limiter.take(user)
 		assert.True(t, ok)
 
 		time.Sleep(totpRetryAfter)
