@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -317,4 +320,133 @@ func TestAuthentikAuthenticate(t *testing.T) {
 			assert.Equalf(t, testCase.expectedToken, creds.jwtToken.AccessToken, "two tokens should be the same")
 		})
 	}
+}
+
+// authentikUserJSON is a user as returned by servers older than the API client: it lacks
+// fields the generated models require, such as password_locked and last_updated.
+func authentikUserJSON(pk int, name, email string) string {
+	return fmt.Sprintf(`{"pk":%d,"username":%q,"name":%q,"is_active":true,"last_login":null,`+
+		`"is_superuser":false,"groups":[],"groups_obj":[],"email":%s,"avatar":"","attributes":{},`+
+		`"uid":"uid-%d","path":"users"}`, pk, name, name, email, pk)
+}
+
+func newTestAuthentikManager(t *testing.T) *AuthentikManager {
+	t.Helper()
+
+	token := newTestJWT(t, 3600)
+	page := func(next int, users ...string) string {
+		return fmt.Sprintf(`{"pagination":{"next":%d,"previous":0,"count":2,"current":1,"total_pages":2,`+
+			`"start_index":1,"end_index":1},"results":[%s]}`, next, strings.Join(users, ","))
+	}
+	alice := authentikUserJSON(1, "Alice", `"alice@example.com"`)
+	noEmail := authentikUserJSON(2, "Service", "null")
+
+	mux := http.NewServeMux()
+	writeJSON := func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		_, err := w.Write([]byte(body))
+		assert.NoError(t, err)
+	}
+	authorized := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			next(w, r)
+		}
+	}
+	mux.HandleFunc("POST /application/o/token/", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, fmt.Sprintf(`{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, token))
+	})
+	mux.HandleFunc("GET /api/v3/core/users/{$}", authorized(func(w http.ResponseWriter, r *http.Request) {
+		switch q := r.URL.Query(); {
+		case q.Get("email") == "alice@example.com", q.Get("page") == "1":
+			next := 0
+			if q.Get("page") == "1" {
+				next = 2
+			}
+			writeJSON(w, page(next, alice))
+		case q.Get("page") == "2":
+			writeJSON(w, page(0, noEmail))
+		default:
+			writeJSON(w, page(0))
+		}
+	}))
+	mux.HandleFunc("GET /api/v3/core/users/1/", authorized(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, alice)
+	}))
+	mux.HandleFunc("GET /api/v3/core/users/3/", authorized(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, `{"pk":3,"name":`)
+	}))
+	mux.HandleFunc("GET /api/v3/core/users/4/", authorized(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, alice+"broken")
+	}))
+	mux.HandleFunc("GET /api/v3/core/users/5/", authorized(func(w http.ResponseWriter, _ *http.Request) {
+		// Promise more bytes than are sent, so the client fails reading the body.
+		w.Header().Set("Content-Length", strconv.Itoa(len(alice)+10))
+		writeJSON(w, alice)
+	}))
+	mux.HandleFunc("DELETE /api/v3/core/users/1/", authorized(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	manager, err := NewAuthentikManager(AuthentikClientConfig{
+		Issuer:        server.URL + "/application/o/netbird/",
+		ClientID:      "client",
+		Username:      "user",
+		Password:      "password",
+		TokenEndpoint: server.URL + "/application/o/token/",
+		GrantType:     "client_credentials",
+	}, nil)
+	require.NoError(t, err)
+	return manager
+}
+
+func TestAuthentikManagerUsers(t *testing.T) {
+	ctx := context.Background()
+	manager := newTestAuthentikManager(t)
+	alice := &UserData{ID: "1", Name: "Alice", Email: "alice@example.com"}
+
+	t.Run("get by ID", func(t *testing.T) {
+		user, err := manager.GetUserDataByID(ctx, "1", AppMetadata{WTAccountID: "account"})
+		require.NoError(t, err)
+		assert.Equal(t, &UserData{
+			ID: "1", Name: "Alice", Email: "alice@example.com",
+			AppMetadata: AppMetadata{WTAccountID: "account"},
+		}, user, "user should be read from an older server's response")
+	})
+
+	t.Run("get missing user", func(t *testing.T) {
+		_, err := manager.GetUserDataByID(ctx, "404", AppMetadata{})
+		assert.Error(t, err)
+	})
+
+	t.Run("get malformed response", func(t *testing.T) {
+		for _, id := range []string{"3", "4", "5"} {
+			_, err := manager.GetUserDataByID(ctx, id, AppMetadata{})
+			assert.Error(t, err, "malformed response for user %s should fail", id)
+		}
+	})
+
+	t.Run("get by email", func(t *testing.T) {
+		users, err := manager.GetUserByEmail(ctx, "alice@example.com")
+		require.NoError(t, err)
+		assert.Equal(t, []*UserData{alice}, users, "only the matching user should be returned")
+	})
+
+	t.Run("get all follows pagination", func(t *testing.T) {
+		accounts, err := manager.GetAllAccounts(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, []*UserData{alice, {ID: "2", Name: "Service"}}, accounts[UnsetAccountID],
+			"users from both pages should be returned, including one without an email")
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		assert.NoError(t, manager.DeleteUser(ctx, "1"))
+		assert.Error(t, manager.DeleteUser(ctx, "404"), "deleting an unknown user should fail")
+	})
 }
