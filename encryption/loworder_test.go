@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/nacl/box"
+	"golang.org/x/crypto/salsa20/salsa"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
@@ -52,7 +53,6 @@ func TestPrecomputeMatchesBox(t *testing.T) {
 // key is, so a party that distributes such a key could read and forge the messages.
 func TestLowOrderPeerKeyRefused(t *testing.T) {
 	priv, _ := newKeyPair(t)
-	attackerPriv, _ := newKeyPair(t)
 	msg := []byte("offer")
 
 	for _, s := range lowOrderKeys {
@@ -62,10 +62,11 @@ func TestLowOrderPeerKeyRefused(t *testing.T) {
 			_, err := Encrypt(msg, bad, priv)
 			assert.Error(t, err, "Encrypt must refuse a low-order peer key")
 
-			// The attacker computes the constant box key from its own private key and
-			// forges a message that claims to come from the low-order key.
+			// X25519 with a low-order point gives an all-zero secret whatever the private
+			// key, so the attacker knows the box key and forges a message that claims to
+			// come from the low-order key.
 			var constant [32]byte
-			box.Precompute(&constant, (*[32]byte)(&bad), (*[32]byte)(&attackerPriv))
+			salsa.HSalsa20(&constant, &[16]byte{}, &constant, &salsa.Sigma)
 			nonce, err := genNonce()
 			require.NoError(t, err)
 			sealed := box.SealAfterPrecomputation(nonce[:], msg, nonce, &constant)
