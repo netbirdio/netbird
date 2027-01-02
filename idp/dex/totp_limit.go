@@ -62,6 +62,13 @@ func (l *totpLimiter) take(user totpUser) (left int, wait time.Duration, ok bool
 	return maxTOTPAttempts - entry.count - 1, 0, true
 }
 
+// blocked reports whether the user has no attempt left.
+func (l *totpLimiter) blocked(user totpUser) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.attempts[user].count >= maxTOTPAttempts
+}
+
 func (l *totpLimiter) reset(user totpUser) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -103,7 +110,8 @@ func (p *Provider) limitTOTPAttempts(next http.Handler) http.Handler {
 			p.totpLimiter.reset(user)
 			return
 		}
-		if left == 0 {
+		// A valid code in a parallel request may have reset the count in the meantime.
+		if left == 0 && p.totpLimiter.blocked(user) {
 			p.logger.WarnContext(r.Context(), "too many invalid one-time codes, user has to wait",
 				"user_id", user.userID, "connector_id", user.connectorID, "wait", totpRetryAfter)
 		}

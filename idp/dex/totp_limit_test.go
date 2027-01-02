@@ -251,6 +251,36 @@ func TestBlockedTOTPUserIsLoggedOnce(t *testing.T) {
 	assert.Contains(t, logs.String(), "user_id="+userID, "the warning names the user")
 }
 
+func TestTOTPUserIsNotLoggedAfterParallelReset(t *testing.T) {
+	provider, _ := newTOTPTestServer(t)
+	var logs bytes.Buffer
+	provider.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	user := totpUser{userID: "user", connectorID: LocalConnectorID}
+	require.NoError(t, provider.Storage().CreateAuthRequest(context.Background(), storage.AuthRequest{
+		ID:          "sign-in",
+		LoggedIn:    true,
+		Claims:      storage.Claims{UserID: user.userID},
+		ConnectorID: user.connectorID,
+		Expiry:      time.Now().Add(time.Hour),
+	}))
+	for range maxTOTPAttempts - 1 {
+		_, _, ok := provider.totpLimiter.take(user)
+		require.True(t, ok)
+	}
+
+	// The last attempt is invalid, but a valid code of another request is accepted before it ends.
+	handler := provider.limitTOTPAttempts(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		require.True(t, provider.totpLimiter.blocked(user), "the last attempt was taken")
+		provider.totpLimiter.reset(user)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/oauth2"+totpPathSuffix+"?req=sign-in&totp="+invalidTOTPCode, nil))
+
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+	assert.Empty(t, logs.String(), "the user can enter codes again")
+}
+
 func TestTOTPLimiterExpires(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		limiter := newTOTPLimiter()
